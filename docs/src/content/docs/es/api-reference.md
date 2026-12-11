@@ -1,7 +1,7 @@
 ---
 title: Referencia de la API HTTP
 description: Dirigir sesiones de Mjolnir desde otro programa con las rutas documentadas de /api/v1, la autenticación con token bearer y los subcomandos de mj construidos sobre ellas.
-sourceHash: "df25fca49d10"
+sourceHash: "0cfb2e6b0440"
 ---
 
 El daemon de Mjolnir sirve una API HTTP documentada junto al visor web. Existe
@@ -548,13 +548,11 @@ El traslado puede cambiar explícitamente la política; omitirla la conserva. La
 políticas `none` heredadas y las sesiones hijas siguen siendo legibles. Los
 valores predeterminados por perfil se ignoran.
 
-`oracle` (booleano) y `oracle_choice` (`{"model": "...", "effort": "..."}`)
-establecen el oráculo de solo lectura de la sesión al crear y al mover, con
-independencia de `subagents`. Al crear, un `oracle` omitido usa la última
-elección hecha para el perfil, y un `oracle_choice` implica `true`. Al mover, la
-omisión conserva los valores de la sesión, y `oracle: false` conserva el
-reemplazo. Una solicitud explícita sin ningún modelo de oráculo configurado ni
-indicado crea o mueve la sesión con el oráculo desactivado y un aviso.
+`oracle_choice` (`{"model": "...", "effort": "..."}`) permite reemplazar
+opcionalmente el modelo del oráculo de solo lectura de la sesión al crear y al
+mover. Cuando `[subagents].oracle` está configurado, todas las sesiones que
+poseen un espacio de trabajo reciben automáticamente el oráculo. Al mover, si se
+omite, se conserva el reemplazo del modelo de la sesión.
 
 `POST /api/v1/sessions/{session_id}/subagents` inicia un hijo con `task_name` e
 `instructions`. El `task_type` opcional es `straightforward` o `subtle`; si se
@@ -1262,13 +1260,13 @@ por la configuración del perfil y la versión de instalación del harness. Los
 esfuerzos se guardan en caché por modelo. Las consultas en frío simultáneas
 comparten el descubrimiento. Los fallos de sondeo se pueden reintentar y
 devuelven `503` con su causa. Los workers gestionados activos con una
-compilación coincidente actualizan sus entradas específicas del modelo. Los
+compilación coincidente refrescan sus entradas específicas del modelo. Los
 harness en contenedor siguen siendo la referencia sobre la configuración que
 aceptan realmente.
 
 `POST /sessions` descubre y valida automáticamente el `model` y el `effort`
 pedidos antes de crear el bundle o de aprovisionar. Un selector desconocido
-devuelve `400` con los valores disponibles, después de actualizar las opciones
+devuelve `400` con los valores disponibles, después de refrescar las opciones
 en caché. Con un `profile_id` omitido, el daemon usa el perfil predeterminado
 guardado como ancla de admisibilidad y ordena los perfiles que ofrecen la
 selección pedida por el margen de cuota ajustado a los momentos de reinicio de

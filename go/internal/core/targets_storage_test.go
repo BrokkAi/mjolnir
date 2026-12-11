@@ -139,12 +139,11 @@ func TestAnUnattributedFailureCountsEveryFilesystemFullUntilMeasured(t *testing.
 }
 
 func TestStorageProbeScriptMeasuresMissingPathsAtAnExistingAncestor(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shell")
-	}
 	directory := t.TempDir()
 	missing := filepath.Join(directory, "not/yet/created")
-	output, err := exec.Command("sh", "-c", StorageProbeScript, "mj-storage", missing, directory).Output()
+	// The probe runs on a POSIX target; a POSIX shell here plays it.
+	output, err := exec.Command(storageProbeShell(t), "-c", StorageProbeScript, "mj-storage",
+		storageShellPath(t, missing), storageShellPath(t, directory)).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,9 +171,6 @@ const recordedQuotaOutput = "Disk quotas for user u1 (uid 1000): \n" +
 
 // Hard-won: #1620: `df` cannot see a disk quota, so a worker stopped by one was restarted into it.
 func TestStorageProbeScriptMeasuresTheUserSDiskQuota(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shell")
-	}
 	directory := t.TempDir()
 	tools := filepath.Join(directory, "tools")
 	if err := os.Mkdir(tools, 0o755); err != nil {
@@ -191,8 +187,8 @@ func TestStorageProbeScriptMeasuresTheUserSDiskQuota(t *testing.T) {
 		if err := os.WriteFile(output, []byte(strings.ReplaceAll(recordedQuotaOutput, "GRACE", grace)), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		command := exec.Command("sh", "-c", StorageProbeScript, "mj-storage", directory)
-		command.Env = append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"))
+		command := exec.Command(storageProbeShell(t), "-c", StorageProbeScript, "mj-storage", storageShellPath(t, directory))
+		command.Env = append(os.Environ(), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 		stdout, err := command.Output()
 		if err != nil {
 			t.Fatalf("%v: %q", err, stdout)
@@ -219,15 +215,21 @@ func TestStorageProbeScriptMeasuresTheUserSDiskQuota(t *testing.T) {
 
 // Hard-won: a6ecbe614: without `dirname` on PATH, the probe of a missing path spun forever and outlived its daemon.
 func TestStorageProbeScriptEndsWhenTheHostLacksDirname(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shell")
-	}
 	directory := t.TempDir()
 	shell := ""
-	for _, candidate := range []string{"/bin/sh", "/usr/bin/sh"} {
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
-			shell = candidate
-			break
+	if runtime.GOOS == "windows" {
+		// A host without dirname: a shell that keeps the PATH it is given.
+		keeping, err := POSIXShellKeepingPATH()
+		if err != nil {
+			t.Fatal(err)
+		}
+		shell = keeping
+	} else {
+		for _, candidate := range []string{"/bin/sh", "/usr/bin/sh"} {
+			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+				shell = candidate
+				break
+			}
 		}
 	}
 	if shell == "" {
@@ -237,10 +239,12 @@ func TestStorageProbeScriptEndsWhenTheHostLacksDirname(t *testing.T) {
 	if err := os.Mkdir(tools, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(shell, filepath.Join(tools, "sh")); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(shell, filepath.Join(tools, "sh")); err != nil {
+			t.Fatal(err)
+		}
 	}
-	child := exec.Command(shell, "-c", StorageProbeScript, "mj-storage", filepath.Join(directory, "not/yet/created"))
+	child := exec.Command(shell, "-c", StorageProbeScript, "mj-storage", storageShellPath(t, filepath.Join(directory, "not/yet/created")))
 	child.Env = []string{"PATH=" + tools}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
@@ -254,4 +258,25 @@ func TestStorageProbeScriptEndsWhenTheHostLacksDirname(t *testing.T) {
 		<-done //nolint:errcheck // reaps the probe this killed
 		t.Fatal("the storage probe kept walking a path it could not shorten")
 	}
+}
+
+// storageShellPath is path as the probe's shell spells it.
+func storageShellPath(t *testing.T, path string) string {
+	t.Helper()
+	spelled, err := POSIXShellPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spelled
+}
+
+// storageProbeShell is the POSIX shell that plays the target the storage
+// probe runs on.
+func storageProbeShell(t *testing.T) string {
+	t.Helper()
+	shell, err := POSIXShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return shell
 }

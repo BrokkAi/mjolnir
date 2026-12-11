@@ -175,7 +175,8 @@ async function waitForUpgrade(signal: AbortSignal | undefined, current: () => bo
  */
 async function send<T>(path: string, request: ApiRequest, read: (response: Response) => Promise<T>): Promise<T> {
   const url = withQuery(path, request.query);
-  const headers: Record<string, string> = { ...request.headers };
+  // The daemon words its refusals in the language this page is shown in.
+  const headers: Record<string, string> = { 'accept-language': activeLanguage(), ...request.headers };
   let body = request.body;
   if (request.json !== undefined) {
     headers['content-type'] = 'application/json';

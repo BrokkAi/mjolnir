@@ -1014,7 +1014,7 @@ func legacyRebuildSessions(connection *Connection, batch, rollbackWarning, migra
 	migration := legacyExec(connection, batch)
 	if migration != nil {
 		if err := legacyExec(connection, "ROLLBACK;"); err != nil {
-			slog.Warn(rollbackWarning, "error", err)
+			slog.Warn("legacy migration rollback failed", "detail", rollbackWarning, "error", err)
 		}
 	}
 	foreignKeys := legacyExec(connection, "PRAGMA foreign_keys = ON;")

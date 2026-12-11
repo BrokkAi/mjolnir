@@ -76,16 +76,16 @@ func TestARawCheckoutThatMovedWhileStoppedGetsAConversationLine(t *testing.T) {
 		t.Fatal("a moved checkout is reported")
 	}
 
-	if !strings.Contains(notice, directory) {
+	if !strings.Contains(notice.English(), directory) {
 		t.Fatalf("%s", notice)
 	}
-	if !strings.Contains(notice, "aaaaaaaaaaaa (main)") {
+	if !strings.Contains(notice.English(), "aaaaaaaaaaaa (main)") {
 		t.Fatalf("%s", notice)
 	}
-	if !strings.Contains(notice, "bbbbbbbbbbbb (mj/0123456789abcdef0123456789abcdef)") {
+	if !strings.Contains(notice.English(), "bbbbbbbbbbbb (mj/0123456789abcdef0123456789abcdef)") {
 		t.Fatalf("%s", notice)
 	}
-	if !strings.Contains(notice, "while this session was stopped") {
+	if !strings.Contains(notice.English(), "while this session was stopped") {
 		t.Fatalf("%s", notice)
 	}
 }
@@ -152,7 +152,7 @@ func TestADetachedCheckoutIsNamedAsDetached(t *testing.T) {
 		t.Fatal("a moved checkout is reported")
 	}
 
-	if !strings.Contains(notice, "cccccccccccc (detached)") {
+	if !strings.Contains(notice.English(), "cccccccccccc (detached)") {
 		t.Fatalf("%s", notice)
 	}
 }
@@ -427,7 +427,6 @@ func TestAConversionPreviewCountsUnpushedCommitsAndDirtyFiles(t *testing.T) {
 }
 
 func TestAConversionPreviewReportsAManagedWorktreeAsNotRetained(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	checkout, _, remote := CheckoutWithNetworkRemote(t)
 	sessionID := "0123456789abcdef0123456789abcdef"
 	session := ManagedWorktreeSession(checkout, sessionID)
@@ -455,7 +454,8 @@ func TestAConversionPreviewReportsAManagedWorktreeAsNotRetained(t *testing.T) {
 	}
 	workspace, err := core.NewContainerWorkspace(sessionID)
 	requireNoError(t, err)
-	if want := filepath.Join(workspace, sessionID); preview.Destination != want {
+	// A path in the container, which is POSIX on every controller.
+	if want := core.Join(workspace, sessionID); preview.Destination != want {
 		t.Fatalf("destination = %q, want %q", preview.Destination, want)
 	}
 }
@@ -666,7 +666,6 @@ func worktreeTestsBArchiveInput(repository checkpoint.RepositorySnapshot) checkp
 }
 
 func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "origin.git")
 	requireNoError(t, os.MkdirAll(origin, 0o777))
@@ -811,7 +810,11 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 
 	// Verify SSH managed clone origin-delta resume seeds the empty clone via
 	// the remote executor and delegates snapshot unpacking to target-side
-	// `restore_repositories` (rather than refusing non-local targets).
+	// `restore_repositories` (rather than refusing non-local targets). This
+	// machine plays the SSH host: its scripts run in a POSIX shell, and the
+	// SSH worktree's paths are spelled with `/`, as a POSIX host's are.
+	targetShell, err := core.POSIXShell()
+	requireNoError(t, err)
 	localSSHShim := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Program != "ssh" {
 			t.Errorf("expected ssh command: %+v", command)
@@ -820,12 +823,13 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 			panic("ssh command carries remote shell script")
 		}
 		script := command.Args[len(command.Args)-1]
-		shell := core.NewCommandSpec("/bin/sh", []string{"-c", script})
+		shell := core.NewCommandSpec(targetShell, []string{"-c", script})
 		return core.ProcessExecutor{}.Execute(&shell)
 	}}
 	sshCloneRoot := filepath.Join(temp, "ssh-clone-root")
 	sshWorktree := worktree
-	sshWorktree.WorktreeRoot = sshCloneRoot
+	sshWorktree.SourceRepository = filepath.ToSlash(worktree.SourceRepository)
+	sshWorktree.WorktreeRoot = filepath.ToSlash(sshCloneRoot)
 	sshWorktree.Target = core.ManagedWorktreeTargetSsh{Destination: "remote-box", SSHArgs: []string{}}
 	sshOutcome, err := restoreManagedCloneOriginDelta(localSSHShim, &sshWorktree, archivePath, &verified.Manifest)
 	requireNoError(t, err)
@@ -909,7 +913,6 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 
 // Hard-won: 90fc17a2b: managed clone removal left files in owner-read-only directories.
 func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	temp := t.TempDir()
 	clone := filepath.Join(temp, "managed clone")
 	readOnly := filepath.Join(clone, "nested", "read only")
@@ -921,6 +924,10 @@ func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *te
 	requireNoError(t, os.Symlink(outside, filepath.Join(readOnly, "link")))
 	requireNoError(t, os.Chmod(outside, 0o500))
 	requireNoError(t, os.Chmod(readOnly, 0o500))
+	// The mode the platform gives `outside`: 0500 on Unix, read-only (0555)
+	// on Windows, where a mode sets only the read-only attribute.
+	before, err := os.Stat(outside)
+	requireNoError(t, err)
 	// Whatever happens, leave nothing the temporary directory cannot remove.
 	t.Cleanup(func() {
 		_ = os.Chmod(outside, 0o700)
@@ -945,8 +952,8 @@ func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *te
 	if _, err := os.Lstat(clone); err == nil {
 		t.Fatal("the clone survived its retirement")
 	}
-	if outsideMode != 0o500 {
-		t.Fatalf("outside mode = %o, want 500", outsideMode)
+	if outsideMode != before.Mode().Perm() {
+		t.Fatalf("outside mode = %o, want %o: the retirement changed a directory behind a link", outsideMode, before.Mode().Perm())
 	}
 	content, err := os.ReadFile(filepath.Join(outside, "file"))
 	requireNoError(t, err)

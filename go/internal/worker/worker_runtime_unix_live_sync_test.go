@@ -1,11 +1,10 @@
 // Port of the tests of mj-worker/src/worker_runtime/unix/live_sync.rs.
 
-//go:build unix
-
 package worker
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -154,7 +153,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	prepare := func(known []core.KnownFile, repositories []core.SyncRepository) (*preparedSync, core.RelayResponsePayloadSyncPrepared) {
 		t.Helper()
 		lock.Lock()
-		prepared, reply, err := prepareLiveSync(root, known, repositories, nil, fields, &id, newLiveSyncPermit(lock))
+		prepared, reply, err := prepareLiveSync(context.Background(), root, known, repositories, nil, fields, &id, newLiveSyncPermit(lock))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -324,7 +323,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if capture, ok := captureOf(reply, "second").(core.GitCaptureRetained); !ok || capture.Checkout != canonicalSecond {
+	if capture, ok := captureOf(reply, "second").(core.GitCaptureRetained); !ok || filepath.ToSlash(capture.Checkout) != filepath.ToSlash(canonicalSecond) {
 		t.Fatalf("a local-only checkout reported %#v", captureOf(reply, "second"))
 	}
 	for path := range retained.paths {
@@ -374,7 +373,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	}
 	writeLaunch()
 	lock.Lock()
-	third, thirdPayload, err := prepareLiveSync(root, []core.KnownFile{}, []core.SyncRepository{}, &[]string{reportDirectory}, fields, &id, newLiveSyncPermit(lock))
+	third, thirdPayload, err := prepareLiveSync(context.Background(), root, []core.KnownFile{}, []core.SyncRepository{}, &[]string{reportDirectory}, fields, &id, newLiveSyncPermit(lock))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +432,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	envelope := func(request core.RelayRequest) core.RelayRequestEnvelope {
 		return core.RelayRequestEnvelope{RequestID: "test", ProtocolVersion: core.RelayProtocolVersion, Request: request}
 	}
-	answer := liveSyncResponse(relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &active)
+	answer, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &active, nil)
 	ok2, isOk := answer.Body.(core.RelayResponseBodyOk)
 	if !isOk {
 		t.Fatalf("%#v", answer)
@@ -442,17 +441,17 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	if !isPrepared {
 		t.Fatalf("%#v", answer)
 	}
-	rejected := liveSyncResponse(relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &other)
+	rejected, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &other, nil)
 	if _, isError := rejected.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("a second prepare was accepted: %#v", rejected)
 	}
-	released := liveSyncResponse(relay, envelope(core.RelayRequestReleaseSync{PrepareID: prepared.PrepareID}), &active)
+	released, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestReleaseSync{PrepareID: prepared.PrepareID}), &active, nil)
 	if body, isOk := released.Body.(core.RelayResponseBodyOk); !isOk {
 		t.Fatalf("%#v", released)
 	} else if _, isReleased := body.Payload.(core.RelayResponsePayloadSyncReleased); !isReleased {
 		t.Fatalf("%#v", released)
 	}
-	read := liveSyncResponse(relay, envelope(core.RelayRequestReadSyncRange{PrepareID: prepared.PrepareID, File: "fields.json", Offset: 0, Len: 1}), &active)
+	read, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestReadSyncRange{PrepareID: prepared.PrepareID, File: "fields.json", Offset: 0, Len: 1}), &active, nil)
 	if _, isError := read.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("a released sync was read: %#v", read)
 	}

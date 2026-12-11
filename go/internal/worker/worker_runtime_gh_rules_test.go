@@ -1,6 +1,6 @@
 // Port of the tests in mj-worker/src/worker_runtime/gh_rules.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -49,6 +49,7 @@ func ghRulesWrite(t *testing.T, path, body string) {
 }
 
 func TestCodexProfilePrepInstallsTheRuleUnderEveryPolicy(t *testing.T) {
+	skipOnWindows(t, windowsLacksGhRules)
 	for _, policy := range []core.ExecutionPolicy{core.ExecutionPolicyConfiguredApprovals, core.ExecutionPolicyUnconstrained} {
 		root, home := ghRulesStagedProfile(t)
 		rules := filepath.Join(home, "rules")
@@ -151,6 +152,7 @@ func TestOpencodeRulesReachTheDocumentMjolnirSuppliesLast(t *testing.T) {
 }
 
 func TestKimiProfilePrepPreservesConfiguredRulesAndIsIdempotent(t *testing.T) {
+	skipOnWindows(t, windowsLacksGhRules)
 	root, home := ghRulesStagedProfile(t)
 	path := filepath.Join(home, "config.toml")
 	ghRulesWrite(t, path, `
@@ -254,6 +256,7 @@ func TestMuseProfilePrepAddsTheGhPrefixOnce(t *testing.T) {
 }
 
 func TestProfileAndConfigSymlinksAreNeverModified(t *testing.T) {
+	skipOnWindows(t, windowsLacksGhRules)
 	temp := t.TempDir()
 	root := filepath.Join(temp, "worker")
 	if err := os.MkdirAll(root, 0o777); err != nil {

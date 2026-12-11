@@ -85,7 +85,7 @@ func ImportNativeSession(
 	if err != nil {
 		return ImportedClaudeSession{}, importIOError(err)
 	}
-	defer os.RemoveAll(nativeSnapshot)
+	defer core.RemoveAllLeftover(nativeSnapshot, core.LeftoverScratch)
 	var capturedSource *string
 	for index := range nativeArtifacts {
 		artifact := &nativeArtifacts[index]
@@ -285,7 +285,6 @@ func ImportNativeSession(
 	state.Sessions.Insert(sessionID, core.SessionRecord{
 		PublishedMirrorAtMs:  nil,
 		OracleChoice:         nil,
-		Oracle:               true,
 		NotificationsIgnored: false,
 		Project:              &project,
 		TargetRuntime:        nil,
@@ -354,7 +353,7 @@ func copyNativeArtifact(artifact *core.NativeArtifact, path string, control *Imp
 		return importIOError(err)
 	}
 	if _, err := io.Copy(target, &cancellableRead{inner: reader, control: control}); err != nil {
-		target.Close()
+		target.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return importIOError(err)
 	}
 	if err := target.Close(); err != nil {

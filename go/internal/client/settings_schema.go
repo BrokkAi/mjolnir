@@ -888,7 +888,7 @@ func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
 	if slices.Equal(StoragePath(path), []string{"theme"}) {
 		encoded, _ := json.Marshal(text)
 		if choice, err := core.UnmarshalThemeChoiceJSON(encoded); err == nil {
-			return choice.Label()
+			return choice.LabelIn(s.loc)
 		}
 	}
 	// A download policy is shown by what it does to this target's own image:
@@ -897,7 +897,7 @@ func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
 		var policy core.ImagePullPolicy
 		if policy.UnmarshalText([]byte(text)) == nil {
 			image, _ := settingsString(settingsPath(draft, "targets", path[1], "image"))
-			return policy.Describe(image)
+			return policy.DescribeIn(s.loc, image)
 		}
 	}
 	// An agent kind is named once, by the harness itself.
@@ -1266,7 +1266,7 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	case last == "prefix" && first == "interface":
 		return s.loc.T("Key pressed before global shortcuts. Use ctrl, alt, or cmd/super with a key, or use a function key."), true
 	case last == "language" && len(path) <= 2:
-		return s.loc.T("Language of the dashboard. Translation is in progress: text not yet translated stays English, and Follow the system shows English until a language is complete."), true
+		return s.loc.T("Language of the dashboard. Follow the system uses the language of this computer's locale when Mjolnir is translated into it, and English otherwise."), true
 	case last == "theme":
 		return s.loc.T("Auto matches the terminal's background. Terminal Dark and Light use its own colors. Applies after saving."), true
 	case last == "profiles":

@@ -247,8 +247,9 @@ func LoadMaterializedSessionSummary(sessionID string) (*core.MaterializedSession
 // MaterializedActivity is one session's durable activity watermark and
 // execution state: Rust's `(Option<i64>, MaterializedExecutionState)`.
 type MaterializedActivity struct {
-	LastActivityAtMs *int64
-	Execution        core.MaterializedExecutionState
+	LastActivityAtMs  *int64
+	LastAgentTextAtMs *int64
+	Execution         core.MaterializedExecutionState
 }
 
 // LoadMaterializedActivity loads durable activity for every materialized
@@ -285,12 +286,13 @@ func loadMaterializedActivityFrom(path string) (map[string]MaterializedActivity,
 	type stored struct {
 		sessionID          string
 		lastActivityAtMs   *int64
+		lastAgentTextAtMs  *int64
 		executionState     string
 		runningStartedAtMs *int64
 	}
 	var rows []stored
 	err = func() error {
-		result, err := connection.Query(`SELECT session_id, last_activity_at_ms, execution_state, running_started_at_ms
+		result, err := connection.Query(`SELECT session_id, last_activity_at_ms, last_agent_text_at_ms, execution_state, running_started_at_ms
          FROM materialized_sessions`)
 		if err != nil {
 			return err
@@ -298,7 +300,7 @@ func loadMaterializedActivityFrom(path string) (map[string]MaterializedActivity,
 		defer result.Close()
 		for result.Next() {
 			var row stored
-			if err := result.Scan(&row.sessionID, &row.lastActivityAtMs, &row.executionState, &row.runningStartedAtMs); err != nil {
+			if err := result.Scan(&row.sessionID, &row.lastActivityAtMs, &row.lastAgentTextAtMs, &row.executionState, &row.runningStartedAtMs); err != nil {
 				return err
 			}
 			rows = append(rows, row)
@@ -314,7 +316,7 @@ func loadMaterializedActivityFrom(path string) (map[string]MaterializedActivity,
 		if err != nil {
 			return nil, err
 		}
-		activity[row.sessionID] = MaterializedActivity{LastActivityAtMs: row.lastActivityAtMs, Execution: execution}
+		activity[row.sessionID] = MaterializedActivity{LastActivityAtMs: row.lastActivityAtMs, LastAgentTextAtMs: row.lastAgentTextAtMs, Execution: execution}
 	}
 	return activity, nil
 }
@@ -418,19 +420,12 @@ func readMaterializedUnreadOrdinals(connection Queryer, sessionID string) ([]uin
            AND latest_content_event_ordinal IS NOT NULL
            AND EXISTS (
                SELECT 1 FROM json_each(
-                   CASE
-                       WHEN latest_content_event_ordinal IS NOT NULL
-                           AND json_valid(body_json)
-                       THEN body_json
-                       ELSE '{}'
-                   END,
-                   '$.chunks'
+                   CASE WHEN latest_content_event_ordinal IS NOT NULL AND json_valid(body_json)
+                        THEN body_json ELSE '{}' END, '$.chunks'
                ) AS chunk
                WHERE json_extract(chunk.value, '$.content.type') IS NOT NULL
-                 AND (
-                     json_extract(chunk.value, '$.content.type') <> 'text'
-                     OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> ''
-                 )
+                 AND (json_extract(chunk.value, '$.content.type') <> 'text'
+                      OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> '')
            )
          ORDER BY position, stable_id`, sessionID)
 	if err != nil {
@@ -627,31 +622,16 @@ func queryStoredTranscriptItems(connection Queryer, sessionID string, query stri
 		return nil, err
 	}
 	defer rows.Close()
-	type stored struct {
-		item core.TranscriptItem
-		body string
-	}
-	var bodies []stored
+	items := []*core.TranscriptItem{}
 	for rows.Next() {
-		var row stored
-		if err := rows.Scan(&row.item.StableID, &row.item.Position, &row.item.LatestContentEventOrdinal,
-			&row.item.CreatedAtMs, &row.item.LastChangedAtMs, &row.body); err != nil {
-			return nil, err
-		}
-		bodies = append(bodies, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	items := make([]*core.TranscriptItem, 0, len(bodies))
-	for i := range bodies {
-		body, err := decodeTranscriptBody(bodies[i].body, sessionID)
+		item, err := scanStoredTranscriptItem(rows.Scan, sessionID)
 		if err != nil {
 			return nil, err
 		}
-		item := bodies[i].item
-		item.Body = body
-		items = append(items, &item)
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
@@ -1787,6 +1767,7 @@ func materializedFromFields(sessionID string, fields *materializedSessionFields,
 		AppliedEventOrdinal: fields.appliedEventOrdinal,
 		AppliedEventDigest:  fields.appliedEventDigest,
 		LastActivityAtMs:    fields.lastActivityAtMs,
+		LastAgentTextAtMs:   fields.lastAgentTextAtMs,
 		Execution:           fields.execution,
 		SessionTitle:        fields.sessionTitle,
 		Configuration:       fields.configuration,
@@ -2375,6 +2356,7 @@ type materializedSessionFields struct {
 	appliedEventOrdinal uint64
 	appliedEventDigest  string
 	lastActivityAtMs    *int64
+	lastAgentTextAtMs   *int64
 	execution           core.MaterializedExecutionState
 	sessionTitle        *string
 	configuration       core.SessionConfiguration
@@ -2389,11 +2371,11 @@ func readMaterializedSessionFields(connection Queryer, sessionID string) (*mater
 	var execution, configurationJSON, pendingElicitationsJSON string
 	var runningStartedAtMs *int64
 	var activeTurnJSON, lastTurnOutcomeJSON, lastCommandResultJSON *string
-	err := connection.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, last_activity_at_ms,
+	err := connection.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, last_activity_at_ms, last_agent_text_at_ms,
                     execution_state, running_started_at_ms, session_title, configuration_json,
                     pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json
              FROM materialized_sessions WHERE session_id = ?1`, sessionID).
-		Scan(&fields.appliedEventOrdinal, &fields.appliedEventDigest, &fields.lastActivityAtMs, &execution,
+		Scan(&fields.appliedEventOrdinal, &fields.appliedEventDigest, &fields.lastActivityAtMs, &fields.lastAgentTextAtMs, &execution,
 			&runningStartedAtMs, &fields.sessionTitle, &configurationJSON, &pendingElicitationsJSON,
 			&activeTurnJSON, &lastTurnOutcomeJSON, &lastCommandResultJSON)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -2848,6 +2830,18 @@ func installLiveSessionBaselineWith(tx *sql.Tx, materialized *core.MaterializedS
 	if err := writeMaterializedSession(tx, materialized, false, false); err != nil {
 		return false, err
 	}
+	for _, pin := range baseline.FinishedKeyPins {
+		if pin.PinID == "" || !core.IsSubagentFinishedKey(pin.EventKey) {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,pin_id) VALUES (?1,?2,?3,0,?4)
+ ON CONFLICT(session_id,event_key) DO UPDATE SET pin_id=excluded.pin_id, accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal)`, materialized.SessionID, pin.EventKey, baseline.State.LatestOrdinal, pin.PinID); err != nil {
+			return false, err
+		}
+		if _, err := reconcileProjectedReceiptWith(tx, materialized.SessionID, pin.EventKey); err != nil {
+			return false, err
+		}
+	}
 	// The baseline carries the worker's full operational state at this cut, so
 	// its steering is known even when no steering event was projected yet.
 	steeringJSON, err := databaseMarshalJSON(baseline.State.Steering)
@@ -3010,6 +3004,14 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 			}
 		}
 	}
+	for _, pin := range mutation.FinishedKeyPins {
+		if pin.PinID == "" || !core.IsSubagentFinishedKey(pin.EventKey) {
+			continue
+		}
+		if _, err := p.transaction.Exec("UPDATE mailbox_delivery_state SET pin_id=?3 WHERE session_id=?1 AND event_key=?2", sessionID, pin.EventKey, pin.PinID); err != nil {
+			return 0, err
+		}
+	}
 	if mutation.NativeAgent != nil {
 		if err := applyNativeAgentEvent(p.transaction, sessionID, mutation.NativeAgent); err != nil {
 			return 0, err
@@ -3019,6 +3021,9 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		if err := clearMailboxWith(p.transaction, sessionID, eventOrdinal); err != nil {
 			return 0, err
 		}
+	}
+	if text := mutation.LastAgentTextAtMs; text != nil && (p.pending.LastAgentTextAtMs == nil || *text > *p.pending.LastAgentTextAtMs) {
+		p.pending.LastAgentTextAtMs = text
 	}
 	if activityAtMs := mutation.LastActivityAtMs; activityAtMs != nil {
 		latest := *activityAtMs
@@ -3341,12 +3346,13 @@ func (p *ProjectionPage) Flush() error {
                      WHEN last_activity_at_ms IS NULL OR last_activity_at_ms < ?2 THEN ?2
                      ELSE last_activity_at_ms
                  END,
+                 last_agent_text_at_ms = CASE WHEN ?5 IS NULL THEN last_agent_text_at_ms WHEN last_agent_text_at_ms IS NULL OR last_agent_text_at_ms < ?5 THEN ?5 ELSE last_agent_text_at_ms END,
                  applied_event_ordinal = ?3,
                  applied_event_digest = ?4,
                  input_required_event_frontier = max(input_required_event_frontier, ?3),
                  operator_away_event_frontier = max(operator_away_event_frontier, ?3)
              WHERE session_id = ?1`,
-		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest)
+		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest, p.pending.LastAgentTextAtMs)
 	return err
 }
 
@@ -3817,7 +3823,12 @@ func projectedTurnSummaries(connection Queryer, sessionID string) ([]projectedTu
 
 func turnHandbacks(connection Queryer, sessionID string) (map[string]core.SubagentHandback, error) {
 	reports := map[string]core.SubagentHandback{}
-	rows, err := connection.Query("SELECT root_command_id,message,recorded_at_ms FROM subagent_turn_handbacks WHERE session_id=?1", sessionID)
+	rows, err := connection.Query(`SELECT command_id,message,recorded_at_ms FROM (
+		SELECT root_command_id AS command_id,message,recorded_at_ms,0 AS priority FROM subagent_turn_handbacks WHERE session_id=?1
+		UNION ALL
+		SELECT handback_command_id,handback_message,handback_recorded_at_ms,1 FROM subagent_handbacks
+		WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL
+	) ORDER BY priority`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -3827,23 +3838,13 @@ func turnHandbacks(connection Queryer, sessionID string) (map[string]core.Subage
 		if err := rows.Scan(&handback.CommandID, &handback.Message, &handback.RecordedAtMs); err != nil {
 			return nil, err
 		}
-		reports[handback.CommandID] = handback
+		root := core.CarriedCommand(handback.CommandID)
+		if _, exists := reports[root]; !exists {
+			reports[root] = handback
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	var old core.SubagentHandback
-	err = connection.QueryRow("SELECT handback_command_id,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL", sessionID).
-		Scan(&old.CommandID, &old.Message, &old.RecordedAtMs)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		return nil, err
-	default:
-		root := core.CarriedCommand(old.CommandID)
-		if _, ok := reports[root]; !ok {
-			reports[root] = old
-		}
 	}
 	return reports, nil
 }

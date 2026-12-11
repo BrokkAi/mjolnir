@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/spf13/cobra"
 )
 
@@ -67,9 +68,8 @@ func desktopInstallerFor(os, arch, version string) (desktopInstaller, error) {
 	case os == "windows" && arch == "x86_64":
 		return desktopInstaller{fmt.Sprintf("Mjolnir-Desktop-%s-win-x64.exe", version), "latest.yml"}, nil
 	}
-	return desktopInstaller{}, fmt.Errorf(
-		"Mjolnir Desktop is not published for %s on %s. "+
-			"On another computer, install it and connect to this daemon.", os, arch)
+	return desktopInstaller{}, l10n.Errorf(
+		"Mjolnir Desktop is not published for %s on %s. On another computer, install it and connect to this daemon.", os, arch)
 }
 
 // rustSystem is this system in the names Rust's `std::env::consts` uses.
@@ -106,14 +106,14 @@ func manifestSha512(manifest, asset string) ([]byte, error) {
 			if value, found := strings.CutPrefix(field, "sha512:"); found {
 				decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
 				if err != nil {
-					return nil, fmt.Errorf("decode the checksum of %s: %w", asset, err)
+					return nil, l10n.Errorf("decode the checksum of %s: %w", asset, err)
 				}
 				return decoded, nil
 			}
 		}
 		break
 	}
-	return nil, fmt.Errorf("the release's update manifest has no checksum for %s", asset)
+	return nil, l10n.Errorf("the release's update manifest has no checksum for %s", asset)
 }
 
 // placeVerified writes content to destination only if it is the file the
@@ -125,31 +125,31 @@ func placeVerified(content []byte, manifest, asset, destination string) error {
 	}
 	actual := sha512.Sum512(content)
 	if !bytes.Equal(actual[:], expected) {
-		return fmt.Errorf("the downloaded %s does not match the checksum in the release; it was not installed", asset)
+		return l10n.Errorf("the downloaded %s does not match the checksum in the release; it was not installed", asset)
 	}
 	directory := filepath.Dir(destination)
 	if err := os.MkdirAll(directory, 0o777); err != nil {
-		return fmt.Errorf("create %s: %w", directory, err)
+		return l10n.Errorf("create %s: %w", directory, err)
 	}
 	staged, err := os.CreateTemp(directory, ".tmp")
 	if err != nil {
-		return fmt.Errorf("create a file in %s: %w", directory, err)
+		return l10n.Errorf("create a file in %s: %w", directory, err)
 	}
-	defer os.Remove(staged.Name())
+	defer core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 	if _, err := staged.Write(content); err != nil {
-		staged.Close()
-		return fmt.Errorf("write the installer: %w", err)
+		staged.Close() //nolint:errcheck // already failing; the earlier error is reported
+		return l10n.Errorf("write the installer: %w", err)
 	}
 	if err := staged.Close(); err != nil {
-		return fmt.Errorf("write the installer: %w", err)
+		return l10n.Errorf("write the installer: %w", err)
 	}
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(staged.Name(), 0o755); err != nil {
-			return fmt.Errorf("make the installer executable: %w", err)
+			return l10n.Errorf("make the installer executable: %w", err)
 		}
 	}
 	if err := os.Rename(staged.Name(), destination); err != nil {
-		return fmt.Errorf("install %s: %w", destination, err)
+		return l10n.Errorf("install %s: %w", destination, err)
 	}
 	return nil
 }
@@ -219,7 +219,7 @@ func startDesktop(program string, arguments []string, thisMj string) error {
 		command.Env = append(os.Environ(), desktopMjBinEnv+"="+thisMj)
 	}
 	if _, err := core.SpawnDetached(command, filepath.Join(desktopDirectory(), "desktop.log")); err != nil {
-		return fmt.Errorf("start %s: %w", program, err)
+		return l10n.Errorf("start %s: %w", program, err)
 	}
 	return nil
 }
@@ -227,12 +227,12 @@ func startDesktop(program string, arguments []string, thisMj string) error {
 func desktopGet(ctx context.Context, url string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", url, err)
+		return nil, fmt.Errorf("GET %s: %w", url, err) //l10n:ignore names the HTTP method and URL, then its cause
 	}
 	request.Header.Set("User-Agent", "mj/"+core.PackageVersion)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", url, err)
+		return nil, fmt.Errorf("GET %s: %w", url, err) //l10n:ignore names the HTTP method and URL, then its cause
 	}
 	return response, nil
 }
@@ -254,21 +254,21 @@ func desktopErrorForStatus(response *http.Response, url string) error {
 	if response.Request != nil && response.Request.URL != nil {
 		answered = response.Request.URL.String()
 	}
-	return fmt.Errorf("GET %s: %w", url,
-		fmt.Errorf("HTTP status %s error (%s) for url (%s)", kind, response.Status, answered))
+	return fmt.Errorf("GET %s: %w", url, //l10n:ignore names the HTTP method and URL, then its cause
+		fmt.Errorf("HTTP status %s error (%s) for url (%s)", kind, response.Status, answered)) //l10n:ignore library-style HTTP status cause, as the HTTP client words it
 }
 
 // desktopBody is the body of a response that is not an error status. reading
 // names a failure to read it: Rust says `read <url>` for the manifest's text
 // and `download <url>` for the installer's bytes.
-func desktopBody(response *http.Response, url, reading string) ([]byte, error) {
+func desktopBody(response *http.Response, url string, reading l10n.Text) ([]byte, error) {
 	defer response.Body.Close()
 	if err := desktopErrorForStatus(response, url); err != nil {
 		return nil, err
 	}
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", reading, url, err)
+		return nil, l10n.Errorf(reading, url, err)
 	}
 	return body, nil
 }
@@ -276,13 +276,13 @@ func desktopBody(response *http.Response, url, reading string) ([]byte, error) {
 func runApp(ctx context.Context, _ appArgs) error {
 	thisMj, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("find this mj executable: %w", err)
+		return l10n.Errorf("find this mj executable: %w", err)
 	}
 	if installed, found := installedDesktopApp(); found {
 		if err := startDesktop(installed, nil, thisMj); err != nil {
 			return err
 		}
-		fmt.Printf("Opened Mjolnir Desktop (%s).\n", installed)
+		fmt.Println(l10n.F("Opened Mjolnir Desktop (%s).", installed))
 		return nil
 	}
 
@@ -305,22 +305,21 @@ func runApp(ctx context.Context, _ appArgs) error {
 	}
 	if manifestResponse.StatusCode == http.StatusNotFound {
 		manifestResponse.Body.Close()
-		return fmt.Errorf(
-			"release v%s has no Mjolnir Desktop installers. "+
-				"Download one from https://github.com/BrokkAi/mjolnir/releases and run `mj app` again.", version)
+		return l10n.Errorf(
+			"release v%s has no Mjolnir Desktop installers. Download one from https://github.com/BrokkAi/mjolnir/releases and run `mj app` again.", version)
 	}
-	manifest, err := desktopBody(manifestResponse, manifestURL, "read")
+	manifest, err := desktopBody(manifestResponse, manifestURL, "read %s: %w")
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("Downloading %s …\n", installer.asset)
+	fmt.Println(l10n.F("Downloading %s …", installer.asset))
 	assetURL := release + "/" + installer.asset
 	assetResponse, err := desktopGet(ctx, assetURL)
 	if err != nil {
 		return err
 	}
-	content, err := desktopBody(assetResponse, assetURL, "download")
+	content, err := desktopBody(assetResponse, assetURL, "download %s: %w")
 	if err != nil {
 		return err
 	}
@@ -334,7 +333,7 @@ func runApp(ctx context.Context, _ appArgs) error {
 		if err := startDesktop(destination, nil, thisMj); err != nil {
 			return err
 		}
-		fmt.Printf("Installed and opened Mjolnir Desktop (%s).\n", destination)
+		fmt.Println(l10n.F("Installed and opened Mjolnir Desktop (%s).", destination))
 		return nil
 	}
 	// The disk image and the Windows installer are opened for the person to
@@ -351,6 +350,6 @@ func runApp(ctx context.Context, _ appArgs) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Opened the Mjolnir Desktop installer (%s). Finish it, then run `mj app` again.\n", destination)
+	fmt.Println(l10n.F("Opened the Mjolnir Desktop installer (%s). Finish it, then run `mj app` again.", destination))
 	return nil
 }

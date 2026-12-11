@@ -26,8 +26,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-const worktreeLocalCheckoutWindowsSkip = "#1292: a local managed checkout runs mkdir and requires POSIX paths"
-
 // worktreeTestsCanonical is `Path::canonicalize().unwrap()`.
 func worktreeTestsCanonical(t *testing.T, path string) string {
 	t.Helper()
@@ -109,7 +107,6 @@ func (e *worktreeRecordingExecutor) ExecuteWithStdin(command *core.CommandSpec, 
 
 // Hard-won: 68ea3d747: cached refs must keep alternate-only objects and copy in one batch.
 func TestManagedCloneCopiesLargeOriginRefSetsInOneCommand(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
 	objectSource := CommittedRepository(t)
 	base := store.TestGit(objectSource, []string{"rev-parse", "HEAD"})
 	tree := store.TestGit(objectSource, []string{"rev-parse", "HEAD^{tree}"})
@@ -256,7 +253,6 @@ type crossDeviceLinkedWorktree struct {
 // a single filesystem (Rust returns from the test without a verdict there).
 func newCrossDeviceLinkedWorktree(t *testing.T) crossDeviceLinkedWorktree {
 	t.Helper()
-	checkpointTestsRequireUnix(t)
 	mainRoot, linkedRoot, ok := crossDeviceTempdirs()
 	if !ok {
 		t.Skip("this host has only one writable filesystem")
@@ -439,7 +435,6 @@ func TestCrossDeviceLinkedWorktreeRestoresAnOriginlessLegacyClone(t *testing.T) 
 }
 
 func TestIndependentClonesShareAStartingBranchAndPushNormally(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
 	source := CommittedRepository(t)
 	remote := t.TempDir()
 	store.TestGit(remote, []string{"init", "--bare", "--initial-branch=master"})
@@ -495,7 +490,7 @@ func TestIndependentClonesShareAStartingBranchAndPushNormally(t *testing.T) {
 }
 
 func TestWorktreeChoiceSurvivesReloadAndControlsCreation(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_WORKTREE_CHOICE_CHILD") {
 		return
 	}
@@ -625,6 +620,17 @@ func TestWorktreeChoiceSurvivesReloadAndControlsCreation(t *testing.T) {
 	requireNoError(t, worktreeTestsCleanup(controller, record.ID, executor))
 }
 
+// plainDirectoryRefusal is what refuses a managed checkout in a plain
+// directory on the local bare target: a Git project is required, except
+// that a Windows target has no managed checkout at all (#1791), and says so
+// whatever the directory is.
+func plainDirectoryRefusal(posix, windows string) string {
+	if (core.TargetTemplateLocalBare{}).HostOS().IsWindows() {
+		return windows
+	}
+	return posix
+}
+
 func TestExplicitWorktreeCreationRejectsPlainDirectories(t *testing.T) {
 	directory := t.TempDir()
 	record := RawSessionOn("localhost", directory)
@@ -638,14 +644,14 @@ func TestExplicitWorktreeCreationRejectsPlainDirectories(t *testing.T) {
 		t.Fatalf("options for a plain directory = %+v", options)
 	}
 	_, err = controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
-	requireErrorContains(t, err, "requires a Git project")
+	requireErrorContains(t, err, plainDirectoryRefusal("requires a Git project", "a managed clone is not yet supported on Windows targets (#1791)"))
 	if _, err := os.Stat(filepath.Join(directory, ".git")); err == nil {
 		t.Fatal("the plain directory became a repository")
 	}
 }
 
 func TestALaunchBaseStartsTheWorktreeAtThatCommit(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_WORKTREE_LAUNCH_BASE_CHILD") {
 		return
 	}
@@ -696,7 +702,7 @@ func TestALaunchBaseStartsTheWorktreeAtThatCommit(t *testing.T) {
 
 // Hard-won: 90fc17a2b: a new clone started from the host's stale cached origin ref.
 func TestANewCloneStartsAtTheRemoteTipTheHostHadNotFetched(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_WORKTREE_FETCHES_ORIGIN_CHILD") {
 		return
 	}
@@ -889,7 +895,7 @@ func TestALaunchBaseOnAPlainDirectoryFailsInsteadOfBeingIgnored(t *testing.T) {
 	id := record.ID
 	controller := worktreeTestsController(worktreeTestsLocalBareConfig(), record)
 	_, err := controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
-	requireErrorContains(t, err, "requires a Git project")
+	requireErrorContains(t, err, plainDirectoryRefusal("requires a Git project", "`branch` and `base` need a managed clone"))
 }
 
 func TestLocalBareValidationAcceptsProjectsAndPlainDirectoriesButRejectsMissingPaths(t *testing.T) {

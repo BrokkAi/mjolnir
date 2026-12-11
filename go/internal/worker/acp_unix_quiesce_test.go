@@ -1,7 +1,7 @@
 // Port of the quiescence tests and the MiniMax restart test of
 // mj-worker/src/acp/tests.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -46,6 +46,7 @@ func TestQuiescenceTerminalCreateRefusesBeforeRegistrationAndFork(t *testing.T) 
 }
 
 func TestQuiescenceTerminalSpawnCrossingCutWaitsThenSpoilsIt(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	gate := &terminalSpawnTestGate{reached: make(chan struct{}), release: make(chan struct{})}
 	terminalSpawnTestGateMu.Lock()
 	terminalSpawnGate = gate

@@ -115,3 +115,10 @@ func (p *LocalPendingConn) finishWithin(time.Duration) (net.Conn, error) {
 func ConnectLocalStream(path string) (net.Conn, error) {
 	return ConnectUnixStream(path)
 }
+
+// ConnectLocalStreamDeadline bounds connection establishment by deadline.
+func ConnectLocalStreamDeadline(path string, deadline time.Time) (net.Conn, error) {
+	return withShortSocketName(path, func(short string) (net.Conn, error) {
+		return (&net.Dialer{Deadline: deadline}).Dial("unix", short)
+	})
+}

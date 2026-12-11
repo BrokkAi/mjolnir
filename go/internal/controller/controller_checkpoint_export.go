@@ -17,11 +17,13 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -119,6 +121,14 @@ func (s *ScratchCheckout) Close() error {
 	return os.RemoveAll(s.directory)
 }
 
+// discard is Close for an owner that cannot return its error. Nothing sweeps
+// the system temporary directory, so a checkout left behind is logged.
+func (s *ScratchCheckout) discard() {
+	if err := s.Close(); err != nil {
+		slog.Warn("could not remove a scratch export checkout; it stays on disk", "path", s.directory, "error", err.Error())
+	}
+}
+
 // Verify the session's stored checkpoint and restore its primary repository
 // into a scratch checkout.
 //
@@ -171,7 +181,45 @@ func verifyCheckpoint(record *core.SessionRecord, executor core.CommandExecutor)
 	return verifiedCheckpoint{verified: verified, primary: *primary, cancel: cancel}, nil
 }
 
+// scratchGitExecutor runs every Git command of a scratch checkout with
+// core.autocrlf=false. The checkpoint carries each file the session changed
+// as its bytes on disk (raw_worktree.go in checkpoint), and the scratch
+// checkout stands in for the session's own, so it must hold and read those
+// bytes. This host's core.autocrlf, true by default in Git for Windows and
+// input by choice elsewhere, would read a restored CRLF file as LF, so the
+// patch lost the line endings the session wrote. The repository's own
+// attributes still apply, as they do in the session's checkout.
+type scratchGitExecutor struct {
+	core.CommandExecutor
+}
+
+func scratchGitCommand(command *core.CommandSpec) *core.CommandSpec {
+	if command.Program != "git" {
+		return command
+	}
+	unconverted := *command
+	unconverted.Args = append([]string{"-c", "core.autocrlf=false"}, command.Args...)
+	return &unconverted
+}
+
+func (e scratchGitExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.CommandExecutor.Execute(scratchGitCommand(command))
+}
+
+func (e scratchGitExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.CommandExecutor.ExecuteCleanup(scratchGitCommand(command))
+}
+
+func (e scratchGitExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, timeout time.Duration) (core.CommandOutput, error) {
+	return e.CommandExecutor.ExecuteCleanupWithTimeout(scratchGitCommand(command), timeout)
+}
+
+func (e scratchGitExecutor) ExecuteToFile(command *core.CommandSpec, output *os.File) (core.CommandOutput, error) {
+	return core.ExecuteCommandToFile(e.CommandExecutor, scratchGitCommand(command), output)
+}
+
 func materializeVerified(record *core.SessionRecord, executor core.CommandExecutor, checkpointArg *verifiedCheckpoint) (ScratchCheckout, error) {
+	executor = scratchGitExecutor{executor}
 	verified := &checkpointArg.verified
 	primary := &checkpointArg.primary
 	originDelta := primary.Metadata.OriginDelta
@@ -252,7 +300,7 @@ func ExportCheckpointPatch(record *core.SessionRecord, executor core.CommandExec
 	if err != nil {
 		return CheckpointPatch{}, err
 	}
-	defer scratch.Close()
+	defer scratch.discard()
 	patch, err := patchFromScratch(&scratch, executor)
 	if err != nil {
 		return CheckpointPatch{}, exportFailed(err)
@@ -274,7 +322,7 @@ func baseCandidates(scratch *ScratchCheckout) iter.Seq[string] {
 }
 
 func patchFromScratch(scratch *ScratchCheckout, executor core.CommandExecutor) (CheckpointPatch, error) {
-	git := executorGitLocal(executor)
+	git := executorGitLocal(scratchGitExecutor{executor})
 	var unavailable *string
 	for base := range baseCandidates(scratch) {
 		available, err := checkpoint.ManagedBaseIsAvailable(&git, scratch.TopLevel, base)
@@ -342,7 +390,7 @@ func ExportCheckpointBundle(record *core.SessionRecord, executor core.CommandExe
 	if err != nil {
 		return CheckpointBundle{}, err
 	}
-	defer scratch.Close()
+	defer scratch.discard()
 	// The refs the session saved, in the name order of Rust's BTreeMap. An
 	// empty selection is still a selection: it bundles nothing but HEAD.
 	selectedRefs := []string{}
@@ -353,7 +401,7 @@ func ExportCheckpointBundle(record *core.SessionRecord, executor core.CommandExe
 			}
 		}
 	}
-	git := executorGitLocal(executor)
+	git := executorGitLocal(scratchGitExecutor{executor})
 	var base *string
 	for candidate := range baseCandidates(&scratch) {
 		available, err := checkpoint.ManagedBaseIsAvailable(&git, scratch.TopLevel, candidate)
@@ -396,7 +444,7 @@ func storedBundle(checkpointArg *verifiedCheckpoint, executor core.CommandExecut
 	if err != nil {
 		return CheckpointBundle{}, exportFailed(err)
 	}
-	defer reader.Close()
+	defer reader.Close() //nolint:errcheck // read-only handle
 	var data bytes.Buffer
 	if err := reader.CopyPayloadUnless(descriptor, &data, executor.CancellationRequested); err != nil {
 		return CheckpointBundle{}, exportFailed(fmt.Errorf("read the checkpoint's committed bundle: %w", err))

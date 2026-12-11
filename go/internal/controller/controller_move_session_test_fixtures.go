@@ -42,7 +42,7 @@ func IsolatedTestChild(testName string, marker string) bool {
 	}
 	directory, err := os.MkdirTemp("", "mj-move-isolated-child-")
 	fixturePanic(err)
-	defer os.RemoveAll(directory)
+	defer os.RemoveAll(directory) //nolint:errcheck // a test fixture: the isolated child has exited, and the directory is under the system temporary directory
 	targets.NewIsolatedTest(testName).
 		Env(marker, "1").
 		IsolatedStore(directory).
@@ -169,7 +169,6 @@ func SourceRecoveryOperation(session *core.SessionRecord) core.MoveOperation {
 		SourceCheckpointOnly:         false,
 		OperationID:                  "move-source-recovery",
 		Selection: core.MoveSelection{
-			Oracle:                  nil,
 			OracleChoice:            nil,
 			Subagents:               nil,
 			Consent:                 core.SuspendConsent{},
@@ -665,7 +664,6 @@ func InPlaceOperation(controller *Controller, destinationProfile string) core.Mo
 	}
 	additionalMounts := []core.AdditionalMount{}
 	selection := core.MoveSelection{
-		Oracle:                  nil,
 		OracleChoice:            nil,
 		Subagents:               nil,
 		Consent:                 core.SuspendConsent{},

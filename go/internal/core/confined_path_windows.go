@@ -3,8 +3,9 @@
 // Windows has no openat. Each operation resolves the name against the
 // directory handle's path and refuses a link or junction it finds there
 // (Lstat sees reparse points as links), which keeps reads and writes from
-// following one. A Windows controller runs no local sessions, so nothing a
-// session's agent controls writes below these directories.
+// following one. The check and the open are separate steps, so a link
+// swapped in between is not caught as it is with openat; a Windows
+// controller's local sessions run an agent on this machine that could try.
 
 //go:build windows
 
@@ -16,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -35,7 +37,9 @@ func openDirNoFollow(parent *os.File, name string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: errConfinedLink}
 	}
 	if !info.IsDir() {
-		return nil, &os.PathError{Op: "open", Path: path, Err: fmt.Errorf("not a directory")}
+		// ENOTDIR, as openat with O_DIRECTORY answers on Unix: callers tell a
+		// non-directory from a failure by it (openMemoryDirectory).
+		return nil, &os.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}
 	}
 	return os.Open(path)
 }

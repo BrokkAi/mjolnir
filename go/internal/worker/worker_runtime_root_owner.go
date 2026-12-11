@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"time"
 
@@ -126,7 +125,7 @@ func WorkerRootOwnerProbeUnlocked[T any](root string, inspect func() T) (RootLoc
 	if err != nil {
 		return none, fmt.Errorf("open %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // lock file opened read-only; nothing is written
 	locked, err := rootOwnerTryLock(file, true)
 	if err != nil {
 		return none, fmt.Errorf("probe %s: %w", path, err)
@@ -167,14 +166,14 @@ func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
 	for {
 		locked, err := rootOwnerTryLock(file, false)
 		if err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			return nil, fmt.Errorf("lock worker root: %w", err)
 		}
 		if locked {
 			break
 		}
 		if !time.Now().Before(deadline) {
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			return nil, fmt.Errorf("a worker already owns %s", root)
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -182,12 +181,10 @@ func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
 	owner := newWorkerRootOwner(root, core.NewFileLock(file))
 	// Legacy workers do not hold worker.lock. Never take their files away
 	// during the first upgrade to a worker that enforces root ownership.
-	if runtime.GOOS != "windows" {
-		if conn, err := core.ConnectUnixStream(filepath.Join(root, "control.sock")); err == nil {
-			conn.Close()
-			owner.Release()
-			return nil, fmt.Errorf("a worker is already running at %s", root)
-		}
+	if conn, err := core.ConnectLocalStream(filepath.Join(root, "control.sock")); err == nil {
+		conn.Close()
+		owner.Release()
+		return nil, fmt.Errorf("a worker is already running at %s", root)
 	}
 	return owner, nil
 }
@@ -225,5 +222,5 @@ func (o *WorkerRootOwner) Release() {
 	file := o.file.File()
 	o.file.Drop()
 	o.file = nil
-	file.Close()
+	file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 }

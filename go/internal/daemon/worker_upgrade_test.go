@@ -27,7 +27,7 @@ const workerUpgradeTestModule = "mj_daemon::worker_upgrade::tests"
 
 func upgradeTestSession(state core.SessionState) core.SessionRecord {
 	return core.SessionRecord{
-		Oracle:           true,
+
 		WorkspaceID:      core.DefaultWorkspaceID,
 		ID:               "session-1",
 		Title:            "work",

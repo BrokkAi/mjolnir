@@ -79,7 +79,7 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 | --- | --- | --- | --- | --- |
 | `version` | integer | yes | none | Configuration schema version; use `25`. |
 | `sidebar_size` | string enum | no | `"standard"` | Shared Sessions sidebar size: `minimized`, `standard`, or `maximized`. |
-| `language` | string enum | no | `"auto"` | Language of the terminal interface: `auto`, `en`, `fr`, `es`, or `pt-BR`. Translation is in progress: text not yet translated stays English, and `auto` shows English until a language is complete, so name a language to use it now. |
+| `language` | string enum | no | `"auto"` | Language of the interface (terminal, web viewer and desktop app): `auto`, `en`, `fr`, `es`, or `pt-BR`. `auto` follows the locale of the computer or browser (`LC_ALL`, `LC_MESSAGES`, `LANG` or `LANGUAGE`, or the system's own language setting on Windows and macOS) when Mjolnir is translated into it, and shows English otherwise. |
 | `sessions_side` | string enum | no | `"left"` | Place the Sessions sidebar on the `left` or `right`. |
 | `show_stopped_sessions` | boolean | no | ignored | Retired. It is accepted when reading configuration files but has no effect and is omitted on the next save. Suspended sessions are listed in the resume dialog. A stopped session whose failure needs you also stays in Sessions until dismissed, resumed, or destroyed. |
 | `spinner` | string enum | no | `"scan"` | Activity animation: `scan`, `pulse`, `wave`, `bars`, `shimmer`, or `globe`. |
@@ -594,14 +594,10 @@ its matching model flag; `adaptive` and combining an override with `native` or
 four per-type flags. `none` (CLI only) gives a session no
 delegation tools, whatever its harness.
 
-`mj new` and `mj move` take `--oracle enabled|disabled` and `--subagent-oracle M`
-(with optional `--subagent-oracle-effort E`, which requires the model and rejects
-`adaptive`). The model flag implies `enabled` and is refused with
-`--oracle disabled`; none of them needs `--subagents mjolnir`. `mj new` without
-`--oracle` uses the choice last made for the profile, starting enabled; `mj move`
-without it retains the session's choice, and turning the oracle off keeps its
-model override. Asking for the oracle when no model is configured or given starts
-or moves the session with the oracle off and a notice.
+When `[subagents].oracle` is configured, every workspace-owning session gets
+the read-only oracle automatically, independently of delegation policy.
+`--subagent-oracle M` overrides the oracle model for this session; the optional
+`--subagent-oracle-effort E` requires the model and rejects `adaptive`.
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |

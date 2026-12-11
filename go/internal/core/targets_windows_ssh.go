@@ -370,6 +370,15 @@ func SSHWindowsDirectCommand(class SshTrafficClass, ssh *SshTarget, args []strin
 	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
 }
 
+// SSHWindowsEnvironmentProbe runs one of the fixed cmd environment probes.
+func SSHWindowsEnvironmentProbe(class SshTrafficClass, ssh *SshTarget, home bool) CommandSpec {
+	line := `echo %PROCESSOR_ARCHITECTURE%`
+	if home {
+		line = `cmd /d /u /c "set USERPROFILE"`
+	}
+	return windowsSSHCommand(class, ssh, windowsDirect(line, nil))
+}
+
 // SSHWindowsDirectCommandInHome is SSHWindowsDirectCommand for paths relative
 // to the user's profile directory. OpenSSH may start the shell elsewhere
 // (`C:\Windows`), so the line first changes into `%USERPROFILE%`, the base
@@ -377,6 +386,20 @@ func SSHWindowsDirectCommand(class SshTrafficClass, ssh *SshTarget, args []strin
 // skips the program and exits non-zero.
 func SSHWindowsDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args []string) CommandSpec {
 	line, err := WindowsDirectCommandLineInHome(args)
+	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
+}
+
+// SSHWindowsSystemTarCommandInHome runs the OS-provided tar, independent of PATH.
+func SSHWindowsSystemTarCommandInHome(class SshTrafficClass, ssh *SshTarget, args []string) CommandSpec {
+	argv := append([]string{"tar.exe"}, args...)
+	direct, err := WindowsDirectCommandLine(argv)
+	if err == nil {
+		direct = `"%SystemRoot%\System32\tar.exe"` + strings.TrimPrefix(direct, `"tar.exe"`)
+	}
+	line := `cd /d "%USERPROFILE%" && ` + direct
+	if err == nil && utf8.RuneCountInString(line) > WindowsCmdMaxChars {
+		err = fmt.Errorf("Windows command line exceeds cmd.exe's limit of %d", WindowsCmdMaxChars)
+	}
 	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
 }
 

@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,9 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -40,8 +43,10 @@ type ReadBrowserViews func(cursor *wiretypes.RuntimeCursor) (BrowserViews, error
 // BrowserSource is where the browser feed reads: a revision that moves when
 // anything is published, and a reader of the retained captures.
 type BrowserSource struct {
-	Revisions *async.WatchReceiver[uint64]
-	Views     ReadBrowserViews
+	WatchConversations  func() func()
+	ProjectConversation func(context.Context, string) (*client.WebBrowserTranscript, error)
+	Revisions           *async.WatchReceiver[uint64]
+	Views               ReadBrowserViews
 }
 
 // encodedFrame is one server-sent event: its id and data.
@@ -291,6 +296,8 @@ type viewerFeed struct {
 	// decisionCardsSent is whether this client has been caught up on the open
 	// Decision Cards; until it has, changes to them mean nothing to it.
 	decisionCardsSent bool
+	// language words what the daemon says in this feed: the notices.
+	language l10n.Localizer
 }
 
 type viewerFeedCapture struct {
@@ -398,7 +405,7 @@ func (f *viewerFeed) write(views BrowserViews, reconnect *wiretypes.RuntimeCurso
 	scope := browserFeedScopeOf(current)
 	f.scope = &scope
 	conversationVersions = filterConversationVersions(conversationVersions, scope)
-	body, err := wireSnapshotWithScope(current, scope, &cursor, core.EpochMillis())
+	body, err := wireSnapshotWithScope(current, scope, &cursor, core.EpochMillis(), f.language)
 	if err != nil {
 		return err
 	}
@@ -561,12 +568,12 @@ func (f *viewerFeed) delta(
 	before := f.previousMetadata
 	if before == nil {
 		var err error
-		before, err = wireMetadata(previous, now)
+		before, err = wireMetadata(previous, now, f.language)
 		if err != nil {
 			return nil, false, err
 		}
 	}
-	after, err := wireMetadata(current, now)
+	after, err := wireMetadata(current, now, f.language)
 	if err != nil {
 		return nil, false, err
 	}
@@ -661,7 +668,7 @@ func (f *viewerFeed) delta(
 	}
 
 	f.previousMetadata = nil
-	body, err := wireSnapshotWithScope(current, *f.scope, &cursor, now)
+	body, err := wireSnapshotWithScope(current, *f.scope, &cursor, now, f.language)
 	if err != nil {
 		return nil, false, err
 	}

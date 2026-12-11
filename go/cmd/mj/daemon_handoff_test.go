@@ -21,6 +21,7 @@ import (
 )
 
 func TestOrdinaryStartupMigratesAnOldStoreWithoutADaemon(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	path := oldStore(t, storage)
 	output := runCaptured(t, ordinaryStartupCommand(t, storage))
@@ -31,6 +32,7 @@ func TestOrdinaryStartupMigratesAnOldStoreWithoutADaemon(t *testing.T) {
 }
 
 func TestDaemonCleansLegacyActivityHistoryWithoutRemovingSessionTranscripts(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	path := currentStore(t, storage)
 	connection := openSQLite(t, path)
@@ -93,6 +95,7 @@ func TestDaemonCleansLegacyActivityHistoryWithoutRemovingSessionTranscripts(t *t
 
 // Hard-won: 2a577807ef: An auto-upgraded daemon exited on a newer store while the CLI waited on absent metadata and blamed `daemon.json`; this checks the daemon’s actual startup error reaches the client.
 func TestClientReportsTheDaemonStartupFailureInsteadOfAMissingEndpoint(t *testing.T) {
+	t.Parallel()
 	root := newTempRoot(t, "mj-startup-failure-")
 	data := filepath.Join(root, "data")
 	config := filepath.Join(root, "config")
@@ -181,6 +184,7 @@ image = "ubuntu:24.04"
 // workspace yet, and leaves no daemon behind.
 // Hard-won: af2007c7b0: Launch finding R2-14 found `mj new` start a daemon only to reject a missing workspace; this checks refusal happens before daemon startup.
 func TestNewWithoutAWorkspaceRefusesWithoutStartingADaemon(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	project := filepath.Join(storage.path(), "project")
@@ -211,6 +215,7 @@ func TestNewWithoutAWorkspaceRefusesWithoutStartingADaemon(t *testing.T) {
 // refusal now comes from the store, and no daemon is left behind.
 // Hard-won: 28f472889b: Launch finding R5-9 found `mj new` start a daemon before refusing an unknown workspace; this checks early refusal and no daemon metadata.
 func TestNewWithAnUnknownWorkspaceRefusesWithoutStartingADaemon(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	project := filepath.Join(storage.path(), "project")
@@ -243,6 +248,7 @@ func TestNewWithAnUnknownWorkspaceRefusesWithoutStartingADaemon(t *testing.T) {
 // the name against the running daemon first and exits 1 with the refusal.
 // Hard-won: 28f472889b: Launch finding R5-9 found ACP accept/serve an unknown workspace until session creation; this checks the running-daemon path refuses at startup.
 func TestAcpWithAnUnknownWorkspaceRefusesAtStartWhenADaemonIsRunning(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	config := filepath.Join(storage.path(), "config")
@@ -313,6 +319,7 @@ func TestAcpWithAnUnknownWorkspaceRefusesAtStartWhenADaemonIsRunning(t *testing.
 // Hard-won: c87e5e887f: A live handoff took over 23 seconds because SessionWiki sync held admission; this checks the deferrable sync no longer delays handoff.
 // Hard-won: 3b15d8840: store release can precede the old process's final shutdown.
 func TestAHandoffDoesNotWaitForASessionwikiSyncInFlight(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	// The web viewer's runtime is what starts the startup sync.
 	if err := os.WriteFile(filepath.Join(storage.path(), "config/config.toml"),
@@ -408,6 +415,7 @@ func TestAHandoffDoesNotWaitForASessionwikiSyncInFlight(t *testing.T) {
 // instead of a line that names nothing.
 // Hard-won: c87e5e887f: The same handoff stall hid its blocker from clients; this checks each waiting client reports the outstanding SessionWiki sync.
 func TestEveryClientWaitingOnAHandoffNamesWhatItWaitsFor(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	currentStore(t, storage)
 	busy := filepath.Join(storage.path(), "work-in-flight")
@@ -498,6 +506,7 @@ func readOrError(path string) string {
 // review to attach to.
 // Hard-won: DSH campaign 2026-10-23 (D-9): review start answered accepted before the daemon refused it
 func TestReviewStartFailsWithTheReasonTheDaemonRefusedIt(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	if err := os.WriteFile(filepath.Join(storage.path(), "config/config.toml"),
 		[]byte("version = 1\n[phone]\nenabled = true\nbind = \"127.0.0.1:0\"\ntailscale_detect = false\n"), 0o666); err != nil {
@@ -545,6 +554,7 @@ func TestReviewStartFailsWithTheReasonTheDaemonRefusedIt(t *testing.T) {
 }
 
 func TestForceStopClearsOnlyTheUnreachableLegacyContainerRecord(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	if err := os.MkdirAll(data, 0o777); err != nil {
@@ -670,6 +680,7 @@ func storedDaemonPID(t testing.TB, data string) uint32 {
 // travels with a copy of the data directory, worded for a copy; `unfence`
 // restores startup; and the copy keeps the ownership identity.
 func TestDaemonFenceStopsTheDaemonRefusesClientsAndFollowsACopy(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	config := filepath.Join(storage.path(), "config")
@@ -787,12 +798,10 @@ func TestDaemonFenceStopsTheDaemonRefusesClientsAndFollowsACopy(t *testing.T) {
 // reads the fence after it gets the lock and refuses, instead of spawning a
 // daemon on the store the fence just closed.
 func TestAClientWaitingOnTheStartLockSeesTheFenceInsteadOfSpawning(t *testing.T) {
+	t.Parallel()
 	// The Rust original was `#[cfg(unix)]`: it writes the fence row's data
 	// directory as the path's bytes, which is the stored form on Unix only
 	// (Windows stores UTF-16).
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust compiled this test for Unix only")
-	}
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	config := filepath.Join(storage.path(), "config")
@@ -828,11 +837,15 @@ func TestAClientWaitingOnTheStartLockSeesTheFenceInsteadOfSpawning(t *testing.T)
 	}
 
 	// The fence lands while the client is waiting.
+	// Written as the store writes it: a path is a blob in the platform's
+	// own encoding (UTF-16 on Windows), which raw UTF-8 bytes are not.
 	connection := openSQLite(t, filepath.Join(data, "mj.sqlite3"))
-	if _, err := connection.Exec(`INSERT INTO store_fence
-                 (singleton, destination, fenced_at, fenced_host, fenced_data_dir, note)
-             VALUES (1, 'ssh://b', '2026-11-25T00:00:00Z', ?1, ?2, NULL)`,
-		core.LocalHostName(), []byte(data)); err != nil {
+	if err := store.SetStoreFence(connection, &store.StoreFenceRecord{
+		Destination:   "ssh://b",
+		FencedAt:      "2026-11-25T00:00:00Z",
+		FencedHost:    core.LocalHostName(),
+		FencedDataDir: data,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := connection.Close(); err != nil {

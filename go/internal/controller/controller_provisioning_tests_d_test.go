@@ -193,7 +193,7 @@ func TestTheGitCacheCleanupHoldsNoAdmissionAndAHandoffCancelsIt(t *testing.T) {
 //
 // Hard-won: 8a928a08b: harness preflight inspected an unfinished checkout.
 func TestManagedCheckoutOverlapsPayloadAndFinishesBeforeFailedLaunchCleanup(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_CHECKOUT_PAYLOAD_OVERLAP"
 	if !checkpointTestsInChild(t, child, func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root).
@@ -219,7 +219,6 @@ func TestManagedCheckoutOverlapsPayloadAndFinishesBeforeFailedLaunchCleanup(t *t
 	createManagedWorktree := true
 	record.CreateManagedWorktree = &createManagedWorktree
 	record.NoProjectMemory = true
-	record.Oracle = false
 	requireNoError(t, store.SaveSession(&record))
 	controller, err := ControllerLoad()
 	requireNoError(t, err)

@@ -225,8 +225,8 @@ func TestCrossTargetMoveRoutePreviewAndCommitPointOwnership(t *testing.T) {
 			AdditionalMounts:        nil,
 			ResourceAllocation:      nil,
 			Subagents:               nil,
-			Oracle:                  nil,
-			OracleChoice:            nil,
+
+			OracleChoice: nil,
 		},
 		SourceProfileID:             "p1",
 		SourceTargetTemplateID:      "local",
@@ -338,7 +338,7 @@ func TestCrossTargetMoveRoutePreviewAndCommitPointOwnership(t *testing.T) {
 }
 
 func TestRecoverLegacyMoveOperationProbesDeadSourceAndHandlesStoppedCheckpoint(t *testing.T) {
-	skipWithoutLocalBareFixture(t, "#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	skipLocalBareOnWindows(t)
 	if !taInChild(t, "MJ_LEGACY_MOVE_RECOVERY_CHILD", core.TestWorkerExecutable()) {
 		return
 	}

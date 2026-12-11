@@ -8,13 +8,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,11 +66,7 @@ func TestAdoptionDiscoveryStopsItsSubprocessOnDisconnectAndHandoff(t *testing.T)
 				if err := os.Mkdir(bin, 0o777); err != nil {
 					t.Fatal(err)
 				}
-				groups := controller.NewTestProxyGroupGuard(root)
-				defer groups.Drop()
-				script := fmt.Sprintf("#!/bin/sh\n%shead -c 131072 /dev/zero >&2\nprintf ready > %s\n/bin/sleep 600 &\nwait\n",
-					groups.RegistrationScript(), core.PosixQuote(filepath.Join(root, "scan-started")))
-				core.InstallFakeCommand(bin, "podman", script)
+				installBlockingStandIn(t, bin, "podman", root)
 				path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
 				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
 					Env(rootVariable, root).
@@ -126,25 +120,12 @@ func TestAdoptionDiscoveryStopsItsSubprocessOnDisconnectAndHandoff(t *testing.T)
 		response.Body.Close()
 		t.Fatalf("the adoption request was answered %s", response.Status)
 	}
+	var processes []uint32
 	awaitCondition(t, "discovery to reach the real blocking subprocess without blocking EOF supervision", func() bool {
-		_, err := os.Stat(filepath.Join(root, "scan-started"))
-		return err == nil
+		var started bool
+		processes, started = blockingStandInProcesses(t, root)
+		return started
 	})
-	entries, err := os.ReadDir(filepath.Join(root, "proxy-groups"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var group int32
-	var registered bool
-	for _, entry := range entries {
-		if parsed, err := strconv.ParseInt(entry.Name(), 10, 32); err == nil {
-			group, registered = int32(parsed), true
-			break
-		}
-	}
-	if !registered {
-		t.Fatalf("the discovery subprocess registered no process group: %v", entries)
-	}
 	if os.Getenv(modeVariable) == "handoff" {
 		core.UpgradeGate().BeginDraining()
 		type chunk struct {
@@ -167,13 +148,9 @@ func TestAdoptionDiscoveryStopsItsSubprocessOnDisconnectAndHandoff(t *testing.T)
 		}
 	}
 	response.Body.Close()
-	awaitCondition(t, "no process in the discovery group to survive cancellation", func() bool {
-		exists, err := controller.TestProxyGroupGuardGroupExists(group)
-		if err != nil {
-			t.Fatalf("probe the discovery process group: %v", err)
-		}
-		return !exists
-	})
+	if survivor := blockingStandInSurvivor(processes, 30*time.Second); survivor != 0 {
+		t.Fatalf("the discovery subprocess's process %d survived cancellation", survivor)
+	}
 	orphan, err := store.ReadDurableSessionRecord("missing-orphan")
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +176,7 @@ func TestAdoptionDestroyAdviceFollowsDurableWorkerOwnership(t *testing.T) {
 	record := runtimeTestSession("owned-adoption", core.DefaultWorkspaceID, core.SessionStateDisconnected)
 	record.NativeSessionID = nil
 	record.TargetTemplateID = "bare"
-	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + record.ID}
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + record.ID)}
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}

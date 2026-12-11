@@ -13,7 +13,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -130,7 +129,7 @@ func (t *mailboxHookTiming) finish() {
 	if err != nil {
 		return
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // best-effort timing record; the hook must not print, as the write error is dropped too
 	line, err := core.SerdeJSON(t)
 	if err != nil {
 		return
@@ -395,11 +394,10 @@ func mailboxHookAcknowledge(socket string, leaseID string, deadline time.Time, c
 
 // mailboxHookSendRequest sends one relay request over the worker's control
 // socket and returns its payload, all within deadline. The connect and the
-// request-and-reply round trip are timed into connectUs and rpcUs. Workers
-// run on Unix; elsewhere this says plainly that the hook cannot run.
+// request-and-reply round trip are timed into connectUs and rpcUs.
 func mailboxHookSendRequest(socket string, request core.RelayRequest, deadline time.Time, connectUs, rpcUs **int64) (core.RelayResponsePayload, error) {
-	if runtime.GOOS == "windows" {
-		return nil, fmt.Errorf("the mailbox hook socket %s needs a Unix platform", socket)
+	if !workerIntegrationRegistrationsReady() {
+		return nil, errors.New("mailbox integration is not yet available on Windows workers")
 	}
 	requestID, err := core.NewSessionID()
 	if err != nil {
@@ -410,7 +408,7 @@ func mailboxHookSendRequest(socket string, request core.RelayRequest, deadline t
 	}
 	connect := time.Now()
 	// The shared connect helper is blocking; its elapsed time is recorded here.
-	stream, err := core.ConnectUnixStream(socket)
+	stream, err := core.ConnectLocalStreamDeadline(socket, deadline)
 	*connectUs = mailboxHookMicros(connect)
 	if err != nil {
 		return nil, fmt.Errorf("connect to worker control socket %s: %w", socket, err)

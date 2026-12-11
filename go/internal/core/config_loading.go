@@ -495,6 +495,13 @@ func withInstanceDir(base, instance string) string {
 // configDir is the directory holding config.toml. Only CurrentConfigLayout
 // calls it; every path under it is built by ConfigLayout.
 func configDir() string {
+	instance, _ := InstanceName()
+	return configDirFor(instance)
+}
+
+// configDirFor is configDir for the named instance ("" is the default one);
+// an explicit MJ_CONFIG_DIR still wins.
+func configDirFor(instance string) string {
 	if path, ok := EnvOverride("CONFIG_DIR"); ok {
 		return path
 	}
@@ -502,8 +509,14 @@ func configDir() string {
 	if err != nil {
 		root = ".config"
 	}
-	instance, _ := InstanceName()
 	return withInstanceDir(filepath.Join(root, ProductDir), instance)
+}
+
+// ConfigPathForInstance is the path of config.toml of the named instance, as
+// ConfigPath is for the one this process runs for. A command line that has
+// not applied its --instance flag yet asks it where to read the language.
+func ConfigPathForInstance(instance string) string {
+	return ConfigLayout{root: configDirFor(strings.TrimSpace(instance))}.ConfigTOML()
 }
 
 // ConfigPath is the path of config.toml.
@@ -806,7 +819,7 @@ func SyncDirectory(path string) error {
 	directory, err := openSyncDirectory(path)
 	if err == nil {
 		err = directory.Sync()
-		directory.Close()
+		directory.Close() //nolint:errcheck // read-only handle
 	}
 	if err != nil {
 		return fmt.Errorf("sync directory %s: %w", path, err)
@@ -851,16 +864,16 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 		}
 		if runtime.GOOS != "windows" {
 			if err := file.Chmod(0o600); err != nil {
-				file.Close()
+				file.Close() //nolint:errcheck // already failing; the earlier error is reported
 				return err
 			}
 		}
 		if _, err := file.Write(body); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return fmt.Errorf("write %s: %w", temporary, err)
 		}
 		if err := file.Sync(); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return fmt.Errorf("sync %s: %w", temporary, err)
 		}
 		if err := file.Close(); err != nil {
@@ -872,7 +885,7 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 		return SyncDirectory(parent)
 	}()
 	if err != nil {
-		os.Remove(temporary)
+		RemoveLeftover(temporary, LeftoverScratch)
 	}
 	return err
 }

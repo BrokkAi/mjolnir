@@ -351,7 +351,14 @@ const (
 	RelaySessionTerminalProtocol uint32 = 115
 	// RelayReviewCheckinCardProtocol adds the card check-in target; older workers receive daemon-rendered verdict text.
 	RelayReviewCheckinCardProtocol uint32 = 116
-	RelayProtocolVersion           uint32 = RelayReviewCheckinCardProtocol
+	// RelayRetireFinishedKeysProtocol pins finish report keys until durable settlement.
+	RelayRetireFinishedKeysProtocol uint32 = 117
+	// RelayNoticeWordsProtocol: 118 lets a recorded notice carry its words (the
+	// English format and arguments) beside its text, so each reader words the
+	// conversation line in its own language. Older workers are sent the text
+	// alone.
+	RelayNoticeWordsProtocol uint32 = 118
+	RelayProtocolVersion     uint32 = RelayNoticeWordsProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

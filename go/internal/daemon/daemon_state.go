@@ -69,7 +69,7 @@ func sessionMessageTerminalReason(state *core.SessionState) (string, bool) {
 // Rust: `RuntimeState::new`.
 func newRuntimeState(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord) *RuntimeState {
 	state := runtimeStateNewWithControllerLoader(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, workspaces, controller.ControllerLoad)
-	requests, task := spawnRoleSync(store.DatabasePath(), state.ownerField)
+	requests, task := spawnRoleSync(state.ownerField)
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.setRoleSync(requests)
 		return struct{}{}
@@ -1172,7 +1172,11 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 	// One owned task: cancelling and joining it also settles the producer
 	// before a cancellation releases its durable command receipts.
 	task := core.Spawn(func() struct{} {
-		backoff := time.Second
+		initialBackoff := r.startupRetryBackoff
+		if initialBackoff == 0 {
+			initialBackoff = time.Second
+		}
+		backoff := initialBackoff
 		failedRounds := uint32(0)
 		for {
 			r.drainStartupQueueRecovering(work, sessionID, cancelCtx)
@@ -1188,7 +1192,7 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 			if failedRounds >= startupStepAttempts {
 				r.abandonStartupStep(work, sessionID)
 				failedRounds = 0
-				backoff = time.Second
+				backoff = initialBackoff
 			}
 			select {
 			case <-cancelCtx.Done():
@@ -1776,7 +1780,7 @@ func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, grou
 		}
 	}
 	slog.Warn("session startup failed", "session_id", sessionID, "reason", reason)
-	r.pushNotice(sessionID, fmt.Sprintf("Session startup failed: %s", reason))
+	r.pushNoticef(sessionID, "Session startup failed: %s", reason)
 	return true, nil
 }
 
@@ -1800,7 +1804,7 @@ func (r *RuntimeState) returnStartupPromptToDraft(ctx context.Context, sessionID
 		return err
 	}
 	r.publishRevision()
-	r.pushNotice(sessionID, fmt.Sprintf("A queued prompt was refused and returned to your draft: %s", reason))
+	r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", reason)
 	return nil
 }
 
@@ -1824,7 +1828,7 @@ func (r *RuntimeState) failStartupQueue(ctx context.Context, sessionID string, r
 	if !changed {
 		return
 	}
-	r.pushNotice(sessionID, fmt.Sprintf("Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason))
+	r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason)
 	slog.Warn("durable startup delivery paused", "session_id", sessionID, "reason", reason)
 }
 
@@ -1887,7 +1891,7 @@ func (c childReview) holds() bool {
 	return c != childReviewClosed
 }
 
-func spawnRoleSync(path string, owner *async.Mutex[runtimeStateOwner]) (*async.Unbounded[roleSyncRequest], *core.JoinHandle[struct{}]) {
+func spawnRoleSync(owner *async.Mutex[runtimeStateOwner]) (*async.Unbounded[roleSyncRequest], *core.JoinHandle[struct{}]) {
 	requests := async.NewUnbounded[roleSyncRequest]()
 	task := core.Spawn(func() struct{} {
 		for {
@@ -1895,7 +1899,7 @@ func spawnRoleSync(path string, owner *async.Mutex[runtimeStateOwner]) (*async.U
 			if !ok {
 				return struct{}{}
 			}
-			runRoleSyncRequest(path, owner, request)
+			runRoleSyncRequest(owner, request)
 		}
 	})
 	return requests, task
@@ -2262,7 +2266,7 @@ func WithControllerOf[T any](r *RuntimeState, read func(*controller.Controller) 
 // answers its acknowledgement; the admission it holds ends after SQLite
 // answered. A panic ends the request like a dropped one: no acknowledgement,
 // no admission held.
-func runRoleSyncRequest(path string, owner *async.Mutex[runtimeStateOwner], request roleSyncRequest) {
+func runRoleSyncRequest(owner *async.Mutex[runtimeStateOwner], request roleSyncRequest) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Warn("role assignment sync task failed", "panic", recovered, "stack", string(debug.Stack()))
@@ -2275,7 +2279,7 @@ func runRoleSyncRequest(path string, owner *async.Mutex[runtimeStateOwner], requ
 	// Held until SQLite answers: released at the end of this function, after
 	// the write below has finished.
 	defer request.admission.Release()
-	_, writeErr := store.SyncRoleAssignmentSnapshotAt(path, &request.snapshot, request.observedAtMs)
+	_, writeErr := store.SyncRoleAssignmentSnapshot(&request.snapshot, request.observedAtMs)
 	if writeErr != nil {
 		slog.Warn("could not persist role assignments", "error", writeErr)
 		// A failed write must not swallow the transition: forget the snapshot

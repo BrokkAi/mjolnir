@@ -201,7 +201,7 @@ func untrackedFileIdentity(path string, metadata fs.FileInfo) (core.FileIdentity
 		if err != nil {
 			return "", fmt.Errorf("open untracked file %s: %w", path, err)
 		}
-		defer file.Close()
+		defer file.Close() //nolint:errcheck // read-only handle
 		hasher.Write([]byte("file\x00"))
 		opened, err := file.Stat()
 		if err != nil {
@@ -1211,17 +1211,17 @@ func writeLaunchRecordTemp(parent string, record LaunchRecord) (string, error) {
 		return "", err
 	}
 	if _, err := file.Write(data); err != nil {
-		file.Close()
-		os.Remove(file.Name())
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
+		core.RemoveLeftover(file.Name(), core.LeftoverScratch)
 		return "", err
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
-		os.Remove(file.Name())
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
+		core.RemoveLeftover(file.Name(), core.LeftoverScratch)
 		return "", err
 	}
 	if err := file.Close(); err != nil {
-		os.Remove(file.Name())
+		core.RemoveLeftover(file.Name(), core.LeftoverScratch)
 		return "", err
 	}
 	return file.Name(), nil
@@ -1252,7 +1252,7 @@ func RecordLaunch(runner GitCommandRunner, checkout string, sessionID string) er
 		return err
 	}
 	if err := os.Rename(temporary, path); err != nil {
-		os.Remove(temporary)
+		core.RemoveLeftover(temporary, core.LeftoverScratch)
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
@@ -1285,7 +1285,7 @@ func RecordLaunchIfAbsent(runner GitCommandRunner, checkout string, sessionID st
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temporary)
+	defer core.RemoveLeftover(temporary, core.LeftoverScratch)
 	// Persist without replacing a record a concurrent launch wrote first.
 	if err := os.Link(temporary, path); err != nil {
 		if errors.Is(err, fs.ErrExist) {
@@ -1818,12 +1818,34 @@ func intentToAddPaths(runner GitCommandRunner, checkout string) ([]string, error
 	return paths, nil
 }
 
-// snapshotTempFile is a temporary file a guard removes.
+// snapshotTempFile is a private index a guard removes.
 type snapshotTempFile struct {
 	path string
 }
 
-func (t snapshotTempFile) remove() { os.Remove(t.path) }
+// remove removes the index and sidecars Git writes beside it. Git normally
+// removes them itself, but a cancelled capture can be killed while writing
+// one; the runner has reaped that process group before the guard runs, and no
+// other process uses this private index.
+func (t snapshotTempFile) remove() {
+	removeTemporaryGitIndex(t.path)
+}
+
+// removeTemporaryGitIndex removes an index and its Git-created sidecars.
+// Callers must first ensure that no Git process using the index is running.
+func removeTemporaryGitIndex(path string) {
+	_ = os.Remove(path)
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return
+	}
+	prefix := filepath.Base(path) + "."
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			_ = os.Remove(filepath.Join(filepath.Dir(path), entry.Name()))
+		}
+	}
+}
 
 // privateIndex is a private index beside the real one, which preserves
 // split-index lookup while letting snapshot inspection remove gitlinks or
@@ -1842,7 +1864,7 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 		return snapshotTempFile{}, err
 	}
 	temporary := snapshotTempFile{path: file.Name()}
-	file.Close()
+	file.Close() //nolint:errcheck // nothing is written through this handle
 	exists, err := checkpointTryExists(index)
 	if err != nil {
 		temporary.remove()
@@ -1863,8 +1885,8 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 			temporary.remove()
 			return snapshotTempFile{}, err
 		}
-	} else if err := os.Remove(temporary.path); err != nil {
-		return snapshotTempFile{}, err
+	} else {
+		temporary.remove()
 	}
 	return temporary, nil
 }
@@ -1876,7 +1898,7 @@ func snapshotCopyModified(source, destination string) error {
 	if err != nil {
 		return err
 	}
-	file.Close()
+	file.Close() //nolint:errcheck // nothing is written through this handle
 	info, err := os.Stat(source)
 	if err != nil {
 		return err
@@ -2219,6 +2241,17 @@ func fileURLPath(origin string) (string, error) {
 		return "", errors.New("a local Git file URL must use file://")
 	}
 	rest := origin[7:]
+	if runtime.GOOS == "windows" {
+		// Git for Windows reads a drive path right after `file://`, the way
+		// `"file://" + path` spells one (`file://C:\repo`, `file://C:/repo`),
+		// as the whole path, not as a host (parse_connect_url in connect.c).
+		if whole := snapshotPercentDecode(rest); core.IsWindowsAbsolute(string(whole)) {
+			if !utf8.Valid(whole) {
+				return "", errors.New("a local Git file URL path is not UTF-8")
+			}
+			return string(whole), nil
+		}
+	}
 	slash := strings.IndexByte(rest, '/')
 	if slash < 0 {
 		return "", errors.New("a local Git file URL must contain an absolute path")
@@ -3057,9 +3090,9 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 	}
 	keep := false
 	defer func() {
-		published.Close()
+		published.Close() //nolint:errcheck // closed and checked on the success path
 		if !keep {
-			os.Remove(published.Name())
+			core.RemoveLeftover(published.Name(), core.LeftoverScratch)
 		}
 	}()
 	// A snapshot has one pack artifact; ignore repository-configured
@@ -3090,6 +3123,9 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 	}
 	if bytes.Equal(header[8:12], []byte{0, 0, 0, 0}) {
 		return "", nil
+	}
+	if err := published.Close(); err != nil {
+		return "", fmt.Errorf("close snapshot pack: %w", err)
 	}
 	keep = true
 	return published.Name(), nil
@@ -3200,13 +3236,13 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 	if err != nil {
 		return DeltaEstimate{}, fmt.Errorf("create Git delta estimate directory: %w", err)
 	}
-	defer os.RemoveAll(temp)
+	defer core.RemoveAllLeftover(temp, core.LeftoverScratch)
 	packBytes := func(tips []string, exclusions []string, name string) (uint64, error) {
 		pack, err := writeSnapshotPack(runner, checkout, tips, exclusions, gitJoin(temp, name))
 		if err != nil || pack == "" {
 			return 0, err
 		}
-		defer os.Remove(pack)
+		defer core.RemoveLeftover(pack, core.LeftoverScratch)
 		info, err := os.Stat(pack)
 		if err != nil {
 			return 0, err
@@ -3568,7 +3604,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 	defer func() {
 		if !succeeded {
 			for _, pack := range pendingPacks {
-				os.Remove(pack)
+				core.RemoveLeftover(pack, core.LeftoverScratch)
 			}
 		}
 	}()
@@ -3895,7 +3931,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		// completes.
 		defer func() {
 			if err != nil {
-				os.Remove(owned)
+				core.RemoveLeftover(owned, core.LeftoverScratch)
 			}
 		}()
 	}
@@ -5862,7 +5898,7 @@ func installSnapshotPack(runner GitCommandRunner, objectFormat string, pack stri
 	if err != nil {
 		return err
 	}
-	defer source.Close()
+	defer source.Close() //nolint:errcheck // read-only handle
 	hashBytes := int64(20)
 	if objectFormat == "sha256" {
 		hashBytes = 32
@@ -6107,7 +6143,7 @@ func snapshotCopyFile(source string, destination string) error {
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	info, err := input.Stat()
 	if err != nil {
 		return err
@@ -6117,7 +6153,7 @@ func snapshotCopyFile(source string, destination string) error {
 		return err
 	}
 	if _, err := io.Copy(output, input); err != nil {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := output.Close(); err != nil {

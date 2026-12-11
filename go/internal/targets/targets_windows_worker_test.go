@@ -71,17 +71,14 @@ func TestAWindowsWorkerIsStartedControlledAndReachedByRunningHelExeDirectly(t *t
 			t.Fatal(err)
 		}
 	}
-	// A retiring kill runs `hel.exe` only where it exists: a failed create
-	// never received its worker.
 	kill := control(KillWorkerDaemonScript(root))
-	script := decodedScript(t, &kill)
-	if !strings.Contains(script, "Test-Path -LiteralPath $h -PathType Leaf") ||
-		!strings.Contains(script, "worker stop --kill --root $r") {
-		t.Fatal(script)
+	if !strings.Contains(remoteLine(&kill), `"worker" "stop" "--kill" "--root"`) {
+		t.Fatal(remoteLine(&kill))
 	}
 	if err := kill.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
 		t.Fatal(err)
 	}
+
 	// Both relay lanes run the same proxy, on their own SSH connection.
 	reconnect, err := ReconnectPlan(locator, windowsWorkerSession)
 	if err != nil {
@@ -182,40 +179,6 @@ func TestClosingAWindowsSessionStopsItsWorkerThenRemovesOnlyItsOwnDirectories(t 
 	}
 }
 
-func TestAWindowsHostReportsTheWorkerProbeDocumentTheReadinessWaitParses(t *testing.T) {
-	ssh := windowsLocator().SSH
-	probe := WindowsWorkerProbeCommand(ssh, `.local\share\hel\workers\it's`)
-	script := decodedScript(t, &probe)
-	// `'` in a root is doubled, the records are inserted as written, and the
-	// lock holder comes from `hel.exe worker holder`.
-	for _, part := range []string{
-		`P '.local\share\hel\workers\it''s'`,
-		core.WorkerStartupFile,
-		core.WorkerExitFile,
-		"& $h worker holder --root $r",
-		`'{"startup":'`,
-		`',"pids":['`,
-		// The records leave as bytes, never through the console code page.
-		"[IO.File]::ReadAllBytes($f)",
-		"[Console]::OpenStandardOutput()",
-	} {
-		if !strings.Contains(script, part) {
-			t.Fatalf("%q is not in %s", part, script)
-		}
-	}
-	if strings.Contains(script, "ReadAllText") || strings.Contains(script, "[Console]::Out") {
-		t.Fatal(script)
-	}
-	exit := WindowsWorkerExitRecordCommand(ssh, `.local\share\hel\workers\x`)
-	script = decodedScript(t, &exit)
-	if !strings.Contains(script, "ReadAllBytes") || !strings.Contains(script, "GetBytes('null')") {
-		t.Fatal(script)
-	}
-	if strings.Contains(script, "ReadAllText") || strings.Contains(script, "[Console]::Out") {
-		t.Fatal(script)
-	}
-}
-
 // OpenSSH may start the shell outside the profile directory, so every direct
 // command with a profile-relative path changes into it first, and the
 // PowerShell scripts anchor the same directory.
@@ -296,5 +259,60 @@ func TestAWindowsTargetHasNoManagedCloneAndKeepsWindowsProjectPaths(t *testing.T
 	}
 	if want := `.local\share\hel\workspaces\` + windowsWorkerSession; workspace != want {
 		t.Fatalf("%q != %q", workspace, want)
+	}
+}
+
+func TestWindowsWorkerSubcommandUsesTheExplicitExecutable(t *testing.T) {
+	locator := windowsLocator()
+	command := WindowsWorkerSubcommand(core.SshTrafficClassControl, locator.SSH, `.local/share/hel/pins/a.exe`, []string{"windows-store", "--operation", "remove-pin", "--root", `.local\share\hel\pins\a.exe`})
+	if err := command.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
+		t.Fatal(err)
+	}
+	line := remoteLine(&command)
+	if !strings.Contains(line, `".local\share\hel\pins\a.exe" "worker" "windows-store"`) || !strings.Contains(line, `"remove-pin"`) {
+		t.Fatal(line)
+	}
+}
+
+type windowsFallbackFixture struct {
+	stages, fallbacks int
+	fallbackErr       error
+}
+
+func (f *windowsFallbackFixture) StageControlWorker(core.CommandExecutor, *core.TargetsTargetLocator, string, string) error {
+	f.stages++
+	return fmt.Errorf("unexpected stage")
+}
+func (f *windowsFallbackFixture) ResolveWindowsControlFailure(_ core.CommandExecutor, _ *core.TargetsTargetLocator, _, _ string, _ core.CommandOutput, _ error) (core.CommandOutput, error) {
+	f.fallbacks++
+	return core.CommandOutput{}, f.fallbackErr
+}
+func TestWindowsControlPlanUsesFallbackWithoutInstalling(t *testing.T) {
+	locator := windowsLocator()
+	root := `.local\share\hel\workers\test`
+	command := StopWorkerDaemonScript(root).IntoLocatorCommand(core.SshTrafficClassControl, locator, "stop")
+	plan, err := NewWorkerControlPlan("stop", []ControlCommand{command}, locator, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{Status: 1}, nil }}
+	f := &windowsFallbackFixture{}
+	working := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }}
+	if _, err := plan.Execute(working, f); err != nil || f.fallbacks != 0 || f.stages != 0 {
+		t.Fatalf("working old control staged or fell back: %+v %v", f, err)
+	}
+	if _, err := plan.Execute(executor, f); err != nil || f.fallbacks != 1 || f.stages != 0 {
+		t.Fatalf("fallback=%d stages=%d err=%v", f.fallbacks, f.stages, err)
+	}
+	f.fallbackErr = fmt.Errorf("access denied")
+	if _, err := plan.Execute(executor, f); err == nil || !strings.Contains(err.Error(), "access denied") || f.stages != 0 {
+		t.Fatalf("fallback=%d stages=%d err=%v", f.fallbacks, f.stages, err)
+	}
+}
+
+func TestUnavailableWorkerExitRecordDoesNotReadLocalFiles(t *testing.T) {
+	reader := WorkerExitRecordRead{}
+	if _, err := reader.Read(core.ProcessExecutor{}); err == nil {
+		t.Fatal("empty reader must report unavailable")
 	}
 }

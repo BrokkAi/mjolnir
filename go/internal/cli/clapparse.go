@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/spf13/cobra"
 )
 
@@ -287,7 +288,7 @@ func (d *clapDisplay) text() string {
 	case d.version:
 		fmt.Fprintf(&b, "%s %s\n", d.command.Name(), d.command.Version)
 	case d.helpOfHelp:
-		fmt.Fprintf(&b, "Print this message or the help of the given subcommand(s)\n\n%s\n\nArguments:\n  [COMMAND]...  Print help for the subcommand(s)\n", helpSubcommandUsage(d.command))
+		fmt.Fprintf(&b, "%s\n\n%s\n\n%s\n  [COMMAND]...  %s\n", l10n.T("Print this message or the help of the given subcommand(s)"), helpSubcommandUsage(d.command), l10n.T("Arguments:"), l10n.T("Print help for the subcommand(s)")) //l10n:ignore the layout around messages that are already translated; [COMMAND] is a placeholder name
 	default:
 		writeHelp(&b, d.command, d.long)
 	}
@@ -296,7 +297,7 @@ func (d *clapDisplay) text() string {
 
 // helpSubcommandUsage is the usage of parent's `help` subcommand.
 func helpSubcommandUsage(parent *cobra.Command) string {
-	return "Usage: " + commandPath(parent) + " help [COMMAND]..."
+	return l10n.T("Usage:") + " " + commandPath(parent) + " help [COMMAND]..."
 }
 
 // clapLevel is one command level of a parsed command line.
@@ -430,7 +431,7 @@ func (p *clapParser) parse(matcher *argMatcher, raw []string, at int, levels *[]
 					_ = p.resolvePending(matcher)
 					return &UsageError{
 						Kind:    ErrorKindTooManyValues,
-						Message: fmt.Sprintf("unexpected value '%s' for '%s' found; no more were expected", value, result.arg.display(result.arg.required)),
+						Message: l10n.F("unexpected value '%s' for '%s' found; no more were expected", value, result.arg.display(result.arg.required)),
 						Command: p.cmd,
 						usage:   p.usage(p.requiredGraph(), result.used),
 					}
@@ -652,7 +653,7 @@ func (p *clapParser) react(ident clapIdent, source valueSource, arg *clapArg, ra
 			shown := arg.display(arg.required)
 			return parseResult{}, &UsageError{
 				Kind:    ErrorKindArgumentConflict,
-				Message: fmt.Sprintf("the argument '%s' cannot be used multiple times", shown),
+				Message: l10n.F("the argument '%s' cannot be used multiple times", shown),
 				Command: p.cmd,
 				usage:   p.helpUsage(),
 			}
@@ -688,9 +689,9 @@ func (p *clapParser) startArg(matcher *argMatcher, arg *clapArg, source valueSou
 // emptyValue is clap's empty_value: an argument given no value, naming the
 // values it takes.
 func (p *clapParser) emptyValue(arg *clapArg) error {
-	message := fmt.Sprintf("a value is required for '%s' but none was supplied", arg.display(arg.required))
+	message := l10n.F("a value is required for '%s' but none was supplied", arg.display(arg.required))
 	if len(arg.possible) > 0 {
-		message += "\n  [possible values: " + strings.Join(arg.possible, ", ") + "]"
+		message += "\n  " + l10n.F("[possible values: %s]", strings.Join(arg.possible, ", "))
 	}
 	return &UsageError{Kind: ErrorKindInvalidValue, Message: message, Command: p.cmd}
 }
@@ -700,17 +701,17 @@ func (p *clapParser) parseValue(arg *clapArg, raw string) error {
 	shown := arg.display(arg.required)
 	invalidValue := func(possible []string) error {
 		// clap's invalid_value; an empty value reads as none supplied.
-		message := fmt.Sprintf("invalid value '%s' for '%s'", raw, shown)
+		message := l10n.F("invalid value '%s' for '%s'", raw, shown)
 		if raw == "" {
-			message = fmt.Sprintf("a value is required for '%s' but none was supplied", shown)
+			message = l10n.F("a value is required for '%s' but none was supplied", shown)
 		}
 		invalid := &UsageError{
 			Kind:    ErrorKindInvalidValue,
-			Message: message + "\n  [possible values: " + strings.Join(possible, ", ") + "]",
+			Message: message + "\n  " + l10n.F("[possible values: %s]", strings.Join(possible, ", ")),
 			Command: p.cmd,
 		}
 		if similar := clapDidYouMean(raw, possible); len(similar) > 0 {
-			invalid.similarKind, invalid.similar = "value", similar[len(similar)-1:]
+			invalid.similarKind, invalid.similar = similarValue, similar[len(similar)-1:]
 		}
 		return invalid
 	}
@@ -725,10 +726,10 @@ func (p *clapParser) parseValue(arg *clapArg, raw string) error {
 			return invalidValue(arg.possible)
 		}
 	case arg.refusesEmpty && raw == "":
-		return &UsageError{Kind: ErrorKindInvalidValue, Message: fmt.Sprintf("a value is required for '%s' but none was supplied", shown), Command: p.cmd}
+		return &UsageError{Kind: ErrorKindInvalidValue, Message: l10n.F("a value is required for '%s' but none was supplied", shown), Command: p.cmd}
 	}
 	if err := arg.store(raw); err != nil {
-		return &UsageError{Kind: ErrorKindValueValidation, Message: fmt.Sprintf("invalid value '%s' for '%s': %s", raw, shown, err), Command: p.cmd}
+		return &UsageError{Kind: ErrorKindValueValidation, Message: l10n.F("invalid value '%s' for '%s': %s", raw, shown, err), Command: p.cmd}
 	}
 	return nil
 }
@@ -775,7 +776,7 @@ func (p *clapParser) parseHelpSubcommand(names []string) error {
 			// clap's `help` has no subcommands and no help flag to point at.
 			return &UsageError{
 				Kind:    ErrorKindInvalidSubcommand,
-				Message: fmt.Sprintf("unrecognized subcommand '%s'", name),
+				Message: l10n.F("unrecognized subcommand '%s'", name),
 				Command: helpOf,
 				usage:   helpSubcommandUsage(helpOf),
 				noHint:  true,
@@ -791,7 +792,7 @@ func (p *clapParser) parseHelpSubcommand(names []string) error {
 		default:
 			return &UsageError{
 				Kind:    ErrorKindInvalidSubcommand,
-				Message: fmt.Sprintf("unrecognized subcommand '%s'", name),
+				Message: l10n.F("unrecognized subcommand '%s'", name),
 				Command: target,
 				usage:   parser.helpUsage(),
 			}
@@ -810,9 +811,9 @@ func (p *clapParser) matchArgError(token string, trailingValues bool) error {
 		if child, isHelp := p.possibleSubcommand(token); child != nil || isHelp {
 			return &UsageError{
 				Kind:    ErrorKindUnknownArgument,
-				Message: fmt.Sprintf("unexpected argument '%s' found", token),
+				Message: l10n.F("unexpected argument '%s' found", token),
 				Command: p.cmd,
-				tips:    []string{fmt.Sprintf("subcommand '%s' exists; to use it, remove the '--' before it", token)},
+				tips:    []string{l10n.F("subcommand '%s' exists; to use it, remove the '--' before it", token)},
 				usage:   p.helpUsage(),
 			}
 		}
@@ -822,21 +823,21 @@ func (p *clapParser) matchArgError(token string, trailingValues bool) error {
 		if candidates := clapDidYouMean(token, p.allSubcommandNames()); len(candidates) > 0 {
 			invalid := &UsageError{
 				Kind:        ErrorKindInvalidSubcommand,
-				Message:     fmt.Sprintf("unrecognized subcommand '%s'", token),
+				Message:     l10n.F("unrecognized subcommand '%s'", token),
 				Command:     p.cmd,
-				similarKind: "subcommand",
+				similarKind: similarSubcommand,
 				similar:     candidates,
 				usage:       p.helpUsage(),
 			}
 			if suggestedTrailingArg {
-				invalid.tips = []string{fmt.Sprintf("to pass '%s' as a value, use '%s -- %s'", token, commandPath(p.cmd), token)}
+				invalid.tips = []string{l10n.F("to pass '%s' as a value, use '%s -- %s'", token, commandPath(p.cmd), token)}
 			}
 			return invalid
 		}
 		if !p.hasPositionals() {
 			return &UsageError{
 				Kind:    ErrorKindInvalidSubcommand,
-				Message: fmt.Sprintf("unrecognized subcommand '%s'", token),
+				Message: l10n.F("unrecognized subcommand '%s'", token),
 				Command: p.cmd,
 				usage:   p.helpUsage(),
 			}
@@ -851,18 +852,18 @@ func (p *clapParser) matchArgError(token string, trailingValues bool) error {
 func (p *clapParser) unknownArgument(name, similar, similarIn string, suggestedTrailingArg bool, usage string) error {
 	unknown := &UsageError{
 		Kind:    ErrorKindUnknownArgument,
-		Message: fmt.Sprintf("unexpected argument '%s' found", name),
+		Message: l10n.F("unexpected argument '%s' found", name),
 		Command: p.cmd,
 		usage:   usage,
 	}
 	if suggestedTrailingArg {
-		unknown.tips = append(unknown.tips, fmt.Sprintf("to pass '%s' as a value, use '-- %s'", name, name))
+		unknown.tips = append(unknown.tips, l10n.F("to pass '%s' as a value, use '-- %s'", name, name))
 	}
 	switch {
 	case similar != "" && similarIn != "":
-		unknown.tips = append(unknown.tips, fmt.Sprintf("'%s %s' exists", similarIn, similar))
+		unknown.tips = append(unknown.tips, l10n.F("'%s %s' exists", similarIn, similar))
 	case similar != "":
-		unknown.similarKind, unknown.similar = "argument", []string{similar}
+		unknown.similarKind, unknown.similar = similarArgument, []string{similar}
 	}
 	return unknown
 }
@@ -917,7 +918,7 @@ func (p *clapParser) validate(matcher *argMatcher) error {
 		}
 		return &UsageError{
 			Kind:    ErrorKindMissingSubcommand,
-			Message: fmt.Sprintf("'%s' requires a subcommand but one was not provided\n  [subcommands: %s]", commandPath(p.cmd), strings.Join(p.allSubcommandNames(), ", ")),
+			Message: l10n.F("'%s' requires a subcommand but one was not provided", commandPath(p.cmd)) + "\n  " + l10n.F("[subcommands: %s]", strings.Join(p.allSubcommandNames(), ", ")),
 			Command: p.cmd,
 			usage:   p.helpUsage(),
 		}
@@ -1000,12 +1001,12 @@ func (p *clapParser) validateConflicts(matcher *argMatcher, potential map[string
 				conflicting = appendUnique(conflicting, id)
 			}
 		}
-		message := fmt.Sprintf("the argument '%s' cannot be used with", entry.arg.display(entry.arg.required))
+		var message string
 		if len(conflicting) == 1 {
 			other := p.find(conflicting[0])
-			message += fmt.Sprintf(" '%s'", other.display(other.required))
+			message = l10n.F("the argument '%s' cannot be used with '%s'", entry.arg.display(entry.arg.required), other.display(other.required))
 		} else {
-			message += ":"
+			message = l10n.F("the argument '%s' cannot be used with:", entry.arg.display(entry.arg.required))
 			for _, id := range conflicting {
 				other := p.find(id)
 				message += "\n  " + other.display(other.required)
@@ -1198,7 +1199,7 @@ func (p *clapParser) validateRequired(matcher *argMatcher, potential map[string]
 	}
 	return &UsageError{
 		Kind:    ErrorKindMissingRequiredArgument,
-		Message: "the following required arguments were not provided:\n  " + strings.Join(lines, "\n  "),
+		Message: l10n.T("the following required arguments were not provided:") + "\n  " + strings.Join(lines, "\n  "),
 		Command: p.cmd,
 		usage:   p.usage(required, append(used, missing...)),
 	}
@@ -1229,7 +1230,7 @@ func (p *clapParser) helpUsage() string { return p.usage(p.requiredGraph(), nil)
 // usage; otherwise the "smart usage" of the arguments used, the required
 // ones and every positional.
 func (p *clapParser) usage(required, used []string) string {
-	parts := []string{"Usage:", commandPath(p.cmd)}
+	parts := []string{l10n.T("Usage:"), commandPath(p.cmd)}
 	if len(used) == 0 && p.needsOptionsTag() {
 		parts = append(parts, "[OPTIONS]")
 	}

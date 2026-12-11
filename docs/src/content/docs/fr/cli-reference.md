@@ -1,7 +1,7 @@
 ---
 title: Référence de la CLI
 description: Commandes mj publiques pour le tableau de bord, la configuration, le diagnostic, la connexion, l'import, les points de contrôle, le contrôle du démon et la récupération.
-sourceHash: "43d1ee3e725d"
+sourceHash: "214e3198af5f"
 ---
 
 Exécuter `mj` sans sous-commande démarre si nécessaire le démon propre à l'utilisateur et ouvre le tableau de bord du terminal. S'il n'existe aucun espace de travail, `mj` en crée un qui porte le nom du répertoire courant et le laisse prêt pour une nouvelle session explicite. Sinon, il ouvre l'espace de travail demandé ou le dernier espace de travail ouvert. L'interface du terminal a besoin d'au moins 60 colonnes, et de 80 pour que la barre latérale Sessions se place à côté de la conversation.
@@ -197,7 +197,6 @@ mj move --session <id> [--target <target-id>] [--profile <profile-id>]
         [--subagents native|mjolnir|none] [--orchestrators]
         [--subagent-straightforward <model>] [--subagent-straightforward-effort <effort>]
         [--subagent-subtle <model>] [--subagent-subtle-effort <effort>]
-        [--oracle enabled|disabled]
         [--subagent-oracle <model>] [--subagent-oracle-effort <effort>]
 mj move-sources --session <id> [--cleanup <operation-id> --yes]
 ```
@@ -259,15 +258,11 @@ option de modèle. Une politique omise conserve le remplacement de la session.
 sessions l'acceptent. Une nouvelle tentative d'un déplacement scellé conserve
 la politique enregistrée ; une autre politique explicite est refusée.
 
-`--oracle enabled|disabled` active ou désactive l'oracle de la session, et
-`--subagent-oracle M` remplace le modèle de l'oracle pour cette session et
-implique `enabled` ; aucune de ces options ne dépend de la politique de
-délégation. `--subagent-oracle-effort` nécessite `--subagent-oracle`, et
-`adaptive` n'est pas valide. Les options omises conservent le choix de la
-session, et désactiver l'oracle conserve le remplacement de son modèle.
-Combiner `--subagent-oracle` avec `--oracle disabled` est refusé. Lorsque vous
-demandez l'oracle mais qu'aucun modèle n'est configuré ni fourni, le
-déplacement s'exécute tout de même avec l'oracle désactivé et le signale.
+Lorsque `[subagents].oracle` est configuré, toutes les sessions qui possèdent un
+espace de travail reçoivent automatiquement l'oracle en lecture seule,
+indépendamment de leur politique de délégation. `--subagent-oracle M` remplace
+le modèle de l'oracle pour cette session. `--subagent-oracle-effort` nécessite
+`--subagent-oracle`, et `adaptive` n'est pas valide.
 
 Une session qui travaille dans une copie de travail bare sur un hôte SSH ne
 peut pas être déplacée vers une autre machine. Son arbre de travail est la
@@ -367,7 +362,6 @@ mj new (--workspace <name> | --workspace-id <id>) [--profile <id>] [--target <id
        [--model <name>] [--effort <name>] [--subagents native|mjolnir|none] [--orchestrators]
        [--subagent-straightforward <model>] [--subagent-straightforward-effort <effort>]
        [--subagent-subtle <model>] [--subagent-subtle-effort <effort>]
-       [--oracle enabled|disabled]
        [--subagent-oracle <model>] [--subagent-oracle-effort <effort>]
        [--review <off|push>] [--reviewer MODEL[:EFFORT]]...
        [--ignore-notifications]
@@ -494,17 +488,11 @@ mj new --workspace eval --bundle product --target builder \
   parents répartissent le travail.
   Mjolnir choisit selon le quota un profil activé qui propose son modèle et son
   effort.
-- `mj new --oracle enabled|disabled` détermine si la session peut consulter
-  l'oracle, un conseiller en lecture seule accessible par l'outil
-  `ask_oracle`. Il fonctionne avec toute politique de délégation et tout
-  harness. S'il est omis, le dernier choix fait pour le profil s'applique ;
-  l'oracle est d'abord activé. L'oracle a besoin d'un modèle dans
-  `[subagents.oracle]` ou d'un remplacement propre à la session.
-  `--subagent-oracle M` remplace le modèle pour cette session et implique
-  `enabled` ; `--subagent-oracle-effort` le nécessite, et `adaptive` n'est pas
-  valide. Combiner `--subagent-oracle` avec `--oracle disabled` est refusé.
-  Lorsque vous demandez l'oracle sans modèle, la session démarre avec l'oracle
-  désactivé et le signale.
+- Lorsque `[subagents].oracle` est configuré, toutes les sessions qui possèdent
+  un espace de travail reçoivent automatiquement le conseiller en lecture seule
+  accessible par `ask_oracle`, quels que soient la politique de délégation ou le
+  harness. `--subagent-oracle M` remplace son modèle pour cette session ;
+  `--subagent-oracle-effort` le nécessite, et `adaptive` n'est pas valide.
 - `mj new --review off|push` définit le mode de relecture de la session, en
   remplaçant `[review]`. `mj import <harness>` accepte la même option pour la
   session qu'il adopte. Répétez `--reviewer MODEL[:EFFORT]` jusqu'à trois fois

@@ -7,14 +7,13 @@ package cli
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
 
@@ -46,7 +45,7 @@ func (c *apiClient) fetch(ctx context.Context, session, path string, list bool) 
 		if !explicitShutdown && sameInstance(next.instance, current.instance) {
 			return nil, err
 		}
-		c.waitNotice("The daemon connection was interrupted during fetch; reconnecting and retrying the download.")
+		c.waitNotice(l10n.T("The daemon connection was interrupted during fetch; reconnecting and retrying the download."))
 		replacement = next
 	}
 }
@@ -85,7 +84,7 @@ func (c *apiClient) fetchOnce(ctx context.Context, session, path string, list bo
 		if len(contentType) > 0 {
 			other = "Some(" + core.RustDebugString(core.LossyUTF8([]byte(contentType[0]))) + ")"
 		}
-		return nil, fmt.Errorf("the daemon answered a fetch with content type %s", other)
+		return nil, l10n.Errorf("the daemon answered a fetch with content type %s", other)
 	}
 	var resolved string
 	found := false
@@ -93,7 +92,7 @@ func (c *apiClient) fetchOnce(ctx context.Context, session, path string, list bo
 		resolved, found = server.DecodeFetchedPath([]byte(values[0]))
 	}
 	if !found {
-		return nil, errors.New("the daemon did not say where the path resolved; it predates `mj fetch`")
+		return nil, l10n.Errorf("the daemon did not say where the path resolved; it predates `mj fetch`")
 	}
 	expected := response.ContentLength
 	file, err := checkpoint.CreateFetchSpool()
@@ -102,12 +101,12 @@ func (c *apiClient) fetchOnce(ctx context.Context, session, path string, list bo
 	}
 	received, err := spoolFetchedBody(file, response.Body)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}
 	if expected >= 0 && uint64(received) != uint64(expected) {
-		file.Close()
-		return nil, fmt.Errorf("incomplete fetch download: expected %d bytes, received %d", expected, received)
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
+		return nil, l10n.Errorf("incomplete fetch download: expected %d bytes, received %d", expected, received)
 	}
 	return checkpoint.FetchedPathFromFile(kind, resolved, file)
 }
@@ -121,7 +120,7 @@ func spoolFetchedBody(file io.Writer, body io.Reader) (int64, error) {
 		read, readErr := body.Read(buffer)
 		if read > 0 {
 			if _, err := file.Write(buffer[:read]); err != nil {
-				return received, fmt.Errorf("spool fetched payload: %w", err)
+				return received, l10n.Errorf("spool fetched payload: %w", err)
 			}
 			received += int64(read)
 		}
@@ -129,7 +128,7 @@ func spoolFetchedBody(file io.Writer, body io.Reader) (int64, error) {
 			return received, nil
 		}
 		if readErr != nil {
-			return received, fmt.Errorf("read the fetched path: %w", client.TransportError{Err: readErr})
+			return received, l10n.Errorf("read the fetched path: %w", client.TransportError{Err: readErr})
 		}
 	}
 }

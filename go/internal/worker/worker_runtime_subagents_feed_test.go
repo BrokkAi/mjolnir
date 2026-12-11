@@ -1,6 +1,6 @@
 // Port of the tests in mj-worker/src/worker_runtime/subagents/feed.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

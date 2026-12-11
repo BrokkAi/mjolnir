@@ -30,6 +30,11 @@ const deliveryTimeout time.Duration = 15 * time.Second
 
 const workerSweep time.Duration = 5 * time.Second
 
+// parentRetryCeiling is the longest wait between attempts at reconciling one
+// parent's reports. It is the ceiling the session manager gives its reconnects
+// to the same workers (sessionruntime.reconnectBackoffCeiling).
+const parentRetryCeiling time.Duration = 30 * time.Second
+
 type reportTarget struct {
 	full     bool
 	children map[string]struct{}
@@ -69,6 +74,28 @@ type mailboxReconcileWake struct {
 	retryQuestionsAt     time.Time
 	retryUncheckedAt     time.Time
 	retryParents         map[reportRetryKey]time.Time
+	// parentFailures counts each parent's consecutive failed reconciles. The
+	// wake owns the retry deadlines, so it owns how far apart they are.
+	parentFailures map[string]uint32
+}
+
+// parentBackoff counts one more failed reconcile of parent's reports and
+// returns how long to wait before the next attempt.
+func (w *mailboxReconcileWake) parentBackoff(parent string) time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.parentFailures == nil {
+		w.parentFailures = make(map[string]uint32)
+	}
+	w.parentFailures[parent] = saturatingIncrement(w.parentFailures[parent])
+	return core.BackoffDelay(workerSweep, parentRetryCeiling, w.parentFailures[parent])
+}
+
+// parentReconciled ends parent's run of failed reconciles.
+func (w *mailboxReconcileWake) parentReconciled(parent string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.parentFailures, parent)
 }
 
 func normalizeDeadline(at time.Time) time.Time {
@@ -429,6 +456,15 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 		slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", lastProcessErr)
 	}
 	deliveryArmed := false
+
+	retirementCtx, cancelRetirements := context.WithCancel(ctx)
+	stopRetirements := context.AfterFunc(stop, cancelRetirements)
+	defer stopRetirements()
+	defer cancelRetirements()
+	retirements := &finishedKeyRetirements{inFlight: map[string]struct{}{}}
+	retirementTicker := time.NewTicker(workerSweep)
+	defer retirementTicker.Stop()
+	retireSettledFinishedKeys(retirementCtx, state, sessions, retirements)
 	for {
 		if stop.Err() != nil || ctx.Err() != nil {
 			return nil
@@ -448,7 +484,7 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 			reconcileTimer = time.NewTimer(max(time.Until(at), 0))
 			reconcileC = reconcileTimer.C
 		}
-		delivery, outbox := false, false
+		delivery, outbox, maintenance := false, false, false
 		select {
 		case <-stop.Done():
 		case <-ctx.Done():
@@ -458,6 +494,8 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 		case <-reconcileC:
 		case <-deliveryC:
 			delivery = true
+		case <-retirementTicker.C:
+			maintenance = true
 		}
 		if deliveryTimer != nil {
 			deliveryTimer.Stop()
@@ -516,6 +554,11 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 				lastProcessErr = nil
 			}
 		}
+		// Retirement only frees memory; the periodic sweep is soon enough,
+		// and publication wakes from unrelated sessions must not drive it.
+		if maintenance {
+			retireSettledFinishedKeys(retirementCtx, state, sessions, retirements)
+		}
 	}
 }
 
@@ -555,15 +598,19 @@ func reconcileMailboxParents(ctx context.Context, state *RuntimeState, stop cont
 		if err != nil {
 			var connecting *delegationQueueConnecting
 			if !errors.As(err, &connecting) {
-				slog.Warn("parent report reconciliation failed; retrying", "parent_session_id", parent, "error", errorChainText(err))
+				delay := state.mailboxWake.parentBackoff(parent)
+				slog.Warn("parent report reconciliation failed; retrying with backoff",
+					"parent_session_id", parent, "error", errorChainText(err), "retry_in_seconds", uint64(delay/time.Second))
 				if target.full {
-					state.mailboxWake.scheduleRetry(workerSweep, false, false, parent)
+					state.mailboxWake.scheduleRetry(delay, false, false, parent)
 				} else {
 					for child := range target.children {
-						state.mailboxWake.scheduleChildAt(time.Now().Add(workerSweep), parent, child)
+						state.mailboxWake.scheduleChildAt(time.Now().Add(delay), parent, child)
 					}
 				}
 			}
+		} else {
+			state.mailboxWake.parentReconciled(parent)
 		}
 	}
 }
@@ -669,10 +716,13 @@ func reconcileDurableState(ctx context.Context, state *RuntimeState, stop contex
 			if errors.As(err, &connecting) {
 				slog.Debug("parent report reconciliation deferred while delegation queue connects", "parent_session_id", parent)
 			} else {
-				slog.Warn("parent report reconciliation failed; retrying",
-					"parent_session_id", parent, "error", errorChainText(err))
-				state.mailboxWake.scheduleRetry(workerSweep, false, false, parent)
+				delay := state.mailboxWake.parentBackoff(parent)
+				slog.Warn("parent report reconciliation failed; retrying with backoff",
+					"parent_session_id", parent, "error", errorChainText(err), "retry_in_seconds", uint64(delay/time.Second))
+				state.mailboxWake.scheduleRetry(delay, false, false, parent)
 			}
+		} else {
+			state.mailboxWake.parentReconciled(parent)
 		}
 	}
 	return nil
@@ -1217,5 +1267,113 @@ func prepareReviewOrReport(event *core.MailboxEvent, protocol uint32) {
 	}
 	if render {
 		event.Body = core.MailboxEventBodyPlainText{Text: core.RenderMailboxEvent(event)}
+	}
+}
+
+// finishedKeyRetirements owns admission for each parent's retirement task.
+// Tasks remove their own slot on every exit, including a panic.
+type finishedKeyRetirements struct {
+	mu       sync.Mutex
+	inFlight map[string]struct{}
+}
+
+func (r *finishedKeyRetirements) start(ctx context.Context, id string, work func(context.Context) error) {
+	r.mu.Lock()
+	if _, exists := r.inFlight[id]; exists {
+		r.mu.Unlock()
+		return
+	}
+	r.inFlight[id] = struct{}{}
+	r.mu.Unlock()
+	go func() {
+		defer func() {
+			if panicValue := recover(); panicValue != nil {
+				slog.Error("finished key retirement task panicked", "session_id", id, "panic", panicValue)
+			}
+			r.mu.Lock()
+			delete(r.inFlight, id)
+			r.mu.Unlock()
+		}()
+		if err := work(ctx); err != nil {
+			slog.Warn("finished key retirement failed; the next sweep will retry", "session_id", id, "error", err)
+		}
+	}()
+}
+
+// Retirement starts after submissions join, including for parents with no
+// pending rows. Slow parents never hold up the mailbox owner.
+func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, retirements *finishedKeyRetirements) {
+	type candidate struct {
+		id string
+	}
+	candidates := withOwner(state, func(owner *runtimeStateOwner) []candidate {
+		var candidates []candidate
+		for id := range owner.relaySessions {
+			view := owner.sessions.GetShared(id)
+			if view == nil || !view.Connected || view.Operational == nil {
+				continue
+			}
+			operational := view.Operational.Get()
+			if !operational.HasPinnedFinishedKeys || operational.RelayProtocolVersion == nil || *operational.RelayProtocolVersion < core.RelayRetireFinishedKeysProtocol {
+				continue
+			}
+			candidates = append(candidates, candidate{id: id})
+		}
+		return candidates
+	})
+	for _, candidate := range candidates {
+		retirements.start(ctx, candidate.id, func(ctx context.Context) error {
+			handle, err := sessions.FindSession(ctx, candidate.id)
+			if err != nil {
+				return fmt.Errorf("find session: %w", err)
+			}
+			if handle == nil {
+				return nil
+			}
+			return retireFinishedPages(ctx, handle, func(pins []core.FinishedKeyPin) ([]core.FinishedKeyPin, error) {
+				settled, workErr, taskErr := mailboxBlocking(ctx, func() ([]core.FinishedKeyPin, error) { return store.SettledFinishedKeys(candidate.id, pins) })
+				if taskErr != nil {
+					return nil, fmt.Errorf("query task: %w", taskErr)
+				}
+				if workErr != nil {
+					return nil, fmt.Errorf("query: %w", workErr)
+				}
+				return settled, nil
+			})
+
+		})
+	}
+}
+
+// A page may contain only unsettled pins. Advance regardless so they cannot
+// starve settled pins later in key order.
+type finishedPinPager interface {
+	ListPinnedFinishedKeys(context.Context, string) (core.RelayResponsePayloadPinnedFinishedKeys, error)
+	RetireFinishedKeys(context.Context, []core.FinishedKeyPin) error
+}
+
+func retireFinishedPages(ctx context.Context, handle finishedPinPager, settle func([]core.FinishedKeyPin) ([]core.FinishedKeyPin, error)) error {
+	after := ""
+	for {
+		page, err := handle.ListPinnedFinishedKeys(ctx, after)
+		if err != nil {
+			return err
+		}
+		if len(page.Pins) == 0 {
+			return nil
+		}
+		if page.NextAfter <= after {
+			return errors.New("finished pin page did not advance")
+		}
+		settled, err := settle(page.Pins)
+		if err != nil {
+			return err
+		}
+		if len(settled) > 0 {
+			if err := handle.RetireFinishedKeys(ctx, settled); err != nil {
+				return err
+			}
+		}
+		after = page.NextAfter
 	}
 }

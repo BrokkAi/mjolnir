@@ -186,9 +186,9 @@ func (m *ProfileContentManifest) privateBundle() (*os.File, error) {
 		return nil, fmt.Errorf("create private profile bundle spool: %w", rustIOError(err))
 	}
 	// An anonymous spool, as tempfile::tempfile is.
-	os.Remove(file.Name())
+	core.RemoveLeftover(file.Name(), core.LeftoverSecret)
 	fail := func(err error) (*os.File, error) {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}
 	writer := tar.NewWriter(file)
@@ -257,7 +257,7 @@ func (m *ProfileContentManifest) batch(negotiation *negotiation, materialize boo
 		private = bundle
 	}
 	if private != nil {
-		defer private.Close()
+		defer private.Close() //nolint:errcheck // unnamed scratch file, already read back
 	}
 	return archive(func(archive *tar.Writer) error {
 		for _, key := range negotiation.claimed {
@@ -298,9 +298,9 @@ func archive(populate func(archive *tar.Writer) error) (*os.File, error) {
 	}
 	// An anonymous spool, as tempfile::tempfile is: the open file outlives
 	// its name.
-	os.Remove(file.Name())
+	core.RemoveLeftover(file.Name(), core.LeftoverSecret)
 	fail := func(err error) (*os.File, error) {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}
 	// flate2's Compression::fast().
@@ -348,7 +348,7 @@ func archiveAppendPath(archive *tar.Writer, path, name string) error {
 	if err != nil {
 		return rustIOError(err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	if err := archive.WriteHeader(header); err != nil {
 		return rustIOError(err)
 	}
@@ -536,7 +536,7 @@ func (b *batchInput) Read(buffer []byte) (int, error) {
 // close releases the batch spool.
 func (b *batchInput) close() {
 	if b.archive != nil {
-		b.archive.Close()
+		b.archive.Close() //nolint:errcheck // spool being read: closing it cannot lose data
 	}
 }
 

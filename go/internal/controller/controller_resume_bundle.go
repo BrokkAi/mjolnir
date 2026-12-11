@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func checkpointBundleImportCommand(repository string, bundle string) core.CommandSpec {
@@ -151,11 +152,11 @@ func rawRecoveryCredentialState(session *core.SessionRecord, conversion *rawToWo
 // exact guidance.
 func ensureLegacyWorktreeCrossTargetBaseOnOrigin(previous *core.SessionRecord, worktree *core.ManagedWorktree, archivePath string, archiveManifest *core.ArchiveManifest, executor core.CommandExecutor, githubToken *string) error {
 	refusal := func() error {
-		return core.RefusalPrecondition(fmt.Sprintf(
+		return core.RefusalPreconditionf(
 			"this older session's starting commit exists only in %s on %s; resume it there, push, then move it",
 			worktree.SourceRepository,
 			previous.TargetTemplateID,
-		))
+		)
 	}
 	if len(archiveManifest.Repositories) != 1 {
 		return refusal()
@@ -200,26 +201,40 @@ func ensureLegacyWorktreeCrossTargetBaseOnOrigin(previous *core.SessionRecord, w
 }
 
 // What the conversation is told when a local session moves into a target.
-func conversionNotice(targetID string, checkout string, branch *string, retire *core.ManagedWorktree) string {
-	branchName := "a detached head"
-	if branch != nil {
-		branchName = *branch
+func conversionNotice(targetID string, checkout string, branch *string, retire *core.ManagedWorktree) l10n.Message {
+	// The checkout is on a branch or on a detached head: each is a sentence
+	// of its own, and so is each of the two endings.
+	if branch == nil {
+		if retire != nil {
+			return l10n.Msg(
+				"This session moved out of %s and into the %s target, where its checkout is on a detached head. Its branch %s stays in %s.",
+				checkout,
+				targetID,
+				retire.Branch,
+				retire.SourceRepository,
+			)
+		}
+		return l10n.Msg(
+			"This session moved out of %s and into the %s target, where its checkout is on a detached head. The checkout on this machine stays where it is.",
+			checkout,
+			targetID,
+		)
 	}
 	if retire != nil {
-		return fmt.Sprintf(
+		return l10n.Msg(
 			"This session moved out of %s and into the %s target, where its checkout is on %s. Its branch %s stays in %s.",
 			checkout,
 			targetID,
-			branchName,
+			*branch,
 			retire.Branch,
 			retire.SourceRepository,
 		)
 	}
-	return fmt.Sprintf(
+	return l10n.Msg(
 		"This session moved out of %s and into the %s target, where its checkout is on %s. The checkout on this machine stays where it is.",
 		checkout,
 		targetID,
-		branchName,
+		*branch,
 	)
 }
 
@@ -259,7 +274,7 @@ func conversionCheckpoint(previousArchive string, snapshot checkpoint.Repository
 	if err != nil {
 		return core.CheckpointMetadata{}, err
 	}
-	defer payloadReader.Close()
+	defer payloadReader.Close() //nolint:errcheck // read-only handle
 	var nativeArtifacts []core.NativeArtifact
 	for index := range previous.Manifest.Payloads {
 		descriptor := &previous.Manifest.Payloads[index]

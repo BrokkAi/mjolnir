@@ -124,7 +124,8 @@ const completionFailureCap time.Duration = 300 * time.Second
 const completionBusyCap time.Duration = 30 * time.Second
 
 // When one child outcome's completion may run again, and how it has been
-// going. Settling the child forgets it; a later outcome starts afresh.
+// going. A settled child waits for its next observation; a later outcome
+// starts afresh.
 type completionRetry struct {
 	ordinal uint64
 	// When to try again; `None` waits for an observation that clears it.
@@ -515,11 +516,35 @@ type delegationLoop struct {
 	// that arrives while it runs is never lost behind the wait it ends in.
 	completionIDs map[uint64]delegationJudgement
 	versions      observationVersions
-	noticed       map[string]uint64
 	retry         map[string]completionRetry
 	// Children whose park waits for their parent's turn, by parent: the
 	// parent's next observation ends the wait.
 	parkedBehind map[string]string
+	// complete judges one child's ended turn: completeChild, or a test's
+	// stand-in.
+	complete func(ctx context.Context, child string, observation sessionruntime.DelegationObservation) (childCompletion, error)
+}
+
+// newDelegationLoop is the loop's state before its first select.
+func newDelegationLoop(ctx context.Context, state *RuntimeState, pol *policy) *delegationLoop {
+	backend := pol.Services.Backend
+	return &delegationLoop{
+		state:         state,
+		backend:       backend,
+		policy:        pol,
+		ctx:           ctx,
+		jobs:          async.NewJoinSet[async.Result[completed]](),
+		identities:    map[uint64]identity{},
+		observations:  map[string]*sessionruntime.DelegationObservation{},
+		completions:   async.NewJoinSet[async.Result[childCompletion]](),
+		executed:      async.NewUnbounded[string](),
+		completionIDs: map[uint64]delegationJudgement{},
+		retry:         map[string]completionRetry{},
+		parkedBehind:  map[string]string{},
+		complete: func(ctx context.Context, child string, observation sessionruntime.DelegationObservation) (childCompletion, error) {
+			return completeChild(ctx, state, backend, child, observation)
+		},
+	}
 }
 
 // delegationJudgement is what a running completion judged: its child, the
@@ -534,7 +559,6 @@ type delegationJudgement struct {
 const maxConcurrentCompletions = 32
 
 func delegationRun(ctx context.Context, state *RuntimeState, updates sessionruntime.DelegationUpdates, pol policy, cancellation context.Context) error {
-	backend := pol.Services.Backend
 	// This coordinator owns the quota refresher and is the only sender of
 	// its batches. Closing the sender is what ends the refresher, which
 	// then stops its `codex app-server` clients; nothing else would, and
@@ -557,21 +581,7 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 	// in it would stop this coordinator and so the daemon.
 	revisions := state.revisions.subscribe()
 	defer revisions.Close()
-	loop := &delegationLoop{
-		state:         state,
-		backend:       backend,
-		policy:        &pol,
-		ctx:           ctx,
-		jobs:          async.NewJoinSet[async.Result[completed]](),
-		identities:    map[uint64]identity{},
-		observations:  map[string]*sessionruntime.DelegationObservation{},
-		completions:   async.NewJoinSet[async.Result[childCompletion]](),
-		executed:      async.NewUnbounded[string](),
-		completionIDs: map[uint64]delegationJudgement{},
-		noticed:       map[string]uint64{},
-		retry:         map[string]completionRetry{},
-		parkedBehind:  map[string]string{},
-	}
+	loop := newDelegationLoop(ctx, state, &pol)
 	tick := intervalTicks(cancellation, 250*time.Millisecond)
 	quotaOpen := true
 	refreshOpen := true
@@ -783,19 +793,14 @@ func (l *delegationLoop) startCompletions() {
 		if outcome == nil {
 			continue
 		}
-		var noticed *uint64
-		if ordinal, found := l.noticed[child]; found {
-			noticed = &ordinal
-		}
 		waiting, retrying := l.retry[child]
-		if !core.DispatchCompletion(noticed, outcome.CompletedOrdinal, l.completing(child),
-			retrying && waiting.holds(outcome.CompletedOrdinal, time.Now())) {
+		if !core.DispatchCompletion(l.completing(child), retrying && waiting.holds(outcome.CompletedOrdinal, time.Now())) {
 			continue
 		}
 		childID := child
 		seen := *observation
 		task := l.completions.Spawn(l.ctx, func(ctx context.Context) async.Result[childCompletion] {
-			done, err := completeChild(ctx, l.state, l.backend, childID, seen)
+			done, err := l.complete(ctx, childID, seen)
 			return async.Result[childCompletion]{Value: done, Err: err}
 		})
 		l.completionIDs[task.ID()] = delegationJudgement{child: child, ordinal: outcome.CompletedOrdinal, judged: l.versions.clone()}
@@ -835,15 +840,12 @@ func (l *delegationLoop) observed(id string, observation *sessionruntime.Delegat
 	}
 	l.dispatch.Retire(id)
 	delete(l.observations, id)
+	// A parked child loses its observer and gets a new one when input
+	// starts it again. That observer first reports the turn already
+	// settled: the child is judged again, the durable noticed turn and
+	// report keep that from telling the parent twice, and the park
+	// refuses while the waking input is in the outbox or the worker.
 	delete(l.retry, id)
-	// A parked child loses its observer and gets a new one
-	// when `send_message` starts it again. That observer first
-	// reports the turn this loop already settled; forgetting
-	// it here parked the child again under the input that
-	// was starting it. Forget a session only once it is gone.
-	if _, found := l.state.SessionRecord(id); core.ForgetNoticed(found) {
-		delete(l.noticed, id)
-	}
 }
 
 // taskError is the error a joined task ended with: its panic or abort, or
@@ -951,9 +953,18 @@ func (l *delegationLoop) completionFinished(joined async.JoinResult[async.Result
 	}
 	switch done := joined.Value.Value.(type) {
 	case childCompletionSettled:
-		l.noticed[id] = ordinal
-		delete(l.retry, id)
 		delete(l.parkedBehind, id)
+		// Whether this turn was reported is the durable record's answer,
+		// asked again by every judgement; it never stops the child being
+		// judged for parking. A child left running and idle (a wake that
+		// failed into actor recovery, or input refused before it opened a
+		// turn) is judged at its next observation, and at once when one
+		// arrived while this completion ran.
+		if l.versions.changedSince(&judged, id, nil) {
+			delete(l.retry, id)
+			return
+		}
+		l.retry[id] = completionRetryWaiting(ordinal, nil)
 	case childCompletionRetryPark, childCompletionAwaitingReview, childCompletionAwaitingChildren, childCompletionDraining:
 		delete(l.parkedBehind, id)
 		next, _ := completionRetrySchedule(l.takeRetry(id), ordinal, time.Now(), nil)
@@ -1082,8 +1093,8 @@ func completeChild(ctx context.Context, state *RuntimeState, backend *ApiBackend
 // only syncs through the daemon later. Judging the turn from SQLite first
 // would send a bogus `HandbackReminder`, or report the following turn while
 // an offline turn's handback was never stored. `record_subagent_handback`
-// keys each report by its carried turn and never lets a newer turn overwrite
-// an older one.
+// keys each report by its carried turn; the journal owns the report for
+// each turn, including when an older daemon stored a conflicting report.
 func syncChildHandbacksFromView(ctx context.Context, childID string, operational *core.RelayOperationalState) error {
 	var handbacks []core.SubagentHandback
 	if operational != nil {
@@ -1092,13 +1103,27 @@ func syncChildHandbacksFromView(ctx context.Context, childID string, operational
 	if len(handbacks) == 0 {
 		return nil
 	}
-	synced, err := joinBlocking(ctx, func() (int, error) {
-		return store.SyncSubagentHandbacks(childID, handbacks)
+	stored, err := joinBlocking(ctx, func() (map[string]core.SubagentHandback, error) {
+		return store.LoadSubagentTurnHandbacks(childID, handbacks)
 	})
 	if err != nil {
 		return err
 	}
-	slog.Log(ctx, slog.LevelDebug-4, "synced worker-recorded handbacks", "child_session_id", childID, "synced", synced)
+	var changed []core.SubagentHandback
+	for _, kept := range handbacks {
+		old, found := stored[core.CarriedCommand(kept.CommandID)]
+		if !found || old.Message != kept.Message || old.RecordedAtMs != kept.RecordedAtMs {
+			changed = append(changed, kept)
+		}
+	}
+	if len(changed) != 0 {
+		if _, err := joinBlocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.MirrorSubagentHandbacks(childID, changed)
+		}); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -1285,7 +1310,10 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 		return childCompletionDraining{}, nil
 	}
 	defer parking.Release()
-	parked, err := backend.ParkSubagent(ctx, childID)
+	// The park checks, under the worker's idle reservation, that this is
+	// still the child's last completed turn: one that started and ended
+	// since is judged, and reported, on its own.
+	parked, err := backend.ParkSubagent(ctx, childID, outcome.CompletedOrdinal)
 	if err != nil {
 		return nil, err
 	}

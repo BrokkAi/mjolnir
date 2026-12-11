@@ -81,7 +81,7 @@ func prepareSqliteDirectWithSnapshot(path string, source string, staged string, 
 	if err != nil {
 		return PreparedFile{}, err
 	}
-	defer output.Close()
+	defer output.Close() //nolint:errcheck // closed and checked on the success path
 	if err := output.Truncate(int64(uint64(pageSize) * uint64(pageCount))); err != nil {
 		return PreparedFile{}, err
 	}
@@ -121,6 +121,9 @@ func prepareSqliteDirectWithSnapshot(path string, source string, staged string, 
 	}
 	if index != pageCount {
 		return PreparedFile{}, errors.New("incomplete SQLite page stream")
+	}
+	if err := output.Close(); err != nil {
+		return PreparedFile{}, err
 	}
 	return PreparedFile{
 		File: core.SyncFile{
@@ -201,7 +204,7 @@ func PrepareFile(path string, source string, staged string, syncType core.SyncTy
 	if err != nil {
 		return PreparedFile{}, fmt.Errorf("open %s: %w", source, err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	metadata, err := input.Stat()
 	if err != nil {
 		return PreparedFile{}, err
@@ -209,7 +212,7 @@ func PrepareFile(path string, source string, staged string, syncType core.SyncTy
 	if !metadata.Mode().IsRegular() {
 		return PreparedFile{}, errors.New("sync source is not a file")
 	}
-	id := liveSyncIdentity(metadata)
+	id := liveSyncIdentity(input, metadata)
 	if known != nil && !(known.Path == path && known.SyncType == syncType) {
 		known = nil
 	}
@@ -295,7 +298,7 @@ func preparePages(input *os.File, length int64, staged string, known *core.Known
 	if err != nil {
 		return nil, err
 	}
-	defer output.Close()
+	defer output.Close() //nolint:errcheck // closed and checked on the success path
 	if err := output.Truncate(length); err != nil {
 		return nil, err
 	}
@@ -320,6 +323,9 @@ func preparePages(input *os.File, length int64, staged string, known *core.Known
 			changed = append(changed, index)
 		}
 	}
+	if err := output.Close(); err != nil {
+		return nil, err
+	}
 	return core.SyncFileDeltaPages{PageSize: pageSize, PageCount: pageCount, Changed: changed}, nil
 }
 
@@ -333,7 +339,7 @@ func stageWhole(input *os.File, staged string) (core.SyncFileDelta, error) {
 	}
 	length, err := io.Copy(out, input)
 	if err != nil {
-		out.Close()
+		out.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}
 	if err := out.Close(); err != nil {
@@ -343,7 +349,7 @@ func stageWhole(input *os.File, staged string) (core.SyncFileDelta, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer copied.Close()
+	defer copied.Close() //nolint:errcheck // read-only handle
 	sha, err := hashRange(copied, 0, uint64(length))
 	if err != nil {
 		return nil, err
@@ -353,12 +359,16 @@ func stageWhole(input *os.File, staged string) (core.SyncFileDelta, error) {
 
 // TrimAppendLog discards a partial trailing record when recovering a JSONL
 // log: the file ends after its last newline.
-func TrimAppendLog(path string) error {
+func TrimAppendLog(path string) (err error) {
 	file, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
 	info, err := file.Stat()
 	if err != nil {
 		return err
@@ -396,7 +406,7 @@ func TrimCompressedAppendLog(path string) error {
 	}
 	info, err := file.Stat()
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	size := uint64(info.Size())
@@ -407,7 +417,7 @@ func TrimCompressedAppendLog(path string) error {
 			break
 		}
 		if end <= complete {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return errors.New("compressed frame made no progress")
 		}
 		complete = end
@@ -420,8 +430,11 @@ func TrimCompressedAppendLog(path string) error {
 	if err != nil {
 		return err
 	}
-	defer truncated.Close()
-	return truncated.Truncate(int64(complete))
+	err = truncated.Truncate(int64(complete))
+	if closeErr := truncated.Close(); err == nil && closeErr != nil {
+		err = closeErr
+	}
+	return err
 }
 
 // zstdMaxWindow is the largest window libzstd's streaming decoder accepts
@@ -552,7 +565,7 @@ func zstdFrameEnd(file io.ReaderAt, start uint64, size uint64) (uint64, bool) {
 
 // ApplyPages applies sparse changed pages from delta to an existing base and
 // adjusts its page count.
-func ApplyPages(base string, delta string, pageSize uint32, pageCount uint32, changed []uint32) error {
+func ApplyPages(base string, delta string, pageSize uint32, pageCount uint32, changed []uint32) (err error) {
 	if pageSize < 512 || pageSize > 65536 || pageSize&(pageSize-1) != 0 {
 		return errors.New("invalid SQLite page size")
 	}
@@ -560,12 +573,16 @@ func ApplyPages(base string, delta string, pageSize uint32, pageCount uint32, ch
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	output, err := os.OpenFile(base, os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
 		return err
 	}
-	defer output.Close()
+	defer func() {
+		if closeErr := output.Close(); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
 	size := uint64(pageSize) * uint64(pageCount)
 	info, err := input.Stat()
 	if err != nil {
@@ -621,9 +638,9 @@ func ReplaceWhole(source string, destination string) error {
 	}
 	committed := false
 	defer func() {
-		copied.Close()
+		copied.Close() //nolint:errcheck // closed and checked on the success path
 		if !committed {
-			os.Remove(copied.Name())
+			core.RemoveLeftover(copied.Name(), core.LeftoverScratch)
 		}
 	}()
 	input, err := os.Open(source)
@@ -631,7 +648,7 @@ func ReplaceWhole(source string, destination string) error {
 		return err
 	}
 	_, err = io.Copy(copied, input)
-	input.Close()
+	input.Close() //nolint:errcheck // read-only handle
 	if err != nil {
 		return err
 	}

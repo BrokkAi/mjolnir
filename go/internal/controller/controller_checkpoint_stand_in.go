@@ -106,7 +106,7 @@ func LatchRelayTarget(relayRoot string, starts *string, release ReleaseSupport, 
 		panic(fmt.Sprintf("locate the test binary: %v", err))
 	}
 	// A POSIX shell with grep: on Windows Git's, which PATH may not name.
-	shell, err := sessionruntime.POSIXShell()
+	shell, err := core.POSIXShell()
 	if err != nil {
 		panic(fmt.Sprintf("find a POSIX shell for the latch relay: %v", err))
 	}
@@ -185,8 +185,8 @@ func CloseCutControllerForChild(ctx context.Context, state core.SessionState, ru
 // CloseCutControllerPlaced is CloseCutControllerWith with the session placed
 // by place, which may also add the target template it names to the
 // configuration, before the session is first saved. The default placement is
-// a local bare worker root, which only a host that runs workers records
-// (core.HostRunsWorkers).
+// a local bare worker root in its POSIX form, which a Windows controller's
+// tests place elsewhere (#1291).
 func CloseCutControllerPlaced(ctx context.Context, state core.SessionState, running bool, place func(*core.SessionRecord, *core.Config)) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
 	return closeCutController(ctx, state, running, nil, place)
 }

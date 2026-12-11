@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida de las sesiones
 description: Crear, poner en cola, desconectar, guardar puntos de control, detener, reanudar, importar y recuperar sesiones de Mjolnir.
-sourceHash: "0bef08746170"
+sourceHash: "4b682d48dd22"
 ---
 
 Una sesión de Mjolnir es una conversación duradera más el destino en el que se ejecuta su harness de código. El tablero puede ir y venir: el worker del lado del destino es dueño de la cola de prompts duradera y del diario de eventos, mientras que el daemon de cada usuario se encarga de la conexión, del ciclo de vida y de la orquestación de los puntos de control, además de mantener una proyección local de ese estado.
@@ -78,7 +78,7 @@ esta opción. Abrir un espacio de trabajo vacío no crea ninguna sesión.
 
 El aprovisionamiento se ejecuta en segundo plano. La nueva fila aparece de inmediato en Sesiones, su estado cambia a medida que se completa cada etapa del inicio, y un fallo sigue visible con diagnósticos útiles. `prefix+shift+c` cancela un inicio en curso sin bloquear el resto del tablero.
 
-Las elecciones de CPU, memoria y adjuntos de cada sesión se guardan en la base de datos de estado de Mjolnir, no en `config.toml`. La configuración del contenedor usa la misma asignación que Nueva sesión, Reanudar y Mover: CPU enteras y memoria en GiB. Al guardar se valida el tamaño; la admisión en el host se ejecuta cuando se crea el siguiente contenedor. Hasta entonces, un contenedor en ejecución sigue contando con el tamaño aplicado. Los cambios del contenedor hechos más tarde mediante la paleta de comandos (`prefix+:`) → **Configuración del contenedor** surten efecto la próxima vez que se cree ese contenedor.
+Las elecciones de CPU, memoria y directorios adjuntos de cada sesión se guardan en la base de datos de estado de Mjolnir, no en `config.toml`. La configuración del contenedor usa la misma asignación que Nueva sesión, Reanudar y Mover: CPU enteras y memoria en GiB. Al guardar se valida el tamaño; la admisión en el host se ejecuta cuando se crea el siguiente contenedor. Hasta entonces, un contenedor en ejecución sigue contando con el tamaño aplicado. Los cambios del contenedor hechos más tarde mediante la paleta de comandos (`prefix+:`) → **Configuración del contenedor** surten efecto la próxima vez que se cree ese contenedor.
 
 ## Trabajar, poner en cola y cancelar
 
@@ -162,7 +162,7 @@ para la sesión de esa fila y sin mover la selección:
 - **Copiar el ID de la sesión**, la misma copia que arriba.
 - **Crear una sesión con esta configuración** inicia de inmediato una nueva sesión de nivel superior,
   sin cuadro de diálogo, con el perfil, el entorno de ejecución, el espacio de trabajo, el proyecto,
-  los directorios adjuntos, las opciones de delegación y de oráculo, la configuración de revisión, las exclusiones de GitHub
+  los directorios adjuntos, las opciones de delegación y el reemplazo del modelo del oráculo, la configuración de revisión, las exclusiones de GitHub
   y de memoria del proyecto y el tamaño del contenedor de la sesión. Deja atrás el
   título, la conversación, el vínculo con la sesión principal y cualquier árbol de trabajo gestionado, para el que
   pide uno nuevo. No se copia un modelo ni un esfuerzo elegidos dentro de la sesión;
@@ -386,8 +386,8 @@ comandos anteriores. Esto detiene su worker e inicia uno nuevo, que intenta
 volver a cargar la sesión nativa registrada. En las sesiones de contenedor, **Reiniciar el agente**
 siempre conserva el contenedor actual y
 su sistema de archivos, incluidos los archivos del espacio de trabajo, las cachés y las herramientas instaladas manualmente.
-Los cambios en los valores predeterminados de la imagen, los adjuntos o el tamaño nunca convierten Reiniciar en un reemplazo del
-contenedor. Los adjuntos y el tamaño guardados se aplican cuando se crea
+Los cambios en los valores predeterminados de la imagen, los directorios adjuntos o el tamaño nunca convierten Reiniciar en un reemplazo del
+contenedor. Los directorios adjuntos y el tamaño guardados se aplican cuando se crea
 explícitamente un entorno nuevo.
 
 Elige **Actualizar el contenedor y reiniciar…** en el menú de la sesión, o la alternativa

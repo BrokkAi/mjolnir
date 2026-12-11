@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func transcriptTestTextChunk(text string, messageID *string) json.RawMessage {
@@ -103,6 +105,19 @@ func TestOnlyMessagesTheUserWroteAreUserAuthored(t *testing.T) {
 
 // Hard-won: ff088d42: A 15,000-chunk thought made daemon RSS grow from gigabytes of stored JSON into many gigabytes.
 func TestPushContentChunkMergesAdjacentTextForTheSameMessageID(t *testing.T) {
+	image := TranscriptItem{Body: TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"image","data":"abc"}}`)}}}
+	if image.HasAgentText() {
+		t.Fatal("image-only message counted as text")
+	}
+	image.Body = TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestTextChunk("  \n", nil)}}
+	if image.HasAgentText() {
+		t.Fatal("blank message counted as text")
+	}
+	image.Body = TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestTextChunk("answer", nil)}}
+	if !image.HasAgentText() {
+		t.Fatal("agent text not counted")
+	}
+
 	m1 := "m1"
 	chunks := []json.RawMessage{transcriptTestTextChunk("x", &m1)}
 	for i := 1; i < 15_001; i++ {
@@ -168,5 +183,35 @@ func TestTerminalLineSanitizesControlsAndPreservesErrorDetails(t *testing.T) {
 	want := "Error: interrupted: \"XPC connection error: Connection invalid\" Ensure container system service has been started with `container system start`."
 	if got := SanitizeTerminalLine(xpc); got != want {
 		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// A system line is stored as JSON in the database, and a daemon reads rows it
+// or an earlier build wrote: the words come back with the line, and a row
+// written before the field existed reads as plain English text.
+func TestASystemLineKeepsItsWordsThroughStoredJSON(t *testing.T) {
+	words := l10n.CountMsg(2, "%d command", "%d commands", 2)
+	stored, err := json.Marshal(TranscriptItem{StableID: "system:1", Position: 1, Body: TranscriptBodySystem{Text: words.English(), Words: &words}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read TranscriptItem
+	if err := json.Unmarshal(stored, &read); err != nil {
+		t.Fatalf("%s: %v", stored, err)
+	}
+	system, ok := read.Body.(TranscriptBodySystem)
+	if !ok || system.Text != "2 commands" || system.Words == nil || system.Words.English() != system.Text {
+		t.Fatalf("%s read back as %+v", stored, read.Body)
+	}
+	french := l10n.For("fr")
+	if got, want := system.Words.In(french), french.Count(2, "%d command", "%d commands", 2); got != want || got == system.Text {
+		t.Errorf("worded in French the line is %q, want %q", got, want)
+	}
+	var old TranscriptItem
+	if err := json.Unmarshal([]byte(`{"stable_id":"system:2","position":2,"created_at_ms":0,"last_changed_at_ms":0,"body":{"kind":"system","text":"Written before"}}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if system, ok := old.Body.(TranscriptBodySystem); !ok || system.Text != "Written before" || system.Words != nil {
+		t.Errorf("a row without words reads as %+v", old.Body)
 	}
 }

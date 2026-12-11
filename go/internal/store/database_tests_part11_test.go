@@ -86,7 +86,7 @@ func TestTargetAccessSurvivesLifecycleUpdatesAndChangesWithTheTarget(t *testing.
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID), record)
 	bare := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	record.TargetRuntime = &bare
-	record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/new", record.ID)}
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/new", record.ID))}
 	dtOK(t, saveLifecycleSessionTo(database, &record))
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID), record)
 }
@@ -261,23 +261,22 @@ func TestTheParkedStateMigrationKeepsEverySessionAndRefusesOlderBuilds(t *testin
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), "old-session").State, core.SessionStateParked)
 }
 
-func TestOracleChoiceAndProfilePreferenceSurviveReopenAndRename(t *testing.T) {
+func TestOracleChoiceSurvivesLegacyDisabledSessionAndRename(t *testing.T) {
 	path := dtDatabase(t, "oracle-choice.sqlite3")
 	record := session("advisor-parent", "project")
-	record.Oracle = false
 	record.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: dtPtr("high")}
 	dtOK(t, saveNewSessionTo(path, &record, nil, true, false))
+	connection := dtOpen(t, path)
+	dtExec(t, connection, "UPDATE sessions SET oracle = 0 WHERE session_id = ?1", record.ID)
+	dtExec(t, connection, "INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, 0)", record.LastProfile)
+	dtOK(t, connection.Close())
 	state := dtMust(LoadStateFrom(path))
-	choice, ok := state.LastOracleChoices[record.LastProfile]
-	dtTrue(t, ok && !choice)
-	dtTrue(t, !dtSessionOf(state, record.ID).Oracle)
-	dtEqual(t, dtSessionOf(state, record.ID).OracleChoice, record.OracleChoice)
+	loaded := dtSessionOf(state, record.ID)
+	dtEqual(t, loaded.OracleChoice, record.OracleChoice)
+	choices := core.DefaultSubagentConfig()
+	dtEqual(t, loaded.EffectiveOracle(&choices), []core.SubagentChoice{*record.OracleChoice})
 	dtMust(renameProfileReferencesAt(path, record.LastProfile, "renamed"))
-	renamed := dtMust(LoadStateFrom(path))
-	choice, ok = renamed.LastOracleChoices["renamed"]
-	dtTrue(t, ok && !choice)
-	_, present := renamed.LastOracleChoices[record.LastProfile]
-	dtTrue(t, !present)
+	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(path)), record.ID).OracleChoice, record.OracleChoice)
 }
 
 func dtMjolnirPolicy(orchestrators bool) core.SubagentPolicy {
@@ -483,22 +482,17 @@ func TestCommittedProfilePreferencesTrackInsertOverwriteRenameRollbackAndDelete(
 	// launch commits. Its session keeps that policy and the saved value wins.
 	inherited := session("profile-choice-inherited", "project")
 	inherited.Subagents = dtPtr(none)
-	inherited.Oracle = !second.Oracle
 	saved, err := SaveNewSessionWithPreferences(&inherited, nil, NewSessionPreferences{
 		RememberLaunchChoices: true,
 		RememberContainerSize: false,
 		SubagentPolicy:        SubagentPreferenceWriteIfAbsent,
-		ReplaceOracle:         false,
 		PreferenceKey:         dtPtr("codex"),
 	})
 	dtOK(t, err)
 	dtTrue(t, !saved.SubagentPolicy)
-	dtTrue(t, !saved.Oracle)
 	snapshot := committed().State
 	dtEqual(t, snapshot.Sessions.GetShared(inherited.ID).Subagents, inherited.Subagents)
-	dtEqual(t, snapshot.Sessions.GetShared(inherited.ID).Oracle, inherited.Oracle)
 	dtEqual(t, dtRememberedPolicy(snapshot, "codex"), &native)
-	dtEqual(t, snapshot.LastOracleChoices["codex"], second.Oracle)
 
 	dtMust(RenameProfileReferences("codex", "codex-renamed"))
 	dtEqual(t, dtRememberedPolicy(committed().State, "codex-renamed"), &native)
@@ -2543,6 +2537,81 @@ func TestSyncSubagentHandbacksWritesOnlyMissingTurnsAndReadsFirst(t *testing.T) 
 	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, []core.SubagentHandback{second})), 0)
 }
 
+func TestMirrorSubagentHandbacksAtomic(t *testing.T) {
+	path := dtDatabase(t, "mirror-handbacks.sqlite3")
+	_, child := subagentPair(t, path)
+	old := core.SubagentHandback{CommandID: "turn-a", Message: "old", RecordedAtMs: 1}
+	if recorded, err := recordSubagentHandbackTo(path, child.ID, &old); err != nil || !recorded {
+		t.Fatalf("seed: %v, %v", recorded, err)
+	}
+	connection := dtOpen(t, path)
+	_, err := connection.Exec(`CREATE TRIGGER reject_handback BEFORE INSERT ON subagent_turn_handbacks WHEN NEW.message='fail' BEGIN SELECT RAISE(ABORT,'test failure'); END`)
+	dtOK(t, err)
+	winner := core.SubagentHandback{CommandID: "turn-a", Message: "winner", RecordedAtMs: 2}
+	failure := core.SubagentHandback{CommandID: "turn-b", Message: "fail", RecordedAtMs: 3}
+	tx, err := connection.BeginWith(TransactionImmediate)
+	dtOK(t, err)
+	if err := mirrorSubagentHandbacksIn(tx, child.ID, []core.SubagentHandback{winner, failure}); err == nil {
+		t.Fatal("batch should fail")
+	}
+	dtOK(t, tx.Rollback())
+	stored, err := loadSubagentTurnHandbacks(connection, child.ID, []core.SubagentHandback{old, failure})
+	dtOK(t, err)
+	if len(stored) != 1 || stored["turn-a"] != old {
+		t.Fatalf("failed batch changed reports: %#v", stored)
+	}
+	_, err = connection.Exec("DROP TRIGGER reject_handback")
+	dtOK(t, err)
+	newer := core.SubagentHandback{CommandID: "turn-b", Message: "new", RecordedAtMs: 3}
+	tx, err = connection.BeginWith(TransactionImmediate)
+	dtOK(t, err)
+	dtOK(t, mirrorSubagentHandbacksIn(tx, child.ID, []core.SubagentHandback{winner, newer}))
+	dtOK(t, tx.Commit())
+	stored, err = loadSubagentTurnHandbacks(connection, child.ID, []core.SubagentHandback{winner, newer})
+	dtOK(t, err)
+	if len(stored) != 2 || stored["turn-a"] != winner || stored["turn-b"] != newer {
+		t.Fatalf("committed reports: %#v", stored)
+	}
+	var latest core.SubagentHandback
+	dtOK(t, connection.QueryRow("SELECT handback_command_id,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1", child.ID).Scan(&latest.CommandID, &latest.Message, &latest.RecordedAtMs))
+	if latest != newer {
+		t.Fatalf("latest = %#v, want %#v", latest, newer)
+	}
+}
+
+func TestLoadSubagentTurnHandbacksSelectsRequestedLegacyTurns(t *testing.T) {
+	path := dtDatabase(t, "selected-handbacks.sqlite3")
+	_, child := subagentPair(t, path)
+	connection := dtOpen(t, path)
+	legacy := core.SubagentHandback{CommandID: "auto-continue-restart-2-turn-a", Message: "legacy", RecordedAtMs: 12}
+	_, err := connection.Exec(`INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES (?1,?2,?3,?4)`, child.ID, legacy.CommandID, legacy.Message, legacy.RecordedAtMs)
+	dtOK(t, err)
+	_, err = connection.Exec(`INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES (?1,'historical','history',1)`, child.ID)
+	dtOK(t, err)
+	load := func(ids ...string) map[string]core.SubagentHandback {
+		t.Helper()
+		reports := make([]core.SubagentHandback, 0, len(ids))
+		for _, id := range ids {
+			reports = append(reports, core.SubagentHandback{CommandID: id})
+		}
+		result, err := loadSubagentTurnHandbacks(connection, child.ID, reports)
+		dtOK(t, err)
+		return result
+	}
+	if got := load("turn-a"); len(got) != 1 || got["turn-a"] != legacy {
+		t.Fatalf("legacy continuation = %#v", got)
+	}
+	if got := load("a"); len(got) != 0 {
+		t.Fatalf("unrelated suffix matched = %#v", got)
+	}
+	if got := load(); len(got) != 0 {
+		t.Fatalf("empty selection = %#v", got)
+	}
+	if got := load("missing"); len(got) != 0 {
+		t.Fatalf("historical report included = %#v", got)
+	}
+}
+
 func TestSupersededProtocolAndToolSpillLeaveReplacementStateIntact(t *testing.T) {
 	const child = "MJ_TEST_SUPERSEDED_PROTOCOL_SPILL"
 	if _, ok := os.LookupEnv(child); !ok {
@@ -2604,7 +2673,7 @@ func TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks(t *testing.T
 	} {
 		record := session(step.id, "project")
 		record.State = step.initial
-		record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/" + step.id}
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/" + step.id)}
 		dtOK(t, SaveSession(&record))
 		connection := dtOpen(t, DatabasePath())
 		relation := testSubagent("parent", step.id)

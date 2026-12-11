@@ -763,7 +763,8 @@ function overlaySummary(held: SessionRow, summary: SessionSummary): SessionRow {
     pending_elicitation_ids: _ids,
     ...fields
   } = summary;
-  return { ...held, ...fields } as SessionRow;
+  // `notifications_ignored` is `omitempty` on the wire, so absence means false.
+  return { ...held, ...fields, notifications_ignored: summary.notifications_ignored === true } as SessionRow;
 }
 
 function describe(error: unknown): string {

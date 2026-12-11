@@ -13,13 +13,12 @@
 package setup
 
 import (
-	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // What one availability check found and changed.
@@ -64,7 +63,7 @@ func ProfilePresence(id string, profile *core.HarnessProfile, executor core.Comm
 	if err := profile.EnsureReady(id); err != nil {
 		return &ProfilePresenceFailure{
 			Detail:        alternate(err),
-			BrowserReason: fmt.Sprintf("%s failed its readiness check. Verify this profile in Settings › Profiles.", profile.Kind.DisplayName()),
+			BrowserReason: l10n.F("%s failed its readiness check. Verify this profile in Settings › Profiles.", profile.Kind.DisplayName()),
 		}
 	}
 	logsInAtHome := false
@@ -80,11 +79,11 @@ func ProfilePresence(id string, profile *core.HarnessProfile, executor core.Comm
 			if installed, known := HarnessCLIInstalled(profile.Kind, executor); known && !installed {
 				name := profile.Kind.DisplayName()
 				return &ProfilePresenceFailure{
-					Detail: fmt.Sprintf(
+					Detail: l10n.F(
 						"%s is not installed here: %s does not exist and `%s` is not on PATH. Install %s, or turn the profile off in Settings › Profiles.",
 						name, profile.Home, profile.Kind.CLIBinaryName(), name,
 					),
-					BrowserReason: fmt.Sprintf("%s is not installed here. Install %s, or turn the profile off in Settings › Profiles.", name, name),
+					BrowserReason: l10n.F("%s is not installed here. Install %s, or turn the profile off in Settings › Profiles.", name, name),
 				}
 			}
 		}
@@ -120,7 +119,7 @@ func CheckAvailability(configPath string, executor core.CommandExecutor, cancell
 		return AvailabilityReport{}, addErr
 	}
 	if cancelled() {
-		return AvailabilityReport{}, errors.New("availability check cancelled")
+		return AvailabilityReport{}, l10n.Errorf("availability check cancelled")
 	}
 	addedByMachine, err := AddMachineRuntimes(configPath, machineProbes, cancelled)
 	if err != nil {

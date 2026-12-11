@@ -67,13 +67,9 @@ func resolveRecoveryWorkspaceID(markedWorkspaceID string) (string, error) {
 	return recovered.ID, nil
 }
 
-func skipWhenWindowsHasNoLocalBare(t *testing.T) {
-	t.Helper()
-}
-
 // Hard-won: 91163d55: failed orphan adoption became non-retryable instead of preserving ownership
 func TestAFailedAdoptionRecordsTheFailureAndStaysRetryable(t *testing.T) {
-	skipWhenWindowsHasNoLocalBare(t)
+	skipLocalBareOnWindows(t)
 	// MJ_DATA_DIR is process-global, so the database-backed half runs in
 	// an exact child test with its own data directory.
 	if !checkpointTestsInChild(t, failedAdoptionChild, func(test *targets.IsolatedTest, root string) {
@@ -180,7 +176,7 @@ func TestAFailedAdoptionRecordsTheFailureAndStaysRetryable(t *testing.T) {
 const recoveryWorkspaceChild = "MJ_TEST_RECOVERY_WORKSPACE_CHILD"
 
 func TestOrphanWorkspaceIdsAreReconciledBeforeAdoptionPersistence(t *testing.T) {
-	skipWhenWindowsHasNoLocalBare(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, recoveryWorkspaceChild, func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
 	}) {
@@ -283,7 +279,7 @@ func TestInterruptedCreateCannotBeRetriedAsAnOrphanAdoption(t *testing.T) {
 			core.HarnessKindCodex,
 			"project",
 			core.DefaultWorkspaceID,
-			core.TargetLocatorLocalBare{WorkerRoot: "/workers/0123456789abcdef0123456789abcdef"},
+			core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/0123456789abcdef0123456789abcdef")},
 		)
 		requireNoError(t, store.SaveNewSession(&record, nil, nil, false))
 		unfinished, err := adoptionUnfinished(&record, "local-bare")
@@ -314,7 +310,7 @@ func TestASessionThatCompletedItsHandshakeIsNotAdoptableAgain(t *testing.T) {
 		core.HarnessKindCodex,
 		"project",
 		core.DefaultWorkspaceID,
-		core.TargetLocatorLocalBare{WorkerRoot: "/workers/0123456789abcdef0123456789abcdef"},
+		core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/0123456789abcdef0123456789abcdef")},
 	)
 	native := "native-session"
 	record.NativeSessionID = &native

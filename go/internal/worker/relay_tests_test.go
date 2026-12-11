@@ -608,9 +608,11 @@ func legacyStartupWithPrunedReceipt(t *testing.T, clear, omitWatermark, removed 
 	finishPrompt(relay, "later-prompt")
 	// Emulate legacy retention, before startup owners were registered.
 	relay.snapshot.InitialCommandIDs = nil
-	for index := 0; index <= core.RelayRetryIDRetention; index++ {
-		submitRelay(relay, fmt.Sprintf("later-command-%d", index), core.RelayCommandRecordNotice{Text: "later"})
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for index := 0; index <= core.RelayRetryIDRetention; index++ {
+			submitRelay(relay, fmt.Sprintf("later-command-%d", index), core.RelayCommandRecordNotice{Text: "later"})
+		}
+	})
 	acknowledged := relay.LatestOrdinal()
 	acknowledgeRelay(relay, "prune-old-startup", acknowledged)
 	rtNoErr(relay.flushForCleanShutdown())
@@ -729,9 +731,11 @@ func TestInitialBriefIsNotReseededAfterClearAndAckPruning(t *testing.T) {
 	if relay.snapshot.NativeSessionUsed {
 		t.Fatal("a cleared native session is unused")
 	}
-	for index := 0; index <= core.RelayRetryIDRetention; index++ {
-		submitRelay(relay, fmt.Sprintf("later-command-%d", index), core.RelayCommandRecordNotice{Text: "later"})
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for index := 0; index <= core.RelayRetryIDRetention; index++ {
+			submitRelay(relay, fmt.Sprintf("later-command-%d", index), core.RelayCommandRecordNotice{Text: "later"})
+		}
+	})
 	latest := relay.LatestOrdinal()
 	acknowledgeRelay(relay, "ack-after-clear", latest)
 	rtNoErr(relay.flushForCleanShutdown())
@@ -883,6 +887,22 @@ func rtIsIdle(state core.RelayOperationalState) bool {
 
 func rtPromptOutcome(stopReason string) core.RelayCommandOutcomePrompt {
 	return core.RelayCommandOutcomePrompt{StopReason: stopReason, Diagnostic: nil, Usage: nil, WorkFacts: nil}
+}
+
+func TestIdleReservationWaitsForAcceptedWakingMail(t *testing.T) {
+	for _, wake := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wake=%t", wake), func(t *testing.T) {
+			relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+			setVerdictHarness(t, relay, core.HarnessKindClaude)
+			rtMust(relay.RecordObservation(rtSessionConfigured()))
+			submitRelay(relay, "mail-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("mail", wake)})
+			response := relay.Handle(relayRequest("reserve", core.RelayRequestReserveIdle{CommandID: "reservation"}))
+			reservation, ok := rtOkPayload(t, response).(core.RelayResponsePayloadIdleReservation)
+			if !ok || (reservation.Ordinal == nil) != wake {
+				t.Fatalf("reservation for wake=%t: %#v", wake, response.Body)
+			}
+		})
+	}
 }
 
 func TestIdleUpgradeReservationIsIdempotentAndDisconnectReleasesQueuedWork(t *testing.T) {
@@ -5611,9 +5631,11 @@ func TestRestartContinuationPreservesConfirmedSteeringContext(t *testing.T) {
 	// The latest user entry governs it, regardless of its executing command ID.
 	for generation := range 3 {
 		if generation == 0 {
-			for index := 0; index <= core.RelayRetryIDRetention; index++ {
-				submitRelay(relay, fmt.Sprintf("post-correction-control-%d", index), core.RelayCommandRecordNotice{Text: "later control"})
-			}
+			withoutRelayCommitVerify(relay.db, func() {
+				for index := 0; index <= core.RelayRetryIDRetention; index++ {
+					submitRelay(relay, fmt.Sprintf("post-correction-control-%d", index), core.RelayCommandRecordNotice{Text: "later control"})
+				}
+			})
 		}
 		through := relay.LatestOrdinal()
 		acknowledgeRelay(relay, fmt.Sprintf("collect-recovery-%d", generation), through)
@@ -6808,15 +6830,17 @@ func rtDispatchesMailboxWake(relay *DurableRelay) bool {
 func TestDeliveredMailboxKeysAreBoundedAndPrunedDeterministicallyOnReplay(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "test"))
-	for index := 0; index <= core.RelayRetryIDRetention; index++ {
-		event := mailboxFixtureEvent(fmt.Sprintf("retained-event-%04d", index), false)
-		submitRelay(relay, fmt.Sprintf("retained-command-%04d", index), core.RelayCommandDeliverMailboxEvent{Event: event})
-		if index == 0 {
-			if _, count := drainMailboxForTest(t, relay, "retained-drain-first"); count != 1 {
-				t.Fatalf("drained %d", count)
+	withoutRelayCommitVerify(relay.db, func() {
+		for index := 0; index <= core.RelayRetryIDRetention; index++ {
+			event := mailboxFixtureEvent(fmt.Sprintf("retained-event-%04d", index), false)
+			submitRelay(relay, fmt.Sprintf("retained-command-%04d", index), core.RelayCommandDeliverMailboxEvent{Event: event})
+			if index == 0 {
+				if _, count := drainMailboxForTest(t, relay, "retained-drain-first"); count != 1 {
+					t.Fatalf("drained %d", count)
+				}
 			}
 		}
-	}
+	})
 	rtEqual(t, len(relay.snapshot.PendingMailboxEvents), core.RelayRetryIDRetention)
 	if _, count := drainMailboxForTest(t, relay, "retained-drain-batch"); count != core.RelayRetryIDRetention {
 		t.Fatalf("drained %d", count)
@@ -7656,9 +7680,11 @@ func TestInterruptedMoveReceiptsSurviveAckPruningAndWorkerRestart(t *testing.T) 
 	accepted := submitRelay(relay, "move-queued-config", command)
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordCommandCompleted("move-queued-config", core.RelayCommandOutcomeConfigured{}))
-	for i := 0; i <= core.RelayRetryIDRetention; i++ {
-		submitRelay(relay, fmt.Sprintf("later-command-%d", i), core.RelayCommandRecordNotice{Text: fmt.Sprintf("completed %d", i)})
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for i := 0; i <= core.RelayRetryIDRetention; i++ {
+			submitRelay(relay, fmt.Sprintf("later-command-%d", i), core.RelayCommandRecordNotice{Text: fmt.Sprintf("completed %d", i)})
+		}
+	})
 	// Model an old worker's acknowledged snapshot: its floor still retains
 	// the journal, and its Move has not registered pins with this new protocol.
 	relay.snapshot.AcknowledgedThrough = relay.LatestOrdinal()
@@ -7769,9 +7795,11 @@ func TestUncertainNativeUseSurvivesTerminalReceiptPruning(t *testing.T) {
 	submitRelay(relay, "uncertain-prompt", prompt("possibly transmitted"))
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordCommandRejected("uncertain-prompt", core.OutcomeReasonCommandFailed, "lost ACP reply"))
-	for i := 0; i <= core.RelayRetryIDRetention; i++ {
-		submitRelay(relay, fmt.Sprintf("after-uncertain-%d", i), core.RelayCommandRecordNotice{Text: fmt.Sprintf("later %d", i)})
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for i := 0; i <= core.RelayRetryIDRetention; i++ {
+			submitRelay(relay, fmt.Sprintf("after-uncertain-%d", i), core.RelayCommandRecordNotice{Text: fmt.Sprintf("later %d", i)})
+		}
+	})
 	throughOrdinal := relay.LatestOrdinal()
 	throughDigest := relay.LatestDigest()
 	relay.Handle(relayRequest("ack-uncertain", core.RelayRequestAcknowledge{ThroughOrdinal: throughOrdinal, ThroughDigest: throughDigest}))
@@ -9746,5 +9774,255 @@ func TestTerminalRegistrationRollsBackInventoryOnCommitFailure(t *testing.T) {
 	}
 	if got := relay.OperationalState().ActiveAgentTerminals; len(got) != 0 {
 		t.Fatalf("active terminals %+v", got)
+	}
+}
+
+func TestDeliveredMailboxFinishedKeysPeerRetryAndRetirement(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	key := core.SubagentReportKey("parent", "child", nil)
+	peer := func(id, key string) {
+		t.Helper()
+		response := relay.Handle(relayRequest("request-"+id, core.RelayRequestSubmitPeerMailbox{CommandID: id, Event: mailboxFixtureEvent(key, false)}))
+		ok, valid := response.Body.(core.RelayResponseBodyOk)
+		if !valid {
+			t.Fatalf("peer submission: %#v", response.Body)
+		}
+		if _, valid := ok.Payload.(core.RelayResponsePayloadPeerMailboxAccepted); !valid {
+			t.Fatalf("peer response: %#v", ok.Payload)
+		}
+	}
+	retire := func(keys ...string) {
+		t.Helper()
+		var pins []core.FinishedKeyPin
+		for _, k := range keys {
+			pins = append(pins, core.FinishedKeyPin{EventKey: k, PinID: relay.snapshot.FinishedKeyPins[k]})
+		}
+		response := relay.Handle(relayRequest("retire", core.RelayRequestRetireFinishedKeys{Pins: pins}))
+		ok, valid := response.Body.(core.RelayResponseBodyOk)
+		if !valid {
+			t.Fatalf("retire: %#v", response.Body)
+		}
+		if _, valid := ok.Payload.(core.RelayResponsePayloadFinishedKeysRetired); !valid {
+			t.Fatalf("retire response: %#v", ok.Payload)
+		}
+	}
+	// Release one finish immediately while keeping a second finish and its
+	// correction pinned. The released key must still enjoy the rolling window.
+	pinned := core.SubagentReportKey("parent", "other-child", nil)
+	correction := core.SubagentUnansweredCorrectionKey("parent", "other-child", nil)
+	for _, k := range []string{key, pinned, correction} {
+		peer(core.MailboxCommandID(k), k)
+		if _, count := drainMailboxForTest(t, relay, "initial-"+k); count != 1 {
+			t.Fatalf("initial delivery %s: %d", k, count)
+		}
+		if !slices.ContainsFunc(relay.snapshot.PinnedFinishedKeys(), func(pin core.FinishedKeyPin) bool { return pin.EventKey == k }) {
+			t.Fatalf("%s not pinned", k)
+		}
+	}
+	cut := readyCheckpoint(relay, "finish-barrier")
+	retire(key)
+	rtEqual(t, relay.LatestOrdinal(), cut.Ordinal)
+	state := relay.OperationalState()
+	if state.CheckpointReady == nil || *state.CheckpointReady != cut {
+		t.Fatalf("ready cursor changed: %#v", state.CheckpointReady)
+	}
+	if !slices.ContainsFunc(relay.snapshot.PinnedFinishedKeys(), func(pin core.FinishedKeyPin) bool { return pin.EventKey == key }) {
+		t.Fatal("retirement released a key during the checkpoint cut")
+	}
+	response := relay.Handle(relayRequest("read-finish-at-cut", core.RelayRequestReadCheckpointMailbox{
+		BarrierCommandID: "finish-barrier", Cut: cut,
+	}))
+	ok, valid := response.Body.(core.RelayResponseBodyOk)
+	if !valid {
+		t.Fatalf("checkpoint mailbox read: %#v", response.Body)
+	}
+	if _, valid := ok.Payload.(core.RelayResponsePayloadCheckpointMailbox); !valid {
+		t.Fatalf("checkpoint mailbox response: %#v", ok.Payload)
+	}
+	submitRelay(relay, "release-finish-barrier", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "finish-barrier"})
+	before := relay.LatestOrdinal()
+	retire(key, key)
+	if relay.LatestOrdinal() <= before {
+		t.Fatal("release was not journaled")
+	}
+	if slices.ContainsFunc(relay.snapshot.PinnedFinishedKeys(), func(pin core.FinishedKeyPin) bool { return pin.EventKey == key }) {
+		t.Fatal("released key still pinned")
+	}
+	if _, ok := relay.snapshot.DeliveredMailboxEventKeys[key]; !ok {
+		t.Fatal("released key evicted prematurely")
+	}
+	before = relay.LatestOrdinal()
+	retire(key)
+	rtEqual(t, relay.LatestOrdinal(), before)
+	peer("released-retry", key)
+	peer(core.MailboxCommandID(key), key)
+	if _, count := drainMailboxForTest(t, relay, "released-retry"); count != 0 {
+		t.Fatalf("released duplicate: %d", count)
+	}
+	checkReopen := func(replay bool) {
+		t.Helper()
+		delivered := maps.Clone(relay.snapshot.DeliveredMailboxEventKeys)
+		released := slices.Clone(relay.snapshot.ReleasedFinishedKeys)
+		pins := maps.Clone(relay.snapshot.FinishedKeyPins)
+		relay.Shutdown()
+		if replay {
+			rtNoErr(os.Remove(filepath.Join(root, core.RelayStateFile)))
+		}
+		relay = rtMust(DurableRelayOpen(root, session, "test"))
+		rtEqual(t, relay.snapshot.DeliveredMailboxEventKeys, delivered)
+		rtEqual(t, relay.snapshot.ReleasedFinishedKeys, released)
+		rtEqual(t, relay.snapshot.FinishedKeyPins, pins)
+	}
+	checkReopen(false)
+	checkReopen(true)
+	if !slices.Contains(relay.snapshot.ReleasedFinishedKeys, key) {
+		t.Fatal("release did not survive reopen")
+	}
+	for i := 0; i < 600; i++ {
+		event := mailboxFixtureEvent(fmt.Sprintf("ordinary-%04d", i), false)
+		submitRelay(relay, fmt.Sprintf("ordinary-command-%04d", i), core.RelayCommandDeliverMailboxEvent{Event: event})
+	}
+	if _, count := drainMailboxForTest(t, relay, "ordinary-batch"); count != 600 {
+		t.Fatalf("ordinary batch: %d", count)
+	}
+	if _, ok := relay.snapshot.DeliveredMailboxEventKeys[key]; ok {
+		t.Fatal("released key not evicted")
+	}
+	if slices.Contains(relay.snapshot.ReleasedFinishedKeys, key) {
+		t.Fatal("evicted key remains released")
+	}
+	checkRetry := func(suffix string) {
+		t.Helper()
+		for _, k := range []string{pinned, correction} {
+			if !slices.ContainsFunc(relay.snapshot.PinnedFinishedKeys(), func(pin core.FinishedKeyPin) bool { return pin.EventKey == k }) {
+				t.Fatalf("%s no longer pinned", k)
+			}
+			peer("fresh-"+suffix+"-"+k, k)
+			peer(core.MailboxCommandID(k), k)
+		}
+		if _, count := drainMailboxForTest(t, relay, "retry-"+suffix); count != 0 {
+			t.Fatalf("duplicate delivered: %d", count)
+		}
+	}
+	checkRetry("initial")
+	checkReopen(false)
+	checkRetry("reopen")
+	checkReopen(true)
+	checkRetry("replay")
+	relay.Shutdown()
+}
+
+func TestFinishedKeyRetirementRequiresMatchingPin(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	defer relay.Shutdown()
+	key := core.SubagentReportKey("parent", "cas-child", nil)
+	submitRelay(relay, "cas-deliver", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent(key, false)})
+	if _, count := drainMailboxForTest(t, relay, "cas-drain"); count != 1 {
+		t.Fatalf("drained %d", count)
+	}
+	id := relay.snapshot.FinishedKeyPins[key]
+	if id == "" {
+		t.Fatal("missing pin")
+	}
+	// Replaying the same delivery from a pre-delivery cut creates a new pin.
+	restoredRoot := t.TempDir()
+	restored := rtMust(DurableRelayOpen(restoredRoot, session, "test"))
+	submitRelay(restored, "cas-deliver", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent(key, false)})
+	if _, count := drainMailboxForTest(t, restored, "cas-drain"); count != 1 {
+		t.Fatalf("restored drained %d", count)
+	}
+	fresh := restored.snapshot.FinishedKeyPins[key]
+	if fresh == "" || fresh == id {
+		t.Fatalf("restored pin = %q, prior = %q", fresh, id)
+	}
+	restored.Shutdown()
+	restored = rtMust(DurableRelayOpen(restoredRoot, session, "test"))
+	if restored.snapshot.FinishedKeyPins[key] != fresh {
+		t.Fatal("pin lost across reopen")
+	}
+	defer restored.Shutdown()
+	relay = restored
+	id, stale := fresh, id
+	before := relay.LatestOrdinal()
+	relay.Handle(relayRequest("stale-retire", core.RelayRequestRetireFinishedKeys{Pins: []core.FinishedKeyPin{{EventKey: key, PinID: stale}}}))
+	if relay.LatestOrdinal() != before || len(relay.snapshot.PinnedFinishedKeys()) != 1 {
+		t.Fatal("stale pin retired")
+	}
+	relay.Handle(relayRequest("matching-retire", core.RelayRequestRetireFinishedKeys{Pins: []core.FinishedKeyPin{{EventKey: key, PinID: id}}}))
+	if len(relay.snapshot.PinnedFinishedKeys()) != 0 || !slices.Contains(relay.snapshot.ReleasedFinishedKeys, key) {
+		t.Fatal("matching pin not retired")
+	}
+}
+
+func TestFinishedPinBacklogPagesWithoutBlockingState(t *testing.T) {
+	relay := rtMust(DurableRelayOpen(t.TempDir(), session, "test"))
+	defer relay.Shutdown()
+	keys := make([]string, 0, 10000)
+	rtNoErr(relay.mutateSnapshotForStandIn(func(s *core.RelaySnapshot) {
+		s.DeliveredMailboxEventKeys = make(map[string]uint64, 10000)
+		s.FinishedKeyPins = make(map[string]string, 10000)
+		for i := 0; i < 10000; i++ {
+			key := fmt.Sprintf("subagent-finished-%05d-%s", i, strings.Repeat("x", 900))
+			s.DeliveredMailboxEventKeys[key] = uint64(i + 1)
+			s.FinishedKeyPins[key] = "pin-" + fmt.Sprintf("%032x", i)
+			keys = append(keys, key)
+		}
+	}))
+	all, err := json.Marshal(relay.snapshot.PinnedFinishedKeys())
+	rtNoErr(err)
+	if len(all) <= core.RelayStateByteBudget {
+		t.Fatalf("fixture size %d", len(all))
+	}
+	if _, err := relay.RecordObservation(core.RelayObservationSessionConfigured{}); err != nil {
+		t.Fatalf("unrelated stateful event: %v", err)
+	}
+	baseline, err := relay.LiveSessionBaseline()
+	if err != nil || len(baseline.FinishedKeyPins) != len(keys) {
+		t.Fatalf("baseline pins=%d err=%v", len(baseline.FinishedKeyPins), err)
+	}
+	after := ""
+	pages := 0
+	var last core.FinishedKeyPin
+	for {
+		response := relay.Handle(relayRequest("page", core.RelayRequestListPinnedFinishedKeys{AfterKey: after}))
+		ok, valid := response.Body.(core.RelayResponseBodyOk)
+		if !valid {
+			t.Fatalf("page: %#v", response.Body)
+		}
+		page, valid := ok.Payload.(core.RelayResponsePayloadPinnedFinishedKeys)
+		if !valid {
+			t.Fatalf("page payload %#v", ok.Payload)
+		}
+		if len(page.Pins) == 0 {
+			break
+		}
+		encoded, err := json.Marshal(response)
+		rtNoErr(err)
+		if len(encoded)+1 > core.MaxFrameBytes {
+			t.Fatalf("response frame %d", len(encoded)+1)
+		}
+		request, err := json.Marshal(relayRequest("retire-page", core.RelayRequestRetireFinishedKeys{Pins: page.Pins}))
+		rtNoErr(err)
+		if len(request)+1 > core.MaxFrameBytes {
+			t.Fatalf("retire frame %d", len(request)+1)
+		}
+		if page.NextAfter <= after {
+			t.Fatal("page did not advance")
+		}
+		after = page.NextAfter
+		pages++
+		last = page.Pins[len(page.Pins)-1]
+	}
+	if pages < 2 || last.EventKey != keys[len(keys)-1] {
+		t.Fatalf("pages=%d last=%q", pages, last.EventKey)
+	}
+	response := relay.Handle(relayRequest("retire-later", core.RelayRequestRetireFinishedKeys{Pins: []core.FinishedKeyPin{last}}))
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("retire: %#v", response.Body)
+	}
+	if relay.snapshot.FinishedKeyPins[keys[0]] == "" || !slices.Contains(relay.snapshot.ReleasedFinishedKeys, last.EventKey) {
+		t.Fatal("front pin lost or later pin not retired")
 	}
 }

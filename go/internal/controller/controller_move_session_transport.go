@@ -717,7 +717,10 @@ func transferDaemonStream(source *core.TargetsTargetLocator, sourcePath string, 
 
 // archiveWriteScript is the shell that receives an archive on stdin, checks
 // its SHA-256 and moves it into place atomically. `separator` joins its
-// statements: a newline for a script, `; ` for a one-line command.
+// statements: a newline for a script, `; ` for a one-line command. The digest
+// tool reads the file on stdin, so its output names no file: given a name
+// with a backslash or newline (any Windows path), `sha256sum` escapes the
+// name and prefixes the digest with a backslash.
 func archiveWriteScript(separator string, destinationPath string, expectedSHA256 string) string {
 	parent, ok := core.HostPathParent(destinationPath)
 	if !ok {
@@ -732,7 +735,7 @@ func archiveWriteScript(separator string, destinationPath string, expectedSHA256
 		"tmp=$(mktemp " + dest + ".tmp.XXXXXX)",
 		`trap 'rm -f -- "$tmp"' EXIT`,
 		`cat > "$tmp"`,
-		`actual=$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$tmp"; else shasum -a 256 "$tmp"; fi | awk '{print $1}')`,
+		`actual=$(if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$tmp"; else shasum -a 256 <"$tmp"; fi | awk '{print $1}')`,
 		`if [ "$actual" != ` + sha + ` ]; then echo "sha256 mismatch: expected ` + sha + `, got $actual" >&2; exit 1; fi`,
 		`mv -f -- "$tmp" ` + dest,
 		"trap - EXIT",
@@ -880,12 +883,12 @@ func (d *directTransferCleanup[E, S, C]) runCleanup(spec *core.CommandSpec, nonZ
 	switch {
 	case err != nil:
 		d.tracker.markDirty()
-		slog.Warn(errorMessage,
+		slog.Warn("move transport cleanup failed", "detail", errorMessage,
 			"operation_id", d.operationID,
 			"error", err)
 	case output.Status != 0:
 		d.tracker.markDirty()
-		slog.Warn(nonZeroMessage,
+		slog.Warn("move transport cleanup exited non-zero", "detail", nonZeroMessage,
 			"operation_id", d.operationID,
 			"status", output.Status,
 			"stderr", strings.TrimSpace(core.LossyUTF8(output.Stderr)))

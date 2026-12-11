@@ -72,7 +72,7 @@ func TestLifecycleRefusesToDestroyFromReplacedSuspendGeneration(t *testing.T) {
 }
 
 func TestLifecycleRecoversRecordedRollbackAfterPublication(t *testing.T) {
-	lifecycleBRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -161,7 +161,7 @@ func lifecycleBFieldsFile(t *testing.T) ([]byte, checkpoint.ManifestFile) {
 }
 
 func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
-	lifecycleBRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -222,7 +222,7 @@ func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
 }
 
 func TestRecoverMoveFinalCaptureErrorReceiptRollsBackWithoutRequest(t *testing.T) {
-	lifecycleBRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -350,7 +350,7 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 
 // Hard-won: 7a98e860d: an invalid final mirror could lead to target teardown.
 func TestLifecycleInvalidPublishedMirrorRestartsRetainedWorker(t *testing.T) {
-	lifecycleBRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_INVALID_SUSPEND_MIRROR_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
@@ -472,7 +472,7 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 		session.State = core.SessionStateClosing
 		session.Target = nil
 		if missingFile {
-			session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers", id)}
+			session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers", id))}
 		}
 		rawCheckout := t.TempDir()
 		requireNoError(t, os.WriteFile(filepath.Join(rawCheckout, "user-file"), []byte("keep me"), 0o666))

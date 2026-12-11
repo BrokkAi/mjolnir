@@ -2228,6 +2228,7 @@ func cuContains(list []string, name string) bool {
 
 // No scenario or test can turn a fault off: the model refuses to start.
 func TestLoginCustodyMachineAModelWithAFaultOffIsRefused(t *testing.T) {
+	t.Parallel()
 	model := cuStopScenario(cuMutantNone)
 	model.init.budget.lost = 0
 	defer func() {
@@ -2243,71 +2244,88 @@ func TestLoginCustodyMachineAModelWithAFaultOffIsRefused(t *testing.T) {
 }
 
 func TestLoginCustodyMachineStopScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "stop", cuStopScenario)
 }
 
 func TestLoginCustodyMachineStopFixedScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "stop_fixed", cuStopFixed)
 }
 
 func TestLoginCustodyMachineLinkScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "link", cuLinkScenario)
 }
 
 func TestLoginCustodyMachineLinkResolvingScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "link_resolving", cuLinkResolving)
 }
 
 func TestLoginCustodyMachineSchemeScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "scheme", cuScheme)
 }
 
 func TestLoginCustodyMachineReloadSwitchScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "reload_switch", cuReloadSwitch)
 }
 
 func TestLoginCustodyMachineReloadBusyScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "reload_busy", cuReloadBusy)
 }
 
 func TestLoginCustodyMachineReloadLinkScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "reload_link", cuReloadLink)
 }
 
 func TestLoginCustodyMachineReloadSameScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "reload_same", cuReloadSame)
 }
 
 func TestLoginCustodyMachineStopDuringReloadGuardedScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "stop_during_reload_guarded", cuStopDuringReloadGuarded)
 }
 
 func TestLoginCustodyMachineDrainScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "drain", cuDrainScenario)
 }
 
 func TestLoginCustodyMachineEligibilityScenarios(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "eligibility", cuEligibility)
 	cuCheckScenario(t, "eligibility_with_key", cuEligibilityWithKey)
 }
 
 func TestLoginCustodyMachineParkScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "park", cuPark)
 }
 
 func TestLoginCustodyMachineParkMixedScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "park_mixed", cuParkMixed)
 }
 
 func TestLoginCustodyMachineLinkStaleScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "link_stale", cuLinkStale)
 }
 
 func TestLoginCustodyMachineReloadSameStaleScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "reload_same_stale", cuReloadSameStale)
 }
 
 func TestLoginCustodyMachineReloadLinkSameScenario(t *testing.T) {
+	t.Parallel()
 	cuCheckScenario(t, "reload_link_same", cuReloadLinkSame)
 }
 
@@ -2407,24 +2425,29 @@ func cuMutantGroup(model custodian, mutant cuMutant) string {
 }
 
 func TestLoginCustodyMachineMutantsOfCustody(t *testing.T) {
+	t.Parallel()
 	cuAssertMutantsCaught(t, "custody")
 }
 
 func TestLoginCustodyMachineMutantsOfTheDrain(t *testing.T) {
+	t.Parallel()
 	cuAssertMutantsCaught(t, "drain")
 }
 
 func TestLoginCustodyMachineMutantsOfTheReload(t *testing.T) {
+	t.Parallel()
 	cuAssertMutantsCaught(t, "reload")
 	cuAssertMutantsCaught(t, "reload_small")
 }
 
 func TestLoginCustodyMachineMutantsWithoutJobSerialization(t *testing.T) {
+	t.Parallel()
 	cuAssertMutantsCaught(t, "unserialized")
 }
 
 // Every mutant row is run by exactly one of the tests above.
 func TestLoginCustodyMachineEveryMutantRowHasAGroup(t *testing.T) {
+	t.Parallel()
 	for _, row := range cuMutantRows() {
 		group := cuMutantGroup(row.scenario(row.mutant), row.mutant)
 		if !cuContains([]string{"custody", "drain", "reload", "reload_small", "unserialized"}, group) {
@@ -2443,6 +2466,7 @@ var cuNoMutant = [][2]string{{
 
 // Every always-property has a mutant that breaks it, or a stated reason.
 func TestLoginCustodyMachineEveryPropertyHasAMutantOrAReason(t *testing.T) {
+	t.Parallel()
 	rows := cuMutantRows()
 	for _, property := range cuStopScenario(cuMutantNone).Properties() {
 		if property.Expectation != ModelAlways {
@@ -2476,6 +2500,7 @@ func TestLoginCustodyMachineEveryPropertyHasAMutantOrAReason(t *testing.T) {
 // refreshed and the sync has not yet pulled is lost. Park, which asks, is the
 // control. The fix asks on every path. Tracked as #1833.
 func TestLoginCustodyMachineKnownDefectHarvestGap(t *testing.T) {
+	t.Parallel()
 	for _, path := range []StopPath{
 		StopPathClose,
 		StopPathSuspend,
@@ -2498,6 +2523,7 @@ func TestLoginCustodyMachineKnownDefectHarvestGap(t *testing.T) {
 // reload has a login of one profile under the ownership record of another,
 // and a harvest that cannot see the log adopts it across profiles.
 func TestLoginCustodyMachineKnownDefectFixedHarvestReadsAHalfReplacedHome(t *testing.T) {
+	t.Parallel()
 	t.Logf("%v", cuRun(cuStopDuringReload(cuMutantNone)).
 		AssertAnyDiscovery(t, "harvest_never_adopts_across_profiles").IntoActions())
 	cuRun(cuStopDuringReloadGuarded(cuMutantNone)).
@@ -2511,6 +2537,7 @@ func TestLoginCustodyMachineKnownDefectFixedHarvestReadsAHalfReplacedHome(t *tes
 // credential jobs with the Move's restart, which keeps this from happening;
 // the drain does not guard it itself.
 func TestLoginCustodyMachineKnownDefectADrainThatOverlapsARestartPrunesTheRow(t *testing.T) {
+	t.Parallel()
 	model := cuReloadSwitch(cuMutantNone)
 	model.unserializedJobs = true
 	model.init.budget.syncs = 0
@@ -2524,6 +2551,7 @@ func TestLoginCustodyMachineKnownDefectADrainThatOverlapsARestartPrunesTheRow(t 
 // scan is as complete as ever, so no property can tell it from production;
 // `ScanEnd.RpcFailed` bites only when nothing serializes the jobs.
 func TestLoginCustodyMachineAFailedAcknowledgementDoesNotMakeASerializedScanUnsafe(t *testing.T) {
+	t.Parallel()
 	model := cuDrainScenario(cuMutantPruneAfterRpcFailure)
 	checker := cuRun(model)
 	for _, property := range model.Properties() {

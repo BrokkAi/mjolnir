@@ -302,7 +302,7 @@ func (q *quotaSkips) note(logArg *core.DecisionLog, session string, recovery *co
 	}
 	changed := !seen || previous.V1 != reason
 	slog.Info("a due quota recovery was not submitted",
-		"session", session,
+		"session_id", session,
 		"retry_at_ms", debugOptionalInt64(recovery.RetryAtMs),
 		"reason", reason)
 	if changed && logArg != nil {
@@ -1005,7 +1005,7 @@ func (s *continuationService) startSeed(id string, snapshot *core.ManagedSession
 func (s *continuationService) handleSeedResult(result async.JoinResult[seedResult]) {
 	switch {
 	case result.Err == nil && result.Value.err != nil:
-		slog.Warn("Jev authorization seed unavailable", "session", result.Value.session, "error", result.Value.err.Error())
+		slog.Warn("Jev authorization seed unavailable", "session_id", result.Value.session, "error", result.Value.err.Error())
 	case result.Err != nil && !errors.Is(result.Err, async.ErrAborted):
 		slog.Error("Jev authorization seed task failed", "error", result.Err.Error())
 	}
@@ -1051,7 +1051,7 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 	switch outcome := result.Value.outcome.(type) {
 	case outcomeQuotaChanged:
 		if outcome.value.Err != nil {
-			slog.Warn("quota publication wait failed", "session", id, "error", outcome.value.Err.Error())
+			slog.Warn("quota publication wait failed", "session_id", id, "error", outcome.value.Err.Error())
 			failedQuotaAttempt(s.retryAfter, id, &p.view)
 			s.publish(id, p.view, false)
 			return
@@ -1096,7 +1096,7 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 			s.rechecks[id] = struct{}{}
 			s.tx.Send(sessionruntime.SessionManagerUpdate{SessionID: id, View: view})
 		} else {
-			slog.Warn("quota recovery not submitted", "session", id, "error", outcome.value.Err.Error())
+			slog.Warn("quota recovery not submitted", "session_id", id, "error", outcome.value.Err.Error())
 			failedQuotaAttempt(s.retryAfter, id, &p.view)
 			s.publish(id, p.view, false)
 		}
@@ -1148,7 +1148,7 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 			}
 		}
 	}
-	slog.Warn("quota recovery could not be scheduled", "session", id, "result", describePlanResult(result))
+	slog.Warn("quota recovery could not be scheduled", "session_id", id, "result", describePlanResult(result))
 	failedQuotaAttempt(s.retryAfter, id, &p.view)
 	s.publish(id, p.view, false)
 	return false

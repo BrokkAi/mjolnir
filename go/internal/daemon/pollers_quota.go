@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -11,6 +12,8 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -911,9 +914,9 @@ func SpawnImageRefresher(config func() core.Config, report func(daemonfeed.Image
 		defer first.Stop()
 		tick := first.C
 		var interval *time.Ticker
-		// The last error reported for each host and image. An unreachable
-		// host must not produce the same notice every hour.
-		lastFailures := map[string]string{}
+		// What the user has been told about failures, across passes. An
+		// unreachable host must not produce the same notice every hour.
+		recorder := newImageRefreshRecorder(report, slog.Default())
 		for {
 			// Quitting wins over a tick that came due during a long
 			// refresh, so shutdown never starts one more pull.
@@ -935,34 +938,240 @@ func SpawnImageRefresher(config func() core.Config, report func(daemonfeed.Image
 			}
 			// Hosts finish before the pass returns, as Rust joins them: a pull the
 			// cancellation stops is awaited, never left running past shutdown.
-			refreshImages(context.Background(), config(), report, lastFailures, appleContainerSettled, cancellation)
+			refreshImages(context.Background(), config(), recorder, appleContainerSettled, cancellation)
 		}
 	})
 }
 
-// The key that identifies one host's copy of one image, for failure
-// suppression.
-func refreshKey(host string, image string) string {
-	return host + "|" + image
+// What one refresh result is about: one planned pull (a host's copy of one
+// image for one platform), or, with no image, one step of preparing the host
+// for its downloads.
+type refreshSubject struct {
+	// hostID is the host's identity; host is its label, for people.
+	hostID   string
+	host     string
+	image    string
+	platform string
+	step     string
 }
 
-// Report a failed download once, and stay quiet while it keeps failing the
-// same way.
+// The identity refresh batches are grouped by. The label leaves out what
+// people rarely need to read, such as SSH arguments that pick another port,
+// and two hosts it names alike still fail and recover apart.
+func imageHostID(host *core.ImageHost) string {
+	if host.SSH == nil {
+		return string(host.Kind)
+	}
+	return fmt.Sprintf("%s %#v", host.Kind, *host.SSH)
+}
+
+// The subject of one step of preparing `host`.
+func hostRefreshSubject(host *core.ImageHost, step string) refreshSubject {
+	return refreshSubject{hostID: imageHostID(host), host: host.Label(), step: step}
+}
+
+// The subject of one planned pull. The plan keeps one pull per image and
+// platform, and each has its own failure and recovery.
+func imageRefreshSubject(refresh *core.ImageRefresh) refreshSubject {
+	subject := refreshSubject{hostID: imageHostID(&refresh.Host), host: refresh.Host.Label(), image: refresh.Image}
+	if refresh.Platform != nil {
+		subject.platform = *refresh.Platform
+	}
+	return subject
+}
+
+// The steps a host's refresh runs besides its pulls.
+const (
+	refreshStepPrepare      = "prepare the image refresh"
+	refreshStepEngineStatus = "check the container engine"
+	refreshStepReconcile    = "reconcile Nitro sandbox images"
+)
+
+// Why a refresh failed, without what it was refreshing: one broken engine
+// fails every image with the same cause.
+type refreshCause struct {
+	exited bool
+	status int
+	detail string
+}
+
+// A subject's current failure: its cause, and the full text the user saw.
+type refreshFailure struct {
+	cause refreshCause
+	text  string
+}
+
+// imageRefreshRecorder is the single owner of what the refresher has told
+// the user about failures. Host tasks hand it each result as soon as the
+// command behind it ends, never while one runs.
 //
-// A host that is simply offline fails identically every hour, and a notice
-// an hour would be noise. A different error is new information, and so is a
-// failure after a success, which is why success clears the record.
-func recordRefreshResult(lastFailures map[string]string, host string, image string, errorArg *string, report func(daemonfeed.ImageRefreshReport)) {
-	key := refreshKey(host, image)
-	if errorArg == nil {
-		delete(lastFailures, key)
+// The dashboard hears about each subject once per distinct error, with the
+// image named. The log warns once per host and cause: a Docker socket the
+// daemon cannot open fails every image the same way, every hour, and one
+// warning says so. A cause is over once every subject that reported it has
+// succeeded since; the next failure with it is news again.
+type imageRefreshRecorder struct {
+	report func(daemonfeed.ImageRefreshReport)
+	logger *slog.Logger
+
+	mu sync.Mutex
+	// Each subject that failed at its last attempt.
+	failing map[refreshSubject]refreshFailure
+	// What each host has been warned about, by host identity.
+	hosts map[string]*hostRefreshCauses
+}
+
+// The causes one host has been warned about.
+type hostRefreshCauses struct {
+	// For each cause warned about and not yet over, the subjects that
+	// reported it and have not succeeded since. A cause is here exactly
+	// while its set is not empty.
+	holders map[refreshCause]map[refreshSubject]struct{}
+	// The subjects the pass now running has recorded.
+	met map[refreshSubject]struct{}
+}
+
+func newImageRefreshRecorder(report func(daemonfeed.ImageRefreshReport), logger *slog.Logger) *imageRefreshRecorder {
+	return &imageRefreshRecorder{
+		report:  report,
+		logger:  logger,
+		failing: map[refreshSubject]refreshFailure{},
+		hosts:   map[string]*hostRefreshCauses{},
+	}
+}
+
+// The cause a failure is grouped by on its host: what the engine reported,
+// kept apart from the operation and image by the refresh command itself.
+func refreshCauseOf(err error) refreshCause {
+	var command *daemonfeed.RefreshCommandError
+	if errors.As(err, &command) {
+		cause := refreshCause{detail: command.Cause}
+		if command.Status != nil {
+			cause.exited, cause.status = true, *command.Status
+		}
+		return cause
+	}
+	return refreshCause{detail: errorChainText(err)}
+}
+
+func (r *imageRefreshRecorder) host(hostID string) *hostRefreshCauses {
+	causes, found := r.hosts[hostID]
+	if !found {
+		causes = &hostRefreshCauses{
+			holders: map[refreshCause]map[refreshSubject]struct{}{},
+			met:     map[refreshSubject]struct{}{},
+		}
+		r.hosts[hostID] = causes
+	}
+	return causes
+}
+
+// Release `subject` from the causes `release` selects; a cause left with
+// no subject is over.
+func (h *hostRefreshCauses) release(subject refreshSubject, release func(refreshCause) bool) {
+	for cause, subjects := range h.holders {
+		if _, held := subjects[subject]; !held || !release(cause) {
+			continue
+		}
+		delete(subjects, subject)
+		if len(subjects) == 0 {
+			delete(h.holders, cause)
+		}
+	}
+}
+
+// Record the result of one subject's attempt: `err` is nil for a success.
+//
+// A success is recovery: the subject's next failure reaches the dashboard
+// again, and the subject no longer holds any cause. A different error for
+// the same subject is new information for the dashboard; the log hears
+// about it only if no subject on the host still holds its cause. A subject
+// whose cause changed keeps holding the old one until its pass ends, so two
+// images trading causes within a pass stay quiet.
+func (r *imageRefreshRecorder) record(subject refreshSubject, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	host := r.host(subject.hostID)
+	host.met[subject] = struct{}{}
+	previous, wasFailing := r.failing[subject]
+	if err == nil {
+		delete(r.failing, subject)
+		host.release(subject, func(refreshCause) bool { return true })
 		return
 	}
-	if last, found := lastFailures[key]; found && last == *errorArg {
+	failure := refreshFailure{cause: refreshCauseOf(err), text: errorChainText(err)}
+	attrs := []any{"host", subject.host}
+	if subject.image != "" {
+		attrs = append(attrs, "image", subject.image)
+		if subject.platform != "" {
+			attrs = append(attrs, "platform", subject.platform)
+		}
+	} else {
+		attrs = append(attrs, "operation", subject.step)
+	}
+	attrs = append(attrs, "error", failure.text)
+	subjects, warned := host.holders[failure.cause]
+	if warned {
+		r.logger.Debug("container image refresh failure already reported for this host and cause", attrs...)
+	} else {
+		if subject.image != "" {
+			r.logger.Warn("could not refresh a container image", attrs...)
+		} else {
+			r.logger.Warn("container image refresh operation failed", attrs...)
+		}
+		subjects = map[refreshSubject]struct{}{}
+		host.holders[failure.cause] = subjects
+	}
+	subjects[subject] = struct{}{}
+	r.failing[subject] = failure
+	if wasFailing && previous.text == failure.text {
 		return
 	}
-	lastFailures[key] = *errorArg
-	report(daemonfeed.ImageRefreshReportFailed{Host: host, Image: image, Error: *errorArg})
+	if subject.image != "" {
+		r.report(daemonfeed.ImageRefreshReportFailed{Host: subject.host, Image: subject.image, Platform: subject.platform, Error: failure.text})
+	} else {
+		r.report(daemonfeed.ImageRefreshReportHostFailed{Host: subject.host, Step: subject.step, Error: failure.text})
+	}
+}
+
+// End a host's pass. Each subject the pass recorded as failing now holds
+// only the cause it failed with this time. A complete pass tried
+// everything the host refreshes, so the subjects it never met are gone
+// from the configuration and hold nothing. A pass cut short, by
+// cancellation or by an engine that stopped or could not say, leaves the
+// subjects it skipped as they were.
+func (r *imageRefreshRecorder) finishHost(hostID string, complete bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	host := r.host(hostID)
+	for subject, failure := range r.failing {
+		if subject.hostID != hostID {
+			continue
+		}
+		if _, met := host.met[subject]; met {
+			host.release(subject, func(cause refreshCause) bool { return cause != failure.cause })
+		} else if complete {
+			delete(r.failing, subject)
+			host.release(subject, func(refreshCause) bool { return true })
+		}
+	}
+	host.met = map[refreshSubject]struct{}{}
+}
+
+// Forget the hosts the configuration no longer refreshes.
+func (r *imageRefreshRecorder) retainHosts(refreshed map[string]struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for hostID := range r.hosts {
+		if _, kept := refreshed[hostID]; !kept {
+			delete(r.hosts, hostID)
+		}
+	}
+	for subject := range r.failing {
+		if _, kept := refreshed[subject.hostID]; !kept {
+			delete(r.failing, subject)
+		}
+	}
 }
 
 // Whether a local image host's engine can be run at all.
@@ -993,7 +1202,8 @@ func hostIsRunning(host *core.ImageHost, executor core.CommandExecutor) (bool, e
 	}
 	status, err := targets.AppleContainerRuntimeStatus(nil, executor)
 	if err != nil {
-		return false, err
+		// A probe that could not run fails like a pull that could not run.
+		return false, daemonfeed.RefreshCommandNotRun("check Apple container runtime", "", err)
 	}
 	switch status.Kind {
 	case targets.AppleContainerStatusRunning:
@@ -1001,59 +1211,70 @@ func hostIsRunning(host *core.ImageHost, executor core.CommandExecutor) (bool, e
 	case targets.AppleContainerStatusStopped:
 		return false, nil
 	default:
-		return false, fmt.Errorf("Apple container status failed with status %d: %s", status.Status, status.Detail)
+		// Kept structured, so the engine's diagnostic groups with the same
+		// diagnostic from a pull on this host.
+		code := status.Status
+		return false, &daemonfeed.RefreshCommandError{Operation: "Apple container status", Status: &code, Cause: status.Detail}
 	}
 }
 
-// One host's turn in a refresh tick. Answers `None` when there is nothing to
-// record: the host is stopped, or the daemon is leaving.
-func refreshOneHost(refresh core.ImageRefresh, executor core.CommandExecutor, report func(daemonfeed.ImageRefreshReport)) (string, string, *string, bool) {
+// One image's turn in a host's refresh, recorded as soon as it ends.
+// Reports whether the image was tried: not when the engine is stopped or
+// cannot say, nor when the daemon is leaving.
+func refreshOneHost(refresh core.ImageRefresh, executor core.CommandExecutor, recorder *imageRefreshRecorder) bool {
 	host := refresh.Host.Label()
-	// A stopped container engine has nothing to refresh.
 	running, err := hostIsRunning(&refresh.Host, executor)
-	if err == nil && running {
-		_, err = daemonfeed.RefreshPreparedHostImage(&refresh, executor, report)
+	if err != nil && executor.CancellationRequested() {
+		slog.Debug("container image refresh cancelled", "host", host, "image", refresh.Image, "error", errorChainText(err))
+		return false
 	}
-	var failure *string
-	switch {
-	case err == nil && running:
-	case err == nil:
+	// The engine's status belongs to the host, not to this image, so it is
+	// recorded for the host. A failed check may be brief: the next image
+	// checks again.
+	recorder.record(hostRefreshSubject(&refresh.Host, refreshStepEngineStatus), err)
+	if err != nil {
+		return false
+	}
+	// A stopped container engine has nothing to refresh.
+	if !running {
 		slog.Debug("the container engine is not running; skipping the image refresh", "host", host, "image", refresh.Image)
-		return "", "", nil, false
-	case executor.CancellationRequested():
+		return false
+	}
+	_, err = daemonfeed.RefreshPreparedHostImage(&refresh, executor, recorder.report)
+	if err != nil && executor.CancellationRequested() {
 		// The daemon is leaving. That is not a fault of the host,
 		// and it is not news for the user either.
 		slog.Debug("container image refresh cancelled", "host", host, "image", refresh.Image, "error", errorChainText(err))
-		return "", "", nil, false
-	default:
-		slog.Warn("could not refresh a container image", "host", host, "image", refresh.Image, "error", errorChainText(err))
-		text := errorChainText(err)
-		failure = &text
+		return false
 	}
-	return host, refresh.Image, failure, true
+	recorder.record(imageRefreshSubject(&refresh), err)
+	return true
 }
 
-// Finish the host's pull batch before reconciling the Nitro tag store.
-func refreshHostImages(host *core.ImageHost, plan targets.ImageRefreshPlan, executor core.CommandExecutor, report func(daemonfeed.ImageRefreshReport)) []struct {
-	V0 string
-	V1 string
-	V2 *string
-} {
-	results := []struct {
-		V0 string
-		V1 string
-		V2 *string
-	}{}
+// Finish the host's pull batch before reconciling the Nitro tag store. Each
+// result is recorded as it ends, not when the batch does. Reports whether
+// the pass was complete: every planned pull tried, and no cancellation.
+func refreshHostImages(host *core.ImageHost, plan targets.ImageRefreshPlan, executor core.CommandExecutor, recorder *imageRefreshRecorder) bool {
+	if len(plan.Pulls) > 0 && (host.Kind == core.ImageHostLocalDocker || host.Kind == core.ImageHostSshDocker) {
+		command := host.Command([]string{"docker", "version"}, "check Docker engine")
+		err := daemonfeed.RunRefreshCommand(&command, "", executor)
+		if err != nil && executor.CancellationRequested() {
+			return false
+		}
+		if dockerProbeBlocksPulls(err) {
+			recorder.record(hostRefreshSubject(host, refreshStepEngineStatus), err)
+			return false
+		}
+		recorder.record(hostRefreshSubject(host, refreshStepEngineStatus), nil)
+	}
+	complete := true
 	for _, refresh := range plan.Pulls {
 		if executor.CancellationRequested() {
+			complete = false
 			break
 		}
-		if name, image, failure, ok := refreshOneHost(refresh, executor, report); ok {
-			results = append(results, struct {
-				V0 string
-				V1 string
-				V2 *string
-			}{name, image, failure})
+		if !refreshOneHost(refresh, executor, recorder) {
+			complete = false
 		}
 	}
 	if host.Kind == core.ImageHostSshNitro && !executor.CancellationRequested() {
@@ -1071,12 +1292,30 @@ func refreshHostImages(host *core.ImageHost, plan targets.ImageRefreshPlan, exec
 		if plan.MbxCacheBudget != nil {
 			args = append(args, "--mbx-cache-budget="+*plan.MbxCacheBudget)
 		}
-		command := host.Command(args, "reconcile Nitro sandbox images")
-		if err := daemonfeed.RunRefreshCommand(&command, executor); err != nil && !executor.CancellationRequested() {
-			slog.Warn("could not reconcile Nitro sandbox images", "host", host.Label(), "error", errorChainText(err))
+		command := host.Command(args, refreshStepReconcile)
+		err := daemonfeed.RunRefreshCommand(&command, "", executor)
+		if err == nil || !executor.CancellationRequested() {
+			recorder.record(hostRefreshSubject(host, refreshStepReconcile), err)
 		}
 	}
-	return results
+	return complete && !executor.CancellationRequested()
+}
+
+// A version endpoint can be denied independently of image operations. Only
+// skip pulls when the command could not run or the daemon is unreachable.
+func dockerProbeBlocksPulls(err error) bool {
+	if err == nil {
+		return false
+	}
+	var command *daemonfeed.RefreshCommandError
+	if !errors.As(err, &command) || command.Status == nil {
+		return true
+	}
+	detail := strings.ToLower(command.Cause)
+	return strings.Contains(detail, "cannot connect to the docker daemon") ||
+		strings.Contains(detail, "connection refused") ||
+		((strings.Contains(detail, ".sock") || strings.Contains(detail, "socket")) &&
+			(strings.Contains(detail, "permission denied") || strings.Contains(detail, "no such file")))
 }
 
 // imageHostGroup is the targets that share one image host.
@@ -1085,20 +1324,11 @@ type imageHostGroup struct {
 	targets []string
 }
 
-func refreshImages(ctx context.Context, config core.Config, report func(daemonfeed.ImageRefreshReport), lastFailures map[string]string, appleContainerSettled context.Context, cancellation context.Context) {
+func refreshImages(ctx context.Context, config core.Config, recorder *imageRefreshRecorder, appleContainerSettled context.Context, cancellation context.Context) {
 	// Pulls are restartable preparation. Shutdown cancels their subprocesses;
 	// the next daemon discovers any image still missing or out of date.
 	cancelled := new(atomic.Bool)
-	type hostResults = []struct {
-		V0 string
-		V1 string
-		V2 *string
-	}
-	type hostOutcome struct {
-		results hostResults
-		ran     bool
-	}
-	hosts := async.NewJoinSet[hostOutcome]()
+	hosts := async.NewJoinSet[struct{}]()
 	var groups []*imageHostGroup
 	targetIDs := make([]string, 0, len(config.Targets))
 	for id := range config.Targets {
@@ -1118,6 +1348,7 @@ func refreshImages(ctx context.Context, config core.Config, report func(daemonfe
 		}
 	}
 	configRef := &config
+	refreshed := map[string]struct{}{}
 	for _, group := range groups {
 		host, hostTargets := group.host, group.targets
 		// The default configuration may name engines that are not installed.
@@ -1130,33 +1361,28 @@ func refreshImages(ctx context.Context, config core.Config, report func(daemonfe
 			slog.Debug("container engine is not installed; skipping the image refresh", "host", host.Label())
 			continue
 		}
+		refreshed[imageHostID(&host)] = struct{}{}
 		executor := core.NewCancellableProcessExecutor(cancelled)
-		hosts.Spawn(ctx, func(ctx context.Context) hostOutcome {
-			results, ran := refreshHostAfterStartup(ctx, host.Kind == core.ImageHostAppleContainer, appleContainerSettled, cancellation, func() hostResults {
+		hosts.Spawn(ctx, func(ctx context.Context) struct{} {
+			refreshHostAfterStartup(ctx, host.Kind == core.ImageHostAppleContainer, appleContainerSettled, cancellation, func() struct{} {
+				complete := false
+				defer func() { recorder.finishHost(imageHostID(&host), complete) }()
 				plan, err := planHostRefresh(configRef, &host, hostTargets, executor)
-				switch {
-				case err == nil:
-					return refreshHostImages(&host, plan, executor, report)
-				case !executor.CancellationRequested():
-					slog.Warn("could not prepare the host image refresh", "host", host.Label(), "error", errorChainText(err))
-					failed := hostResults{}
-					for _, target := range hostTargets {
-						_, container, _ := core.TargetTemplateImageHost(configRef.Targets[target])
-						text := errorChainText(err)
-						failed = append(failed, struct {
-							V0 string
-							V1 string
-							V2 *string
-						}{host.Label(), container.Image, &text})
-					}
-					return failed
-				default:
-					return hostResults{}
+				if err != nil && executor.CancellationRequested() {
+					return struct{}{}
 				}
+				// A host that cannot be prepared fails once, as the host: none
+				// of its images was tried.
+				recorder.record(hostRefreshSubject(&host, refreshStepPrepare), err)
+				if err == nil {
+					complete = refreshHostImages(&host, plan, executor, recorder)
+				}
+				return struct{}{}
 			})
-			return hostOutcome{results: results, ran: ran}
+			return struct{}{}
 		})
 	}
+	recorder.retainHosts(refreshed)
 	cancelling := false
 	for {
 		// Cancellation is looked at first, as the biased select does.
@@ -1183,10 +1409,6 @@ func refreshImages(ctx context.Context, config core.Config, report func(daemonfe
 			}
 			if joined.Err != nil {
 				slog.Warn("container image refresh task failed", "error", joined.Err)
-				continue
-			}
-			for _, result := range joined.Value.results {
-				recordRefreshResult(lastFailures, result.V0, result.V1, result.V2, report)
 			}
 		}
 	}

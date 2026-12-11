@@ -503,19 +503,12 @@ func migrate(conn *Connection) ([]conversion, error) {
 // Report logs each conversion migrate made.
 func Report(changes []conversion) {
 	for _, change := range changes {
-		snapshot := "None"
-		if change.snapshot != nil {
-			encoded, err := databaseMarshalJSON(change.snapshot)
-			if err != nil {
-				snapshot = fmt.Sprintf("%v", change.snapshot)
-			} else {
-				snapshot = "Some(" + string(encoded) + ")"
-			}
+		attrs := []any{"table", change.table, "record_id", change.recordID, "session_id", change.sessionID,
+			"old_cpus", containerSizeDebugOption(change.cpus), "old_memory", containerSizeDebugOption(change.memory)}
+		if allocation, ok := change.allocation.(core.SessionResourceAllocationContainer); ok {
+			attrs = append(attrs, "cpus", allocation.Cpus, "memory_bytes", allocation.MemoryBytes)
 		}
-		slog.Warn("converted or dropped legacy container size overrides",
-			"table", change.table, "record_id", change.recordID, "session_id", change.sessionID,
-			"old_cpus", containerSizeDebugOption(change.cpus), "old_memory", containerSizeDebugOption(change.memory),
-			"allocation", fmt.Sprintf("%#v", change.allocation), "snapshot", snapshot)
+		slog.Warn("converted or dropped legacy container size overrides", attrs...)
 	}
 }
 

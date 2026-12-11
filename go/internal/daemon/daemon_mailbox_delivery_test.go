@@ -649,6 +649,27 @@ func TestMailboxScopedWakesAndRetries(t *testing.T) {
 	}
 }
 
+// A parent whose reports keep failing is retried further apart each time, up
+// to the ceiling, and starts over at the sweep once a reconcile works.
+func TestParentReportRetryBacksOffAndRestartsAfterSuccess(t *testing.T) {
+	var wake mailboxReconcileWake
+	var waits []time.Duration
+	for range 6 {
+		waits = append(waits, wake.parentBackoff("parent"))
+	}
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second}
+	if !slices.Equal(waits, want) {
+		t.Fatalf("waits = %v, want %v", waits, want)
+	}
+	if other := wake.parentBackoff("other"); other != workerSweep {
+		t.Fatalf("another parent's first failure waits %v, want %v", other, workerSweep)
+	}
+	wake.parentReconciled("parent")
+	if again := wake.parentBackoff("parent"); again != workerSweep {
+		t.Fatalf("first failure after a success waits %v, want %v", again, workerSweep)
+	}
+}
+
 func drainWake(wake *mailboxReconcileWake, now time.Time) (bool, bool, []string, bool) {
 	questions, unchecked, targets, startup := wake.drainScopes(now)
 	var parents []string
@@ -733,5 +754,66 @@ func TestChangedMailboxTargetsSkipParentFullWake(t *testing.T) {
 	}
 	if _, ok := woke[parent.ID].children[child.ID]; !ok {
 		t.Fatalf("session lifecycle wake missing parent->child: %#v", woke)
+	}
+}
+
+func TestFinishedKeyRetirementSingleFlightDoesNotBlockOtherParents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tasks := &finishedKeyRetirements{inFlight: map[string]struct{}{}}
+		release := make(chan struct{})
+		started := make(chan string, 3)
+		tasks.start(context.Background(), "slow", func(context.Context) error { started <- "slow"; <-release; return nil })
+		tasks.start(context.Background(), "slow", func(context.Context) error { started <- "duplicate"; return nil })
+		tasks.start(context.Background(), "other", func(context.Context) error { started <- "other"; return nil })
+		synctest.Wait()
+		close(started)
+		got := map[string]bool{}
+		for id := range started {
+			got[id] = true
+		}
+		if len(got) != 2 || !got["slow"] || !got["other"] {
+			t.Fatalf("started %v", got)
+		}
+		close(release)
+		synctest.Wait()
+		tasks.mu.Lock()
+		remaining := len(tasks.inFlight)
+		tasks.mu.Unlock()
+		if remaining != 0 {
+			t.Fatalf("%d slots remain", remaining)
+		}
+	})
+}
+
+type finishedPinPageFake struct {
+	calls   []string
+	retired []core.FinishedKeyPin
+}
+
+func (f *finishedPinPageFake) ListPinnedFinishedKeys(_ context.Context, after string) (core.RelayResponsePayloadPinnedFinishedKeys, error) {
+	f.calls = append(f.calls, after)
+	switch after {
+	case "":
+		return core.RelayResponsePayloadPinnedFinishedKeys{Pins: []core.FinishedKeyPin{{EventKey: "a", PinID: "p1"}}, NextAfter: "a"}, nil
+	case "a":
+		return core.RelayResponsePayloadPinnedFinishedKeys{Pins: []core.FinishedKeyPin{{EventKey: "b", PinID: "p2"}}, NextAfter: "b"}, nil
+	default:
+		return core.RelayResponsePayloadPinnedFinishedKeys{}, nil
+	}
+}
+func (f *finishedPinPageFake) RetireFinishedKeys(_ context.Context, pins []core.FinishedKeyPin) error {
+	f.retired = append(f.retired, pins...)
+	return nil
+}
+func TestFinishedPinPagingPassesUnsettledFront(t *testing.T) {
+	pager := &finishedPinPageFake{}
+	err := retireFinishedPages(context.Background(), pager, func(pins []core.FinishedKeyPin) ([]core.FinishedKeyPin, error) {
+		if pins[0].EventKey == "a" {
+			return nil, nil
+		}
+		return pins, nil
+	})
+	if err != nil || !slices.Equal(pager.calls, []string{"", "a", "b"}) || !slices.Equal(pager.retired, []core.FinishedKeyPin{{EventKey: "b", PinID: "p2"}}) {
+		t.Fatalf("calls=%v retired=%v err=%v", pager.calls, pager.retired, err)
 	}
 }

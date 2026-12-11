@@ -509,7 +509,7 @@ func failuresPath() string {
 
 // recordFailure appends one line. A line this short is one `write` on an
 // append-mode file, so concurrent teardowns do not interleave.
-func recordFailure(release *BuildStateRelease, errorText string) error {
+func recordFailure(release *BuildStateRelease, errorText string) (err error) {
 	path := failuresPath()
 	if parent, ok := pathParent(path); ok && parent != "" {
 		if err := os.MkdirAll(parent, 0o777); err != nil {
@@ -526,7 +526,11 @@ func recordFailure(release *BuildStateRelease, errorText string) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
 	errorRunes := []rune(errorText)
 	if len(errorRunes) > 512 {
 		errorRunes = errorRunes[:512]
@@ -554,15 +558,9 @@ func nowSecs() uint64 {
 	return uint64(seconds)
 }
 
-// cleanupWasInterrupted is whether any error in the chain says the cleanup
-// was cancelled.
+// cleanupWasInterrupted is whether the cleanup was cancelled.
 func cleanupWasInterrupted(err error) bool {
-	for ; err != nil; err = errors.Unwrap(err) {
-		if strings.HasPrefix(err.Error(), "operation cancelled") {
-			return true
-		}
-	}
-	return false
+	return errors.Is(err, core.ErrOperationCancelled)
 }
 
 // ReleaseFailure is a release that failed recently, for `mj doctor`.

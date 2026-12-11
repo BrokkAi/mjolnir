@@ -1,7 +1,7 @@
 // Port of mj-worker/src/acp/goal.rs: its tests module (cfg(all(test,
 // unix))).
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

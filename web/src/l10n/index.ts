@@ -29,7 +29,7 @@ export const AUTO = 'auto';
  * terminal; until then only naming it in the configuration selects it, so
  * nobody is handed a partly translated page for having a matching browser.
  */
-export const DETECTED: readonly Language[] = [];
+export const DETECTED: readonly Language[] = ['fr', 'es', 'pt-BR'];
 
 /** The last resolved language, so the first frame is drawn in it. */
 export const LANGUAGE_STORAGE_KEY = 'mj-language';
@@ -219,6 +219,15 @@ async function show(language: Language): Promise<void> {
   }
   const catalog = await load(language);
   if (wanted === language) apply(language, catalog);
+}
+
+/**
+ * Offer a catalog that is not one of the files, as the tests' pseudo-language
+ * (`__tests__/pseudo.ts`) is, so the configuration can name it like any other.
+ * Nothing in the app calls it.
+ */
+export function registerCatalog(file: CatalogFile): void {
+  loaders.set(file.language, async () => file);
 }
 
 /**

@@ -86,7 +86,7 @@ func TestRegistrationAndPlacementKeepOwnedEnvironmentsSeparate(t *testing.T) {
 	owned := session("owned", "other-project")
 	borrowed := session("borrowed", "project")
 	target := func(placement, id string) core.TargetLocator {
-		return core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers", placement, id)}
+		return core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers", placement, id))}
 	}
 	parent.State = core.SessionStateRunning
 	parent.Target = target("initial", parent.ID)
@@ -373,4 +373,189 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
 	if state.ensureSupportedBy(121) == nil {
 		t.Fatal("revision 121 must not read the migrated store")
 	}
+}
+
+func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *testing.T) {
+	const child = "MJ_ISOLATED_MOVE_REPORT_ROLLBACK"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("database::environments::tests", t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := session("report-parent", "project")
+	parent.State = core.SessionStateRunning
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/parent", parent.ID))}
+	must(SaveSession(&parent))
+	owned := session("report-orchestrator", "project")
+	owned.State = core.SessionStateRunning
+	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/source", owned.ID))}
+	relation := testSubagent(parent.ID, owned.ID)
+	relation.Orchestrator = true
+	must(RegisterSubagentWithStartup(&owned, &relation, nil, nil, nil, true))
+	source, err := SessionEnvironment(owned.ID)
+	must(err)
+	if source == nil {
+		t.Fatal("source environment missing")
+	}
+	sourceDir := "/source/report"
+	destinationDir := "/destination/report"
+	must(RecordSubagentReportDir(owned.ID, sourceDir))
+	moving := moveTestOperation(&owned)
+	must(AcceptMoveOperation(&moving, true))
+	loadedMove, err := LoadMoveOperation(owned.ID)
+	must(err)
+	if loadedMove == nil || loadedMove.SourceReport == nil || loadedMove.SourceReport.Directory == nil || *loadedMove.SourceReport.Directory != sourceDir {
+		t.Fatalf("saved source report = %+v", loadedMove)
+	}
+	sourceSession := owned
+	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/destination", owned.ID))}
+	must(SaveSession(&owned))
+	destination, err := SessionEnvironment(owned.ID)
+	must(err)
+	if destination == nil || destination.ID == source.ID {
+		t.Fatalf("destination environment = %+v", destination)
+	}
+	must(RecordSubagentReportDir(owned.ID, destinationDir))
+	check := func(wantEnvironment, wantDir string) {
+		t.Helper()
+		binding, err := SessionEnvironment(owned.ID)
+		must(err)
+		if binding == nil || binding.ID != wantEnvironment {
+			t.Fatalf("environment = %+v, want %s", binding, wantEnvironment)
+		}
+		report, err := LoadSubagentReport(owned.ID)
+		must(err)
+		if report.ReportDir == nil || *report.ReportDir != wantDir {
+			t.Fatalf("report = %+v, want %s", report, wantDir)
+		}
+	}
+	// Failed teardown publishes without an environment rebind.
+	must(SaveResumedSession(&owned, nil))
+	check(destination.ID, destinationDir)
+	// Confirmed rollback publishes the binding and report pointer together.
+	must(RestoreResumedSession(&sourceSession, source.ID))
+	check(source.ID, sourceDir)
+	ledger, err := EnvironmentReports(destination.ID)
+	must(err)
+	if !reflect.DeepEqual(ledger, [][2]string{{owned.ID, destinationDir}}) {
+		t.Fatalf("destination ledger = %v", ledger)
+	}
+	// With several source reports, restore the exact active source pointer.
+	_, err = submitDatabaseWrite("test_ambiguous_source_report", func(connection *Connection) (unitResult, error) {
+		_, err := connection.Exec("INSERT INTO environment_reports(environment_id, child_session_id, report_dir) VALUES (?1, ?2, ?3)", source.ID, owned.ID, "/source/other")
+		return unitResult{}, err
+	})
+	must(err)
+	must(RestoreResumedSession(&sourceSession, source.ID))
+	check(source.ID, sourceDir)
+	// Restore the exact source pointer even when the current pointer is on the destination.
+	must(RestoreResumedSession(&owned, destination.ID))
+	must(RecordSubagentReportDir(owned.ID, destinationDir))
+	check(destination.ID, destinationDir)
+	must(RestoreResumedSession(&sourceSession, source.ID))
+	check(source.ID, sourceDir)
+	// A saved nil clears the pointer; a legacy missing field leaves it alone.
+	moving.SourceReport = &core.MoveSourceReport{}
+	must(SaveMoveOperation(&moving))
+	must(RestoreResumedSession(&owned, destination.ID))
+	must(RecordSubagentReportDir(owned.ID, destinationDir))
+	must(RestoreResumedSession(&sourceSession, source.ID))
+	report, err := LoadSubagentReport(owned.ID)
+	must(err)
+	if report.ReportDir != nil {
+		t.Fatalf("report directory = %v, want nil", report.ReportDir)
+	}
+	moving.SourceReport = nil
+	must(SaveMoveOperation(&moving))
+	must(RestoreResumedSession(&owned, destination.ID))
+	must(RecordSubagentReportDir(owned.ID, destinationDir))
+	must(RestoreResumedSession(&sourceSession, source.ID))
+	check(source.ID, destinationDir)
+	ledger, err = EnvironmentReports(destination.ID)
+	must(err)
+	if !reflect.DeepEqual(ledger, [][2]string{{owned.ID, destinationDir}}) {
+		t.Fatalf("destination ledger after ambiguous rollback = %v", ledger)
+	}
+	_, err = submitDatabaseWrite("clear_source_report", func(connection *Connection) (unitResult, error) {
+		_, err := connection.Exec("UPDATE subagent_handbacks SET report_dir=NULL WHERE child_session_id=?1", owned.ID)
+		return unitResult{}, err
+	})
+	must(err)
+	moving.SourceReport = nil
+	must(AcceptMoveOperation(&moving, true))
+	loadedMove, err = LoadMoveOperation(owned.ID)
+	must(err)
+	if loadedMove.SourceReport == nil || loadedMove.SourceReport.Directory != nil {
+		t.Fatalf("saved nil source report = %+v", loadedMove.SourceReport)
+	}
+	moving.SourceReport = nil // An older retained Move has no saved field.
+	must(AcceptMoveOperation(&moving, false))
+	loadedMove, err = LoadMoveOperation(owned.ID)
+	must(err)
+	if loadedMove.SourceReport != nil {
+		t.Fatalf("legacy retry recorded a source report: %+v", loadedMove.SourceReport)
+	}
+}
+
+func TestSupersededMoveRestoresExactSourceReport(t *testing.T) {
+	const child = "MJ_TEST_SUPERSEDED_MOVE_REPORT"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("database::environments::tests", t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := session("supersede-parent", "project")
+	parent.State = core.SessionStateRunning
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/parent", parent.ID))}
+	must(SaveSession(&parent))
+	owned := session("supersede-orchestrator", "project")
+	owned.State = core.SessionStateRunning
+	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/source", owned.ID))}
+	relation := testSubagent(parent.ID, owned.ID)
+	relation.Orchestrator = true
+	must(RegisterSubagentWithStartup(&owned, &relation, nil, nil, nil, true))
+	source, err := SessionEnvironment(owned.ID)
+	must(err)
+	must(RecordSubagentReportDir(owned.ID, "/source/historical"))
+	must(RecordSubagentReportDir(owned.ID, "/source/active"))
+	move := moveTestOperation(&owned)
+	must(AcceptMoveOperation(&move, true))
+	sourceRecord := owned
+	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/destination", owned.ID))}
+	must(SaveSession(&owned))
+	destination, err := SessionEnvironment(owned.ID)
+	must(err)
+	must(RecordSubagentReportDir(owned.ID, "/destination/report"))
+	move.Phase = core.MovePhaseCancelled
+	must(SaveMoveOperation(&move))
+	check := func(environmentID, directory string) {
+		t.Helper()
+		binding, err := SessionEnvironment(owned.ID)
+		must(err)
+		report, err := LoadSubagentReport(owned.ID)
+		must(err)
+		if binding == nil || binding.ID != environmentID || report.ReportDir == nil || *report.ReportDir != directory {
+			t.Fatalf("binding=%+v report=%+v, want %s %s", binding, report, environmentID, directory)
+		}
+	}
+	if err := SettleSupersededMoveSourceWithCloseKind(&sourceRecord, &source.ID, "wrong-operation", false, core.CloseKindClose); err == nil {
+		t.Fatal("settlement with wrong operation succeeded")
+	}
+	check(destination.ID, "/destination/report")
+	must(SettleSupersededMoveSourceWithCloseKind(&sourceRecord, &source.ID, move.OperationID, false, core.CloseKindClose))
+	check(source.ID, "/source/active")
 }

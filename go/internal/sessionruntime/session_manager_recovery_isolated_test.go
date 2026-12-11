@@ -102,16 +102,13 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 	workerRoot := filepath.Join(directory, "worker root")
 	exitPath := filepath.Join(workerRoot, core.WorkerExitFile)
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
-	exitRecord := workerstaging.WorkerExitRecordCommand(backend, workerRoot)
+	exitRecord := workerstaging.WorkerExitRecordReadOf(backend, workerRoot)
 	executor := core.ProcessExecutor{}
-	absent, err := executor.Execute(&exitRecord)
+	absent, err := exitRecord.Read(executor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if absent.Status != 0 {
-		t.Fatalf("status = %d", absent.Status)
-	}
-	if absentRecord, err := workerstaging.ReadWorkerExitRecord(absent.Stdout); err != nil || absentRecord != nil {
+	if absentRecord, err := workerstaging.ReadWorkerExitRecord(absent); err != nil || absentRecord != nil {
 		t.Fatalf("an absent exit record read as %+v, %v", absentRecord, err)
 	}
 	if err := os.Mkdir(workerRoot, 0o755); err != nil {
@@ -319,7 +316,7 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	record.State = core.SessionStateRunning
 	for _, target := range []core.TargetLocator{
 		nil,
-		core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/replacement-worker", core.LeasedRelaySession)},
+		core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/replacement-worker", core.LeasedRelaySession))},
 	} {
 		record.Target = target
 		save(&record)

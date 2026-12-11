@@ -77,7 +77,7 @@ func WriteMoveStream(writer io.Writer, archivePath string, keepDir *string, skip
 	if err != nil {
 		return MoveStreamExportReport{}, fmt.Errorf("open archive %s: %w", archivePath, err)
 	}
-	defer archiveFile.Close()
+	defer archiveFile.Close() //nolint:errcheck // read-only handle
 	info, err := archiveFile.Stat()
 	if err != nil {
 		return MoveStreamExportReport{}, fmt.Errorf("stat archive %s: %w", archivePath, err)
@@ -98,8 +98,8 @@ func WriteMoveStream(writer io.Writer, archivePath string, keepDir *string, skip
 	var keepTarTemp *os.File
 	defer func() {
 		if keepTarTemp != nil {
-			keepTarTemp.Close()
-			os.Remove(keepTarTemp.Name())
+			keepTarTemp.Close() //nolint:errcheck // scratch file removed right after; its contents are not kept
+			core.RemoveLeftover(keepTarTemp.Name(), core.LeftoverScratch)
 		}
 	}()
 	var keepTarLen uint64
@@ -201,9 +201,9 @@ func ReceiveMoveStream(reader io.Reader, archiveDest string, expectedSHA256 stri
 	}
 	archivePersisted := false
 	defer func() {
-		archiveTemp.Close()
+		archiveTemp.Close() //nolint:errcheck // closed and checked on the success path
 		if !archivePersisted {
-			os.Remove(archiveTemp.Name())
+			core.RemoveLeftover(archiveTemp.Name(), core.LeftoverScratch)
 		}
 	}()
 	hasher := sha256.New()
@@ -227,7 +227,7 @@ func ReceiveMoveStream(reader io.Reader, archiveDest string, expectedSHA256 stri
 	stageDir := ""
 	defer func() {
 		if stageDir != "" {
-			os.RemoveAll(stageDir)
+			core.RemoveAllLeftover(stageDir, core.LeftoverScratch)
 		}
 	}()
 	var dest string
@@ -254,8 +254,8 @@ func ReceiveMoveStream(reader io.Reader, archiveDest string, expectedSHA256 stri
 			return MoveStreamReceipt{}, fmt.Errorf("create temp keep tar receiver: %w", err)
 		}
 		defer func() {
-			keepTemp.Close()
-			os.Remove(keepTemp.Name())
+			keepTemp.Close() //nolint:errcheck // scratch file removed right after; its contents are not kept
+			core.RemoveLeftover(keepTemp.Name(), core.LeftoverScratch)
 		}()
 		keepBytes, err := copyExactWithHash(reader, keepTemp, keepTarLen, nil)
 		if err != nil {
@@ -302,7 +302,12 @@ func ReceiveMoveStream(reader io.Reader, archiveDest string, expectedSHA256 stri
 		keepCommit = commit
 	}
 
-	archiveTemp.Close()
+	if err := archiveTemp.Close(); err != nil {
+		if keepCommit != nil {
+			keepCommit.rollback()
+		}
+		return MoveStreamReceipt{}, fmt.Errorf("close received archive: %w", err)
+	}
 	if err := os.Rename(archiveTemp.Name(), archiveDest); err != nil {
 		if keepCommit != nil {
 			keepCommit.rollback()
@@ -566,7 +571,7 @@ func appendKeepDirRecursive(builder *tar.Writer, keep core.MoveKeep, relative st
 				return fmt.Errorf("open keep file %s: %w", entryPath, err)
 			}
 			err = appendKeepFile(builder, file, entryRelative)
-			file.Close()
+			file.Close() //nolint:errcheck // read-only handle
 			if err != nil {
 				return fmt.Errorf("append keep file %s: %w", entryRelative, err)
 			}
@@ -635,7 +640,8 @@ func keepTarHeader(metadata fs.FileInfo, relative string, typeflag byte) (*tar.H
 // ExtractKeepTarStrict extracts a `.mj/keep/` tar archive strictly inside
 // dest, refusing any symlink (including dangling symlinks), hard link,
 // absolute path, or `..` traversal, and preserving file/directory
-// permission bits masked to `0o777`.
+// permission bits masked to `0o777` (on Windows, a file's read-only
+// attribute).
 func ExtractKeepTarStrict(tarPath string, dest string) error {
 	metadata, err := os.Lstat(dest)
 	switch {
@@ -664,7 +670,7 @@ func ExtractKeepTarStrict(tarPath string, dest string) error {
 	if err != nil {
 		return fmt.Errorf("open received keep tar %s: %w", tarPath, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	archive := tar.NewReader(file)
 	type deferredMode struct {
 		path string
@@ -769,14 +775,14 @@ func ExtractKeepTarStrict(tarPath string, dest string) error {
 			return err
 		}
 		if _, err := io.Copy(out, archive); err != nil {
-			out.Close()
+			out.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return fmt.Errorf("extract keep file %s: %w", target, err)
 		}
-		if runtime.GOOS != "windows" {
-			if err := out.Chmod(mode); err != nil {
-				out.Close()
-				return fmt.Errorf("chmod keep file %s: %w", target, err)
-			}
+		// On Windows a mode's only bit is the read-only attribute, which
+		// keepTarHeader records there as 0444.
+		if err := out.Chmod(mode); err != nil {
+			out.Close() //nolint:errcheck // already failing; the earlier error is reported
+			return fmt.Errorf("chmod keep file %s: %w", target, err)
 		}
 		if err := out.Close(); err != nil {
 			return fmt.Errorf("extract keep file %s: %w", target, err)

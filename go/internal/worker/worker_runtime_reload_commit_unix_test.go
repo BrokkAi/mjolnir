@@ -1,7 +1,7 @@
 // Port of the tests in mj-worker/src/worker_runtime/reload_commit.rs
 // (`#[cfg(all(test, unix))]`).
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -229,7 +229,7 @@ func TestReloadCommitRetainsLateSourceGrantsAcrossEveryReplayCut(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode := info.Mode().Perm(); mode != 0o600 {
+			if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o600 {
 				t.Fatalf("%s cut %d: receipt mode %o", kind, cut, mode)
 			}
 			for range 2 {
@@ -330,6 +330,7 @@ func TestReloadCommitPrecommitFailureCannotPinAnOldGrantForRetry(t *testing.T) {
 }
 
 func TestReloadCommitRetiredGrantsNeverCrossProfilesOrReplaceSharedLinks(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	for _, shared := range []bool{false, true} {
 		root := t.TempDir()
 		pending := reloadCommitFixture(t, root)
@@ -558,6 +559,7 @@ func reloadCommitCopiedFixture(t *testing.T, root string, kind core.HarnessKind,
 }
 
 func TestReloadCommitRestoresMissingCopiesButNeverSharedLogins(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindKimi, core.HarnessKindClaude} {
 		for _, shared := range []bool{false, true} {
 			root := t.TempDir()
@@ -610,14 +612,14 @@ func TestReloadCommitRestoresMissingCopiesButNeverSharedLogins(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode := info.Mode().Perm(); mode != 0o600 {
+			if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o600 {
 				t.Fatalf("%s: login mode %o", kind, mode)
 			}
 			info, err = os.Stat(filepath.Dir(path))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode := info.Mode().Perm(); mode != 0o700 {
+			if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o700 {
 				t.Fatalf("%s: login directory mode %o", kind, mode)
 			}
 		}
@@ -812,6 +814,7 @@ func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
 
 // Hard-won: 075843136: in-place Move restaged canonical memory over unsynced replica edits
 func TestReloadCommitPreservesUnsyncedProjectMemoryEditAndDeletion(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	pending := reloadCommitFixture(t, root)
 	home := filepath.Join(root, "home")
@@ -894,6 +897,7 @@ func reloadWaitForDirEmpty(t *testing.T, path string) {
 // session put in Error, because removing the consumed candidate returned
 // ENOTEMPTY after the destination profile and launch were already published.
 func TestCommittedReloadRetiresTheCandidateForTheWorkerGC(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	pending := reloadCommitFixture(t, root)
 	if err := commitPendingReload(root, &pending); err != nil {
@@ -936,6 +940,7 @@ func TestCommittedReloadRetiresTheCandidateForTheWorkerGC(t *testing.T) {
 }
 
 func TestAFailedCandidateRetirementDoesNotUnsettleTheCommittedReload(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	pending := reloadCommitFixture(t, root)
 	if err := commitPendingReload(root, &pending); err != nil {
@@ -1103,6 +1108,7 @@ func TestAbandonedCandidatesLeaveTheLiveNamespaceBeforeCleanup(t *testing.T) {
 }
 
 func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	pending := reloadCommitFixture(t, root)
 	external := t.TempDir()
@@ -1146,6 +1152,7 @@ func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *tes
 }
 
 func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	relay, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
@@ -1251,6 +1258,7 @@ func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *
 }
 
 func TestReloadCommitResolvesRelativeSSHProfileHomeFromStartupDirectory(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -1288,6 +1296,7 @@ func TestReloadCommitResolvesRelativeSSHProfileHomeFromStartupDirectory(t *testi
 }
 
 func TestReloadCommitRollsForwardBeforeOverlayAfterPartialOverlayAndAfterLaunchPromotion(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	for cut := range 3 {
 		root := t.TempDir()
 		pending := reloadCommitFixture(t, root)

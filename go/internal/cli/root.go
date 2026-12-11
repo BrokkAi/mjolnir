@@ -7,8 +7,11 @@ package cli
 import (
 	"errors"
 	"io"
+	"strings"
+	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/spf13/cobra"
 )
 
@@ -312,8 +315,10 @@ func group(cmd *cobra.Command, subcommandRequired bool, run func() error) {
 }
 
 // subcommand is a new command for one subcommand variant.
-func subcommand(name, about string) *cobra.Command {
-	return &cobra.Command{Use: name, Short: about}
+func subcommand(name string, about l10n.Text) *cobra.Command {
+	cmd := &cobra.Command{Use: name, Short: string(about)}
+	clapOf(cmd).about = about
+	return cmd
 }
 
 // newCommandTree builds the mj command tree. onParsed receives what the
@@ -322,8 +327,10 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	// clap lists commands in declaration order.
 	cobra.EnableCommandSorting = false
 	var parsed cli
-	root := &cobra.Command{Use: "mj", Short: "ACP session control plane", Version: Version}
+	const rootAbout l10n.Text = "ACP session control plane"
+	root := &cobra.Command{Use: "mj", Short: string(rootAbout), Version: Version}
 	rootClap := clapOf(root)
+	rootClap.about = rootAbout
 	rootClap.option("instance",
 		"Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence",
 		storeOptional(&parsed.instance), withShort("i"), global(), withEnv(core.InstanceEnv), withValueName("NAME"))
@@ -695,8 +702,61 @@ func parseCommandLine(args []string) (cli, error) {
 	return result, nil
 }
 
+// followsConfiguredLanguage is whether this process takes its language from
+// the configuration. Only the real mj process does (FollowConfiguredLanguage):
+// a test runs Main in English whatever the machine's configuration says.
+var followsConfiguredLanguage atomic.Bool
+
+// FollowConfiguredLanguage makes this process speak the language the
+// configuration of the instance it runs for names, from now on: the
+// environment alone decides until the configuration says otherwise, and a
+// daemon placed on another machine keeps its configuration there, so a client
+// with no local `language` follows `auto`. The command line may name another
+// instance (`--instance`); runMain asks again once it has applied it.
+func FollowConfiguredLanguage() {
+	followsConfiguredLanguage.Store(true)
+	configureLanguage()
+}
+
+// speakEnglish words the rest of this process in English: a command whose
+// output is for programs calls it first, so that what it prints and the errors
+// it returns do not depend on a person's language.
+func speakEnglish() { l10n.Configure(string(l10n.English)) }
+
+func configureLanguage() { configureLanguageFrom(core.ConfigPath()) }
+
+func configureLanguageFrom(path string) {
+	if !followsConfiguredLanguage.Load() {
+		return
+	}
+	if language, ok := core.ConfigLanguageFrom(path); ok {
+		l10n.Configure(language)
+	}
+}
+
+// instanceInArguments is the instance an --instance (-i) option names on the
+// command line, which is not parsed yet when the help text is chosen.
+func instanceInArguments(args []string) (string, bool) {
+	for index, argument := range args {
+		switch {
+		case argument == "--":
+			return "", false
+		case (argument == "--instance" || argument == "-i") && index+1 < len(args):
+			return args[index+1], true
+		case strings.HasPrefix(argument, "--instance="):
+			return strings.TrimPrefix(argument, "--instance="), true
+		}
+	}
+	return "", false
+}
+
 // Main runs mj with the process arguments and returns its exit code.
 func Main(args []string, stdout, stderr io.Writer, hooks DaemonHooks) int {
+	// The help text and the parser's messages come before the instance is
+	// applied, so the language of the instance the arguments name is read now.
+	if instance, ok := instanceInArguments(args); ok && core.IsValidInstanceName(strings.TrimSpace(instance)) {
+		configureLanguageFrom(core.ConfigPathForInstance(instance))
+	}
 	root := newCommandTree(func(parsed cli) error { return runMain(parsed, hooks) })
 	command, err := clapParse(root, args)
 	if err != nil {

@@ -86,7 +86,9 @@ func TestUserShellDrainsMoreThanAPipeBufferFromBothStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := userShellFinished(t, events, 10*time.Second, "large-output shell deadlocked")
+	// The wait tells a deadlock from a slow start; Windows PowerShell alone
+	// can take longer than 10 seconds to start when other tests run beside it.
+	result := userShellFinished(t, events, max(10*time.Second, userShellStartAllowance()), "large-output shell deadlocked")
 	if result.Status != core.UserShellStatusExited {
 		t.Fatalf("status = %s", result.Status)
 	}

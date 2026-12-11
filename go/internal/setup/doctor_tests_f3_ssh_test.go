@@ -5,6 +5,7 @@ package setup
 
 import (
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -471,7 +472,7 @@ func TestSSHBareGithubCheckRunsOnlyOnAReachableHost(t *testing.T) {
 
 // Hard-won: e32a6aeef: the default localhost target, not saved in config.toml, got no GitHub check.
 func TestTheDefaultLocalTargetGetsAGithubCheck(t *testing.T) {
-	if !core.HostRunsWorkers {
+	if runtime.GOOS == "windows" {
 		return
 	}
 	config := core.DefaultConfig()

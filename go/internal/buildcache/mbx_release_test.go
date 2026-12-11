@@ -6,7 +6,6 @@
 package buildcache
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -130,15 +129,6 @@ func TestReleaseUsesItsOwnCleanupTimeout(t *testing.T) {
 
 	if recorded == nil || *recorded != 120*time.Second {
 		t.Fatalf("timeout = %v", recorded)
-	}
-}
-
-func TestOnlyAnInterruptedCommandIsReportedAsNotConfirmed(t *testing.T) {
-	if !cleanupWasInterrupted(errors.New("operation cancelled while release")) {
-		t.Fatal("a cancelled command is interrupted")
-	}
-	if cleanupWasInterrupted(errors.New("run sh for release: No such file or directory")) {
-		t.Fatal("a spawn failure is not an interruption")
 	}
 }
 

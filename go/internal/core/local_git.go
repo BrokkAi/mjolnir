@@ -662,9 +662,9 @@ func RepositoryRemoteRepairs(bundle *ProjectBundle, executor CommandExecutor) ([
 		}
 		path := *repository.Local
 		if info, err := os.Stat(path); err != nil || !info.IsDir() {
-			return nil, RefusalPrecondition(fmt.Sprintf(
+			return nil, RefusalPreconditionf(
 				"Project %s: the directory %s does not exist.", debugString(repository.ID), path,
-			))
+			)
 		}
 		if _, err := ResolveLocalRepository(path, executor); err != nil {
 			var repair LocalRemoteRepair
@@ -754,7 +754,7 @@ func DiscoverProjectSource(path string, executor CommandExecutor) (source string
 func defaultFetchRemote(remotes []string) (string, error) {
 	switch {
 	case len(remotes) == 0:
-		return "", RefusalUnusable(noNetworkRemote)
+		return "", RefusalUnusablef(noNetworkRemote)
 	case len(remotes) == 1:
 		return remotes[0], nil
 	case containsString(remotes, "origin"):
@@ -862,7 +862,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	}
 	if err := ValidateNetworkURL(fetchURL); err != nil {
 		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		return NetworkGitSource{}, fmt.Errorf("%w: %w", RefusalUnusable(localRemoteURL), detail)
+		return NetworkGitSource{}, fmt.Errorf("%w: %w", RefusalUnusablef(localRemoteURL), detail)
 	}
 	for _, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {
@@ -934,7 +934,7 @@ func RemoteGitSSHCommand() (string, error) {
 
 func gitOutput(path string, args []string, executor CommandExecutor, purpose string) (CommandOutput, error) {
 	if executor.CancellationRequested() {
-		return CommandOutput{}, fmt.Errorf("operation cancelled while %s", purpose)
+		return CommandOutput{}, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
 	}
 	command := gitCommand(path, args).WithPurpose(purpose)
 	output, err := executor.Execute(&command)
@@ -942,7 +942,7 @@ func gitOutput(path string, args []string, executor CommandExecutor, purpose str
 		return CommandOutput{}, fmt.Errorf("%s in %s: %w", purpose, path, err)
 	}
 	if executor.CancellationRequested() {
-		return CommandOutput{}, fmt.Errorf("operation cancelled while %s", purpose)
+		return CommandOutput{}, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
 	}
 	if output.Status != 0 {
 		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
@@ -965,14 +965,14 @@ func gitText(path string, args []string, executor CommandExecutor, purpose strin
 func gitConfig(path string, key string, executor CommandExecutor) (*string, error) {
 	command := gitCommand(path, []string{"config", "--get", key}).WithPurpose("read Git configuration key")
 	if executor.CancellationRequested() {
-		return nil, errors.New("operation cancelled while read Git configuration")
+		return nil, fmt.Errorf("%w while read Git configuration", ErrOperationCancelled)
 	}
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, fmt.Errorf("read Git configuration key %s: %w", debugString(key), err)
 	}
 	if executor.CancellationRequested() {
-		return nil, errors.New("operation cancelled while read Git configuration")
+		return nil, fmt.Errorf("%w while read Git configuration", ErrOperationCancelled)
 	}
 	switch output.Status {
 	case 0:

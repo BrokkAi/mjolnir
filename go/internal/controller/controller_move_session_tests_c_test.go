@@ -378,42 +378,42 @@ func stagedWriteCommittedLaunch(t *testing.T, workerRoot string, operationID str
 
 // Hard-won: in-place Move staged a stale database native session ID over the live worker's ID.
 func TestInPlaceMoveUsesLiveNativeSessionID(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
 		stagedRunCase(t, "live-native")
 	}
 }
 
 func TestSubagentMoveLiveSameHarnessKeepsCurrentModel(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
 		stagedRunCase(t, "subagent-same")
 	}
 }
 
 func TestSubagentMoveLiveCrossHarnessDiscardsSpawnModel(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
 		stagedRunCase(t, "subagent-cross")
 	}
 }
 
 func TestInPlaceMoveLostReplyRetrySkipsStagingAndRestart(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
 		stagedRunCase(t, "lost-reply")
 	}
 }
 
 func TestInPlaceMoveFailedCommittedReloadAndDeadRecoverySettleDestinationError(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
 		stagedRunCase(t, "failed")
 	}
 }
 
 func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -484,7 +484,7 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 
 // Hard-won: #1673: a reload failure was settled and its hold released after a daemon handoff had closed admission.
 func TestInPlaceMoveReloadFailureAfterAdmissionClosedSettlesNothing(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -522,7 +522,7 @@ func TestInPlaceMoveReloadFailureAfterAdmissionClosedSettlesNothing(t *testing.T
 
 // Hard-won: #1673: an unbounded in-place reload wait outlived daemon shutdown and cancellation.
 func TestInPlaceMoveInterruptDuringReloadReturnsPromptlyAndRecoverySettles(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -593,7 +593,7 @@ func TestInPlaceMoveInterruptDuringReloadReturnsPromptlyAndRecoverySettles(t *te
 }
 
 func TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHandoff(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -781,7 +781,7 @@ func TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHand
 // durable. The Move must keep its fence and closed sub-agent admission, and
 // the same operation must complete on retry.
 func TestLostHoldReplyKeepsTheFenceAndTheSameOperationFinishes(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -854,7 +854,7 @@ func TestLostHoldReplyKeepsTheFenceAndTheSameOperationFinishes(t *testing.T) {
 // failed snapshot persist. It is ambiguous: keep the fence, finish the same
 // operation on retry, and never reopen admission on the failure.
 func TestInternalHoldErrorAfterCommitKeepsTheFenceUntilRetry(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -906,7 +906,7 @@ func TestInternalHoldErrorAfterCommitKeepsTheFenceUntilRetry(t *testing.T) {
 // A typed pre-commit refusal proves the worker holds nothing: the Move
 // clears its fence and reopens sub-agent admission.
 func TestRejectedHoldBeforeCommitClearsTheFenceAndReopensAdmission(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -938,7 +938,7 @@ func TestRejectedHoldBeforeCommitClearsTheFenceAndReopensAdmission(t *testing.T)
 // of entering the cross-target suspend path, and no stale process-local queue
 // hold survives it.
 func TestRetryingDispatchReleasedReleasesAndClearsTheQueueHold(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -1013,7 +1013,7 @@ func TestRetryingDispatchReleasedReleasesAndClearsTheQueueHold(t *testing.T) {
 // A `DispatchReleased` row whose recorded store no longer exists completes:
 // the recreated relay cannot carry the old hold.
 func TestDispatchReleasedWithARecreatedStoreCompletesWithoutARelease(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -1060,7 +1060,7 @@ func TestDispatchReleasedWithARecreatedStoreCompletesWithoutARelease(t *testing.
 // A cancelled fenced Move on a recreated store settles cleanly instead of
 // refusing, and keeps the source because no launch committed.
 func TestCancelledFencedMoveSettlesOnARecreatedStore(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -1102,7 +1102,7 @@ func TestCancelledFencedMoveSettlesOnARecreatedStore(t *testing.T) {
 // failed through the same reconciliation, deciding `started` from the
 // committed launch rather than re-executing the Move.
 func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}

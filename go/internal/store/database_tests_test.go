@@ -35,7 +35,9 @@ import (
 // (Rust: tempfile::tempdir().unwrap().path().join(name)).
 func dtDatabase(t testing.TB, name string) string {
 	t.Helper()
-	return filepath.Join(t.TempDir(), name)
+	path := filepath.Join(t.TempDir(), name)
+	t.Cleanup(func() { discardIdleReaders(path) })
+	return path
 }
 
 // dtMust is Rust's unwrap() on a Result: it panics on an error, which fails
@@ -909,7 +911,7 @@ func TestNormalizedStateRoundTripPreservesChildrenAndOrder(t *testing.T) {
 		Commit:       strings.Repeat("a", 40),
 		Branch:       dtPtr("town/run-123"),
 	}
-	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/var/lib/hel/workers/session-1"}
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/var/lib/hel/workers/session-1")}
 	state.EnvironmentOwners.Insert(record.ID, record.ID)
 	state.Sessions.Insert(record.ID, record)
 	state.MountHistory.Insert("local", []string{"/recent", "/older"})

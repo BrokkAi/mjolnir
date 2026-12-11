@@ -91,7 +91,7 @@ func tbIsResolvedReconciliation(outcome InPlaceMoveReconciliation) bool {
 
 // Hard-won: #1709: Cancelled unfenced in-place Move stayed unresolved forever and blocked sub-agent close and parent handback
 func TestCancelledUnfencedMoveRecoveryResolvesWithoutAWorker(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -146,7 +146,7 @@ func TestCancelledUnfencedMoveRecoveryResolvesWithoutAWorker(t *testing.T) {
 
 // Hard-won: #1709: a crash after Move resolution could close an unconsented source.
 func TestUnfencedCancelReconciliationAtomicallyFailsUnconsentedClosing(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -191,7 +191,7 @@ func TestUnfencedCancelReconciliationAtomicallyFailsUnconsentedClosing(t *testin
 
 // Hard-won: #1709: a pending reload could start a harness during checkpoint-only recovery.
 func TestFencedDeadWorkerWithPendingReloadRefusesCheckpointOnlyReopen(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -246,7 +246,7 @@ func TestFencedDeadWorkerWithPendingReloadRefusesCheckpointOnlyReopen(t *testing
 
 // Hard-won: #1724: a prior completed Move's receipt in launch.json blocked closing a dead worker during a later Move.
 func TestFencedDeadWorkerPreservesPriorMoveReceiptOnCheckpointOnlyReopen(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -294,7 +294,7 @@ func TestFencedDeadWorkerPreservesPriorMoveReceiptOnCheckpointOnlyReopen(t *test
 
 // Hard-won: #1709: an interrupted unfenced Move left live subagent admission closed.
 func TestCancelledUnfencedMoveReopensLiveSubagentAdmission(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -334,7 +334,7 @@ func TestCancelledUnfencedMoveReopensLiveSubagentAdmission(t *testing.T) {
 
 // Hard-won: #1709: resolving without reconnecting an alive worker stranded its admission.
 func TestCancelledUnfencedMoveAliveUnreachableKeepsMoveUnresolved(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -366,7 +366,7 @@ func TestCancelledUnfencedMoveAliveUnreachableKeepsMoveUnresolved(t *testing.T) 
 }
 
 func TestCancelledUnfencedMoveUnreachableTargetKeepsPlacementAndFailsClosing(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -410,7 +410,7 @@ func TestCancelledUnfencedMoveUnreachableTargetKeepsPlacementAndFailsClosing(t *
 
 // Hard-won: in-place Move: repair returned with a settled failed reload's dispatch still held.
 func TestRepairReleasesSettledFailedHoldButKeepsUnsettledStartedHold(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -468,7 +468,7 @@ func TestRepairReleasesSettledFailedHoldButKeepsUnsettledStartedHold(t *testing.
 // commit must preserve `MovePhase::Failed` and the destination `Error`,
 // never overwriting them as a settled cancellation.
 func TestRecoverCancelledFencedMovePreservesFailedAfterCommit(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}

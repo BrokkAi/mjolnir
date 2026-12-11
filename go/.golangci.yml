@@ -9,7 +9,17 @@ linters:
     # a default case stands for Rust's `_` arm.
     - exhaustive
     - gochecksumtype
+    # Catch incorrect use of parallel tests.
+    - tparallel
+    # Log calls: constant messages, snake_case keys (AGENTS.md "Logging").
+    - sloglint
   settings:
+    sloglint:
+      no-mixed-args: true
+      static-msg: true
+      key-naming-case: snake
+      # session_id, profile_id and error are the standard names.
+      forbidden-keys: ["session", "profile", "err"]
     exhaustive:
       default-signifies-exhaustive: true
     gochecksumtype:
@@ -18,6 +28,22 @@ linters:
       exclude-functions:
         # Writing to a BLAKE3 hasher cannot fail; its Write returns nil.
         - (*lukechampine.com/blake3.Hasher).Write
+        # Closing these cannot lose data: rows and statements report their
+        # errors through Rows.Err and the calls that used them, a database
+        # connection's committed transactions are already durable, a read
+        # body has nothing to flush, and a network peer acknowledges data
+        # through its protocol, not through Close. A *os.File and any other
+        # writer are checked where they are closed, or carry
+        # //nolint:errcheck with the reason.
+        - (*database/sql.Rows).Close
+        - (*database/sql.Stmt).Close
+        - (*database/sql.DB).Close
+        - (*database/sql.Conn).Close
+        - (io.ReadCloser).Close
+        - (net.Conn).Close
+        - (net.Listener).Close
+        - (*github.com/BrokkAi/mjolnir/go/internal/store.Connection).Close
+        - (*github.com/BrokkAi/mjolnir/go/internal/worker.relayDBConnection).Close
     staticcheck:
       checks:
         # staticcheck's own defaults (golangci-lint leaves these out too).
@@ -39,11 +65,17 @@ linters:
         - -QF*
   exclusions:
     rules:
-      # Cleanup whose failure the caller cannot act on: closing, rolling
-      # back a transaction that already failed, removing a temporary file.
-      # Check Close where it can lose data (a file being written) by hand.
+      # Rolling back a transaction: after Commit, Rollback returns
+      # sql.ErrTxDone, and after a failure the failure is what is reported.
       - linters: [errcheck]
-        text: "Error return value of .(\\S+\\.(Close|Rollback)|os\\.Remove(All)?). is not checked"
+        text: "Error return value of .\\S+\\.Rollback. is not checked"
+      # A test's files and handles live in its own temporary directory,
+      # which is removed after it, so a failed Close or removal there means
+      # nothing. Production code reports a failed removal through
+      # core.RemoveLeftover, because nothing sweeps temporary files later.
+      - linters: [errcheck]
+        path: _test\.go
+        text: "Error return value of .(os\\.Remove(All)?|\\S+\\.Close). is not checked"
       - linters: [errcheck]
         path: _test\.go
         text: "Error return value of .\\S+\\.Shutdown. is not checked"

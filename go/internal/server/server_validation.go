@@ -64,11 +64,11 @@ func decodePromptAttachmentsOffTask(ctx context.Context, action ControllerAction
 	}
 	store, err := core.AttachmentStoreController(prompt.SessionID)
 	if err != nil {
-		return nil, newApiError(http.StatusInternalServerError, "could not open the attachment store")
+		return nil, newApiErrorf(http.StatusInternalServerError, "could not open the attachment store")
 	}
 	for i := range files {
 		if _, err := store.ReadFile(&files[i]); err != nil {
-			return nil, apiErrorBadRequest("the file attachment is unavailable")
+			return nil, apiErrorBadRequestf("the file attachment is unavailable")
 		}
 	}
 	type pendingBlob struct {
@@ -84,7 +84,7 @@ func decodePromptAttachmentsOffTask(ctx context.Context, action ControllerAction
 			// prevents a reference from another session being smuggled into a
 			// prompt.
 			if _, err := store.Read(&reference); err != nil {
-				return nil, apiErrorBadRequest("the image attachment is unavailable")
+				return nil, apiErrorBadRequestf("the image attachment is unavailable")
 			}
 			image.DataBase64 = ""
 			image.MimeType = reference.MimeType
@@ -94,15 +94,15 @@ func decodePromptAttachmentsOffTask(ctx context.Context, action ControllerAction
 		}
 		decoded, err := decodeStandardBase64(image.DataBase64)
 		if err != nil {
-			return nil, apiErrorBadRequest("image data must be valid base64")
+			return nil, apiErrorBadRequestf("image data must be valid base64")
 		}
 		optimized, err := client.OptimizeImage(decoded)
 		if err != nil {
-			return nil, apiErrorBadRequest("unsupported image format or image could not be decoded")
+			return nil, apiErrorBadRequestf("unsupported image format or image could not be decoded")
 		}
 		reference, err := core.NewAttachmentRef(optimized.Bytes, optimized.MimeType, optimized.Width, optimized.Height)
 		if err != nil {
-			return nil, apiErrorBadRequest("the inline image could not become an attachment")
+			return nil, apiErrorBadRequestf("the inline image could not become an attachment")
 		}
 		pendingBlobs = append(pendingBlobs, pendingBlob{reference: reference, bytes: optimized.Bytes})
 		image.DataBase64 = ""
@@ -118,7 +118,7 @@ func decodePromptAttachmentsOffTask(ctx context.Context, action ControllerAction
 	}
 	for i := range pendingBlobs {
 		if err := store.Install(&pendingBlobs[i].reference, pendingBlobs[i].bytes); err != nil {
-			return nil, newApiError(http.StatusInternalServerError, "could not store the image attachment")
+			return nil, newApiErrorf(http.StatusInternalServerError, "could not store the image attachment")
 		}
 	}
 	prompt.Images = images
@@ -137,7 +137,7 @@ func decodeStandardBase64(text string) ([]byte, error) {
 
 func validatePromptFiles(files []core.FileAttachmentRef) error {
 	if len(files) > core.MaxFiles {
-		return apiErrorBadRequest("a prompt may contain at most 10 files")
+		return apiErrorBadRequestf("a prompt may contain at most 10 files")
 	}
 	for i := range files {
 		if err := files[i].Validate(); err != nil {
@@ -149,30 +149,30 @@ func validatePromptFiles(files []core.FileAttachmentRef) error {
 
 func validatePromptImages(images []ViewerPromptImage) error {
 	if len(images) > MaxPromptImages {
-		return apiErrorBadRequest("a prompt may contain at most 10 images")
+		return apiErrorBadRequestf("a prompt may contain at most 10 images")
 	}
 	for _, image := range images {
 		if !strings.HasPrefix(image.MimeType, "image/") {
-			return apiErrorBadRequest("image mime type must start with image/")
+			return apiErrorBadRequestf("image mime type must start with image/")
 		}
 		if image.Width == 0 || image.Height == 0 {
-			return apiErrorBadRequest("image dimensions must be greater than zero")
+			return apiErrorBadRequestf("image dimensions must be greater than zero")
 		}
 		if reference := image.Attachment; reference != nil {
 			if image.DataBase64 != "" {
-				return apiErrorBadRequest("an image cannot contain both inline data and an attachment")
+				return apiErrorBadRequestf("an image cannot contain both inline data and an attachment")
 			}
 			if reference.MimeType != image.MimeType || reference.Width != image.Width || reference.Height != image.Height {
-				return apiErrorBadRequest("image attachment metadata does not match the prompt")
+				return apiErrorBadRequestf("image attachment metadata does not match the prompt")
 			}
 			continue
 		}
 		decoded, err := decodeStandardBase64(image.DataBase64)
 		if err != nil {
-			return apiErrorBadRequest("image data must be valid base64")
+			return apiErrorBadRequestf("image data must be valid base64")
 		}
 		if len(decoded) == 0 {
-			return apiErrorBadRequest("image data must not be empty")
+			return apiErrorBadRequestf("image data must not be empty")
 		}
 	}
 	return nil
@@ -183,9 +183,9 @@ func validatePromptImages(images []ViewerPromptImage) error {
 // sentence still names the target when a snapshot carries none.
 func resumeRefusal(session *ViewerSession, targetID string) *apiError {
 	if reason, ok := session.ResumeRefusals[targetID]; ok {
-		return apiErrorBadRequest(fmt.Sprintf("this session cannot resume on target \"%s\": %s", targetID, reason))
+		return apiErrorBadRequestf("this session cannot resume on target \"%s\": %s", targetID, reason)
 	}
-	return apiErrorBadRequest(fmt.Sprintf("this session cannot resume on target \"%s\"", targetID))
+	return apiErrorBadRequestf("this session cannot resume on target \"%s\"", targetID)
 }
 
 const (
@@ -204,10 +204,10 @@ func validateMoveSelection(selection *core.MoveSelection, snapshot *ViewerSnapsh
 		selection.ResourceAllocation == nil &&
 		selection.AdditionalMounts == nil &&
 		!selection.ClearResourceAllocation {
-		return apiErrorBadRequest("move must select a profile, a target, or container settings")
+		return apiErrorBadRequestf("move must select a profile, a target, or container settings")
 	}
 	if selection.ClearResourceAllocation && selection.ResourceAllocation != nil {
-		return apiErrorBadRequest("clear resource sizing cannot be combined with an explicit allocation")
+		return apiErrorBadRequestf("clear resource sizing cannot be combined with an explicit allocation")
 	}
 	if selection.ProfileID != nil {
 		if err := validatePublicID(*selection.ProfileID); err != nil {
@@ -246,14 +246,14 @@ func validateMoveSelection(selection *core.MoveSelection, snapshot *ViewerSnapsh
 	}
 	retryableMove := session.MoveRecovery != nil && session.MoveRecovery.CheckpointRetained
 	if !session.Capabilities.MoveSession && !retryableMove {
-		return newApiError(http.StatusConflict, "this session cannot be moved now")
+		return newApiErrorf(http.StatusConflict, "this session cannot be moved now")
 	}
 	return nil
 }
 
 func validateMoveMounts(mounts []core.AdditionalMount) error {
 	if len(mounts) > maxMoveMounts {
-		return apiErrorBadRequest("at most 32 attached directories are allowed")
+		return apiErrorBadRequestf("at most 32 attached directories are allowed")
 	}
 	for _, mount := range mounts {
 		// A source names this controller or an SSH container host; the
@@ -266,7 +266,7 @@ func validateMoveMounts(mounts []core.AdditionalMount) error {
 			{mount.Destination, core.IsAbsolute(mount.Destination)},
 		} {
 			if !path.absolute || slices.Contains(core.PathComponents(path.text), "..") {
-				return apiErrorBadRequest("mount paths must be absolute and must not contain '..'")
+				return apiErrorBadRequestf("mount paths must be absolute and must not contain '..'")
 			}
 		}
 	}
@@ -281,7 +281,7 @@ func validateResumeSettings(additionalMounts *[]core.AdditionalMount, resourceAl
 	}
 	if resourceAllocation != nil && *resourceAllocation != nil {
 		if err := (*resourceAllocation).Validate(); err != nil {
-			return apiErrorBadRequest("resource allocation is invalid")
+			return apiErrorBadRequestf("resource allocation is invalid")
 		}
 	}
 	return nil
@@ -299,10 +299,10 @@ func validateMoveRequest(request *core.MoveSessionRequest, snapshot *ViewerSnaps
 		return newApiError(http.StatusConflict, hint)
 	}
 	if strings.TrimSpace(preparation.OperationID) == "" || strings.TrimSpace(preparation.Fingerprint) == "" {
-		return apiErrorBadRequest("move confirmation is missing its preparation identity")
+		return apiErrorBadRequestf("move confirmation is missing its preparation identity")
 	}
 	if len(preparation.QueuedCommands) > maxMoveQueueItems {
-		return apiErrorBadRequest("move queue is too large; prepare again")
+		return apiErrorBadRequestf("move queue is too large; prepare again")
 	}
 	// The controller checks interruption and queued work against its source
 	// lease after the daemon has classified a potentially lost source.
@@ -316,7 +316,7 @@ func validateMoveRequest(request *core.MoveSessionRequest, snapshot *ViewerSnaps
 // restated there: both must refuse the same text.
 func validatePromptText(text string, hasAttachments bool) error {
 	if strings.HasPrefix(text, "!") {
-		return apiErrorBadRequest("leading ! is reserved for shell commands")
+		return apiErrorBadRequestf("leading ! is reserved for shell commands")
 	}
 	// The worker refuses a relay command over its budget, so a prompt is
 	// held to that budget here, measured as the command the worker receives
@@ -326,7 +326,7 @@ func validatePromptText(text string, hasAttachments bool) error {
 		return apiErrorBadRequest(err.Error())
 	}
 	if strings.TrimSpace(text) == "" && !hasAttachments {
-		return apiErrorBadRequest("prompt must contain text or an attachment")
+		return apiErrorBadRequestf("prompt must contain text or an attachment")
 	}
 	return nil
 }
@@ -442,7 +442,7 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 			var answered bool
 			live, owned, answered = liveSessionConfigOptions(ctx, state, setConfig.SessionID, *harness)
 			if answered && slices.Contains(owned, setConfig.Key) {
-				return apiErrorBadRequest(policyOwnedSetting)
+				return apiErrorBadRequestf(policyOwnedSetting)
 			}
 		}
 	}
@@ -523,9 +523,9 @@ func requireWorkerSource(ctx context.Context, state *serverState, action Control
 		return apiErrorControllerUnavailable()
 	}
 	if problem != nil {
-		return apiErrorBadRequest(fmt.Sprintf(
+		return apiErrorBadRequestf(
 			"target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.",
-			target, *problem))
+			target, *problem)
 	}
 	return nil
 }
@@ -557,7 +557,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		}
 		if session.FailedLaunchRetry &&
 			(typed.ProfileID != session.ProfileID || typed.TargetID != session.TargetID || typed.WorkspaceID != session.WorkspaceID) {
-			return newApiError(http.StatusConflict, "Retry launch uses the session's stored launch request. Retry without changing its settings.")
+			return newApiErrorf(http.StatusConflict, "Retry launch uses the session's stored launch request. Retry without changing its settings.")
 		}
 		if err := requireNamedProfile(snapshot, typed.ProfileID); err != nil {
 			return err
@@ -603,7 +603,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !session.Capabilities.Rename {
-			return apiErrorBadRequest("this session cannot be renamed")
+			return apiErrorBadRequestf("this session cannot be renamed")
 		}
 		return nil
 	case ControllerActionDismissNotification:
@@ -618,7 +618,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		// activity/capability snapshot cannot admit or refuse them. The worker
 		// validates availability and identity atomically.
 		if !IsTurnControlCommand(typed.Command) {
-			return apiErrorBadRequest("unsupported turn-control command")
+			return apiErrorBadRequestf("unsupported turn-control command")
 		}
 		return nil
 	case ControllerActionInterruptTurn:
@@ -630,7 +630,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !session.Capabilities.InterruptTurn {
-			return newApiError(http.StatusConflict, "this session has no turn to cancel")
+			return newApiErrorf(http.StatusConflict, "this session has no turn to cancel")
 		}
 		return nil
 	case ControllerActionSetConfig:
@@ -644,7 +644,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !session.Capabilities.SetPlanMode {
-			return apiErrorBadRequest("this session cannot change plan mode now")
+			return apiErrorBadRequestf("this session cannot change plan mode now")
 		}
 		return nil
 	case ControllerActionChangeWorkspace:
@@ -659,7 +659,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !session.Capabilities.ChangeWorkspace {
-			return apiErrorBadRequest("this session cannot change workspace now")
+			return apiErrorBadRequestf("this session cannot change workspace now")
 		}
 		return nil
 	case ControllerActionSetContainerSettings:
@@ -671,7 +671,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !session.Capabilities.ContainerSettings {
-			return apiErrorBadRequest("this session cannot change container settings now")
+			return apiErrorBadRequestf("this session cannot change container settings now")
 		}
 		return nil
 	case ControllerActionUpgradeContainer:
@@ -685,7 +685,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		}
 		settingsReplacement := typed.Request.Selection.Settings != nil && session.ContainerUpgradeSupported
 		if !(session.Capabilities.Restart || settingsReplacement) || !typed.Request.AcknowledgeWritableLayerLoss {
-			return apiErrorBadRequest("container upgrade is unavailable or writable-layer loss has not been acknowledged")
+			return apiErrorBadRequestf("container upgrade is unavailable or writable-layer loss has not been acknowledged")
 		}
 		return nil
 	case ControllerActionRestart:
@@ -697,7 +697,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !session.Capabilities.Restart {
-			return apiErrorBadRequest("this session cannot be restarted now")
+			return apiErrorBadRequestf("this session cannot be restarted now")
 		}
 		return nil
 	case ControllerActionInterruptAll:
@@ -709,17 +709,17 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !session.Capabilities.InterruptAll {
-			return newApiError(http.StatusConflict, "no turn is running here or in its sub-agents")
+			return newApiErrorf(http.StatusConflict, "no turn is running here or in its sub-agents")
 		}
 		return nil
 	case ControllerActionPushSubscribe:
 		if err := typed.Subscription.Validate(); err != nil {
-			return apiErrorBadRequest("invalid Web Push subscription")
+			return apiErrorBadRequestf("invalid Web Push subscription")
 		}
 		return nil
 	case ControllerActionPushRenew:
 		if err := typed.Subscription.Validate(); err != nil {
-			return apiErrorBadRequest("invalid Web Push subscription")
+			return apiErrorBadRequestf("invalid Web Push subscription")
 		}
 		return nil
 	case ControllerActionPushUnsubscribe, ControllerActionPushTest, ControllerActionCheckAvailability,
@@ -746,7 +746,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if len(typed.Images) > MaxPromptImages {
-			return apiErrorBadRequest("a prompt may contain at most 10 images")
+			return apiErrorBadRequestf("a prompt may contain at most 10 images")
 		}
 		if err := validatePromptFiles(typed.Files); err != nil {
 			return err
@@ -755,7 +755,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if len(typed.Images) != 0 && !session.PromptImagesSupported {
-			return apiErrorBadRequest("this session does not support image prompts")
+			return apiErrorBadRequestf("this session does not support image prompts")
 		}
 		return nil
 	case ControllerActionRunShell:
@@ -763,7 +763,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if strings.TrimSpace(typed.Command) == "" || utf8.RuneCountInString(typed.Command) > maxShellCommandChars {
-			return apiErrorBadRequest("shell command must contain 1-65536 characters")
+			return apiErrorBadRequestf("shell command must contain 1-65536 characters")
 		}
 		return nil
 	case ControllerActionCancelShell:
@@ -778,7 +778,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !slices.ContainsFunc(session.ActiveUserShells, func(shell ViewerUserShell) bool { return shell.ID == typed.ShellCommandID }) {
-			return apiErrorBadRequest("unknown active shell command")
+			return apiErrorBadRequestf("unknown active shell command")
 		}
 		return nil
 	case ControllerActionRemoveQueuedPrompt:
@@ -843,7 +843,7 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 			slices.ContainsFunc(reviewers, func(choice core.SubagentChoice) bool {
 				return invalidReviewText(choice.Model) || choice.Effort != nil && invalidReviewText(*choice.Effort)
 			}) {
-			return apiErrorBadRequest("reviewers must name 1-3 plain-text models and optional efforts")
+			return apiErrorBadRequestf("reviewers must name 1-3 plain-text models and optional efforts")
 		}
 	}
 	if action.WorkspaceID != "" {
@@ -869,7 +869,7 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		slices.ContainsFunc(action.DirtyAck, func(repository string) bool {
 			return strings.TrimSpace(repository) == "" || len(repository) > 256
 		}) {
-		return apiErrorBadRequest("dirty acknowledgement must name 0-32 repositories")
+		return apiErrorBadRequestf("dirty acknowledgement must name 0-32 repositories")
 	}
 	if err := requireNamedProfile(snapshot, action.ProfileID); err != nil {
 		return err
@@ -885,7 +885,7 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		return apiErrorBadRequest(err.Error())
 	}
 	if target.RequiresProjectDirectory && len(action.AdditionalMounts) != 0 {
-		return apiErrorBadRequest("attached directories are unsupported for bare targets")
+		return apiErrorBadRequestf("attached directories are unsupported for bare targets")
 	}
 	var allocation core.SessionResourceAllocation
 	if action.ResourceAllocation != nil {
@@ -906,16 +906,16 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 	if container, ok := allocation.(core.SessionResourceAllocationContainer); ok && target.ContainerHostLimits != nil {
 		limits := target.ContainerHostLimits
 		if container.Cpus > limits.Cpus || container.MemoryBytes > limits.MemoryBytes {
-			return apiErrorBadRequest("container resource allocation exceeds this host's reported CPU or memory limit")
+			return apiErrorBadRequestf("container resource allocation exceeds this host's reported CPU or memory limit")
 		}
 	}
 	// Bare sessions open the selected directory; the browser has no bundle
 	// selection to supply for that flow.
 	if !target.RequiresProjectDirectory && action.BundleID == "" {
 		if action.ProjectDirectory != nil {
-			return apiErrorBadRequest("container targets require bundle_id, not project_directory")
+			return apiErrorBadRequestf("container targets require bundle_id, not project_directory")
 		}
-		return apiErrorBadRequest("bundle_id is required for container targets")
+		return apiErrorBadRequestf("bundle_id is required for container targets")
 	}
 	if !target.RequiresProjectDirectory || action.BundleID != "" {
 		if err := validatePublicIDField("bundle_id", action.BundleID); err != nil {
@@ -926,14 +926,14 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		}
 	}
 	if action.CreateManagedWorktree != nil && *action.CreateManagedWorktree && !target.RequiresProjectDirectory {
-		return apiErrorBadRequest("managed worktree creation requires a bare Git project")
+		return apiErrorBadRequestf("managed worktree creation requires a bare Git project")
 	}
 	if target.RequiresProjectDirectory != (action.ProjectDirectory != nil) {
-		return apiErrorBadRequest("project_directory is required exactly for bare targets")
+		return apiErrorBadRequestf("project_directory is required exactly for bare targets")
 	}
 	if directory := action.ProjectDirectory; directory != nil {
 		if core.ValidateAbsoluteInput(*directory) != nil || slices.Contains(core.PathComponents(*directory), "..") {
-			return apiErrorBadRequest("project_directory must be an absolute safe path")
+			return apiErrorBadRequestf("project_directory must be an absolute safe path")
 		}
 	}
 	return nil
@@ -948,10 +948,10 @@ func validateSetConfig(action ControllerActionSetConfig, snapshot *ViewerSnapsho
 		return err
 	}
 	if slices.Contains(session.PolicyConfigKeys, action.Key) {
-		return apiErrorBadRequest(policyOwnedSetting)
+		return apiErrorBadRequestf(policyOwnedSetting)
 	}
 	if !session.Capabilities.SetConfig {
-		return apiErrorBadRequest("this session cannot change configuration now")
+		return apiErrorBadRequestf("this session cannot change configuration now")
 	}
 	// The harness decides what it accepts. Forwarding a key it never
 	// advertised, or a value outside the ones it offered, asks it to refuse
@@ -975,14 +975,14 @@ func validateSetConfig(action ControllerActionSetConfig, snapshot *ViewerSnapsho
 	if !slices.ContainsFunc(options[index].Choices, func(choice ViewerConfigChoice) bool { return choice.Value == action.Value }) {
 		if action.Key == "model" {
 			// Antigravity also hides its third-party pool's models.
-			setting := "models setting"
 			if session.HarnessKind == core.HarnessKindAntigravity.ID() {
-				setting = "models and third_party_models settings"
+				return apiErrorBadRequestf("this agent does not offer that model; check profile %s's models and third_party_models settings",
+					core.RustDebugString(session.ProfileID))
 			}
-			return apiErrorBadRequest(fmt.Sprintf("this agent does not offer that model; check profile %s's %s",
-				core.RustDebugString(session.ProfileID), setting))
+			return apiErrorBadRequestf("this agent does not offer that model; check profile %s's models setting",
+				core.RustDebugString(session.ProfileID))
 		}
-		return apiErrorBadRequest("this agent does not offer that value for that setting")
+		return apiErrorBadRequestf("this agent does not offer that value for that setting")
 	}
 	return nil
 }
@@ -1002,18 +1002,18 @@ func validateRespondElicitation(action ControllerActionRespondElicitation, snaps
 		return request.ID == action.ElicitationID
 	})
 	if index < 0 {
-		return apiErrorNotFound("unknown elicitation")
+		return apiErrorNotFoundf("unknown elicitation")
 	}
 	encoded, encodeErr := core.SerdeJSON(action.Response)
 	if encodeErr != nil || len(encoded) > core.MaxElicitationBytes {
-		return apiErrorBadRequest("elicitation answer is too large")
+		return apiErrorBadRequestf("elicitation answer is too large")
 	}
 	// The answer has to satisfy the question the agent actually asked. A phone
 	// can post one for a request the session has already replaced, and
 	// forwarding that would answer a live question with content the agent never
 	// offered.
 	if err := session.PendingElicitations[index].ValidateResponse(&action.Response); err != nil {
-		return apiErrorBadRequest("the answer does not match this elicitation request")
+		return apiErrorBadRequestf("the answer does not match this elicitation request")
 	}
 	return nil
 }
@@ -1022,7 +1022,7 @@ func validatePublicIDField(field, id string) error {
 	// The validator's own sentence quotes the id; this one states the rule
 	// without echoing caller input back to a browser.
 	if err := core.ValidateID(field, id); err != nil {
-		return apiErrorBadRequest(fmt.Sprintf("invalid %s; use 1-64 ASCII letters, digits, '.', '-' or '_'", field))
+		return apiErrorBadRequestf("invalid %s; use 1-64 ASCII letters, digits, '.', '-' or '_'", field)
 	}
 	return nil
 }
@@ -1033,7 +1033,7 @@ func validatePublicID(id string) error {
 
 func validateTitle(title string) error {
 	if strings.TrimSpace(title) == "" || utf8.RuneCountInString(title) > maxTitleChars {
-		return apiErrorBadRequest("title must contain 1-120 characters")
+		return apiErrorBadRequestf("title must contain 1-120 characters")
 	}
 	return nil
 }
@@ -1042,7 +1042,7 @@ func requireSessionRecord(snapshot *ViewerSnapshot, id string) (*ViewerSession, 
 	if session := snapshot.Sessions.Rows.GetShared(id); session != nil {
 		return session, nil
 	}
-	return nil, apiErrorNotFound("unknown session")
+	return nil, apiErrorNotFoundf("unknown session")
 }
 
 // requireListedWorkspace refuses a workspace the store does not list.
@@ -1059,10 +1059,10 @@ func requireListedWorkspace(ctx context.Context, state *serverState, id string) 
 	workspace, err := state.subagent.Workspace(ctx, id)
 	if err != nil {
 		slog.Warn("workspace lookup failed", "error", err.Error())
-		return newApiError(http.StatusInternalServerError, "could not read the workspace list")
+		return newApiErrorf(http.StatusInternalServerError, "could not read the workspace list")
 	}
 	if workspace == nil {
-		return apiErrorBadRequest("unknown workspace")
+		return apiErrorBadRequestf("unknown workspace")
 	}
 	return nil
 }
@@ -1073,7 +1073,7 @@ func requireProfile(snapshot *ViewerSnapshot, id string) (*ViewerProfile, error)
 			return &snapshot.Profiles[i], nil
 		}
 	}
-	return nil, apiErrorBadRequest("unknown profile")
+	return nil, apiErrorBadRequestf("unknown profile")
 }
 
 // requireNamedProfile accepts a profile the request names explicitly: enabled,
@@ -1092,7 +1092,7 @@ func requireTarget(snapshot *ViewerSnapshot, id string) (*ViewerTarget, error) {
 			return &snapshot.Targets[i], nil
 		}
 	}
-	return nil, apiErrorBadRequest("unknown target")
+	return nil, apiErrorBadRequestf("unknown target")
 }
 
 // requireLaunchableTarget is a target a session may be launched on: it
@@ -1105,9 +1105,9 @@ func requireLaunchableTarget(snapshot *ViewerSnapshot, id string) (*ViewerTarget
 		return nil, err
 	}
 	if target.RuntimeMissing {
-		return nil, apiErrorBadRequest(fmt.Sprintf(
+		return nil, apiErrorBadRequestf(
 			"target \"%s\" cannot run sessions: %s. Install it or choose another target.",
-			id, targets.EngineNotInstalled(engineName(target.Kind))))
+			id, targets.EngineNotInstalled(engineName(target.Kind)))
 	}
 	return target, nil
 }
@@ -1132,7 +1132,7 @@ func requireBundle(snapshot *ViewerSnapshot, id string) error {
 			return nil
 		}
 	}
-	return apiErrorBadRequest("unknown bundle")
+	return apiErrorBadRequestf("unknown bundle")
 }
 
 // PhonePromptBlocks is the ACP content blocks one phone prompt becomes: its

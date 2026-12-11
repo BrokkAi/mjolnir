@@ -36,7 +36,7 @@ func TestOwningSettlementRecordsKindAfterClosing(t *testing.T) {
 	} {
 		session := store.CheckpointTestSession(entry.id)
 		session.State = core.SessionStateError
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/" + entry.id}
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/" + entry.id)}
 		requireNoError(t, store.SaveSession(&session))
 		session.State = core.SessionStateClosing
 		requireNoError(t, store.SaveLifecycleSession(&session))
@@ -113,7 +113,7 @@ func TestRetainedNonPodmanCleanupRecordsABlockUntilPlacementChanges(t *testing.T
 	id := "0123456789abcdef0123456789abcdef"
 	controller := StoppedPodmanCleanupController(id)
 	podman := core.DeepClone(controller.State.Sessions.Index(id).Target)
-	controller.State.Sessions.IndexMut(id).Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/tmp/retained", id)}
+	controller.State.Sessions.IndexMut(id).Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/tmp/retained", id))}
 	PersistControllerFixture(&controller)
 	_, err := lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil })
@@ -127,6 +127,31 @@ func TestRetainedNonPodmanCleanupRecordsABlockUntilPlacementChanges(t *testing.T
 	controller.State.Sessions.IndexMut(id).Target = podman
 	if controller.DeferredCleanupFailureUnchanged(id) {
 		t.Fatal("the recorded cleanup failure is unchanged after the placement changed")
+	}
+}
+
+// Hard-won: #1986: a cleanup that kept the checkout for want of a recovery copy was retried at every daemon start.
+func TestKeptCheckoutCleanupRecordsABlockUntilARecoveryCopyExists(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	id := "0123456789abcdef0123456789abcdef"
+	controller := StoppedPodmanCleanupController(id)
+	PersistControllerFixture(&controller)
+	_, err := lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil })
+	})
+	if err == nil || !strings.Contains(alternateErrorText(err), "kept the checkout") {
+		t.Fatalf("cleanup without a recovery copy: %v", err)
+	}
+	if !controller.DeferredCleanupFailureUnchanged(id) {
+		t.Fatal("the recorded cleanup failure is not unchanged while no recovery copy exists")
+	}
+	checkpointMetadata := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
+	controller.State.Sessions.IndexMut(id).Checkpoint = &checkpointMetadata
+	if controller.DeferredCleanupFailureUnchanged(id) {
+		t.Fatal("the recorded cleanup failure is unchanged after a verified recovery copy appeared")
 	}
 }
 

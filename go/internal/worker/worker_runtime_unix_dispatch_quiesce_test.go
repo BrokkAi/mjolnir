@@ -1,7 +1,7 @@
 // Port of the quiescence tests of mj-worker/src/worker_runtime/unix/dispatch.rs:
 // its mcode_restart_tests and the quiescence tests of startup_tests.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

@@ -1,5 +1,8 @@
 // Port of the `cfg(any(target_os = "linux", target_os = "macos"))` tests of
 // mj-worker/src/cpu_usage.rs.
+//
+// Linux and macOS only: a Windows worker samples no CPU time
+// (cpu_usage_windows.go; #1797).
 
 //go:build linux || darwin
 

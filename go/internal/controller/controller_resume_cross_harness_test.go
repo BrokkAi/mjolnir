@@ -479,6 +479,7 @@ func TestCrossHarnessProvisionCancellationStopsTheNextCommand(t *testing.T) {
 }
 
 func TestResolveMoveKeepDirMatchesWorkerStartupForSubdirsNestedReposAndPlainDirs(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	temp := t.TempDir()
 	repo := filepath.Join(temp, "repo")
 	sub := filepath.Join(repo, "packages/app")

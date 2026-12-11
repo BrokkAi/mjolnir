@@ -651,7 +651,7 @@ func TestInterruptedEc2RetirementRequeriesBeforeSkippingCleanup(t *testing.T) {
 
 // Hard-won: old-placement cleanup cleared the replacement worker's restart intent.
 func TestRetiringAMoveSourcePreservesTheDestinationRestartIntent(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	if !isolatedEnvironmentChild(t, "MJ_TEST_MOVE_SOURCE_RETIREMENT") {
 		return
 	}
@@ -712,7 +712,7 @@ func retiringAMoveSourceChild(t *testing.T) {
 
 // Hard-won: #1506: retirement serialized historical workers and stopped each twice.
 func TestRetirementDrainsAnAdmittedChildAndRefusesLaterLaunchAndRegistration(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	if !isolatedEnvironmentChild(t, "MJ_TEST_ENVIRONMENT_ADMISSION") {
 		return
 	}

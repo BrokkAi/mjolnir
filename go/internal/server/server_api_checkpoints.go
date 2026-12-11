@@ -102,10 +102,8 @@ func ApiFailureFromPurgeUntracked(failure PurgeUntrackedFailure) *ApiFailure {
 	case PurgeUntrackedFailureInternal:
 		return NewApiFailure(http.StatusInternalServerError, failure.Message)
 	}
-	return NewApiFailure(http.StatusInternalServerError, "unknown purge failure")
+	return NewApiFailure(http.StatusInternalServerError, "unknown purge failure") //l10n:ignore internal invariant: a failure kind this daemon does not produce
 }
-
-const purgeUntrackedSelector = "name exactly one of session_id or all"
 
 // validatePurgeUntrackedRequest: `session_id` and `all` are alternatives. An
 // empty id is not a session.
@@ -119,7 +117,7 @@ func validatePurgeUntrackedRequest(request *PurgeUntrackedRequest) error {
 	case request.SessionID == nil && request.All:
 		return nil
 	}
-	return ApiFailureBadRequest(purgeUntrackedSelector)
+	return ApiFailureBadRequestf("name exactly one of session_id or all")
 }
 
 // purgeUntracked is `POST /api/v1/checkpoints/purge-untracked`. Extractors:
@@ -136,7 +134,7 @@ func purgeUntracked(ctx context.Context, state *serverState, r *http.Request) (*
 		recordRequestSession(ctx, *request.SessionID)
 	}
 	if state.subagent == nil {
-		return nil, ApiFailureUnavailable("the controller is unavailable")
+		return nil, ApiFailureUnavailablef("the controller is unavailable")
 	}
 	report, err := state.subagent.PurgeUntracked(ctx, request)
 	if err != nil {

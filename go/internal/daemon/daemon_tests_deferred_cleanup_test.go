@@ -29,6 +29,7 @@ const deferredCleanupTestTimeout = 60 * time.Second
 
 // Hard-won: #1628: daemon handoff waited for deferred storage removal before cancelling it.
 func TestDeferredCleanupYieldsHandoffReapsRemovalAndRetriesOnStartup(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	root, phase, isChild := resumeDeferredCleanupTest(t, "handoff", "recovery")
 	if !isChild {
 		return

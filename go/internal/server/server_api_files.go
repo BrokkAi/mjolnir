@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -42,14 +43,14 @@ func diff(ctx context.Context, state *serverState, r *http.Request) (*Response, 
 		case key == "json" && asJSON == nil:
 			// `bool::from_str` accepts exactly these two spellings.
 			if value != "true" && value != "false" {
-				return nil, ApiFailureBadRequest("json must be true or false")
+				return nil, ApiFailureBadRequestf("json must be true or false")
 			}
 			parsed := value == "true"
 			asJSON = &parsed
 		case key == "path":
 			options.Paths = append(options.Paths, value)
 		default:
-			return nil, ApiFailureBadRequest(fmt.Sprintf("unknown or repeated diff option %s", core.RustDebugString(key)))
+			return nil, ApiFailureBadRequestf("unknown or repeated diff option %s", core.RustDebugString(key))
 		}
 	}
 	options.JSON = asJSON != nil && *asJSON
@@ -82,7 +83,7 @@ func diff(ctx context.Context, state *serverState, r *http.Request) (*Response, 
 func validateSessionFilePath(path string) error {
 	rooted := strings.HasPrefix(path, "/") || filepath.Separator == '\\' && strings.HasPrefix(path, `\`)
 	if path == "" || rooted || filepath.IsAbs(path) || filepath.VolumeName(path) != "" {
-		return ApiFailureBadRequest("path must be relative to the directory the session's agent runs in")
+		return ApiFailureBadRequestf("path must be relative to the directory the session's agent runs in")
 	}
 	return nil
 }
@@ -317,7 +318,7 @@ func writeFile(ctx context.Context, state *serverState, r *http.Request) (*Respo
 	if values := r.Header.Values("Content-Length"); len(values) > 0 {
 		length, ok := parseContentLength(values[0])
 		if !ok {
-			return nil, ApiFailureBadRequest("invalid Content-Length header")
+			return nil, ApiFailureBadRequestf("invalid Content-Length header")
 		}
 		expectedLen = &length
 	}
@@ -328,7 +329,7 @@ func writeFile(ctx context.Context, state *serverState, r *http.Request) (*Respo
 			return nil, err
 		}
 		if !session.IsIdle || session.Lifecycle != sessionruntime.ViewerLifecycleCategoryLive {
-			return nil, ApiFailureConflict("session must be live and idle for file injection")
+			return nil, ApiFailureConflictf("session must be live and idle for file injection")
 		}
 	}
 	backend, err := backend(state)
@@ -472,10 +473,10 @@ func (b *fetchedBody) Close() error {
 // handoffUnavailable is the failure of a repeatable read that a shutdown
 // interrupted: 503 with the handoff code, so the client may reconnect and
 // repeat it.
-func handoffUnavailable(message string) func() error {
+func handoffUnavailable(format l10n.Text, args ...any) func() error {
 	return func() error {
 		code := DaemonHandoffCode
-		return ApiFailureUnavailable(message).WithCode(&code)
+		return ApiFailureUnavailablef(format, args...).WithCode(&code)
 	}
 }
 
@@ -595,7 +596,7 @@ func readFile(ctx context.Context, state *serverState, r *http.Request) (*Respon
 	}
 	path := strings.TrimFunc(query.Path, unicode.IsSpace)
 	if path == "" {
-		return nil, ApiFailureBadRequest("path must name a file or directory on the session's target")
+		return nil, ApiFailureBadRequestf("path must name a file or directory on the session's target")
 	}
 	mode := checkpoint.FetchModeContent
 	if query.List {
@@ -676,7 +677,7 @@ func export(ctx context.Context, state *serverState, r *http.Request) (*Response
 			branch = strings.TrimFunc(*request.Branch, unicode.IsSpace)
 		}
 		if branch == "" {
-			return nil, ApiFailureBadRequest("a branch export needs a branch name")
+			return nil, ApiFailureBadRequestf("a branch export needs a branch name")
 		}
 		pushed, err := backend.PushBranch(ctx, sessionID, branch)
 		if err != nil {
@@ -707,5 +708,5 @@ func export(ctx context.Context, state *serverState, r *http.Request) (*Response
 		response.Header.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
 		return response, nil
 	}
-	return nil, ApiFailureBadRequest(fmt.Sprintf("unknown export kind %s", core.RustDebugString(string(request.Kind))))
+	return nil, ApiFailureBadRequestf("unknown export kind %s", core.RustDebugString(string(request.Kind)))
 }

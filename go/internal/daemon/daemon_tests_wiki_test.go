@@ -188,7 +188,6 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 // governs ahead of the target's configured size. An explicit allocation
 // in the request still wins unchanged.
 func TestWikiRestoreAllocationResolvesTheIdentifiedBundleDefault(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}

@@ -243,9 +243,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [subagentOptionsLoading, setSubagentOptionsLoading] = useState(false);
   const [subagentOptionsError, setSubagentOptionsError] = useState('');
 
-  const [oracleEdit, setOracleEdit] = useState<{ scope: string; enabled: boolean } | null>(null);
-  const [oracleModel, setOracleModel] = useState('');
-  const [oracleEffort, setOracleEffort] = useState('');
   const [reviewMode, setReviewMode] = useState<ReviewMode>('inherit');
 
   const [noProjectMemory, setNoProjectMemory] = useState(false);
@@ -269,6 +266,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [launchError, setLaunchError] = useState('');
 
   const initialized = useRef(false);
+  // Set by the first account the user picks, in the click that picks it, so the
+  // one-time defaults below can tell a choice from the initial blank.
+  const accountPicked = useRef(false);
   const worktreeKey = useRef('');
   const sizingTarget = useRef('');
   const lastTarget = useRef('');
@@ -326,18 +326,28 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     return () => controller.abort();
   }, [providersReloadNonce]);
 
+  // An explicit account pick: a profile id, or '' for Auto (Primary).
+  const chooseProfile = (id: string) => {
+    accountPicked.current = true;
+    providerGeneration.current += 1;
+    setAutoProvider(null);
+    setProfileId(id);
+  };
+
   useEffect(() => {
     if (!options || !providersLoaded || initialized.current) return;
     initialized.current = true;
     const preferredProfile = options.default?.profile_id;
     const preferredTarget = options.default?.target_id;
-    setProfileId(
-      preferredProfile && options.profiles.some(profile => profile.id === preferredProfile)
-        ? preferredProfile
-        : options.primary_configured
-          ? ''
-          : (options.profiles[0]?.id ?? ''),
-    );
+    if (!accountPicked.current) {
+      setProfileId(
+        preferredProfile && options.profiles.some(profile => profile.id === preferredProfile)
+          ? preferredProfile
+          : options.primary_configured
+            ? ''
+            : (options.profiles[0]?.id ?? ''),
+      );
+    }
     const preferred = options.profiles.find(profile => profile.id === preferredProfile) ?? (!options.primary_configured ? options.profiles[0] : undefined);
     if (preferred && providers[preferred.id]) setExpandedProviders([JSON.stringify(providers[preferred.id])]);
     setTargetId(initialTarget(listedTargets(options), preferredTarget));
@@ -687,29 +697,13 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     return () => controller.abort();
   }, [delegationMode, profileId]);
 
-  const profileCapabilities = meta?.profile_capabilities?.profiles?.[profileId];
-  const capabilityChoices =
-    profileCapabilities?.choices.status === 'ready' ? profileCapabilities.choices.value : null;
-  const oracleModels = capabilityChoices?.models ?? [];
-  const oracleEfforts = capabilityChoices?.efforts ?? [];
   const provider = autoProvider ?? ownEntry(providers, profileId);
   // The preference maps share a namespace with legacy profile IDs.
   const providerKey = provider ? `provider:${JSON.stringify(provider)}` : '';
-  const oracleScope = autoProvider ? providerKey : profileId;
-  const oracleOverride = oracleEdit?.scope === oracleScope ? oracleEdit.enabled : null;
-  const rememberedOracle =
-    ownEntry(meta?.last_oracle_choices, providerKey) ??
-    ownEntry(meta?.last_oracle_choices, profileId);
   const rememberedDelegation =
     ownEntry(meta?.last_subagent_policies, providerKey) ??
     ownEntry(meta?.last_subagent_policies, profileId) ??
     meta?.last_subagent_policies?.[''];
-  const oracleApplicable = Boolean(
-    meta?.oracle_configured || viewerTarget?.oracle_configured || rememberedOracle !== undefined,
-  );
-  const showsSavedOracle = provider !== undefined && rememberedOracle !== undefined;
-  const oracleEnabled = oracleOverride ?? (showsSavedOracle ? rememberedOracle : undefined) ?? false;
-
   /* ---------------------------------------------------------------------- */
   /* Project actions                                                         */
   /* ---------------------------------------------------------------------- */
@@ -892,13 +886,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (base.trim()) action.base = base.trim();
     if (noLaterHistory && at.trim()) action.no_later_history = true;
     if (subagentPolicy) action.subagents = subagentPolicy;
-    if (oracleOverride !== null) action.oracle = oracleOverride;
-    if (oracleEnabled && oracleModel) {
-      action.oracle_choice = {
-        model: oracleModel,
-        ...(oracleEffort ? { effort: oracleEffort } : {}),
-      };
-    }
     if (reviewMode !== 'inherit') {
       action.review = { mode: reviewMode } satisfies SessionReview;
     }
@@ -937,10 +924,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     base,
     noLaterHistory,
     subagentPolicy,
-    oracleEnabled,
-    oracleOverride,
-    oracleModel,
-    oracleEffort,
     reviewMode,
     noProjectMemory,
     noGithubEvents,
@@ -1343,20 +1326,20 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
 
       <Section title={t('3 · Account')} description={t("Availability is the daemon's last check.")}>
         <div role="group" aria-label={t('Profile')} className="flex flex-col gap-2">
-          {options?.primary_configured && <button type="button" aria-pressed={autoPrimary} onClick={() => { providerGeneration.current += 1; setAutoProvider(null); setProfileId(''); }} className="rounded-lg border border-line p-2 text-left text-sm">{t('Auto (Primary)')}</button>}
+          {options?.primary_configured && <button type="button" aria-pressed={autoPrimary} onClick={() => chooseProfile('')} className="rounded-lg border border-line p-2 text-left text-sm">{t('Auto (Primary)')}</button>}
           {providerGroups.map(([key, group]) => {
             const label = providerLabel(group.provider);
             const selected = autoProvider !== null && JSON.stringify(autoProvider) === key;
             const expanded = expandedProviders.includes(key);
             return <div key={key} className="rounded-lg border border-line">
-              <div className="flex items-center"><button type="button" aria-pressed={selected} onClick={() => { if (!selected) { providerGeneration.current += 1; setResolvedTarget(null); setAutoProvider(group.provider); } else if (providerError || providerPending) { providerGeneration.current += 1; setProviderSelectRetryNonce(value => value + 1); } }} className="min-w-0 flex-1 p-2 text-left text-sm">{!selected || providerError ? tf('Auto (%s)', label) : providerPending ? tf('Auto (%s) · Resolving…', label) : tf('Auto (%s) → %s', label, profileId)}</button>
+              <div className="flex items-center"><button type="button" aria-pressed={selected} onClick={() => { if (!selected) { accountPicked.current = true; providerGeneration.current += 1; setResolvedTarget(null); setAutoProvider(group.provider); } else if (providerError || providerPending) { providerGeneration.current += 1; setProviderSelectRetryNonce(value => value + 1); } }} className="min-w-0 flex-1 p-2 text-left text-sm">{!selected || providerError ? tf('Auto (%s)', label) : providerPending ? tf('Auto (%s) · Resolving…', label) : tf('Auto (%s) → %s', label, profileId)}</button>
                 <button type="button" aria-label={expanded ? tf('Collapse %s accounts', label) : tf('Expand %s accounts', label)} aria-expanded={expanded} onClick={() => setExpandedProviders(current => expanded ? current.filter(value => value !== key) : [...current, key])} className="p-2 text-xs text-muted">{tn(group.profiles.length, '%d account', '%d accounts', group.profiles.length)} {expanded ? '▴' : '▾'}</button></div>
               {selected && providerError && <div role="alert" className="flex items-center gap-2 px-2 pb-2 text-xs text-danger">{tf('Could not select an account: %s', providerError)} <button type="button" onClick={() => { providerGeneration.current += 1; setProviderSelectRetryNonce(value => value + 1); }} className="underline">{t('Retry')}</button></div>}
-              {expanded && group.profiles.map(profile => <button key={profile.id} type="button" aria-pressed={!autoProvider && profileId === profile.id} onClick={() => { providerGeneration.current += 1; setAutoProvider(null); setProfileId(profile.id); }} className="block w-full border-t border-line px-4 py-2 text-left text-sm">{profile.id} ({profile.harness})</button>)}
+              {expanded && group.profiles.map(profile => <button key={profile.id} type="button" aria-pressed={!autoProvider && profileId === profile.id} onClick={() => chooseProfile(profile.id)} className="block w-full border-t border-line px-4 py-2 text-left text-sm">{profile.id} ({profile.harness})</button>)}
             </div>;
           })}
           {providerNotice && <div role="alert" className="text-xs text-danger">{tf('Could not load provider groups: %s', providerNotice)} <button type="button" onClick={() => setProvidersReloadNonce(value => value + 1)} className="underline">{t('Retry')}</button></div>}
-          {providersLoaded && ungroupedProfiles.map(profile => <button key={profile.id} type="button" aria-pressed={!autoProvider && profileId === profile.id} onClick={() => { providerGeneration.current += 1; setAutoProvider(null); setProfileId(profile.id); }} className="rounded-lg border border-line p-2 text-left text-sm">{profile.id} ({profile.harness})</button>)}
+          {providersLoaded && ungroupedProfiles.map(profile => <button key={profile.id} type="button" aria-pressed={!autoProvider && profileId === profile.id} onClick={() => chooseProfile(profile.id)} className="rounded-lg border border-line p-2 text-left text-sm">{profile.id} ({profile.harness})</button>)}
         </div>
         {autoPrimary ? <p className="text-xs text-muted">{t('Load-balanced across configured primary models.')}</p> : !autoProvider && <AvailabilityBadge status={profileBadge.status} reason={profileBadge.reason} />}
         {launchProfile && <p className="text-xs text-muted">{tf('%s via %s', launchProfile.harness, launchTarget?.host || launchTarget?.kind || targetId)}</p>}
@@ -1496,73 +1479,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   </p>
                 )}
               </div>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Oracle')}</h3>
-            {showsSavedOracle ? (
-              <label className="flex items-center gap-2 text-sm text-fg">
-                <input
-                  type="checkbox"
-                  checked={oracleEnabled}
-                  onChange={event => setOracleEdit({ scope: oracleScope, enabled: event.target.checked })}
-                />
-                {t('Enable the oracle tool')}
-              </label>
-            ) : (
-              <Field label={t('Oracle preference')}>
-                <select
-                  value={oracleOverride === null ? 'inherit' : oracleOverride ? 'on' : 'off'}
-                  onChange={event => setOracleEdit(
-                    event.target.value === 'inherit'
-                      ? null
-                      : { scope: oracleScope, enabled: event.target.value === 'on' },
-                  )}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                >
-                  <option value="inherit">{t("Use the selected provider's default")}</option>
-                  <option value="on">{t('Enabled')}</option>
-                  <option value="off">{t('Disabled')}</option>
-                </select>
-              </Field>
-            )}
-            {oracleEnabled && (
-              <div className="grid gap-2 sm:grid-cols-2">
-                <label className="flex flex-col gap-1 text-xs text-muted">
-                  <span>{t('Oracle model')}</span>
-                  <select
-                    value={oracleModel}
-                    onChange={event => setOracleModel(event.target.value)}
-                    className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                  >
-                    <option value="">{t('Profile default')}</option>
-                    {oracleModels.map(choice => (
-                      <option key={choice.value} value={choice.value}>
-                        {choice.name || choice.value}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1 text-xs text-muted">
-                  <span>{t('Oracle effort')}</span>
-                  <select
-                    value={oracleEffort}
-                    onChange={event => setOracleEffort(event.target.value)}
-                    className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                  >
-                    <option value="">{t('Profile default')}</option>
-                    {oracleEfforts.map(choice => (
-                      <option key={choice.value} value={choice.value}>
-                        {choice.name || choice.value}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            )}
-            {!oracleApplicable && (
-              <p className="text-xs text-muted">{t('The target does not advertise an oracle; the choice is left to the profile.')}</p>
             )}
           </div>
 

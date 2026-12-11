@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // resumeEnv names the handoff file an upgraded terminal resumes from.
@@ -61,7 +62,7 @@ func (r *upgradeResume) UnmarshalJSON(data []byte) error {
 	}
 	for _, field := range upgradeResumeFields {
 		if _, ok := present[field]; !ok {
-			return fmt.Errorf("missing field `%s`", field)
+			return fmt.Errorf("missing field `%s`", field) //l10n:ignore the decoder's error for a handoff file
 		}
 	}
 	type plain upgradeResume
@@ -86,15 +87,15 @@ func loadUpgradeResume(ctx context.Context) (*upgradeResume, error) {
 		}
 		var resume upgradeResume
 		if err := json.Unmarshal(body, &resume); err != nil {
-			return loaded{err: fmt.Errorf("read terminal upgrade handoff: %w", err)}
+			return loaded{err: l10n.Errorf("read terminal upgrade handoff: %w", err)}
 		}
 		if resume.Version != 1 {
-			return loaded{err: fmt.Errorf("unsupported terminal upgrade handoff version %d", resume.Version)}
+			return loaded{err: l10n.Errorf("unsupported terminal upgrade handoff version %d", resume.Version)}
 		}
 		return loaded{resume: &resume}
 	}).Join(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("load terminal upgrade handoff task failed: %w", err)
+		return nil, l10n.Errorf("load terminal upgrade handoff task failed: %w", err)
 	}
 	return result.resume, result.err
 }
@@ -110,9 +111,9 @@ func (r *upgradeResume) restart(target UpgradeTarget) error {
 		return err
 	}
 	if err := core.AtomicWrite(path, body); err != nil {
-		return fmt.Errorf("preserve terminal state for upgrade: %w", err)
+		return l10n.Errorf("preserve terminal state for upgrade: %w", err)
 	}
-	fmt.Fprintln(os.Stderr, "Mjolnir upgraded; reconnecting this terminal.")
+	fmt.Fprintln(os.Stderr, l10n.T("Mjolnir upgraded; reconnecting this terminal."))
 	environment := os.Environ()
 	environment = setCommandEnv(environment, resumeEnv, path)
 	environment = setCommandEnv(environment, "MJ_UPGRADE_DAEMON", target.Generation)
@@ -126,16 +127,16 @@ func (r *upgradeResume) restart(target UpgradeTarget) error {
 			}
 		}
 		err := syscall.Exec(executable, append([]string{target.Executable}, os.Args[1:]...), environment)
-		return fmt.Errorf("restart upgraded terminal; state preserved at %s: %w", path, err)
+		return l10n.Errorf("restart upgraded terminal; state preserved at %s: %w", path, err)
 	}
 	command := exec.Command(target.Executable, os.Args[1:]...)
 	command.Env = environment
 	status, err := core.RunInteractive(command)
 	if err != nil {
-		return fmt.Errorf("restart upgraded terminal; state preserved at %s: %w", path, err)
+		return l10n.Errorf("restart upgraded terminal; state preserved at %s: %w", path, err)
 	}
 	if !status.Success() {
-		return fmt.Errorf("upgraded terminal exited with %s", status)
+		return l10n.Errorf("upgraded terminal exited with %s", status)
 	}
 	return nil
 }

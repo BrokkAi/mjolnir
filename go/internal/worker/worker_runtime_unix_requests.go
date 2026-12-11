@@ -31,7 +31,11 @@ import (
 // the one prepared sync (active) until it releases it or disconnects. The
 // worker fields and their ordinal are captured under the relay lock; staging
 // and range reads run off it.
-func liveSyncResponse(relay *RelayCell, envelope core.RelayRequestEnvelope, active **preparedSync) core.RelayResponseEnvelope {
+//
+// While a preparation stages, the connection's next frame (frames) is
+// watched: a frame then, or ctx ending, stops the staging. The frame is
+// returned for the caller to act on, and the response is not to be sent.
+func liveSyncResponse(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, active **preparedSync, frames <-chan connectionFrame) (core.RelayResponseEnvelope, *connectionFrame) {
 	code := core.RelayErrorCodeInvalidRequest
 	if _, prepare := envelope.Request.(core.RelayRequestPrepareSync); prepare {
 		code = core.RelayErrorCodeInvalidState
@@ -40,6 +44,7 @@ func liveSyncResponse(relay *RelayCell, envelope core.RelayRequestEnvelope, acti
 		return observer.envelopeRejection(&envelope)
 	})
 	var body core.RelayResponseBody
+	var interrupted *connectionFrame
 	if rejection != nil {
 		body = rejection
 	} else {
@@ -47,12 +52,12 @@ func liveSyncResponse(relay *RelayCell, envelope core.RelayRequestEnvelope, acti
 		var err error
 		switch request := envelope.Request.(type) {
 		case core.RelayRequestPrepareSync:
-			payload, err = prepareLiveSyncRequest(relay, request, active)
+			payload, interrupted, err = prepareLiveSyncRequest(ctx, relay, request, active, frames)
 		case core.RelayRequestReadSyncRange:
 			payload, err = readLiveSyncRequest(request, active)
 		case core.RelayRequestReleaseSync:
 			payload, err = releaseLiveSyncRequest(request, active)
-		case core.RelayRequestAbortLiveBaseline, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestReserveIdle, core.RelayRequestReserveSuspendIdle, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
+		case core.RelayRequestAbortLiveBaseline, core.RelayRequestRetireFinishedKeys, core.RelayRequestListPinnedFinishedKeys, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestReserveIdle, core.RelayRequestReserveSuspendIdle, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
 			panic("a live sync response was asked for another request")
 		}
 		if err != nil {
@@ -65,12 +70,12 @@ func liveSyncResponse(relay *RelayCell, envelope core.RelayRequestEnvelope, acti
 		RequestID:       envelope.RequestID,
 		ProtocolVersion: envelope.ProtocolVersion,
 		Body:            body,
-	}
+	}, interrupted
 }
 
-func prepareLiveSyncRequest(relay *RelayCell, request core.RelayRequestPrepareSync, active **preparedSync) (core.RelayResponsePayload, error) {
+func prepareLiveSyncRequest(ctx context.Context, relay *RelayCell, request core.RelayRequestPrepareSync, active **preparedSync, frames <-chan connectionFrame) (core.RelayResponsePayload, *connectionFrame, error) {
 	if !relay.liveSync.TryLock() {
-		return nil, errors.New("a live sync is already prepared")
+		return nil, nil, errors.New("a live sync is already prepared")
 	}
 	permit := newLiveSyncPermit(&relay.liveSync)
 	type capture struct {
@@ -87,7 +92,7 @@ func prepareLiveSyncRequest(relay *RelayCell, request core.RelayRequestPrepareSy
 	})
 	if err != nil {
 		permit.release()
-		return nil, err
+		return nil, nil, err
 	}
 	fields, root, nativeID := captured.fields, captured.root, captured.nativeID
 	type prepared struct {
@@ -96,19 +101,45 @@ func prepareLiveSyncRequest(relay *RelayCell, request core.RelayRequestPrepareSy
 		err     error
 	}
 	// The permit and the staging belong to the blocking task from here:
-	// it releases them itself when it fails.
-	result, err := core.SpawnBlocking(func() prepared {
-		sync, payload, err := prepareLiveSync(root, request.Known, request.Repositories, request.ReportDirectories, fields, nativeID, permit)
+	// it releases them itself when it fails or is stopped.
+	staging, stop := context.WithCancel(ctx)
+	defer stop()
+	task := core.SpawnBlocking(func() prepared {
+		sync, payload, err := prepareLiveSync(staging, root, request.Known, request.Repositories, request.ReportDirectories, fields, nativeID, permit)
 		return prepared{sync, payload, err}
-	}).Join(context.Background())
+	})
+	// The daemon sends nothing more until it has the response, so a frame
+	// now is the connection ending (or breaking the protocol): nobody is
+	// left to read the sync, and its Git capture is stopped.
+	var interrupted *connectionFrame
+	select {
+	case <-task.Done():
+	case frame := <-frames:
+		interrupted = &frame
+		stop()
+	case <-ctx.Done():
+		stop()
+	}
+	// The task is waited for even when stopped, so the lock is free and the
+	// staging gone once this returns: the next preparation can neither be
+	// refused by nor overlap the one abandoned here.
+	result, err := task.Join(context.Background())
 	if err != nil {
-		return nil, err
+		// The task panicked, after its own cleanup, or never ran, holding
+		// nothing but the permit. A permit releases once.
+		permit.release()
+		return nil, interrupted, err
 	}
 	if result.err != nil {
-		return nil, result.err
+		return nil, interrupted, result.err
+	}
+	if interrupted != nil || ctx.Err() != nil {
+		// The staging finished as the connection went: nobody will read it.
+		result.sync.drop()
+		return nil, interrupted, errors.New("the live sync connection ended during preparation")
 	}
 	*active = result.sync
-	return result.payload, nil
+	return result.payload, nil, nil
 }
 
 func readLiveSyncRequest(request core.RelayRequestReadSyncRange, active **preparedSync) (core.RelayResponsePayload, error) {
@@ -828,10 +859,14 @@ func runSerializedProjectMemoryIO[T any](ctx context.Context, projectMemoryIO *p
 	go func() {
 		outcome := joined()
 		switch {
+		case errors.Is(outcome.joinErr, context.Canceled):
+			slog.Debug("cancelled project-memory read task stopped", "error", outcome.joinErr)
 		case outcome.joinErr != nil:
 			slog.Warn("cancelled project-memory read task stopped", "error", outcome.joinErr)
+		case errors.Is(outcome.err, context.Canceled):
+			slog.Debug("cancelled project-memory read stopped", "error", outcome.err)
 		case outcome.err != nil:
-			slog.Warn("cancelled project-memory read failed", "error", outcome.err.Error())
+			slog.Warn("cancelled project-memory read failed", "error", outcome.err)
 		}
 	}()
 	return projectMemoryIOOutcome[T]{}, false

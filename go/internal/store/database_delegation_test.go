@@ -61,7 +61,8 @@ func TestRestartPreservesSelectedTurnAndResultUntilAcknowledged(t *testing.T) {
 	}
 	_, err := PrepareDelegation("parent", prepared)
 	delegationMust(t, err)
-	delegationMust(t, DelegationDelivering("parent", "request"))
+	_, err = DelegationDelivering("parent", "request")
+	delegationMust(t, err)
 	if pending, err := HasPendingMutatingDelegations("parent"); err != nil || !pending {
 		t.Fatalf("pending = %v, %v", pending, err)
 	}

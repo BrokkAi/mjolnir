@@ -5,7 +5,6 @@ package wiretypes
 import (
 	"encoding/json"
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -144,9 +143,6 @@ func TestOwnershipOnlyDeltaReachesScopedReplicaAndIgnoresHiddenRows(t *testing.T
 }
 
 func TestNativeBrowserProjectPathsDoNotBreakControlFrames(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only, as in Rust")
-	}
 	var before RuntimeProjection
 	after := before
 	directory := "/project-\xff"
@@ -453,13 +449,9 @@ func TestOnlyHeldTailsAreFollowedAndASnapshotDropsThem(t *testing.T) {
 	}
 }
 
-// Go-only part of mj-cli's remembered_oracle_choice_reaches_the_new_session_draft_from_startup_and_updates
-// (990b32bdd), whose dashboard half needs LoadedDashboard::from_daemon, still
-// unported: the feed's wire shape keeps one key per preference and the
-// flattened preferences round trip through RuntimeMetadata.
+// The feed keeps launch preferences flattened in RuntimeMetadata.
 func TestLaunchPreferencesStayFlattenedInTheFeedMetadata(t *testing.T) {
 	state := core.NewStateState()
-	state.LastOracleChoices["codex-1"] = false
 	encoded, err := json.Marshal(RuntimeMetadata{LaunchPreferences: state.LaunchPreferences()})
 	if err != nil {
 		t.Fatal(err)
@@ -468,7 +460,7 @@ func TestLaunchPreferencesStayFlattenedInTheFeedMetadata(t *testing.T) {
 	if err := json.Unmarshal(encoded, &wire); err != nil {
 		t.Fatal(err)
 	}
-	if string(wire["last_oracle_choices"]) != `{"codex-1":false}` || string(wire["last_subagent_policies"]) != `{}` {
+	if string(wire["last_subagent_policies"]) != `{}` {
 		t.Fatalf("flattened members: %s", encoded)
 	}
 	if _, nested := wire["launch_preferences"]; nested {
@@ -477,9 +469,6 @@ func TestLaunchPreferencesStayFlattenedInTheFeedMetadata(t *testing.T) {
 	var metadata RuntimeMetadata
 	if err := json.Unmarshal(encoded, &metadata); err != nil {
 		t.Fatal(err)
-	}
-	if choice, ok := metadata.LaunchPreferences.LastOracleChoices["codex-1"]; !ok || choice {
-		t.Fatalf("oracle choices %+v", metadata.LaunchPreferences.LastOracleChoices)
 	}
 }
 

@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -126,8 +128,12 @@ func newWindowsGitHost() *windowsGitHost {
 		status := 0
 		stdout := ""
 		switch {
-		case strings.Contains(script, "$env:USERPROFILE } else { $HOME }"):
-			stdout = "C:\\Users\\Jörg"
+		case line == `cmd /d /u /c "set USERPROFILE"`:
+			var data []byte
+			for _, unit := range utf16.Encode([]rune("USERPROFILE=C:\\Users\\Jörg\r\n")) {
+				data = binary.LittleEndian.AppendUint16(data, unit)
+			}
+			return core.CommandOutput{Status: 0, Stdout: data}, nil
 		case strings.Contains(script, `"branch" "--show-current"`):
 			stdout = "main\n"
 		case strings.Contains(script, `"remote" "get-url"`):
@@ -191,8 +197,11 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 			t.Fatalf("%s: %s", lacking, notice)
 		}
 	}
-	if _, ok := directCheckoutNotice(core.TargetTemplateLocalBare{}); ok {
-		t.Fatal("a local target has a direct checkout notice")
+	// A local target is a Windows session exactly when this controller runs
+	// Windows.
+	local := core.TargetTemplateLocalBare{}
+	if _, ok := directCheckoutNotice(local); ok != local.HostOS().IsWindows() {
+		t.Fatalf("a local target on %s has a direct checkout notice: %v", runtime.GOOS, ok)
 	}
 	// The project is checked on the host, with Git run
 	// through PowerShell because its environment is set.

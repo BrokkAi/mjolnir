@@ -24,13 +24,14 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = reviewCheckinCardsRevision
+const minimumCompatibleVersion int64 = finishedPinRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -205,6 +206,34 @@ func restorePre145ReviewColumns(t testing.TB, connection *Connection) {
              ALTER TABLE turn_review_state DROP COLUMN open_reviews;`)
 }
 
+// restorePre194SessionNoticeWords rewinds revision 194: the words column of
+// the queued session notices. Does nothing to a store that already has that
+// shape.
+func restorePre194SessionNoticeWords(t testing.TB, connection *Connection) {
+	t.Helper()
+	schemaTestExecWhenColumn(t, connection, "session_notices", "words", "ALTER TABLE session_notices DROP COLUMN words")
+}
+
+// restoreBeforeFinishedPin rewinds the finished-pin revision: the pin
+// identity column of the mailbox restore. Does nothing to a store that
+// already has that shape.
+func restoreBeforeFinishedPin(t testing.TB, connection *Connection) {
+	t.Helper()
+	restorePre194SessionNoticeWords(t, connection)
+	schemaTestExecWhenColumn(t, connection, "mailbox_delivery_state", "pin_id", "ALTER TABLE mailbox_delivery_state DROP COLUMN pin_id")
+}
+
+// restorePre192AgentTextWatermark rewinds revision 192: the agent text
+// watermark column. Does nothing to a store that already has that shape.
+func restorePre192AgentTextWatermark(t testing.TB, connection *Connection) {
+	t.Helper()
+	restorePre194SessionNoticeWords(t, connection)
+	restoreBeforeFinishedPin(t, connection)
+	if schemaTestExists(t, connection, "SELECT 1 FROM pragma_table_info('materialized_sessions') WHERE name='last_agent_text_at_ms'") {
+		schemaTestExec(t, connection, "ALTER TABLE materialized_sessions DROP COLUMN last_agent_text_at_ms;")
+	}
+}
+
 // restorePre191SubagentReportMarks rewinds revision 191: the report counters
 // and every trigger that moves them. Does nothing to a store that already has
 // that shape.
@@ -229,6 +258,7 @@ func restorePre190ReviewCheckinCards(t testing.TB, connection *Connection) {
 
 func restorePre189DecisionCards(t testing.TB, connection *Connection) {
 	t.Helper()
+	restorePre192AgentTextWatermark(t, connection)
 	if !schemaTestExists(t, connection, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='decision_cards'") {
 		return
 	}
@@ -1844,12 +1874,12 @@ func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
 		revision := strconv.FormatInt(revisionNumber, 10)
 		directory := t.TempDir()
 		path := filepath.Join(directory, "mj.sqlite3")
+		copyStoreTemplate(t, path, true)
 		connection := schemaTestOpen(t, path)
 		// Building the store as it stood at `revision` is fixture work
 		// that only this process reads. Flushed, it is one disk flush per
 		// historical step for every revision.
 		schemaTestExec(t, connection, "PRAGMA synchronous = OFF;")
-		schemaTestMust(t, createLegacyBaselineSchema(connection))
 		schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('old-session', 'project', '2026-01-01T00:00:00Z');
                  INSERT INTO sessions(session_id, title, harness_kind, last_profile,
                      target_template_id, state, updated_at, native_session_id)
@@ -2805,6 +2835,15 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < sessionNoticeWordsRevision {
+		restorePre194SessionNoticeWords(t, connection)
+	}
+	if version < finishedPinRevision {
+		restoreBeforeFinishedPin(t, connection)
+	}
+	if version < agentTextWatermarkRevision {
+		restorePre192AgentTextWatermark(t, connection)
+	}
 	if version < subagentReportMarksRevision {
 		restorePre191SubagentReportMarks(t, connection)
 	}
@@ -3127,17 +3166,10 @@ func TestOracleMigrationEnablesExistingSessionsAndPersistsOverride(t *testing.T)
 	connection = schemaTestWriter(t, path)
 	schemaTestMustFail(t, schemaTestState(t, connection).ensureSupportedBy(110), "a revision-110 build")
 	schemaTestMust(t, connection.Close())
-	if !schemaTestSession(t, schemaTestLoadState(t, path), "existing").Oracle {
-		t.Fatal("an existing session lost its oracle")
-	}
 	effort := "high"
-	record.Oracle = false
 	record.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: &effort}
 	schemaTestSaveSession(t, path, record)
 	loaded := schemaTestSession(t, schemaTestLoadState(t, path), "existing")
-	if loaded.Oracle {
-		t.Fatal("the oracle override was lost")
-	}
 	if !reflect.DeepEqual(loaded.OracleChoice, record.OracleChoice) {
 		t.Fatalf("oracle choice %#v", loaded.OracleChoice)
 	}
@@ -5177,10 +5209,6 @@ func TestIdleReaderPoolSweepsDeletedTempStores(t *testing.T) {
 }
 
 func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T) {
-	previous := testsAllowUnpooledReaders
-	testsAllowUnpooledReaders = false
-	t.Cleanup(func() { testsAllowUnpooledReaders = previous })
-
 	missingPath := filepath.Join(t.TempDir(), "nested", "mj.sqlite3")
 	t.Cleanup(func() { discardIdleReaders(missingPath) })
 	first, err := openReader(missingPath)
@@ -5376,5 +5404,78 @@ func TestReusedStrictReaderRejectsCompatibilityEdit(t *testing.T) {
 	var mismatch core.StoreSchemaMismatch
 	if !errors.As(err, &mismatch) {
 		t.Fatalf("expected schema mismatch, got %v", err)
+	}
+}
+
+func TestFinishedPinForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	record := session("legacy-finish-pin", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	schemaTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ('legacy-finish-pin','subagent-finished-old',4,0)")
+	schemaTestExec(t, connection, "INSERT INTO materialized_sessions(session_id,last_agent_text_at_ms) VALUES ('legacy-finish-pin',42) ON CONFLICT(session_id) DO UPDATE SET last_agent_text_at_ms=42")
+	stampSchemaVersion(t, path, finishedPinRevision-1)
+	connection.Close()
+	migrated := schemaTestWriter(t, path)
+	defer migrated.Close()
+	var count int
+	schemaTestRow(t, migrated, "SELECT count(*) FROM pragma_table_info('mailbox_delivery_state') WHERE name='pin_id'", nil, &count)
+	if count != 1 {
+		t.Fatalf("pin_id columns = %d", count)
+	}
+	schemaTestExpectState(t, schemaTestState(t, migrated), schemaVersion, minimumCompatibleVersion)
+	var accepted int64
+	var pin sql.NullString
+	schemaTestRow(t, migrated, "SELECT accepted_ordinal,pin_id FROM mailbox_delivery_state WHERE session_id='legacy-finish-pin'", nil, &accepted, &pin)
+	if accepted != 4 || pin.Valid {
+		t.Fatalf("legacy receipt = %d, %v", accepted, pin)
+	}
+	if got := schemaTestInt(t, migrated, "SELECT last_agent_text_at_ms FROM materialized_sessions WHERE session_id='legacy-finish-pin'"); got != 42 {
+		t.Fatalf("watermark = %d", got)
+	}
+}
+
+// A revision-193 store gains the nullable words column without touching a
+// queued row, and the older daemon's four-column INSERT keeps working on the
+// migrated store: the compatibility floor stays where it was.
+func TestSessionNoticeWordsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	record := session("legacy-notice-words", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	stampSchemaVersion(t, path, sessionNoticeWordsRevision-1)
+	schemaTestExec(t, connection, `INSERT INTO session_notices(command_id, session_id, text, created_at_ms)
+         VALUES ('action-notice-legacy', 'legacy-notice-words', 'Restart failed: nope', 1)`)
+	connection.Close()
+
+	migrated := schemaTestWriter(t, path)
+	schemaTestExpectState(t, schemaTestState(t, migrated), schemaVersion, minimumCompatibleVersion)
+	if got := schemaTestInt(t, migrated, "SELECT count(*) FROM pragma_table_info('session_notices') WHERE name='words'"); got != 1 {
+		t.Fatalf("words columns = %d", got)
+	}
+	// A revision-193 build names the columns it knows, so its row has no words.
+	schemaTestExec(t, migrated, `INSERT INTO session_notices(command_id, session_id, text, created_at_ms)
+         VALUES ('action-notice-older', 'legacy-notice-words', 'Suspend failed: nope', 2)`)
+	words := l10n.Msg("Review failed: %s", "the reviewer stopped")
+	if _, err := insertSessionNotice(migrated, "legacy-notice-words", words.English(), &words); err != nil {
+		t.Fatal(err)
+	}
+
+	notices, err := loadSessionNoticesFrom(migrated, "legacy-notice-words")
+	schemaTestMust(t, err)
+	if len(notices) != 3 {
+		t.Fatalf("notices = %+v", notices)
+	}
+	for _, plain := range notices[:2] {
+		if plain.Words != nil {
+			t.Fatalf("a row written without words has them: %+v", plain)
+		}
+	}
+	recorded := notices[2]
+	if recorded.Text != "Review failed: the reviewer stopped" || recorded.Words == nil {
+		t.Fatalf("the row with words = %+v", recorded)
+	}
+	if got := recorded.Words.In(l10n.For("fr")); got != "Échec de la relecture : the reviewer stopped" {
+		t.Fatalf("the words in French = %q", got)
 	}
 }

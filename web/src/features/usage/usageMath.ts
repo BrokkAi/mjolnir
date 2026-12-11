@@ -59,7 +59,7 @@ function mergeModels(models: ModelUsageEstimate[]): ModelUsageEstimate[] {
 
 const roleLabels: Record<string, () => string> = {
   primary: () => t('Primary agents'), orchestrator: () => t('Orchestrators'), subtle: () => t('Subtle subagents'),
-  straightforward: () => t('Straightforward'), oracle: () => t('Oracles'), reviewer: () => t('Reviewers'),
+  straightforward: () => t('Straightforward subagents'), oracle: () => t('Oracles'), reviewer: () => t('Reviewers'),
   subagent: () => t('Other subagents'), unclassified_subagent: () => t('Unclassified subagents'),
 };
 

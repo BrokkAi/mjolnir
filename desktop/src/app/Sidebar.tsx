@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Columns2, Plus, Search } from 'lucide-react';
 import type { SessionRow, SnapshotMetadata } from '@/api/types';
-import { selectedWorkspaceId } from '@/stores/selectors';
 import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { shortcutKeys } from './Chrome';
 import { buildTree, lastActivityMs, projectOf, rank, relativeAge, snippet, targetKind, type Tree } from './model';
+import { openNewSession } from './newSession';
 import { WhereSessionsRun } from './Runtimes';
 import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './SessionMenu';
 import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
@@ -305,13 +305,6 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
     [tree, groupBy, filter, meta, serverMatched, suspendedQuery, total, suspended.error, suspended.hasMore],
   );
 
-  const newSession = () => {
-    const ui = useUiStore.getState();
-    const workspaceId = selectedWorkspaceId(ui.route, meta?.workspaces ?? [], id => selectSessionRow(useSessionStore.getState(), id));
-    if (workspaceId) ui.navigate({ name: 'new', workspaceId });
-    else ui.pushToast('error', t('Create a workspace first: run `mj workspaces create <name>`.'));
-  };
-
   return (
     <aside style={{ width }} className="flex shrink-0 flex-col bg-surface" aria-label={t('Sessions')}>
       <div className="flex items-center gap-2 px-2 pt-2">
@@ -328,7 +321,7 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
         <button
           type="button"
           title={tf('New session (%s)', shortcutKeys('new-session'))}
-          onClick={newSession}
+          onClick={() => openNewSession('new')}
           className="inline-flex h-7 items-center gap-1 rounded bg-accent px-2 text-[12px] font-medium text-accent-fg hover:opacity-90"
         >
           <Plus size={13} aria-hidden /> {t('New')}

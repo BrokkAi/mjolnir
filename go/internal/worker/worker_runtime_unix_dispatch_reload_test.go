@@ -1,7 +1,7 @@
 // Port of the staged_reload_tests and reload_boot_tests modules of
 // mj-worker/src/worker_runtime/unix/dispatch.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -134,6 +134,7 @@ func stagedReloadLiveBytes(t *testing.T, root string) [][]byte {
 }
 
 func TestReloadAndMemoryRequestsShareTheReplicaPermit(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	_, launch, store := stagedReloadSetup(t, root)
 	memory := core.ProjectMemoryLaunchConfig{
@@ -322,6 +323,7 @@ func TestReloadCommitRefusedBusyWrongStoreAndPrivatePreparationLeaveLiveFilesInt
 }
 
 func TestReloadCommitRetryReportsInProgressAfterCandidateWasConsumed(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	relay, launch, store := stagedReloadSetup(t, root)
 	stagedReloadHold(t, relay, store)
@@ -387,6 +389,7 @@ func TestReloadCommitRetryReportsInProgressAfterCandidateWasConsumed(t *testing.
 }
 
 func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	relay, launch, store := stagedReloadSetup(t, root)
 	stagedReloadHold(t, relay, store)

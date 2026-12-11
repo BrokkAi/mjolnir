@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -164,8 +165,10 @@ func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
 	elsewhere := filepath.Join(nested, "elsewhere")
 	requireNoError(t, os.MkdirAll(elsewhere, 0o777))
 	// URL parsing drops `session/..` and would name this decoy repository.
-	// Git follows the symlink to `nested/elsewhere`, so `session/..` is
-	// `nested` and the clone comes from `nested/origin.git`.
+	// On POSIX, Git follows the symlink to `nested/elsewhere`, so
+	// `session/..` is `nested` and the clone comes from `nested/origin.git`.
+	// Windows applies `..` to the path text before it follows a link, so
+	// there `session/..` is `outer` and Git clones the decoy.
 	decoy := filepath.Join(outer, "origin.git")
 	output, err := exec.Command("git", "init", "--bare", decoy).CombinedOutput()
 	if err != nil {
@@ -173,6 +176,8 @@ func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
 	}
 	store.TestGit(source, []string{"push", decoy, "HEAD:refs/heads/master"})
 	requireNoError(t, os.Symlink(elsewhere, filepath.Join(outer, "session")))
+	// On Windows this is `file://C:\…`: Git reads a drive where a URL has
+	// its host as the start of the path.
 	url := "file://" + outer + "/session/../origin.git"
 	err = validateSnapshotOrigin(
 		snapshotOriginConfigured{value: url},
@@ -181,7 +186,9 @@ func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
 		worktree.Target,
 		core.ProcessExecutor{},
 	)
-	if err == nil || !strings.Contains(alternateErrorText(err), "unavailable") {
+	if runtime.GOOS == "windows" {
+		requireNoError(t, err)
+	} else if err == nil || !strings.Contains(alternateErrorText(err), "unavailable") {
 		t.Fatalf("error = %v, want an unavailable origin", err)
 	}
 
@@ -337,7 +344,7 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 	selected := selectedMirrorFromSessionMirrorRecord(generation)
 	notice, ok := mirrorRestoreNotice(&selected)
 	wantNotice := "Restored from the live checkpoint taken at " + generation.PublishedAt + "; work after that time isn't included."
-	if !ok || notice != wantNotice {
+	if !ok || notice.English() != wantNotice {
 		t.Fatalf("notice = %q, %v", notice, ok)
 	}
 	sealed := *generation
@@ -434,7 +441,7 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 		t.Fatalf("missing = %v", missing)
 	}
 	notice, ok = mirrorMissingRepositoriesNotice(missing)
-	if !ok || notice != "The mirror did not restore these repositories: second." {
+	if !ok || notice.English() != "The mirror did not restore these repositories: second." {
 		t.Fatalf("notice = %q, %v", notice, ok)
 	}
 
@@ -662,7 +669,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 		}
 	}
 	notice, ok := mirrorMissingRepositoriesNotice(selected.MissingRepositories)
-	if !ok || notice != "The mirror did not restore these repositories: second." {
+	if !ok || notice.English() != "The mirror did not restore these repositories: second." {
 		t.Fatalf("notice = %q, %v", notice, ok)
 	}
 	sources := map[string]core.NetworkGitSource{}
@@ -702,6 +709,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 }
 
 func TestInPlaceSubagentPromptRosterUsesLatestChildState(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	const child = "MJ_IN_PLACE_ROSTER_FRESHNESS_TEST_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::tests", t.Name())).
@@ -798,7 +806,7 @@ func TestResumeMissingCheckoutRejectsANewMirrorAfterPreflight(t *testing.T) {
 		id := "0123456789abcdef0123456789abcdef"
 		session := store.CheckpointTestSession(id)
 		session.State = core.SessionStateError
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + id)}
 		missingCheckout := "/missing-checkout"
 		session.ProjectDirectory = &missingCheckout
 		config := ResumeCompatibilityConfig()

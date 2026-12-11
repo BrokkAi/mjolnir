@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -49,7 +50,7 @@ func SSHConnectivity(ssh *core.SshTarget, executor core.CommandExecutor) SshConn
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return SshConnectivityFailed{
-			Detail:          fmt.Sprintf("Could not run `ssh %s true`: %s", destination, alternate(err)),
+			Detail:          l10n.F("Could not run `ssh %s true`: %s", destination, alternate(err)),
 			Remediation:     sshLaunchFailureRemediation(err, ssh),
 			AnsweredNothing: isCommandTimedOut(err),
 		}
@@ -58,7 +59,7 @@ func SSHConnectivity(ssh *core.SshTarget, executor core.CommandExecutor) SshConn
 		stderr := strings.TrimSpace(core.LossyUTF8(output.Stderr))
 		failure := classifySSHStderr(stderr)
 		return SshConnectivityFailed{
-			Detail:          fmt.Sprintf("`ssh %s true` failed: %s", destination, stderr),
+			Detail:          l10n.F("`ssh %s true` failed: %s", destination, stderr),
 			Remediation:     sshFailureRemediation(failure, stderr, ssh),
 			AnsweredNothing: failure == sshFailureUnreachable,
 		}
@@ -66,7 +67,7 @@ func SSHConnectivity(ssh *core.SshTarget, executor core.CommandExecutor) SshConn
 	return SshConnectivityReachable{}
 }
 
-const sshMissingRemediation = "Install an OpenSSH client and put `ssh` on PATH: `sudo apt update && sudo apt install -y openssh-client` (Debian/Ubuntu) or `sudo dnf install -y openssh-clients` (Fedora)."
+const sshMissingRemediation l10n.Text = "Install an OpenSSH client and put `ssh` on PATH: `sudo apt update && sudo apt install -y openssh-client` (Debian/Ubuntu) or `sudo dnf install -y openssh-clients` (Fedora)."
 
 // What OpenSSH reported, as far as doctor needs to tell the cases apart.
 //
@@ -121,16 +122,16 @@ func sshLaunchFailureRemediation(errorArg error, ssh *core.SshTarget) string {
 		return sshUnreachableRemediation(ssh)
 	}
 	if targets.IsMissingCommand(errorArg) {
-		return sshMissingRemediation
+		return l10n.T(sshMissingRemediation)
 	}
-	return fmt.Sprintf("Run `ssh %s true` by hand and resolve the error it reports: %s", ssh.Destination, alternate(errorArg))
+	return l10n.F("Run `ssh %s true` by hand and resolve the error it reports: %s", ssh.Destination, alternate(errorArg))
 }
 
 // The host answered nothing: it is asleep, behind a down VPN, or the cloud
 // session that exposes it has expired.
 func sshUnreachableRemediation(ssh *core.SshTarget) string {
 	host := sshHostOnly(ssh.Destination)
-	return fmt.Sprintf("Check that %s is up and reachable from this machine: wake it, bring up the VPN, or refresh the cloud session that exposes it, then run `ssh %s true` by hand.", host, ssh.Destination)
+	return l10n.F("Check that %s is up and reachable from this machine: wake it, bring up the VPN, or refresh the cloud session that exposes it, then run `ssh %s true` by hand.", host, ssh.Destination)
 }
 
 // Map `ssh -o BatchMode=yes` stderr to the command that fixes it.
@@ -139,18 +140,18 @@ func sshFailureRemediation(failure sshFailure, stderr string, ssh *core.SshTarge
 	switch failure {
 	case sshFailureUntrustedHostKey:
 		host := sshHostOnly(destination)
-		return fmt.Sprintf("Add the host key with `ssh-keyscan -H %s >> ~/.ssh/known_hosts`. Verify the fingerprint out of band before trusting it; if the key changed, remove the stale entry with `ssh-keygen -R %s` first.", host, host)
+		return l10n.F("Add the host key with `ssh-keyscan -H %s >> ~/.ssh/known_hosts`. Verify the fingerprint out of band before trusting it; if the key changed, remove the stale entry with `ssh-keygen -R %s` first.", host, host)
 	case sshFailureUnauthenticated:
 		if identity, ok := sshIdentityFile(ssh); ok {
-			return fmt.Sprintf("Install your public key on the host with `ssh-copy-id -i %s.pub %s`.", identity, destination)
+			return l10n.F("Install your public key on the host with `ssh-copy-id -i %s.pub %s`.", identity, destination)
 		}
-		return fmt.Sprintf("Install your public key on the host with `ssh-copy-id %s`.", destination)
+		return l10n.F("Install your public key on the host with `ssh-copy-id %s`.", destination)
 	case sshFailureClientMissing:
-		return sshMissingRemediation
+		return l10n.T(sshMissingRemediation)
 	case sshFailureUnreachable:
 		return sshUnreachableRemediation(ssh)
 	default:
-		return fmt.Sprintf("Run `ssh %s true` by hand and resolve the error it reports: %s", destination, stderr)
+		return l10n.F("Run `ssh %s true` by hand and resolve the error it reports: %s", destination, stderr)
 	}
 }
 
@@ -192,7 +193,7 @@ func sshBareChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 		if reachable && !ssh.Os.IsWindows() {
 			found = append(found, githubAccessCheck(
 				"github.ssh-bare."+id,
-				"GitHub access from target "+id,
+				l10n.F("GitHub access from target %s", id),
 				bareHostSsh{value: &ssh},
 				executor,
 			))
@@ -216,7 +217,7 @@ func localBareGithubChecks(config configStatus, executor core.CommandExecutor) [
 		}
 		found = append(found, githubAccessCheck(
 			"github.local-bare."+id,
-			"GitHub access from target "+id,
+			l10n.F("GitHub access from target %s", id),
 			bareHostLocal{},
 			executor,
 		))
@@ -227,13 +228,13 @@ func localBareGithubChecks(config configStatus, executor core.CommandExecutor) [
 // The SSH access check, and whether the host answered.
 func sshBareCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor) (DoctorCheck, bool) {
 	checkID := "runtime.ssh-bare." + id
-	title := "SSH access for target " + id
+	title := l10n.F("SSH access for target %s", id)
 	switch connectivity := SSHConnectivity(ssh, executor).(type) {
 	case SshConnectivityReachable:
 		return doctorCheckReady(
 			checkID,
 			title,
-			fmt.Sprintf("`ssh %s true` succeeds noninteractively from this host.", ssh.Destination),
+			l10n.F("`ssh %s true` succeeds noninteractively from this host.", ssh.Destination),
 		), true
 	case SshConnectivityFailed:
 		return DoctorCheckFixable(checkID, title, connectivity.Detail, connectivity.Remediation), false
@@ -246,16 +247,16 @@ func sshBareCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor)
 func SSHPodmanFailure(destination string, errorArg error) (string, string) {
 	var remediation string
 	if matched, ok := podmanRemediationMatch(errorArg); ok {
-		remediation = fmt.Sprintf("On %s: %s See %s.", destination, matched, targets.PodmanDocumentationURL)
+		remediation = l10n.F("On %s: %s See %s.", destination, matched, targets.PodmanDocumentationURL)
 	} else {
-		remediation = fmt.Sprintf("Verify `ssh %s` succeeds noninteractively from this host, then install rootless Podman 4.0 or newer there. See %s.", destination, targets.PodmanDocumentationURL)
+		remediation = l10n.F("Verify `ssh %s` succeeds noninteractively from this host, then install rootless Podman 4.0 or newer there. See %s.", destination, targets.PodmanDocumentationURL)
 	}
 	return podmanFailureDetail(errorArg), remediation
 }
 
 // The fix for a failed remote Docker preflight on `destination`.
 func SSHDockerFailureRemediation(destination string) string {
-	return fmt.Sprintf("Verify `ssh %s` succeeds noninteractively from this host, then install and start Docker Engine there; make sure `docker info` succeeds for the configured SSH user.", destination)
+	return l10n.F("Verify `ssh %s` succeeds noninteractively from this host, then install and start Docker Engine there; make sure `docker info` succeeds for the configured SSH user.", destination)
 }
 
 // Two checks per `ssh-podman` target: the same Podman probes run over SSH,
@@ -286,7 +287,7 @@ func sshPodmanChecks(config configStatus, executor core.CommandExecutor, smoke b
 // at all: the caller skips its follow-up probes when it did not.
 func sshPodmanCheck(id string, ssh *core.SshTarget, image string, executor core.CommandExecutor, smoke bool) (DoctorCheck, bool) {
 	checkID := "runtime.ssh-podman." + id
-	title := "Remote Podman for target " + id
+	title := l10n.F("Remote Podman for target %s", id)
 	// Connectivity first: a remote Podman probe on an unreachable host reports
 	// a Podman problem the user does not have.
 	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {
@@ -318,7 +319,7 @@ func sshPodmanRuntimeCheck(checkID string, title string, ssh *core.SshTarget, im
 	if err != nil {
 		var unsupported targets.PodmanUnsupportedOnMacos
 		if errors.As(err, &unsupported) {
-			return doctorCheckUnsupported(checkID, title, errOuter(err))
+			return doctorCheckUnsupported(checkID, title, l10n.T(targets.PodmanUnsupportedOnMacosMessage))
 		}
 		detail, remediation := SSHPodmanFailure(destination, err)
 		return DoctorCheckFixable(checkID, title, detail, remediation)
@@ -327,7 +328,7 @@ func sshPodmanRuntimeCheck(checkID string, title string, ssh *core.SshTarget, im
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("Remote rootless Podman %s is available via %s, but %s", preflight.Version, destination, preflightWarningDetails(preflight.Warnings)),
+			l10n.F("Remote rootless Podman %s is available via %s, but %s", preflight.Version, destination, preflightWarningDetails(preflight.Warnings)),
 			preflightWarningRemediations(preflight.Warnings),
 		)
 	}
@@ -335,7 +336,7 @@ func sshPodmanRuntimeCheck(checkID string, title string, ssh *core.SshTarget, im
 		return doctorCheckReady(
 			checkID,
 			title,
-			fmt.Sprintf("Remote rootless Podman %s is available via %s. Run `mj doctor --json --smoke` to verify the image end to end.", preflight.Version, destination),
+			l10n.F("Remote rootless Podman %s is available via %s. Run `mj doctor --json --smoke` to verify the image end to end.", preflight.Version, destination),
 		)
 	}
 
@@ -346,21 +347,21 @@ func sshPodmanRuntimeCheck(checkID string, title string, ssh *core.SshTarget, im
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("Disposable run/exec/remove smoke test passed for image %s on %s, but %s", image, destination, preflightWarningDetails(preflight.Warnings)),
+			l10n.F("Disposable run/exec/remove smoke test passed for image %s on %s, but %s", image, destination, preflightWarningDetails(preflight.Warnings)),
 			preflightWarningRemediations(preflight.Warnings),
 		)
 	case err == nil:
 		return doctorCheckReady(
 			checkID,
 			title,
-			fmt.Sprintf("Disposable run/exec/remove smoke test passed for image %s on %s.", image, destination),
+			l10n.F("Disposable run/exec/remove smoke test passed for image %s on %s.", image, destination),
 		)
 	default:
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
-			fmt.Sprintf("Fix the configured image or Podman runtime on %s, then run `mj doctor --json --smoke` again.", destination),
+			l10n.F("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
+			l10n.F("Fix the configured image or Podman runtime on %s, then run `mj doctor --json --smoke` again.", destination),
 		)
 	}
 }
@@ -481,31 +482,30 @@ func (h *hostLimits) keyringIsUnderPressure() bool {
 
 func (h *hostLimits) keyringSentence(destination string) string {
 	if h.keysUsed == nil || h.keysQuota == nil {
-		return fmt.Sprintf("The kernel keyring quota for the login user on %s could not be read.", destination)
+		return l10n.F("The kernel keyring quota for the login user on %s could not be read.", destination)
 	}
-	system := ""
 	if h.keysMax != nil {
-		system = fmt.Sprintf(", and `kernel.keys.maxkeys` is %d", *h.keysMax)
+		return l10n.F("The login user on %s holds %d of its %d kernel keyring quota, and `kernel.keys.maxkeys` is %d.", destination, *h.keysUsed, *h.keysQuota, *h.keysMax)
 	}
-	return fmt.Sprintf("The login user on %s holds %d of its %d kernel keyring quota%s.", destination, *h.keysUsed, *h.keysQuota, system)
+	return l10n.F("The login user on %s holds %d of its %d kernel keyring quota.", destination, *h.keysUsed, *h.keysQuota)
 }
 
 func (h *hostLimits) maxStartupsSentence() string {
 	switch {
 	case h.maxStartups != nil:
-		return fmt.Sprintf("sshd MaxStartups is %s.", *h.maxStartups)
+		return l10n.F("sshd MaxStartups is %s.", *h.maxStartups)
 	case h.maxStartupsUnreadable:
-		return "sshd MaxStartups is not set in a readable sshd_config file, so sshd's default applies unless an unreadable drop-in overrides it."
+		return l10n.T("sshd MaxStartups is not set in a readable sshd_config file, so sshd's default applies unless an unreadable drop-in overrides it.")
 	default:
-		return "sshd MaxStartups is not set in sshd_config, so sshd's default applies."
+		return l10n.T("sshd MaxStartups is not set in sshd_config, so sshd's default applies.")
 	}
 }
 
 func (h *hostLimits) inotifySentence(destination string) string {
 	if h.inotifyMaxUserInstances != nil {
-		return fmt.Sprintf("`fs.inotify.max_user_instances` on %s is %d.", destination, *h.inotifyMaxUserInstances)
+		return l10n.F("`fs.inotify.max_user_instances` on %s is %d.", destination, *h.inotifyMaxUserInstances)
 	}
-	return fmt.Sprintf("The inotify instance limit on %s could not be read.", destination)
+	return l10n.F("The inotify instance limit on %s could not be read.", destination)
 }
 
 // Report the host limits that made provisioning fail under load. The
@@ -513,10 +513,10 @@ func (h *hostLimits) inotifySentence(destination string) string {
 // warning with a manual command, never a `fixable` runtime failure.
 func sshPodmanLimitsCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor) DoctorCheck {
 	checkID := "runtime.ssh-podman." + id + ".limits"
-	title := "Host limits for target " + id
+	title := l10n.F("Host limits for target %s", id)
 	destination := ssh.Destination
 	manual := func() string {
-		return fmt.Sprintf("Read them by hand on %s: `cat /proc/key-users /proc/sys/kernel/keys/maxkeys /proc/sys/fs/inotify/max_user_instances` and `grep -ri maxstartups /etc/ssh/sshd_config /etc/ssh/sshd_config.d`.", destination)
+		return l10n.F("Read them by hand on %s: `cat /proc/key-users /proc/sys/kernel/keys/maxkeys /proc/sys/fs/inotify/max_user_instances` and `grep -ri maxstartups /etc/ssh/sshd_config /etc/ssh/sshd_config.d`.", destination)
 	}
 	command := core.SSHValidationCommand(
 		ssh,
@@ -533,14 +533,14 @@ func sshPodmanLimitsCheck(id string, ssh *core.SshTarget, executor core.CommandE
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("Could not read the kernel keyring quota, inotify instance limit, or sshd MaxStartups from %s: %s", destination, stderr),
+			l10n.F("Could not read the kernel keyring quota, inotify instance limit, or sshd MaxStartups from %s: %s", destination, stderr),
 			manual(),
 		)
 	default:
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("Could not read the kernel keyring quota, inotify instance limit, or sshd MaxStartups from %s: %s", destination, errOuter(err)),
+			l10n.F("Could not read the kernel keyring quota, inotify instance limit, or sshd MaxStartups from %s: %s", destination, errOuter(err)),
 			manual(),
 		)
 	}
@@ -548,26 +548,26 @@ func sshPodmanLimitsCheck(id string, ssh *core.SshTarget, executor core.CommandE
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("%s reported no readable kernel keyring, inotify, or sshd limits.", destination),
+			l10n.F("%s reported no readable kernel keyring, inotify, or sshd limits.", destination),
 			manual(),
 		)
 	}
-	detail := fmt.Sprintf("%s %s %s", limits.keyringSentence(destination), limits.maxStartupsSentence(), limits.inotifySentence(destination))
+	detail := strings.Join([]string{limits.keyringSentence(destination), limits.maxStartupsSentence(), limits.inotifySentence(destination)}, " ")
 	if limits.inotifyMaxUserInstances != nil && *limits.inotifyMaxUserInstances < inotifyInstancesHealthy {
 		max := *limits.inotifyMaxUserInstances
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("%s Rootless containers share the login user's inotify instances; the Ubuntu default of 128 fails worker bootstrap with `Too many open files` at about 30 containers.", detail),
-			fmt.Sprintf("Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `mj ec2 create` or `mj ec2 tune`.", max, inotifyInstancesHealthy, destination),
+			l10n.F("%s Rootless containers share the login user's inotify instances; the Ubuntu default of 128 fails worker bootstrap with `Too many open files` at about 30 containers.", detail),
+			l10n.F("Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `mj ec2 create` or `mj ec2 tune`.", max, inotifyInstancesHealthy, destination),
 		)
 	}
 	if limits.keyringIsUnderPressure() {
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("%s Every container takes a session keyring, so `podman run` fails with `crun: create keyring` once the quota is gone.", detail),
-			fmt.Sprintf("Raise `kernel.keys.maxkeys` and `kernel.keys.maxbytes` with sysctl on %s, and close finished sessions promptly.", destination),
+			l10n.F("%s Every container takes a session keyring, so `podman run` fails with `crun: create keyring` once the quota is gone.", detail),
+			l10n.F("Raise `kernel.keys.maxkeys` and `kernel.keys.maxbytes` with sysctl on %s, and close finished sessions promptly.", destination),
 		)
 	}
 	return doctorCheckReady(checkID, title, detail)
@@ -587,16 +587,16 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 	// access check.
 	measure := func(target core.DeploymentCapacityTarget) (DoctorCheck, bool) {
 		checkID := "storage." + target.ID
-		title := "Free space on " + target.Host
+		title := l10n.F("Free space on %s", target.Host)
 		unmeasured := func(detail string, remediation string) (DoctorCheck, bool) {
-			return doctorCheckWarning(checkID, title, "Could not measure free space: "+detail, remediation), true
+			return doctorCheckWarning(checkID, title, l10n.F("Could not measure free space: %s", detail), remediation), true
 		}
 		var home *string
 		var filesystems []core.FilesystemSpace
 		if target.Local {
 			measuredHome, measured, err := targets.MeasureLocalStorage(target.LocalStoragePaths, executor)
 			if err != nil {
-				return unmeasured(alternate(err), "Check that `df` runs here.")
+				return unmeasured(alternate(err), l10n.T("Check that `df` runs here."))
 			}
 			home, filesystems = measuredHome, measured
 		} else {
@@ -607,20 +607,20 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 			output, err := executor.Execute(&probe)
 			switch {
 			case err != nil:
-				return unmeasured(alternate(err), "Check that the host is reachable and `df` runs on it.")
+				return unmeasured(alternate(err), l10n.T("Check that the host is reachable and `df` runs on it."))
 			case output.Status == 0:
 				home, filesystems = core.ParseStorageLines(output.Stdout)
 			// An unreachable host is reported by its access check.
 			case probe.SSHDestination != nil && output.Status == 255:
 				return DoctorCheck{}, false
 			default:
-				return unmeasured(strings.TrimSpace(core.LossyUTF8(output.Stderr)), "Check that `df` runs on the host.")
+				return unmeasured(strings.TrimSpace(core.LossyUTF8(output.Stderr)), l10n.T("Check that `df` runs on the host."))
 			}
 		}
 		view := core.TargetStorageViewEvaluate(target.Host, home, filesystems, nil, func(*core.FilesystemSpace) *string { return nil }, nil)
 		// Every filesystem, with its free space and root reserve, one
 		// per line; the check takes the worst one's status.
-		lines := strings.Join(view.FilesystemLines(), "; ")
+		lines := joinClauses(view.FilesystemLines())
 		flagged := func(condition core.StorageCondition) string {
 			var mounts []string
 			for _, filesystem := range view.Filesystems {
@@ -635,8 +635,8 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 			return doctorCheckWarning(
 				checkID,
 				title,
-				"The probe reported no filesystem.",
-				"Check that `df -Pk` runs on the host.",
+				l10n.T("The probe reported no filesystem."),
+				l10n.T("Check that `df -Pk` runs on the host."),
 			), true
 		}
 		switch worst.Condition {
@@ -646,15 +646,15 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 			return doctorCheckWarning(
 				checkID,
 				title,
-				fmt.Sprintf("Disk low on %s: %s.", flagged(core.StorageConditionLow), lines),
-				fmt.Sprintf("Free space on %s before it fills up.", target.Host),
+				l10n.F("Disk low on %s: %s.", flagged(core.StorageConditionLow), lines),
+				l10n.F("Free space on %s before it fills up.", target.Host),
 			), true
 		default:
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf("Disk full on %s: %s. Mjolnir refuses writes there, and sessions that write there wait instead of restarting.", flagged(core.StorageConditionFull), lines),
-				fmt.Sprintf("Free at least %s on %s of %s.", core.FormatBytes(core.WriteReserveBytes), flagged(core.StorageConditionFull), target.Host),
+				l10n.F("Disk full on %s: %s. Mjolnir refuses writes there, and sessions that write there wait instead of restarting.", flagged(core.StorageConditionFull), lines),
+				l10n.F("Free at least %s on %s of %s.", core.FormatBytes(core.WriteReserveBytes), flagged(core.StorageConditionFull), target.Host),
 			), true
 		}
 	}
@@ -691,18 +691,17 @@ func machineRuntimeChecks(config configStatus, executor core.CommandExecutor) []
 func machineRuntimeCheck(probe *MachineProbe) DoctorCheck {
 	id := probe.MachineID
 	checkID := fmt.Sprintf("machine.%s", id)
-	title := fmt.Sprintf("Runtimes for machine %s", id)
-	missing := fmt.Sprintf("Machine %s has no runtime, so no session can run there", id)
+	title := l10n.F("Runtimes for machine %s", id)
 	switch outcome := probe.Outcome.(type) {
 	case MachineProbeOutcomeUnreachable:
-		reason := "its SSH check failed"
+		detail := l10n.F("Machine %s has no runtime, so no session can run there, and its SSH check failed: %s", id, outcome.Detail)
 		if outcome.AnsweredNothing {
-			reason = "it did not answer"
+			detail = l10n.F("Machine %s has no runtime, so no session can run there, and it did not answer: %s", id, outcome.Detail)
 		}
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("%s, and %s: %s", missing, reason, outcome.Detail),
+			detail,
 			outcome.Remediation,
 		)
 	case MachineProbeOutcomeAnswered:
@@ -715,7 +714,7 @@ func machineRuntimeCheck(probe *MachineProbe) DoctorCheck {
 				if strings.HasSuffix(detail, ".") {
 					stop = ""
 				}
-				found = append(found, fmt.Sprintf("%s: %s%s", runtime.Kind.Label(), detail, stop))
+				found = append(found, l10n.F("%s: %s", runtime.Kind.Label(), detail)+stop)
 				if runtime.Remediation != nil {
 					remediations = append(remediations, strings.TrimSpace(*runtime.Remediation))
 				}
@@ -723,7 +722,7 @@ func machineRuntimeCheck(probe *MachineProbe) DoctorCheck {
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf("%s, and it can run none. %s", missing, strings.Join(found, " ")),
+				l10n.F("Machine %s has no runtime, so no session can run there, and it can run none. %s", id, strings.Join(found, " ")),
 				strings.Join(remediations, " "),
 			)
 		}
@@ -734,8 +733,8 @@ func machineRuntimeCheck(probe *MachineProbe) DoctorCheck {
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("%s. It can run these runtimes: %s.", missing, strings.Join(kinds, ", ")),
-			"Start `mj` to add them.",
+			l10n.F("Machine %s has no runtime, so no session can run there. It can run these runtimes: %s.", id, strings.Join(kinds, ", ")),
+			l10n.T("Start `mj` to add them."),
 		)
 	default:
 		panic(fmt.Sprintf("unknown MachineProbeOutcome %T", outcome))
@@ -763,7 +762,7 @@ func sshDockerChecks(config configStatus, executor core.CommandExecutor, smoke b
 
 func sshDockerCheck(id string, ssh *core.SshTarget, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
 	checkID := "runtime.ssh-docker." + id
-	title := "Remote Docker for target " + id
+	title := l10n.F("Remote Docker for target %s", id)
 	destination := ssh.Destination
 	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {
 		return DoctorCheckFixable(checkID, title, failed.Detail, failed.Remediation)
@@ -781,17 +780,17 @@ func sshDockerCheck(id string, ssh *core.SshTarget, image string, executor core.
 		if err == nil {
 			var detail string
 			if mode != nil && mode.ReadOnly {
-				detail = fmt.Sprintf("Remote Docker %s is available via %s; disposable run/exec/remove and read-only attachment smoke test passed for image %s. %s.", preflight.Version, destination, image, mode.Reason)
+				detail = l10n.F("Remote Docker %s is available via %s; disposable run/exec/remove and read-only attachment smoke test passed for image %s. %s.", preflight.Version, destination, image, mode.Reason)
 			} else {
-				detail = fmt.Sprintf("Remote Docker %s is available via %s; disposable run/exec/remove and remote OverlayFS attachment smoke test passed for image %s.", preflight.Version, destination, image)
+				detail = l10n.F("Remote Docker %s is available via %s; disposable run/exec/remove and remote OverlayFS attachment smoke test passed for image %s.", preflight.Version, destination, image)
 			}
 			check = doctorCheckReady(checkID, title, detail)
 		} else {
 			check = DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
-				fmt.Sprintf("Fix the configured image or Docker runtime on %s, then run `mj doctor --json --smoke` again.", destination),
+				l10n.F("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
+				l10n.F("Fix the configured image or Docker runtime on %s, then run `mj doctor --json --smoke` again.", destination),
 			)
 		}
 		return check.withPreflightWarnings(preflight.Warnings)
@@ -809,21 +808,27 @@ func sshDockerCheck(id string, ssh *core.SshTarget, image string, executor core.
 		check = doctorCheckReady(
 			checkID,
 			title,
-			fmt.Sprintf("Remote Docker %s is available via %s; image %s is present.%s Run `mj doctor --json --smoke` to verify remote attachments.", preflight.Version, destination, image, imageWorkerSummary(output.Stdout)),
+			withSentence(
+				withSentence(
+					l10n.F("Remote Docker %s is available via %s; image %s is present.", preflight.Version, destination, image),
+					imageWorkerSummary(output.Stdout),
+				),
+				l10n.T("Run `mj doctor --json --smoke` to verify remote attachments."),
+			),
 		)
 	case err == nil:
 		check = DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("Image %s is not present in remote Docker storage on %s: %s", image, destination, strings.TrimSpace(core.LossyUTF8(output.Stderr))),
-			fmt.Sprintf("Pull it on %s with `ssh %s docker pull %s`, or run `mj doctor --json --smoke`.", destination, destination, image),
+			l10n.F("Image %s is not present in remote Docker storage on %s: %s", image, destination, strings.TrimSpace(core.LossyUTF8(output.Stderr))),
+			l10n.F("Pull it on %s with `ssh %s docker pull %s`, or run `mj doctor --json --smoke`.", destination, destination, image),
 		)
 	default:
 		check = DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("Could not inspect remote Docker image %s on %s: %s", image, destination, errOuter(err)),
-			fmt.Sprintf("Verify `ssh %s docker info` succeeds, then pull %s on that host.", destination, image),
+			l10n.F("Could not inspect remote Docker image %s on %s: %s", image, destination, errOuter(err)),
+			l10n.F("Verify `ssh %s docker info` succeeds, then pull %s on that host.", destination, image),
 		)
 	}
 	return check.withPreflightWarnings(preflight.Warnings)
@@ -851,7 +856,7 @@ func sshAppleContainerChecks(config configStatus, executor core.CommandExecutor,
 
 func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
 	checkID := "runtime.ssh-apple-container." + id
-	title := "Remote Apple container for target " + id
+	title := l10n.F("Remote Apple container for target %s", id)
 	destination := ssh.Destination
 	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {
 		return DoctorCheckFixable(checkID, title, failed.Detail, failed.Remediation)
@@ -870,14 +875,14 @@ func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, execut
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
-				fmt.Sprintf("Fix the configured image or Apple container runtime on %s, then run `mj doctor --json --smoke` again.", destination),
+				l10n.F("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
+				l10n.F("Fix the configured image or Apple container runtime on %s, then run `mj doctor --json --smoke` again.", destination),
 			)
 		}
 		return doctorCheckReady(
 			checkID,
 			title,
-			fmt.Sprintf("Apple container on %s passed the disposable run/exec/remove smoke test for image %s.", destination, image),
+			l10n.F("Apple container on %s passed the disposable run/exec/remove smoke test for image %s.", destination, image),
 		)
 	}
 
@@ -894,21 +899,21 @@ func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, execut
 		return doctorCheckReady(
 			checkID,
 			title,
-			fmt.Sprintf("%s Image %s is present on %s. Run `mj doctor --json --smoke` to verify a disposable run.", check.Detail, image, destination),
+			l10n.F("%s Image %s is present on %s. Run `mj doctor --json --smoke` to verify a disposable run.", check.Detail, image, destination),
 		)
 	case err == nil:
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("Image %s is not present in Apple container storage on %s: %s", image, destination, strings.TrimSpace(core.LossyUTF8(output.Stderr))),
-			fmt.Sprintf("Pull it on %s with `ssh %s container image pull %s`, or run `mj doctor --json --smoke`.", destination, destination, image),
+			l10n.F("Image %s is not present in Apple container storage on %s: %s", image, destination, strings.TrimSpace(core.LossyUTF8(output.Stderr))),
+			l10n.F("Pull it on %s with `ssh %s container image pull %s`, or run `mj doctor --json --smoke`.", destination, destination, image),
 		)
 	default:
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("Could not inspect remote Apple container image %s on %s: %s", image, destination, errOuter(err)),
-			fmt.Sprintf("Verify `ssh %s container system status` succeeds, then pull %s on that host.", destination, image),
+			l10n.F("Could not inspect remote Apple container image %s on %s: %s", image, destination, errOuter(err)),
+			l10n.F("Verify `ssh %s container system status` succeeds, then pull %s on that host.", destination, image),
 		)
 	}
 }
@@ -938,7 +943,7 @@ func sshNitroChecks(config configStatus, executor core.CommandExecutor, smoke bo
 
 func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, executor core.CommandExecutor, smoke bool) DoctorCheck {
 	checkID := "runtime.ssh-nitro." + id
-	title := "Nitro sandboxes for target " + id
+	title := l10n.F("Nitro sandboxes for target %s", id)
 	destination := ssh.Destination
 	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {
 		return DoctorCheckFixable(checkID, title, failed.Detail, failed.Remediation)
@@ -948,20 +953,20 @@ func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, executor
 		var remediation string
 		var unavailable targets.NitroEngineUnavailable
 		if errors.As(err, &unavailable) {
-			remediation = fmt.Sprintf("Start a session on target %s, or use Test in the Targets pane: the first use installs the sandbox engine on %s.", id, destination)
+			remediation = l10n.F("Start a session on target %s, or use Test in the Targets pane: the first use installs the sandbox engine on %s.", id, destination)
 		} else {
-			remediation = "Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`."
+			remediation = l10n.T("Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`.")
 		}
 		return DoctorCheckFixable(checkID, title, alternate(err), remediation)
 	}
 	var crane string
 	switch info := preflight.Info; {
 	case info.CranePath != nil && info.CraneVersion != nil:
-		crane = fmt.Sprintf("crane %s at %s", *info.CraneVersion, *info.CranePath)
+		crane = l10n.F("crane %s at %s", *info.CraneVersion, *info.CranePath)
 	case info.CranePath != nil:
-		crane = fmt.Sprintf("crane at %s (version unavailable)", *info.CranePath)
+		crane = l10n.F("crane at %s (version unavailable)", *info.CranePath)
 	default:
-		crane = "crane is missing"
+		crane = l10n.T("crane is missing")
 	}
 	detail := []string{preflight.Summary(), crane}
 	var platform *string
@@ -977,11 +982,11 @@ func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, executor
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
-				fmt.Sprintf("Fix the configured image or the sandbox engine on %s, then run `mj doctor --json --smoke` again.", destination),
+				l10n.F("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
+				l10n.F("Fix the configured image or the sandbox engine on %s, then run `mj doctor --json --smoke` again.", destination),
 			)
 		}
-		detail = append(detail, fmt.Sprintf("disposable run/exec/remove smoke test passed for image %s", image))
+		detail = append(detail, l10n.F("disposable run/exec/remove smoke test passed for image %s", image))
 	}
 	missing := false
 	for _, image := range images {
@@ -994,35 +999,35 @@ func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, executor
 		output, err := executor.Execute(&imageCommand)
 		switch {
 		case err == nil && output.Status == 0:
-			detail = append(detail, fmt.Sprintf("image %s is present", image))
+			detail = append(detail, l10n.F("image %s is present", image))
 		case err == nil && output.Status != 255 && strings.Contains(core.LossyUTF8(output.Stderr), "image not known"):
 			missing = true
-			detail = append(detail, fmt.Sprintf("image %s will download on first use", image))
+			detail = append(detail, l10n.F("image %s will download on first use", image))
 		case err == nil:
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf("Could not inspect Nitro sandbox image %s on %s: %s", image, destination, strings.TrimSpace(core.LossyUTF8(output.Stderr))),
-				fmt.Sprintf("Verify `ssh %s` succeeds, then run `mj doctor` again.", destination),
+				l10n.F("Could not inspect Nitro sandbox image %s on %s: %s", image, destination, strings.TrimSpace(core.LossyUTF8(output.Stderr))),
+				l10n.F("Verify `ssh %s` succeeds, then run `mj doctor` again.", destination),
 			)
 		default:
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf("Could not inspect Nitro sandbox image %s on %s: %s", image, destination, errOuter(err)),
-				fmt.Sprintf("Verify `ssh %s` succeeds, then run `mj doctor` again.", destination),
+				l10n.F("Could not inspect Nitro sandbox image %s on %s: %s", image, destination, errOuter(err)),
+				l10n.F("Verify `ssh %s` succeeds, then run `mj doctor` again.", destination),
 			)
 		}
 	}
 	if !smoke {
-		detail = append(detail, "run `mj doctor --json --smoke` to verify a disposable sandbox")
+		detail = append(detail, l10n.T("run `mj doctor --json --smoke` to verify a disposable sandbox"))
 	}
-	text := strings.Join(detail, "; ") + "."
+	text := joinClauses(detail) + "."
 	switch {
 	case preflight.Info.CranePath == nil:
-		return DoctorCheckFixable(checkID, title, text, fmt.Sprintf("Install crane on %s.", destination))
+		return DoctorCheckFixable(checkID, title, text, l10n.F("Install crane on %s.", destination))
 	case missing:
-		return doctorCheckWarning(checkID, title, text, "Start a session for the project to download its image.")
+		return doctorCheckWarning(checkID, title, text, l10n.T("Start a session for the project to download its image."))
 	default:
 		return doctorCheckReady(checkID, title, text)
 	}
@@ -1036,9 +1041,9 @@ func doctorSmokeID() string {
 func podmanRemediation(errorArg error) string {
 	fix, ok := podmanRemediationMatch(errorArg)
 	if !ok {
-		fix = "Install Podman with `sudo apt update && sudo apt install -y podman uidmap` (Debian/Ubuntu) or `sudo dnf install -y podman shadow-utils` (Fedora)."
+		fix = l10n.T("Install Podman with `sudo apt update && sudo apt install -y podman uidmap` (Debian/Ubuntu) or `sudo dnf install -y podman shadow-utils` (Fedora).")
 	}
-	return fmt.Sprintf("%s See %s.", fix, targets.PodmanDocumentationURL)
+	return l10n.F("%s See %s.", fix, targets.PodmanDocumentationURL)
 }
 
 // A Podman failure without its fix, which the check reports separately.

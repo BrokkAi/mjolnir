@@ -25,14 +25,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 )
 
-const importCancelledMessage = "Import cancelled; no Mjolnir files were changed."
+const importCancelledMessage l10n.Text = "Import cancelled; no Mjolnir files were changed."
 
-const dirtyImportWarning = "These Git checkouts have uncommitted changes:"
+const dirtyImportWarning l10n.Text = "These Git checkouts have uncommitted changes:"
 
 // importArgs are the arguments of `mj import`: the harness is the
 // subcommand.
@@ -86,9 +87,10 @@ type nativeImportArgs struct {
 func (args *importArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
 	for _, harness := range []struct {
-		name, about string
-		kind        core.HarnessKind
-		aliases     []string
+		name    string
+		about   l10n.Text
+		kind    core.HarnessKind
+		aliases []string
 	}{
 		{"claude", "Import a session created by vanilla Claude Code", core.HarnessKindClaude, nil},
 		{"codex", "Import a session created by vanilla Codex", core.HarnessKindCodex, nil},
@@ -172,7 +174,7 @@ func importSource(config *core.Config, harness core.HarnessKind, requested *stri
 			return importSourceChoice{}, err
 		}
 		if profile.Kind != harness {
-			return importSourceChoice{}, fmt.Errorf("profile %s runs %s, not %s",
+			return importSourceChoice{}, l10n.Errorf("profile %s runs %s, not %s",
 				core.RustDebugString(*requested), profile.Kind.DisplayName(), harness.DisplayName())
 		}
 		home, err := harnessConfigHome(harness)
@@ -204,7 +206,7 @@ func importSource(config *core.Config, harness core.HarnessKind, requested *stri
 		}
 		return importSourceChoice{profileID: &candidates[0], home: home}, nil
 	}
-	return importSourceChoice{}, fmt.Errorf("several profiles run %s; select the registration profile with --profile: %s",
+	return importSourceChoice{}, l10n.Errorf("several profiles run %s; select the registration profile with --profile: %s",
 		harness.DisplayName(), strings.Join(candidates, ", "))
 }
 
@@ -326,17 +328,18 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	}
 	// Printed before anything is read or written, so a `--latest` that picked
 	// the wrong session is seen before it is imported.
-	profileNote := ""
+	sourceFile := mjimport.NativeSourceFile(harness, located.SourcePath)
 	if source.profileID != nil {
-		profileNote = fmt.Sprintf(" (profile %s)", *source.profileID)
+		fmt.Println(l10n.F("Selected %s session %s at %s (profile %s)",
+			importLabel(harness), located.NativeSessionID, sourceFile, *source.profileID))
+	} else {
+		fmt.Println(l10n.F("Selected %s session %s at %s", importLabel(harness), located.NativeSessionID, sourceFile))
 	}
-	fmt.Printf("Selected %s session %s at %s%s\n",
-		importLabel(harness), located.NativeSessionID, mjimport.NativeSourceFile(harness, located.SourcePath), profileNote)
 	transcript, err := mjimport.ReadNativeTranscript(harness, located.SourcePath)
 	if err != nil {
 		return nil, err
 	}
-	fmt.Printf("Original cwd: %s\n", transcript.Cwd)
+	fmt.Println(l10n.F("Original cwd: %s", transcript.Cwd))
 
 	// Import only adds its session; the daemon persists it. The store is the
 	// daemon's alone.
@@ -350,7 +353,7 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 		return nil, err
 	}
 	if !proceed {
-		fmt.Println(importCancelledMessage)
+		fmt.Println(importCancelledMessage.T())
 		return nil, nil
 	}
 	// Resolve the bundle against the daemon's configuration. The daemon
@@ -362,7 +365,7 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	}
 	archiveDirectory, err := os.MkdirTemp("", "")
 	if err != nil {
-		return nil, fmt.Errorf("create import staging directory: %w", err)
+		return nil, l10n.Errorf("create import staging directory: %w", err)
 	}
 	// Dropping Rust's TempDir removes the staged archive on every exit.
 	defer func() { _ = os.RemoveAll(archiveDirectory) }()
@@ -388,7 +391,7 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	}
 	session := state.Sessions.GetMut(imported.SessionID)
 	if session == nil {
-		return nil, errors.New("import did not add its session to controller state")
+		return nil, errors.New("import did not add its session to controller state") //l10n:ignore internal invariant: the importer always adds the session it returns
 	}
 	session.WorkspaceID = workspaceID
 	review, notice := importReview(&importConfig, review)
@@ -428,7 +431,7 @@ func importReview(config *core.Config, review core.SessionReview) (core.SessionR
 }
 
 func importSuccessMessage(imported *mjimport.ImportedClaudeSession) string {
-	return fmt.Sprintf("Imported %s as Mjolnir session %s (bundle %s)", imported.NativeSessionID, imported.SessionID, imported.BundleID)
+	return l10n.F("Imported %s as Mjolnir session %s (bundle %s)", imported.NativeSessionID, imported.SessionID, imported.BundleID)
 }
 
 func resolveImportBundle(config *core.Config, transcript *mjimport.ClaudeTranscript, targets *mjimport.SessionEditTargets, requestedBundle *string) (string, *core.ProjectBundle, error) {
@@ -459,39 +462,36 @@ func confirmImportSafety(targets *mjimport.SessionEditTargets, allowDirty bool, 
 		return true, nil
 	}
 	if needsDirty {
-		fmt.Fprintln(os.Stderr, dirtyImportWarning)
+		fmt.Fprintln(os.Stderr, dirtyImportWarning.T())
 		for _, dirty := range issues.DirtyGitRoots {
 			fmt.Fprintf(os.Stderr, "  %s — %s\n", dirty[0], dirty[1])
 		}
 	}
 	if needsOmitted {
-		fmt.Fprintln(os.Stderr, "These edited directories are outside Git and cannot be included:")
+		fmt.Fprintln(os.Stderr, l10n.T("These edited directories are outside Git and cannot be included:"))
 		for _, directory := range issues.OmittedNonGitDirs {
 			fmt.Fprintf(os.Stderr, "  %s\n", directory)
 		}
 	}
 	if needsScratch {
-		fmt.Fprintln(os.Stderr, "The session wrote to scratch repositories under temporary directories; they will not be part of the session's workspace on resume:")
+		fmt.Fprintln(os.Stderr, l10n.T("The session wrote to scratch repositories under temporary directories; they will not be part of the session's workspace on resume:"))
 		for _, root := range issues.ScratchGitRoots {
 			fmt.Fprintf(os.Stderr, "  %s\n", root)
 		}
 	}
 	if !term.IsTerminal(os.Stdin.Fd()) {
-		var flags string
 		switch {
 		case needsDirty && (needsOmitted || needsScratch):
-			flags = "--allow-dirty and --allow-omitted-non-git"
+			return false, l10n.Errorf("pass --allow-dirty and --allow-omitted-non-git to acknowledge import safety warnings")
 		case needsDirty:
-			flags = "--allow-dirty"
+			return false, l10n.Errorf("pass --allow-dirty to acknowledge import safety warnings")
 		case needsOmitted || needsScratch:
-			flags = "--allow-omitted-non-git"
-		default:
-			panic("unreachable: a safety warning needs a flag")
+			return false, l10n.Errorf("pass --allow-omitted-non-git to acknowledge import safety warnings")
 		}
-		return false, fmt.Errorf("pass %s to acknowledge import safety warnings", flags)
+		panic("unreachable: a safety warning needs a flag")
 	}
 	reader := controller.DefaultLineReader()
-	answer, _, err := reader.ReadLine("Proceed? [y/N]: ")
+	answer, _, err := reader.ReadLine(l10n.T("Proceed? [y/N]: "))
 	if err != nil {
 		return false, err
 	}

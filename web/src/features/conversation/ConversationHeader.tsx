@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
+  BellOff,
   ChevronLeft,
   Copy,
   Eye,
@@ -238,6 +239,20 @@ export function ConversationHeader({
       onSelect: () => navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId }),
     },
     {
+      id: 'notifications-ignored',
+      label: session.notifications_ignored === true ? t('Unmute') : t('Mute'),
+      icon: <BellOff className="size-4" />,
+      onSelect: () =>
+        runAction(
+          {
+            action: 'set-session-notifications-ignored',
+            session_id: sessionId,
+            ignored: session.notifications_ignored !== true,
+          },
+          detail => tf('Could not update notifications: %s', detail),
+        ),
+    },
+    {
       id: 'rename',
       label: t('Rename'),
       icon: <Pencil className="size-4" />,
@@ -301,6 +316,8 @@ export function ConversationHeader({
         );
       case 'rename':
         return Boolean(capabilities.rename);
+      case 'notifications-ignored':
+        return session.state !== 'launching';
       case 'workspace':
         return (
           Boolean(capabilities.change_workspace) &&

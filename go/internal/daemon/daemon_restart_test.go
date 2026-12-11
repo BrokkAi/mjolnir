@@ -145,7 +145,7 @@ func TestRestartTargetProbeOnlyAllowsFallbackForAProvenMissingTarget(t *testing.
 	}
 
 	reachable := runtimeTestSession("bare-session", "workspace", core.SessionStateClosing)
-	reachable.Target = core.TargetLocatorLocalBare{WorkerRoot: "/tmp/bare-session"}
+	reachable.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/tmp/bare-session")}
 	projection.State.Sessions.Insert(reachable.ID, reachable)
 	availability, err := restartTargetAvailability(&projection, "bare-session", statusExecutor{status: 0})
 	if err != nil {

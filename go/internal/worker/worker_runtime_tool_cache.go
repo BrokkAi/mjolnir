@@ -772,7 +772,7 @@ func linkConfiguration(source string, destination string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	link := filepath.Join(staging, "config")
 	if err := os.Symlink(source, link); err != nil {
 		return err

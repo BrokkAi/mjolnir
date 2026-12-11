@@ -166,6 +166,20 @@ describe('Workspaces dashboard', () => {
     expect(screen.getByTestId('session-card-b')).toBeInTheDocument();
   });
 
+  it('orders flagged sessions by agent message time, then uses creation time', () => {
+    hydrate([
+      liveRow('working', { attention: 'working', created_at: '2026-01-05T00:00:00Z' }),
+      liveRow('older-flag', { attention: 'needs_input', last_agent_text_at_ms: Date.parse('2026-01-01T00:00:00Z') }),
+      liveRow('newer-flag', { attention: 'unread', created_at: '2026-01-03T00:00:00Z' }),
+      liveRow('idle', { attention: 'idle', last_agent_text_at_ms: Date.parse('2026-01-06T00:00:00Z') }),
+    ]);
+    mockFetch({});
+    render(<DashboardView />);
+    expect(screen.getAllByTestId(/^session-card-/).map(card => card.dataset.testid)).toEqual([
+      'session-card-newer-flag', 'session-card-older-flag', 'session-card-idle', 'session-card-working',
+    ]);
+  });
+
   it('shows active counts and keeps historical children reachable in actions', () => {
     const base = liveRow('idle');
     hydrate([
@@ -455,5 +469,32 @@ describe('Workspaces dashboard', () => {
     expect(await screen.findByRole('button', { name: /Recovered parent/ })).toBeInTheDocument();
     expect(screen.getByText('Recovered child')).toBeInTheDocument();
     expect(attempts).toBe(2);
+  });
+
+  it('mutes and unmutes sessions from the workspace session menu and shows the Muted badge', async () => {
+    const row = liveRow('s1', { title: 'Chatty', workspace_id: 'w1', notifications_ignored: true });
+    hydrate([row]);
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<DashboardView workspaceId="w1" />);
+
+    expect(screen.getByText('Muted')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Actions for Chatty/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unmute' }));
+
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+    expect(actionCalls(fetchMock.calls)[0]).toEqual({
+      action: 'set-session-notifications-ignored',
+      session_id: 's1',
+      ignored: false,
+    });
+    act(() => {
+      hydrate([{ ...row, notifications_ignored: false }]);
+    });
+    expect(screen.queryByText('Muted')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Actions for Chatty/ }));
+    expect(screen.getByRole('menuitem', { name: 'Mute' })).toBeInTheDocument();
   });
 });

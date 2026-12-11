@@ -55,26 +55,21 @@ func StoreRoot(locator *core.TargetsTargetLocator, sessionID string) (string, er
 	if err != nil {
 		return "", err
 	}
-	if locator.HostOS().IsWindows() {
-		// A Windows root is `\`-separated text, which this host's path
-		// functions would read as one component. Its store sits beside the
-		// `workers` directory: `.local\share\hel\worker-binaries`.
-		// Rust: `root.rsplitn(3, '\\')`, whose third part is the home.
-		rest := root
-		for range 2 {
-			cut := strings.LastIndex(rest, `\`)
-			if cut < 0 {
-				return "", errors.New("worker root has no parent")
-			}
-			rest = rest[:cut]
-		}
-		return rest + `\worker-binaries`, nil
+
+	if WindowsHost(locator) != nil {
+		return WindowsWorkerStoreRoot(), nil
 	}
+
 	store, ok := storeDirectory(root)
 	if !ok {
 		return "", errors.New("worker root has no parent")
 	}
 	return store, nil
+}
+
+// WindowsWorkerStoreRoot is the home-relative worker store of a Windows SSH host.
+func WindowsWorkerStoreRoot() string {
+	return core.TextForSSH(core.SshHostOsWindows, core.JoinForSSH(core.SshHostOsWindows, core.WindowsWorkerDataRoot(), "worker-binaries"))
 }
 
 // storeDirectory is the worker store beside a worker root; the only place
@@ -409,10 +404,13 @@ func InstallSessionExecutable(executor core.CommandExecutor, locator *core.Targe
 // destination. sessionRoot is the session's worker root, nil for an install
 // outside one.
 func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, source *string, destination string, sessionRoot *string) error {
-	if ssh := WindowsHost(locator); ssh != nil && source != nil {
-		// A Windows host has its own store and link scripts, and no
-		// registry of pins to sweep.
-		return installWindowsWorkerBinary(executor, ssh, locator, sessionID, *source, destination)
+	if windows, ok := targets.WindowsTargetOf(locator); ok && source != nil {
+		// A Windows host has its own store and link steps, and no registry
+		// of pins to sweep: direct worker commands over SSH, Go on this machine.
+		if windows.Local() {
+			return installLocalWindowsWorkerBinary(locator, sessionID, *source, destination)
+		}
+		return installWindowsWorkerBinary(executor, windows.SSH, locator, sessionID, *source, destination)
 	}
 	root, err := StoreRoot(locator, sessionID)
 	if err != nil {
@@ -832,7 +830,7 @@ func ensurePublished(executor core.CommandExecutor, locator *core.TargetsTargetL
 		}
 		batchCompleted = output.Status == 0
 		for _, warning := range core.StepScriptWarnings(&output) {
-			slog.Warn(warning)
+			slog.Warn("worker store publication cleanup failed", "detail", warning)
 		}
 		_, err = core.CheckedCommandOutput(&command, output)
 		return err
@@ -873,7 +871,7 @@ func transferBinary(executor core.CommandExecutor, locator *core.TargetsTargetLo
 		if err != nil {
 			return rustIOError(err)
 		}
-		defer input.Close()
+		defer input.Close() //nolint:errcheck // read-only handle
 		untimed := core.NewWithoutDeadline(executor)
 		output, err := untimed.ExecuteWithStdin(&command, input)
 		untimed.End()

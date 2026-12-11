@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -454,7 +455,7 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 				}
 			}
 		} else if event.Supervisor {
-			slog.Warn("could not persist supervisor review check-in", "session_id", event.SessionID, "error", event.Err)
+			slog.Error("could not persist supervisor review check-in", "session_id", event.SessionID, "error", event.Err)
 		}
 		if event.Proposal != nil {
 			event.Proposal.Reply.Send(async.Result[store.ProposeDecisionOutcome]{Value: event.ProposalOutcome, Err: event.Err})
@@ -594,7 +595,7 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 		s.Step(event.SessionID, event.Epoch, event.Step)
 	case HostEventInterrupted:
 		for _, sessionID := range event.Interrupted {
-			s.RecordNotice(sessionID, "Review was cancelled when Mjolnir restarted; request review again.")
+			s.RecordNotice(sessionID, l10n.Msg("Review was cancelled when Mjolnir restarted; request review again."))
 		}
 	case HostEventRestoreGroups:
 		return s.restoreGroups(ctx, event)
@@ -1074,6 +1075,6 @@ func logPushReviewCompleted(sessionID, reviewID string, slot *ReviewSlot, verdic
 				effort = *r.Main.Effort
 			}
 		}
-		slog.Info("push review reviewer", "session_id", sessionID, "review_id", reviewID, "role", string(role.Role), "profile", profile, "model", model, "effort", effort, "outcome", reviewVerdictLabel(role.Outcome))
+		slog.Info("push review reviewer", "session_id", sessionID, "review_id", reviewID, "role", string(role.Role), "profile_id", profile, "model", model, "effort", effort, "outcome", reviewVerdictLabel(role.Outcome))
 	}
 }

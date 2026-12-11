@@ -12,6 +12,7 @@ import (
 	"io"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -559,7 +560,18 @@ func (b *tdBoundedProbe) PauseDeadline() *core.DeadlinePause { return core.Deadl
 func TestStopKeepsTheCleanupBoundAndTheExecutorsCancellation(t *testing.T) {
 	backend := &core.TargetsTargetLocator{
 		Kind:       core.TargetsTargetLocatorLocalBare,
-		WorkerRoot: "/tmp/mj-retained-source-stop/retained-session",
+		WorkerRoot: core.LocalPathFixture("/tmp/mj-retained-source-stop/retained-session"),
+	}
+	if runtime.GOOS == "windows" {
+		// A Windows controller stops its own machine's worker directly, not
+		// through the executor whose bound and cancellation this test reads.
+		worker := "retained-session"
+		backend = &core.TargetsTargetLocator{
+			Kind:      core.TargetsTargetLocatorSshBare,
+			SSH:       &core.SshTarget{Destination: "user@retained.example", SSHArgs: []string{}},
+			Workspace: "/w",
+			WorkerID:  &worker,
+		}
 	}
 	probe := &tdBoundedProbe{}
 	if err := stopRetainedSourceWorker(backend, "retained-session", probe); err != nil {
@@ -619,8 +631,8 @@ func TestMoveSessionSealedContinuitySurvivesConfigChangesAndAbsentNativeIdentity
 			AdditionalMounts:        nil,
 			ResourceAllocation:      nil,
 			Subagents:               nil,
-			Oracle:                  nil,
-			OracleChoice:            nil,
+
+			OracleChoice: nil,
 		},
 		SourceProfileID:             "p1",
 		SourceTargetTemplateID:      "local",

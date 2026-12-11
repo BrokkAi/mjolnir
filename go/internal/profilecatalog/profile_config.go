@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -71,8 +72,8 @@ func DiscoverFor(ctx context.Context, config core.Config, id string, model *stri
 // admission. Unpinned global `[subagents.*]` choices are resolved at child
 // spawn time; subtle remains optional.
 func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog, config *core.Config, profileID string, policy *core.SubagentPolicy, targetID string) error {
-	refuse := func(message string) error {
-		return core.RefusalUnusable(message).WithCode(core.ChoiceUnavailableCode)
+	refuse := func(format l10n.Text, args ...any) error {
+		return core.RefusalUnusablef(format, args...).WithCode(core.ChoiceUnavailableCode)
 	}
 	_ = targetID
 	profile, err := config.NamedProfile(profileID)
@@ -83,14 +84,14 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 	// None asks for no Mjolnir sub-agents at all, so any harness accepts it;
 	// only a Mjolnir policy needs the delegation tools.
 	if !kind.SupportsDelegationTools() && policy.UsesMjolnir() {
-		return refuse(fmt.Sprintf(
+		return refuse(
 			"%s sessions use their harness's own delegation; Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile",
-			kind.DisplayName()))
+			kind.DisplayName())
 	}
 	if policy.IsNative() && !kind.HasNativeSubagents() {
-		return core.RefusalUnusable(fmt.Sprintf(
+		return core.RefusalUnusablef(
 			"%s has no sub-agents of its own, so Native delegation does nothing for it; choose Mjolnir or None",
-			kind.DisplayName()))
+			kind.DisplayName())
 	}
 	if !policy.UsesMjolnir() {
 		return nil
@@ -123,7 +124,7 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 		section := "subagents." + entry.taskType.ID()
 		offered := options[entry.choice.Model]
 		if err := offered.Validate(entry.choice); err != nil {
-			return refuse(fmt.Sprintf("[%s]: %s", section, err.Error()))
+			return refuse("[%s]: %s", section, err.Error())
 		}
 	}
 	return nil
@@ -219,12 +220,12 @@ func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string
 	for index, result := range results {
 		id := candidates[index]
 		if result.err != nil {
-			options.Unavailable = append(options.Unavailable, fmt.Sprintf("%s: %s", id, result.err.Error()))
+			options.Note(core.DiscoveryBlocker{Profile: id, Kind: core.DiscoveryBlockerFailed, Error: result.err.Error()})
 			continue
 		}
 		options.Models = append(options.Models, result.models...)
 		if result.effortsErr != nil {
-			options.Unavailable = append(options.Unavailable, fmt.Sprintf("%s: %s", id, result.effortsErr.Error()))
+			options.Note(core.DiscoveryBlocker{Profile: id, Kind: core.DiscoveryBlockerFailed, Error: result.effortsErr.Error()})
 			continue
 		}
 		for _, choice := range result.efforts {
@@ -421,7 +422,7 @@ const (
 // a managed bare worker that matches it may; container and ambient
 // installations cannot establish that match. False is Rust's None.
 func ObservationCheckFor(target core.TargetLocator) (ObservationCheck, bool) {
-	if !core.HostRunsWorkers {
+	if !core.LocalProfileProbes {
 		return ObservationCheckNoProbe, true
 	}
 	switch target.(type) {
@@ -523,9 +524,9 @@ func finishDirectDiscovery(profileID string, discovery Discovery, err error) (co
 	case failure == nil:
 	case DiscoveryIsUnsupported(failure):
 		// A permanent platform limitation, not a failure.
-		slog.Debug("profile discovery unsupported", "profile", profileID, "error", failure.Error())
+		slog.Debug("profile discovery unsupported", "profile_id", profileID, "error", failure.Error())
 	default:
-		slog.Warn("profile discovery failed", "profile", profileID, "error", failure.Error(), "diagnostics", probeDiagnostics(failure))
+		slog.Warn("profile discovery failed", "profile_id", profileID, "error", failure.Error(), "diagnostics", probeDiagnostics(failure))
 	}
 	if err != nil {
 		return core.ProfileConfig{}, err
@@ -677,7 +678,7 @@ func DiscoveryIsUnsupported(err error) bool {
 func probeProfile(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
 	// Checked first, so a profile that is also not signed in is still
 	// reported as the failure no retry can fix.
-	if !core.HostRunsWorkers {
+	if !core.LocalProfileProbes {
 		return core.ProfileConfig{}, DiscoveryUnsupported{}
 	}
 	if err := profile.EnsureReady(profileID); err != nil {
@@ -689,7 +690,7 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 	}
 	// Rust's TempDir drop. The executor below has waited for the worker, and
 	// killed its process group when cancelled, before this removes it.
-	defer os.RemoveAll(root)
+	defer core.RemoveAllLeftover(root, core.LeftoverSecret)
 	// The staged home and the probe spec carry the profile's logins and
 	// environment.
 	if runtime.GOOS != "windows" {

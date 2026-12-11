@@ -131,16 +131,27 @@ func WorkerSiblingNames(controller string) []string {
 	return names
 }
 
+// nativeWorkerName is the file name of the worker built or packaged for this
+// machine beside `mj`: `mj-worker`, or `mj-worker.exe` on Windows, as
+// go/scripts/build.sh writes it into go/bin and the release archive carries
+// it.
+func nativeWorkerName() string {
+	if runtime.GOOS == "windows" {
+		return "mj-worker.exe"
+	}
+	return "mj-worker"
+}
+
 // SelectNativeWorker: a local-bare session runs on the controller host, so
 // it may use the native worker built or packaged beside `mj`. Managed
-// targets never consider this name because a macOS or glibc binary is not
-// portable into Linux targets. False when there is none.
+// targets never consider this name because a macOS, glibc or Windows binary
+// is not portable into Linux targets. False when there is none.
 func SelectNativeWorker(controller string, isFile func(path string) bool) (path string, source string, ok bool) {
 	directory, ok := pathParent(controller)
 	if !ok {
 		return "", "", false
 	}
-	worker := pathJoin(directory, "mj-worker")
+	worker := pathJoin(directory, nativeWorkerName())
 	if isFile(worker) {
 		return worker, "native worker beside mj", true
 	}
@@ -255,6 +266,8 @@ func (r WorkerBinaryRequirement) Triple(arch string) string {
 		return arch + "-pc-windows-msvc"
 	case r == WorkerBinaryRequirementLocalHost && runtime.GOOS == "darwin":
 		return arch + "-apple-darwin"
+	case r == WorkerBinaryRequirementLocalHost && runtime.GOOS == "windows":
+		return arch + "-pc-windows-msvc"
 	}
 	return arch + "-unknown-linux-musl"
 }
@@ -350,7 +363,7 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 				pinned = WorkerBinarySourceResult{Availability: WorkerBinaryAvailabilityLocal{Path: outcome.cached, Source: availability.Source}}
 			} else {
 				message := fmt.Sprintf("pin worker source %s for %s (%s): %s", availability.Path, arch, requirement, outcome.err)
-				slog.Warn(message, "arch", arch, "requirement", string(requirement), "error", message)
+				slog.Warn("worker source unavailable", "arch", arch, "requirement", string(requirement), "error", message)
 				pinned = WorkerBinarySourceResult{Error: message}
 			}
 		case WorkerBinaryAvailabilityRemote:
@@ -480,7 +493,7 @@ func pinnedCacheUseShared(cacheRoot string) (*pinnedCacheUse, error) {
 		return nil, err
 	}
 	if err := lockSharedBlocking(file); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("lock the pinned worker cache for use: %w", rustIOError(err))
 	}
 	return &pinnedCacheUse{lock: core.NewFileLock(file), file: file}, nil
@@ -495,11 +508,11 @@ func pinnedCacheUseExclusive(cacheRoot string) (*pinnedCacheUse, error) {
 	}
 	locked, err := core.TryLockFile(file, false)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("lock the pinned worker cache for collection: %w", rustIOError(err))
 	}
 	if !locked {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, nil
 	}
 	return &pinnedCacheUse{lock: core.NewFileLock(file), file: file}, nil
@@ -508,7 +521,7 @@ func pinnedCacheUseExclusive(cacheRoot string) (*pinnedCacheUse, error) {
 // drop releases the hold (Rust's Drop for the owned FileLock and its file).
 func (u *pinnedCacheUse) drop() {
 	u.lock.Drop()
-	u.file.Close()
+	u.file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 }
 
 // logDisplay is a log field value written as Rust's tracing writes a `%`
@@ -761,9 +774,9 @@ func recordBuildPin(cacheRoot, buildID, arch string, requirement WorkerBinaryReq
 		if err != nil {
 			return err
 		}
-		defer os.Remove(staged.Name())
+		defer core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		if _, err := staged.WriteString(digest); err != nil {
-			staged.Close()
+			staged.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		if err := staged.Close(); err != nil {
@@ -895,9 +908,9 @@ func recordIndexedPin(cacheRoot, source, digest string) {
 		if err != nil {
 			return err
 		}
-		defer os.Remove(staged.Name())
+		defer core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		if _, err := staged.WriteString(digest); err != nil {
-			staged.Close()
+			staged.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		if err := staged.Close(); err != nil {
@@ -932,7 +945,7 @@ func CopyWorkerSourceToCache(source, cacheRoot string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open worker source %s: %w", source, rustIOError(err))
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	info, err := input.Stat()
 	if err != nil {
 		return "", fmt.Errorf("stat worker source %s: %w", source, rustIOError(err))
@@ -942,8 +955,8 @@ func CopyWorkerSourceToCache(source, cacheRoot string) (string, error) {
 		return "", fmt.Errorf("create pinned worker staging file %s: %w", cacheRoot, rustIOError(err))
 	}
 	discard := func() {
-		temporary.Close()
-		os.Remove(temporary.Name())
+		temporary.Close() //nolint:errcheck // already failing; the earlier error is reported
+		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 	}
 	digest := sha256.New()
 	buffer := make([]byte, 128*1024)
@@ -992,10 +1005,13 @@ func CopyWorkerSourceToCache(source, cacheRoot string) (string, error) {
 // an artifact another daemon may have already captured.
 func PublishCachedWorker(temporary *os.File, cacheRoot, digest string) (string, error) {
 	name := temporary.Name()
-	temporary.Close()
+	closeErr := temporary.Close()
 	// The temporary name never becomes the artifact: publication links it
 	// under the artifact's name, as persist_noclobber does.
-	defer os.Remove(name)
+	defer core.RemoveLeftover(name, core.LeftoverScratch)
+	if closeErr != nil {
+		return "", fmt.Errorf("write pinned worker staging file %s: %w", name, rustIOError(closeErr))
+	}
 	if err := core.VerifyUnpublishedWorkerBuild(name); err != nil {
 		return "", err
 	}
@@ -1046,7 +1062,7 @@ func syncDirectory(directory string) error {
 	if err != nil {
 		return err
 	}
-	defer handle.Close()
+	defer handle.Close() //nolint:errcheck // read-only handle
 	return handle.Sync()
 }
 
@@ -1164,7 +1180,7 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 	if local.Source != workerBinaryOverrideSource && local.Source != pinnedWorkerCacheSource {
 		recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, path)
 	}
-	slog.Info("re-resolved a worker source the daemon could not pin at startup",
+	slog.Debug("re-resolved a worker source the daemon could not pin at startup",
 		"arch", arch, "requirement", string(requirement), "source", local.Source)
 	return WorkerBinaryAvailabilityLocal{Path: path, Source: local.Source}, nil
 }
@@ -1194,7 +1210,7 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 			return false
 		}
 		if err := verify(path); err != nil {
-			slog.Warn("skipping incompatible worker source", "path", path, "error", err.Error())
+			slog.Debug("skipping incompatible worker source", "path", path, "error", err.Error())
 			rejected = append(rejected, err.Error())
 			return false
 		}

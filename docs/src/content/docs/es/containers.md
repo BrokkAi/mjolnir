@@ -1,7 +1,7 @@
 ---
 title: Destinos de contenedor
 description: Configurar un destino de contenedor desechable para Mjolnir e iniciar tu primera sesión aislada.
-sourceHash: "df00f2853e2b"
+sourceHash: "712c3a0d6979"
 ---
 
 ## Qué ofrecen los destinos de contenedor
@@ -202,8 +202,7 @@ volver a comprobarlo.
 
 Usa **prefix+s Configuración → Entornos de ejecución** para sustituir la imagen
 del contenedor, los recursos predeterminados o el entorno, o para agregar una
-conexión SSH o EC2. El comando de configuración opcional de la CLI sigue
-disponible.
+conexión SSH o EC2.
 
 Una imagen básica como `ubuntu:24.04` también funciona si la introduces aquí:
 Mjolnir instala Git y GitHub CLI mediante el gestor de paquetes de la imagen y
@@ -226,7 +225,7 @@ una descarga y «La imagen ... está lista» cuando termina. Si creas una
 sesión mientras su imagen aún se está descargando, la sesión muestra una etapa
 «Descargar la imagen» y espera a esa descarga en lugar de iniciar una segunda.
 
-El daemon también actualiza una vez por hora las imágenes remotas `:latest`
+El daemon también refresca una vez por hora las imágenes remotas `:latest`
 elegibles y elimina las imágenes huérfanas que deja cada descarga. Las
 etiquetas con versión y las referencias por digest se descargan una vez si no
 están y después solo se comprueban, porque su contenido no puede cambiar. Una
@@ -235,7 +234,7 @@ lo informa una sola vez en lugar de cada hora.
 
 Establece `pull_policy` junto a `image` en `always`, `newer`, `missing` o
 `never` cuando un destino necesite una política explícita. En Podman y Docker,
-`always` o `newer` descarga la imagen durante el inicio y la actualiza
+`always` o `newer` descarga la imagen durante el inicio y la refresca
 cada hora en segundo plano. Apple evalúa la política durante el
 aprovisionamiento. Solo `never` mantiene una imagen completamente fuera de la
 descarga de arranque. Los contenedores existentes en ejecución nunca se
@@ -246,7 +245,7 @@ reemplazan in situ.
 Podman local, Docker local, Podman por SSH, Docker por SSH, Apple container y
 Apple container en una máquina SSH guardan en caché los objetos de los
 repositorios de GitHub en `~/.cache/mjolnir/git` del usuario del host de
-contenedores. Antes del inicio, Mjolnir actualiza un espejo bare y crea una
+contenedores. Antes del inicio, Mjolnir refresca un espejo bare y crea una
 instantánea aislada de la sesión cuyos objetos inmutables se comparten mediante
 enlaces duros normales del sistema de archivos. La instantánea se monta en solo
 lectura y el clon normal dentro del contenedor toma prestados sus objetos, de
@@ -395,7 +394,7 @@ nada más en él. Cada sesión obtiene su propia copia del ejecutable del host e
 el host de contenedores (nunca a través de la máquina que ejecuta Mjolnir),
 comprueba en el contenedor que tiene la versión esperada y la coloca en su
 sitio con un cambio de nombre antes de instalar el lanzador de Cargo de mbx. La
-copia se actualiza cada vez que el worker de la sesión se inicia, se actualiza
+copia se refresca cada vez que el worker de la sesión se inicia, se actualiza
 o se restaura, de modo que una actualización de mbx en el host llega a una
 sesión en ejecución en su siguiente reinicio de ese tipo; una compilación en
 curso conserva el ejecutable que ya abrió. Si el mbx nativo no está o es

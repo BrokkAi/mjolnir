@@ -126,7 +126,7 @@ func (d *DashboardState) beginWorkspaceDropdown() {
 	for _, id := range ids {
 		label := d.workspaceDisplayName(id)
 		if hasActive && id == active {
-			label = l10n.F("%s (current)", label)
+			label = l10n.Fc("workspace", "%s (current)", label)
 		}
 		entries = append(entries, paneMenuEntry{label: label, operation: PaneOperationWorkspace(id)})
 	}

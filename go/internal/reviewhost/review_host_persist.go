@@ -7,17 +7,17 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 )
 
 // BriefSkippedNotice is what the requester is told when the reviewers run
 // without a brief.
-func BriefSkippedNotice(reason string) string {
-	return fmt.Sprintf("Review started without a relation brief: %s", reason)
+func BriefSkippedNotice(reason string) l10n.Message {
+	return l10n.Msg("Review started without a relation brief: %s", reason)
 }
 
 // prepared is one preparation finished. This is the one place that decides
@@ -273,7 +273,7 @@ func (s *HostState) StateSaved(sessionID string, completion PersistenceCompletio
 			Protocol:   pending.Prepared.Protocol,
 			Background: pending.Prepared.Background,
 			Delivery:   &Delivery{},
-			RetryDelay: time.Second,
+			RetryDelay: s.initialRetryDelay(),
 			StartReply: pending.Reply,
 		}
 		pending.Prepared.Background = nil
@@ -291,7 +291,7 @@ func (s *HostState) StateSaved(sessionID string, completion PersistenceCompletio
 		if result != nil {
 			slog.Warn("could not clear the active review marker", "session_id", sessionID, "error", result)
 		}
-		var notice string
+		var notice l10n.Message
 		var hasNotice bool
 		var warnings []string
 		if slot, held := s.Reviews[key]; held {
@@ -305,7 +305,8 @@ func (s *HostState) StateSaved(sessionID string, completion PersistenceCompletio
 			s.RecordNotice(sessionID, notice)
 		}
 		for _, warning := range warnings {
-			s.RecordNotice(sessionID, warning)
+			// The worker wrote the warning, in English.
+			s.RecordNotice(sessionID, l10n.Msg("%s", warning))
 		}
 		s.Publish(sessionID)
 	}

@@ -148,11 +148,10 @@ func launchOptions(additionalMounts []core.AdditionalMount) SessionLaunchOptions
 		providerKey = &key
 	}
 	return SessionLaunchOptions{
-		Oracle:                nil,
+
 		OracleChoice:          nil,
 		RememberLaunchChoices: true,
 		ProviderKey:           providerKey,
-		OracleDefault:         true,
 		SubagentPreference:    store.SubagentPreferenceWriteReplace,
 		RememberContainerSize: true,
 		Review:                nil,
@@ -553,67 +552,20 @@ func TestGithubCredentialsCreationDefaultIsResolvedOnceAndChildrenCanOptOut(t *t
 	}
 }
 
-// Hard-won: f0f32ab19: an explicitly requested oracle was silently absent from the worker launch.
-func TestRegistrationTurnsUnavailableExplicitOracleOffWithANotice(t *testing.T) {
+func TestRegistrationPreservesOracleChoice(t *testing.T) {
 	if !inRegistrationChild(t, "MJ_TEST_ORACLE_REGISTRATION_NOTICE") {
 		return
 	}
 	installIsolatedWriter(t)
 	controller := registrationController(registrationConfig())
-	implicit, err := controller.RegisterSessionReportingReview("codex", "project", "podman", "implicit no model", launchOptions(nil))
+	options := launchOptions(nil)
+	options.OracleChoice = &core.SubagentChoice{Model: "advisor"}
+	registration, err := controller.RegisterSessionReportingReview("codex", "project", "podman", "oracle choice", options)
 	requireNoError(t, err)
-	if implicit.OracleNotice != nil {
-		t.Fatalf("oracle notice = %q", *implicit.OracleNotice)
-	}
 	state, err := store.LoadState()
 	requireNoError(t, err)
-	if !state.Sessions.Index(implicit.ID).Oracle {
-		t.Fatal("an implicit oracle is stored on")
-	}
-	key, ok := core.QuotaProviderOpenAI{}.LaunchPreferenceKey()
-	if !ok {
-		t.Fatal("no launch preference key")
-	}
-	if got, found := controller.State.LastOracleChoices[key]; !found || !got {
-		t.Fatalf("last oracle choices = %v", controller.State.LastOracleChoices)
-	}
-	noModel := launchOptions(nil)
-	yes := true
-	noModel.Oracle = &yes
-	registration, err := controller.RegisterSessionReportingReview("codex", "project", "podman", "no model", noModel)
-	requireNoError(t, err)
-	if registration.OracleNotice == nil || !strings.Contains(*registration.OracleNotice, "no oracle model is configured") {
-		t.Fatalf("oracle notice = %v", registration.OracleNotice)
-	}
-	state, err = store.LoadState()
-	requireNoError(t, err)
-	if state.Sessions.Index(registration.ID).Oracle {
-		t.Fatal("an explicit oracle with no model is stored off")
-	}
-	profile := controller.Config.Profiles["codex"]
-	profile.Kind = core.HarnessKindMuse
-	controller.Config.Profiles["codex"] = profile
-	museOracle := launchOptions(nil)
-	if metaKey, ok := (core.QuotaProviderMeta{}).LaunchPreferenceKey(); ok {
-		museOracle.ProviderKey = &metaKey
-	} else {
-		museOracle.ProviderKey = nil
-	}
-	museOracle.Oracle = &yes
-	museOracle.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: nil}
-	registration, err = controller.RegisterSessionReportingReview("codex", "project", "podman", "muse oracle", museOracle)
-	requireNoError(t, err)
-	if registration.OracleNotice != nil {
-		t.Fatalf("oracle notice = %q", *registration.OracleNotice)
-	}
-	state, err = store.LoadState()
-	requireNoError(t, err)
-	stored := state.Sessions.Index(registration.ID)
-	if !stored.Oracle {
-		t.Fatal("an explicit oracle with a model is stored on")
-	}
-	if stored.OracleChoice == nil || stored.OracleChoice.Model != "advisor" {
-		t.Fatalf("oracle choice = %v", stored.OracleChoice)
+	if got := state.Sessions.Index(registration.ID).OracleChoice; got == nil || got.Model != "advisor" {
+		t.Fatalf("oracle choice = %v", got)
 	}
 }
 
@@ -710,7 +662,10 @@ func TestRegistrationRejectsAStartCommitItCannotHonour(t *testing.T) {
 			options.Branch = ctlStr("HEAD")
 			expected = "`branch`"
 		case "raw":
-			options.ProjectDirectory = ctlStr("/project")
+			// Only `at` is under test. A Windows target refuses `branch`
+			// before it reads `at` (#1791), which its own tests cover.
+			options.Branch = nil
+			options.ProjectDirectory = ctlStr(core.LocalPathFixture("/project"))
 			expected = "requires a bundle-backed session"
 		case "no_isolated_workspace":
 			no := false
@@ -730,6 +685,7 @@ func TestRegistrationRejectsAStartCommitItCannotHonour(t *testing.T) {
 // Hard-won: d81795bc9: creation probed Git separately and forgot to record a
 // plain local project, leaving a session whose bundle ID described nothing.
 func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	// #1291: local bare fixture; a Windows controller runs no local bare sessions.
 	if !inRegistrationChild(t, "MJ_TEST_PLAIN_PROJECT_CHILD") {
 		return
@@ -1034,7 +990,6 @@ func TestConfigurationIDRenameRewritesDurableSessionReferences(t *testing.T) {
 
 	controller := registrationController(registrationConfig())
 	requireNoError(t, controller.Config.Save())
-	controller.State.LastOracleChoices["codex"] = false
 	options := launchOptions(nil)
 	options.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: nil}
 	sessionID := register(t, controller, "rename references", options)
@@ -1042,24 +997,12 @@ func TestConfigurationIDRenameRewritesDurableSessionReferences(t *testing.T) {
 	if !ok {
 		t.Fatal("no launch preference key")
 	}
-	if !controller.State.Sessions.Index(sessionID).Oracle {
-		t.Fatal("the oracle choice did not enable the oracle")
-	}
-	if got, found := controller.State.RememberedOracleChoiceFor("codex", &key); !found || !got {
-		t.Fatalf("remembered oracle choice = %v, %v", got, found)
-	}
 
 	requireNoError(t, controller.RenameProfileID("codex", "codex-renamed"))
 	state, err := store.LoadState()
 	requireNoError(t, err)
-	if got, found := state.LastOracleChoices[key]; !found || !got {
-		t.Fatalf("last oracle choices = %v", state.LastOracleChoices)
-	}
 	if got, found := state.LastSubagentPolicies[key]; !found || got.Mode != core.SubagentPolicyNative {
 		t.Fatalf("last subagent policies = %v", state.LastSubagentPolicies)
-	}
-	if _, found := state.LastOracleChoices["codex-renamed"]; found {
-		t.Fatal("the renamed profile gained a legacy oracle key")
 	}
 	if _, found := controller.State.LastSubagentPolicies["codex"]; found {
 		t.Fatal("the old profile kept its subagent policy")

@@ -35,10 +35,6 @@ const (
 	originDeltaOperation = "origin-delta-suspend-test"
 )
 
-func originDeltaRequireUnix(t *testing.T) {
-	t.Helper()
-}
-
 // originDeltaChild runs the calling test alone in an exact child with its
 // own store and marker set to value (Rust: `IsolatedTest::new(test_name(..))
 // .env(MARKER, value).isolated_store(dir).run()`), and reports whether this
@@ -48,15 +44,19 @@ func originDeltaChild(t *testing.T, marker string, values []string, configure fu
 	if _, ok := os.LookupEnv(marker); ok {
 		return true
 	}
+	testName := t.Name()
 	for _, value := range values {
-		root := t.TempDir()
-		test := targets.NewIsolatedTest(targets.TestName("controller::lifecycle::origin_delta::tests", t.Name())).
-			Env(marker, value).
-			IsolatedStore(root)
-		if configure != nil {
-			configure(test, root)
-		}
-		runIsolatedChild(t, test)
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			test := targets.NewIsolatedTest(targets.TestName("controller::lifecycle::origin_delta::tests", testName)).
+				Env(marker, value).
+				IsolatedStore(root)
+			if configure != nil {
+				configure(test, root)
+			}
+			runIsolatedChild(t, test)
+		})
 	}
 	return false
 }
@@ -84,7 +84,6 @@ func requireNoSuspendPending(t *testing.T, err error) {
 }
 
 func TestCutCheckedQuiescenceRefusalDefersQuotaMove(t *testing.T) {
-	originDeltaRequireUnix(t)
 	rejection := func(code core.RelayErrorCode) error {
 		return &sessionruntime.RelayRejected{Err: core.NewRelayProtocolError(code, "cut changed", false, nil)}
 	}
@@ -327,8 +326,8 @@ func (p *originDeltaProbe) EndResumableWork(string) error {
 
 func (p *originDeltaProbe) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
-func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testing.T) {
-	originDeltaRequireUnix(t)
+func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_CUT_HANDOFF_CHILD"
 	if !originDeltaChild(t, child, []string{"rpc", "confirm", "invalid", "readmission", "user_empty", "user_recorded"}, nil) {
 		return
@@ -531,8 +530,8 @@ func (p *originDeltaCancelProbe) CancellationRequestedWithoutDeadline() bool {
 
 func (p *originDeltaCancelProbe) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
-func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) {
-	originDeltaRequireUnix(t)
+func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_QUOTA_UNREQUESTED_CANCEL_CHILD"
 	if !originDeltaChild(t, child, []string{"1"}, func(test *targets.IsolatedTest, root string) {
 		test.Env("MJ_TEST_CUT_QUIESCE_HOOK", filepath.Join(root, "data", "hook")).
@@ -701,7 +700,6 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) {
 }
 
 func TestCutCheckedStopReadbackRequiresMatchingRequest(t *testing.T) {
-	originDeltaRequireUnix(t)
 	root := originDeltaWorkerRoot(t, 1)
 	executor := &originRemoteShell{}
 	pending := originDeltaAttempt(root)
@@ -744,7 +742,6 @@ func TestCutCheckedStopReadbackRequiresMatchingRequest(t *testing.T) {
 }
 
 func TestReceiptWithoutRequestNeverBypassesWorkerExitWait(t *testing.T) {
-	originDeltaRequireUnix(t)
 	root := originDeltaWorkerRoot(t, 2)
 	executor := &originRemoteShell{}
 	attempt := originDeltaAttempt(root)
@@ -774,7 +771,6 @@ func TestReceiptWithoutRequestNeverBypassesWorkerExitWait(t *testing.T) {
 }
 
 func TestABatchOfWireReadsTellsPresentMissingAndFailingFilesApartInOneCommand(t *testing.T) {
-	originDeltaRequireUnix(t)
 	root := originDeltaWorkerRoot(t, 1)
 	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerSuspendAccepted), []byte("\"op\"\n"), 0o644))
 	// A file that exists but cannot be read is an error, not a missing file.
@@ -807,7 +803,6 @@ func TestABatchOfWireReadsTellsPresentMissingAndFailingFilesApartInOneCommand(t 
 }
 
 func TestTheAcceptanceAndOriginChecksShareOneCommandAndStopAtAnAcceptedSuspend(t *testing.T) {
-	originDeltaRequireUnix(t)
 	root := originDeltaWorkerRoot(t, 1)
 	var repositories []string
 	for _, name := range []string{"with origin", "without origin"} {
@@ -841,7 +836,6 @@ func TestTheAcceptanceAndOriginChecksShareOneCommandAndStopAtAnAcceptedSuspend(t
 }
 
 func TestOneBoundedRemoteWaitCoversManyLivenessChecksUntilTheWorkerExits(t *testing.T) {
-	originDeltaRequireUnix(t)
 	root := originDeltaWorkerRoot(t, 4)
 	originDeltaRecordRequest(t, root)
 	shell := &originRemoteShell{}
@@ -859,7 +853,6 @@ func TestOneBoundedRemoteWaitCoversManyLivenessChecksUntilTheWorkerExits(t *test
 }
 
 func TestAWorkerStillAliveAfterTheBoundedWaitReportsProgressAndIsAwaitedAgain(t *testing.T) {
-	originDeltaRequireUnix(t)
 	root := originDeltaWorkerRoot(t, 1_000)
 	originDeltaRecordRequest(t, root)
 	progress, err := core.SerdeJSON(core.SuspendProgress{
@@ -892,7 +885,6 @@ func TestAWorkerStillAliveAfterTheBoundedWaitReportsProgressAndIsAwaitedAgain(t 
 }
 
 func TestACancellationThatKillsTheRemoteWaitIsRecordedAndTheWaitContinuesUncancelled(t *testing.T) {
-	originDeltaRequireUnix(t)
 	root := originDeltaWorkerRoot(t, 2)
 	originDeltaRecordRequest(t, root)
 	cancellable := &originRemoteShell{cancelDuringFirstWait: true}
@@ -912,7 +904,6 @@ func TestACancellationThatKillsTheRemoteWaitIsRecordedAndTheWaitContinuesUncance
 }
 
 func TestAWorkerWithoutIdentityAliveFailsTheWaitWithItsOwnRefusal(t *testing.T) {
-	originDeltaRequireUnix(t)
 	root := originDeltaWorkerRoot(t, 1)
 	originDeltaRecordRequest(t, root)
 	requireNoError(t, os.WriteFile(filepath.Join(root, "unsupported"), nil, 0o644))

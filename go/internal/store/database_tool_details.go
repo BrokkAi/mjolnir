@@ -16,10 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"unicode/utf8"
-
-	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -99,7 +96,7 @@ func AppendToolDetailsBatch(dataDir, sessionID string, bodies []ToolDetailBody) 
 	} else if err != nil {
 		return nil, fmt.Errorf("open tool details %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // closed and checked on the success path
 	if created {
 		if err := core.SyncDirectory(directory); err != nil {
 			return nil, err
@@ -118,7 +115,7 @@ func AppendToolDetailsBatch(dataDir, sessionID string, bodies []ToolDetailBody) 
 		if len(body.StableID) > math.MaxUint16 {
 			return nil, errors.New("tool detail stable ID is too long: out of range integral type conversion attempted")
 		}
-		payload := toolDetailsEncoder().EncodeAll([]byte(body.BodyJSON), nil)
+		payload := core.CompressTranscriptZstd([]byte(body.BodyJSON))
 		if uint64(len(payload)) > math.MaxUint32 {
 			return nil, errors.New("tool detail payload is too long: out of range integral type conversion attempted")
 		}
@@ -143,26 +140,11 @@ func AppendToolDetailsBatch(dataDir, sessionID string, bodies []ToolDetailBody) 
 	if err := file.Sync(); err != nil {
 		return nil, fmt.Errorf("sync tool details %s: %w", path, err)
 	}
+	if err := file.Close(); err != nil {
+		return nil, fmt.Errorf("close tool details %s: %w", path, err)
+	}
 	return frames, nil
 }
-
-// The shared zstd codec: level 0 asks zstd for its default level, 3.
-var (
-	toolDetailsEncoder = sync.OnceValue(func() *zstd.Encoder {
-		encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(3)), zstd.WithEncoderConcurrency(1))
-		if err != nil {
-			panic(fmt.Sprintf("zstd compressor: %v", err))
-		}
-		return encoder
-	})
-	toolDetailsDecoder = sync.OnceValue(func() *zstd.Decoder {
-		decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(0))
-		if err != nil {
-			panic(fmt.Sprintf("zstd decompressor: %v", err))
-		}
-		return decoder
-	})
-)
 
 func ReadToolDetail(dataDir, sessionID, expectedStableID string, offset uint64, length uint32) (core.TranscriptBody, error) {
 	path, err := detailPath(dataDir, sessionID)
@@ -173,7 +155,7 @@ func ReadToolDetail(dataDir, sessionID, expectedStableID string, offset uint64, 
 	if err != nil {
 		return nil, fmt.Errorf("open tool details %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	if int(length) < toolDetailsHeaderLen {
 		return nil, errors.New("tool detail frame is shorter than its header")
 	}
@@ -234,7 +216,7 @@ func decodeFrame(frame []byte, expectedStableID string) (core.TranscriptBody, er
 	if crc32.ChecksumIEEE(payload) != checksum {
 		return nil, errors.New("tool detail CRC32 mismatch")
 	}
-	body, err := toolDetailsDecoder().DecodeAll(payload, nil)
+	body, err := core.DecompressTranscriptZstd(payload, nil)
 	if err != nil {
 		return nil, fmt.Errorf("decompress tool detail: %w", err)
 	}

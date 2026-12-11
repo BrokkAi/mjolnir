@@ -45,8 +45,10 @@ const hostStagingSHA256Prefix = "staging:"
 // Portable remote SHA-256: reads the file named by `$p` and leaves its
 // lowercase digest in `$actual`, exiting 45 when neither `sha256sum` nor
 // `shasum` exists. Shared by cache verification and suspend promotion so the
-// two never disagree on how a host hashes a file.
-const portableSHA256Snippet = "if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum -- \"$p\" | awk '{print $1}'); elif command -v shasum >/dev/null 2>&1; then actual=$(shasum -a 256 -- \"$p\" | awk '{print $1}'); else exit 45; fi; actual=$(printf '%s' \"$actual\" | tr 'A-F' 'a-f'); "
+// two never disagree on how a host hashes a file. The file is read on stdin,
+// so the output names no file that `sha256sum` would escape (a backslash or
+// newline in it prefixes the digest with a backslash).
+const portableSHA256Snippet = "if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum <\"$p\" | awk '{print $1}'); elif command -v shasum >/dev/null 2>&1; then actual=$(shasum -a 256 <\"$p\" | awk '{print $1}'); else exit 45; fi; actual=$(printf '%s' \"$actual\" | tr 'A-F' 'a-f'); "
 
 // Normalized host identity for `host_snapshot_cache.host`.
 //
@@ -158,7 +160,7 @@ func createPrivateFile(path string) (*os.File, error) {
 		return file, nil
 	}
 	if err := file.Chmod(0o600); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, fmt.Errorf("set 0600 permissions on %s: %w", path, err)
 	}
 	return file, nil
@@ -229,13 +231,13 @@ func PublishHostSnapshotCache(sessionID string, locator *core.TargetsTargetLocat
 			if err != nil {
 				return fmt.Errorf("open verified archive %s for host cache: %w", verifiedArchive, err)
 			}
-			defer source.Close()
+			defer source.Close() //nolint:errcheck // read-only handle
 			dest, err := createPrivateFile(tempPath)
 			if err != nil {
 				return err
 			}
 			if _, err := io.Copy(dest, source); err != nil {
-				dest.Close()
+				dest.Close() //nolint:errcheck // already failing; the earlier error is reported
 				return fmt.Errorf("copy archive into temp file %s: %w", tempPath, err)
 			}
 			if err := dest.Close(); err != nil {
@@ -862,7 +864,7 @@ func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archiveP
 	var archive *zip.ReadCloser
 	defer func() {
 		if archive != nil {
-			archive.Close()
+			archive.Close() //nolint:errcheck // read-only handle
 		}
 	}()
 	loaded := 0
@@ -921,7 +923,7 @@ func loadZipPackIntoBareRepo(host hostCacheTarget, cacheRepo string, packFile *z
 		return false, fmt.Errorf("create temporary spool file for clone-cache pack load: %w", err)
 	}
 	defer func() {
-		spool.Close()
+		spool.Close() //nolint:errcheck // spool already read back and removed next: closing it cannot lose data
 		_ = os.Remove(spool.Name())
 	}()
 	copied, err := io.Copy(spool, entry)

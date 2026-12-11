@@ -50,3 +50,21 @@ func TestWorkerCommandLineHelpAndErrorsMatchClap(t *testing.T) {
 		t.Fatalf("output differs in length: %d cases expected, %d produced", len(expectedCases), len(actualCases))
 	}
 }
+
+func TestWindowsStoreCommandParsesArguments(t *testing.T) {
+	parsed, err := parseCli([]string{cliBinaryName, "worker", "windows-store", "--operation", "publish", "--store", `C:\store`, "--upload", `C:\upload.exe`, "--expected-digest", "digest", "--root", `C:\root.exe`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, ok := parsed.command.(commandWorker)
+	if !ok {
+		t.Fatalf("command: %#v", parsed.command)
+	}
+	cmd, ok := top.workerArgs.command.(workerCommandWindowsStore)
+	if !ok {
+		t.Fatalf("worker command: %#v", top.workerArgs.command)
+	}
+	if cmd.operation != "publish" || cmd.store != `C:\store` || cmd.upload != `C:\upload.exe` || cmd.digest != "digest" || cmd.root != `C:\root.exe` {
+		t.Fatalf("parsed: %#v", cmd)
+	}
+}

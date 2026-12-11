@@ -20,9 +20,9 @@ func FileSHA256(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open file for checksum %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	digest := sha256.New()
-	if _, err := io.CopyBuffer(digest, file, make([]byte, 1024*1024)); err != nil {
+	if _, err := io.Copy(digest, file); err != nil {
 		return "", fmt.Errorf("hash file %s: %w", path, err)
 	}
 	return LowerHex(digest.Sum(nil)), nil

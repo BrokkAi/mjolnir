@@ -10,7 +10,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -61,14 +60,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		if selection.Subagents == nil {
 			selection.Subagents = prepareClonePolicy(retained.Selection.Subagents)
 		}
-		if selection.Oracle == nil {
-			selection.Oracle = retained.Selection.Oracle
-		}
 		if selection.OracleChoice == nil {
 			selection.OracleChoice = prepareCloneChoice(retained.Selection.OracleChoice)
-		}
-		if retained.Selection.Oracle == nil && selection.Oracle != nil && *selection.Oracle == source.Oracle {
-			selection.Oracle = nil
 		}
 		if retained.Selection.OracleChoice == nil && prepareChoiceEqual(selection.OracleChoice, source.OracleChoice) {
 			selection.OracleChoice = nil
@@ -168,8 +161,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		if selection.Subagents == nil {
 			selection.Subagents = prepareClonePolicy(sealed.Subagents)
 		}
-		if selection.Oracle == nil && selection.OracleChoice == nil {
-			selection.Oracle = sealed.Oracle
+		if selection.OracleChoice == nil {
 			selection.OracleChoice = prepareCloneChoice(sealed.OracleChoice)
 		}
 		if !core.MatchesMoveRetrySelection(retained, &selection) {
@@ -193,37 +185,18 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		return none, err
 	}
 	if !(subagentRecord == nil || subagentRecord.ReviewerLaunch == nil || profile.Kind == source.HarnessKind) {
-		return none, core.RefusalPrecondition("reviewer sessions cannot move to a different harness")
+		return none, core.RefusalPreconditionf("reviewer sessions cannot move to a different harness")
 	}
 	nonOrchestrator := isSubagent && !(subagentRecord != nil && subagentRecord.Orchestrator)
 	if nonOrchestrator {
 		sourcePolicy := prepareUnwrapOrDefaultPolicy(source.Subagents)
 		unchanged := (selection.Subagents == nil || preparePolicyEqual(*selection.Subagents, sourcePolicy)) &&
-			(selection.Oracle == nil || *selection.Oracle == source.Oracle) &&
 			(selection.OracleChoice == nil || (source.OracleChoice != nil && reflect.DeepEqual(*selection.OracleChoice, *source.OracleChoice)))
 		if !unchanged {
-			return none, core.RefusalPrecondition("sub-agent sessions cannot change delegation or oracle settings")
+			return none, core.RefusalPreconditionf("sub-agent sessions cannot change delegation or oracle settings")
 		}
 		selection.Subagents = nil
-		selection.Oracle = nil
 		selection.OracleChoice = nil
-	}
-	requestedOracle := source.Oracle
-	if selection.Oracle != nil {
-		requestedOracle = *selection.Oracle
-	}
-	explicitOracle := (selection.Oracle != nil && *selection.Oracle) || selection.OracleChoice != nil
-	if requestedOracle && explicitOracle {
-		choice := selection.OracleChoice
-		if choice == nil {
-			choice = source.OracleChoice
-		}
-		if (choice == nil || strings.TrimSpace(choice.Model) == "") && !c.Config.Subagents.OracleConfigured() {
-			off := false
-			selection.Oracle = &off
-			selection.OracleChoice = nil
-			executor.NotifyNotice(core.OracleUnavailableNotice)
-		}
 	}
 	policy := moveSubagentPolicy(source, &selection)
 	// An unchanged delegation policy on the same target mode has already
@@ -278,7 +251,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		selection.AdditionalMounts = &mounts
 	}
 	if destinationNotice != nil {
-		executor.NotifyNotice(*destinationNotice)
+		executor.NotifyNotice(destinationNotice.English())
 	}
 	// The environment decision and the destination size are one decision,
 	// so one function makes both and the sealed selection is what it
@@ -296,14 +269,15 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	if !(!isSubagent || (inPlace && targetID == source.TargetTemplateID)) {
+	standaloneOrchestrator := subagentRecord != nil && subagentRecord.Orchestrator && ownsEnvironmentKnown(&c.State, source.ID)
+	if isSubagent && !standaloneOrchestrator && !(inPlace && targetID == source.TargetTemplateID) {
 		detail := "environment unavailable"
 		if targetID != source.TargetTemplateID {
 			detail = "target changed"
 		} else if found, ok := moveEnvironmentObstacle(source, &selection, c.Config.Targets); ok {
 			detail = found
 		}
-		return none, core.RefusalPrecondition(fmt.Sprintf("sub-agent sessions can only move in place on their current target: %s", detail))
+		return none, core.RefusalPreconditionf("sub-agent sessions can only move in place on their current target: %s", detail)
 	}
 	// The resolved selection is what every later reader decides from --
 	// the sealed Move, capacity admission inside execution and the
@@ -357,7 +331,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		}
 		if planned {
 			if !moveKeepsProfileAndPolicy(source, &selection) {
-				return none, core.RefusalPrecondition(
+				return none, core.RefusalPreconditionf(
 					"Apply the container size and mounts first, then Move to change the profile or policy.",
 				).WithCode("container-settings-with-profile-move")
 			}
@@ -457,7 +431,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	var suspendPreflight *core.SuspendPreflight
 	var skipKeepSizes []core.SkipKeepSize
 	if !keepsWorkspace &&
-		(source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) &&
+		core.CrossTargetMoveCapturesSource(source.State) &&
 		source.Target != nil {
 		keep, err := c.moveKeepSelection(source, &selection, executor)
 		var preflight core.SuspendPreflight
@@ -628,7 +602,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			return none, err
 		}
 		if checked.ContainerUpgrade != nil {
-			return none, core.RefusalPrecondition("Prepare Move again and confirm the container settings replacement.")
+			return none, core.RefusalPreconditionf("Prepare Move again and confirm the container settings replacement.")
 		}
 		if checked.Fingerprint != prepared.Fingerprint {
 			return none, errors.New("session, pending work, or destination configuration changed; prepare and confirm Move again")
@@ -636,14 +610,14 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		// Preserve the warning the person accepted, including old workers
 		// whose child admission cannot be drained before interruption.
 		if checked.StopsSubagents && !prepared.StopsSubagents {
-			return none, core.RefusalPrecondition(
+			return none, core.RefusalPreconditionf(
 				"sub-agents appeared after preparation; prepare and confirm Move again before stopping them",
 			).WithCode(QuotaMoveSafetyRefusal)
 		}
 		checked.StopsSubagents = prepared.StopsSubagents
 		source := *c.State.Sessions.Index(id)
 		if !checked.InPlace && !checked.SourceUnavailable && source.Target != nil &&
-			(source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) {
+			core.CrossTargetMoveCapturesSource(source.State) {
 			if checked.SuspendPreflight == nil {
 				return none, errors.New("Move could not inventory the source checkout; restore access and prepare Move again")
 			}
@@ -749,7 +723,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		operation.CaptureContainerSettings(&source)
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
-		if err := store.AcceptMoveOperation(&operation); err != nil {
+		if err := store.AcceptMoveOperation(&operation, retry == nil); err != nil {
 			return none, err
 		}
 		onAccepted()

@@ -293,6 +293,7 @@ func (m handbackGateModel) Key(s hgState) string { return modelKey(s) }
 func (m handbackGateModel) ValueKey(s hgState) any { return s }
 
 func TestHandbackGateProperties(t *testing.T) {
+	t.Parallel()
 	model := handbackGateModel{mutant: hgMutantNone}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -319,17 +320,21 @@ func hgMutantCaught(t *testing.T, mutant hgMutant, property string) {
 }
 
 func TestHandbacksUsePerRequestGatesMutant(t *testing.T) {
+	t.Parallel()
 	hgMutantCaught(t, hgMutantPerRequestGate, "one_inflight_handback")
 }
 
 func TestRestartContinuationUsesRawIDMutant(t *testing.T) {
+	t.Parallel()
 	hgMutantCaught(t, hgMutantRawCommandID, "one_text_per_carried_turn")
 }
 
 func TestHarnessStartedTurnHasNoOriginMutant(t *testing.T) {
+	t.Parallel()
 	hgMutantCaught(t, hgMutantNoHarnessOrigin, "harness_turn_is_a_turn")
 }
 
 func TestHandbackFinishStallsMutant(t *testing.T) {
+	t.Parallel()
 	hgMutantCaught(t, hgMutantFinishStalls, "handbacks_settle")
 }

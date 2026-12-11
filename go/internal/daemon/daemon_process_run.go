@@ -162,7 +162,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	// that client's l10n.Localizer.
 	l10n.Configure(string(l10n.English))
 	if worker, found := core.FindWorkerAncestor(uint32(os.Getpid())); found {
-		slog.Warn(core.DaemonAncestryWarning(&worker), "worker_root", worker.Root)
+		slog.Warn("daemon ancestry warning", "detail", core.DaemonAncestryWarning(&worker), "worker_root", worker.Root)
 	}
 	// Checked before the store is locked so a bad value fails fast and leaves
 	// no daemon state behind.
@@ -230,7 +230,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		slog.Warn("could not read previous daemon launch identity", "error", readErr)
 	}
 	// Preserve the predecessor's identity until its crash has been reported.
-	reportUncleanPreviousDaemon(previousLaunch)
+	reportUncleanPreviousDaemon(previousLaunch, logFile)
 	maintainDaemonLaunchSidecar(sidecar, launchID, logFile)
 	databaseWriter, err := guard.StartDatabaseWriter()
 	if err != nil {
@@ -263,6 +263,19 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		maintainDaemonLaunchSidecar(sidecar, nil, nil)
 	}
 	return outcome.Err
+}
+
+func imageRefreshFailureNotice(report daemonfeed.ImageRefreshReportFailed) string {
+	return imageRefreshFailureWords(report).English()
+}
+
+// imageRefreshFailureWords is imageRefreshFailureNotice in pieces, for each
+// client's language to word.
+func imageRefreshFailureWords(report daemonfeed.ImageRefreshReportFailed) l10n.Message {
+	if report.Platform != "" {
+		return l10n.Msg("Could not pull image %s for %s on %s: %s", report.Image, report.Platform, report.Host, report.Error)
+	}
+	return l10n.Msg("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
 }
 
 // listenerAddress is `listener.local_addr()`.
@@ -902,16 +915,25 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			// A background download is the daemon's own work, not a session's,
 			// so these notices carry an empty session id and reach every
 			// workspace.
-			var text string
+			var words l10n.Message
 			switch report := report.(type) {
 			case daemonfeed.ImageRefreshReportStarted:
-				text = fmt.Sprintf("Downloading image %s for %s…", report.Image, report.Host)
+				words = l10n.Msg("Downloading image %s for %s…", report.Image, report.Host)
 			case daemonfeed.ImageRefreshReportPulled:
-				text = fmt.Sprintf("Image %s is ready on %s.", report.Image, report.Host)
+				words = l10n.Msg("Image %s is ready on %s.", report.Image, report.Host)
 			case daemonfeed.ImageRefreshReportFailed:
-				text = fmt.Sprintf("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
+				words = imageRefreshFailureWords(report)
+			case daemonfeed.ImageRefreshReportHostFailed:
+				switch report.Step {
+				case refreshStepPrepare:
+					words = l10n.Msg("Could not prepare the image refresh on %s: %s", report.Host, report.Error)
+				case refreshStepEngineStatus:
+					words = l10n.Msg("Could not check the container engine on %s: %s", report.Host, report.Error)
+				case refreshStepReconcile:
+					words = l10n.Msg("Could not reconcile Nitro sandbox images on %s: %s", report.Host, report.Error)
+				}
 			}
-			state.pushNotice("", text)
+			state.pushNoticeMsg("", words)
 		},
 		appleContainerSettled,
 		cancellation,
@@ -1262,7 +1284,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 					cleanup, err := state.startDeferredCleanup(ctx, completed.SessionID)
 					if err != nil {
 						slog.Warn("could not continue cleanup after interrupted close", "session_id", completed.SessionID, "error", alternateText(err))
-						state.pushNotice(completed.SessionID, fmt.Sprintf("Could not continue container storage cleanup: %s", alternateText(err)))
+						state.pushNoticef(completed.SessionID, "Could not continue container storage cleanup: %s", alternateText(err))
 					} else {
 						cleanup.Close()
 					}

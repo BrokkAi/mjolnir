@@ -1,7 +1,7 @@
 // Port of the local_report_tests and local_handback_retry_tests modules of
 // mj-worker/src/worker_runtime/subagents.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -694,4 +694,92 @@ func TestLocalHandbacksRetireWithoutDaemonAcknowledgements(t *testing.T) {
 		t.Fatalf("%v", reply)
 	}
 	parent.shutdown()
+}
+
+func TestDaemonAndLocalHandbacksShareRelayAdmission(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	_, relay := localReportChildEndpoint(t, pair)
+	for i := 0; i < 40; i++ {
+		turn := fmt.Sprintf("race-turn-%d", i)
+		daemon := core.SubagentHandback{CommandID: turn, Message: "daemon", RecordedAtMs: 1}
+		local := core.SubagentHandback{CommandID: turn, Message: "local", RecordedAtMs: 2}
+		start := make(chan struct{})
+		daemonResult := make(chan error, 1)
+		localResult := make(chan struct {
+			outcome LocalHandbackRecord
+			err     error
+		}, 1)
+		go func() {
+			<-start
+			_, err := RelayWriteResult(relay, func(r *DurableRelay) (struct{}, error) {
+				_, refusal, err := r.submitCommand("daemon-"+turn, core.RelayCommandRecordLocalHandback{Handback: daemon})
+				if err == nil && refusal != nil {
+					err = fmt.Errorf("relay refused: %v", refusal)
+				}
+				return struct{}{}, err
+			})
+			daemonResult <- err
+		}()
+		go func() {
+			<-start
+			outcome, err := relay.recordLocalHandback("local-"+turn, local, func() bool { return false })
+			localResult <- struct {
+				outcome LocalHandbackRecord
+				err     error
+			}{outcome, err}
+		}()
+		close(start)
+		if err := <-daemonResult; err != nil {
+			t.Fatal(err)
+		}
+		result := <-localResult
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		records := localReportRecordedHandbacks(relay)
+		var matches []core.SubagentHandback
+		for _, record := range records {
+			if record.CommandID == turn {
+				matches = append(matches, record)
+			}
+		}
+		if len(matches) != 1 {
+			t.Fatalf("turn %s: %#v", turn, matches)
+		}
+		if (result.outcome == LocalHandbackRecorded && matches[0] != local) || (result.outcome == LocalHandbackAlreadyDelivered && matches[0] != daemon) {
+			t.Fatalf("outcome %v, winner %#v", result.outcome, matches[0])
+		}
+		if result.outcome != LocalHandbackRecorded && result.outcome != LocalHandbackAlreadyDelivered {
+			t.Fatalf("unexpected outcome: %v", result.outcome)
+		}
+	}
+}
+
+func TestDaemonHandbackPrecedesLocalHandbackAndFinish(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	endpoint, relay := localReportChildEndpoint(t, pair)
+	localReportStartTurn(t, relay, "turn-1-prompt", "work")
+	first := core.SubagentHandback{CommandID: "turn-1-prompt", Message: "daemon report", RecordedAtMs: 1}
+	_, err := RelayWriteResult(relay, func(r *DurableRelay) (struct{}, error) {
+		_, refusal, err := r.submitCommand("daemon-command", core.RelayCommandRecordLocalHandback{Handback: first})
+		if err == nil && refusal != nil {
+			err = fmt.Errorf("relay refused: %v", refusal)
+		}
+		return struct{}{}, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := localReportCallOnce(t, endpoint, localReportHandbackRequest("local-request", "different report"))
+	if got := localReportReplyJSON(t, reply); !reflect.DeepEqual(got, localReportAlreadyDelivered) {
+		t.Fatalf("reply: %v", got)
+	}
+	records := localReportRecordedHandbacks(relay)
+	if len(records) != 1 || records[0] != first {
+		t.Fatalf("journal: %#v", records)
+	}
+	finish := colocatedFinishTurn(t, relay, "turn-1-prompt")
+	if finish.HandbackMessage == nil || *finish.HandbackMessage != first.Message {
+		t.Fatalf("finish: %#v", finish)
+	}
 }

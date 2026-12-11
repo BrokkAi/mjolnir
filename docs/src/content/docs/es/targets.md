@@ -110,8 +110,8 @@ machine = "builder"
 Configuración → Entornos de ejecución tiene la misma casilla Activado. Un
 entorno de ejecución desactivado se omite de todos los selectores y lo rechazan
 el inicio, la reanudación y el traslado; las sesiones que ya están en él
-siguen en ejecución. **prefix+shift+r** en el tablero actualiza la capacidad de
-los hosts y vuelve a comprobar lo que hay. También lo hace **Actualizar** en el
+siguen en ejecución. **prefix+shift+r** en el tablero refresca la capacidad de
+los hosts y vuelve a comprobar lo que hay. También lo hace **Refrescar** en el
 menú bajo el título Destinos del tablero (haz clic en el título, o pulsa `.`
 mientras el panel tiene el foco). En ese mismo menú, **Agregar una máquina…**
 pide la dirección SSH de una máquina nueva, **Entornos de ejecución…** abre
@@ -411,7 +411,7 @@ ciclo de vida.
 ## Bundles, clones y raíces del espacio de trabajo
 
 Los destinos gestionados —Podman, Docker, Apple container, Podman por SSH,
-Docker por SSH, Apple Container por SSH— clonan un bundle configurado en un
+Docker por SSH, Apple container por SSH— clonan un bundle configurado en un
 nuevo espacio de trabajo de sesión. `primary_repo` es el directorio de trabajo
 del agente y cada uno de los demás repositorios es una raíz adicional del
 espacio de trabajo de ACP. Cada repositorio clona la rama predeterminada de su
@@ -511,14 +511,14 @@ El `pull_policy` de los contenedores acepta:
 
 | Valor | Comportamiento al lanzar |
 | --- | --- |
-| `auto` | Usar la imagen existente. Una imagen que falta se descarga cuando arranca el daemon; las etiquetas móviles elegibles también se actualizan cada hora. Apple la resuelve durante el aprovisionamiento. |
-| `always` | Actualizar durante el inicio. |
-| `newer` | Actualizar cuando el entorno de ejecución admite una comprobación de solo versiones más recientes; Docker lo trata como `always`. |
+| `auto` | Usar la imagen existente. Una imagen que falta se descarga cuando arranca el daemon; las etiquetas móviles elegibles también se refrescan cada hora. Apple la resuelve durante el aprovisionamiento. |
+| `always` | Refrescar durante el inicio. |
+| `newer` | Refrescar cuando el entorno de ejecución admite una comprobación de solo versiones más recientes; Docker lo trata como `always`. |
 | `missing` | Descargar solo si no está. |
 | `never` | No descargar nunca; fallar si no está. |
 
-Actualizar una imagen no cambia los contenedores en ejecución. Las sesiones
-nuevas usan la imagen actualizada; las existentes requieren
+Refrescar una imagen no cambia los contenedores en ejecución. Las sesiones
+nuevas usan la imagen refrescada; las existentes requieren
 **Actualizar el contenedor y reiniciar…** y la confirmación explícita de la
 pérdida de la capa escribible. Reiniciar conserva el contenedor y el sistema de
 archivos actuales. Con `auto`, las referencias por digest siguen fijadas y las

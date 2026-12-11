@@ -564,11 +564,12 @@ func (c *HttpDaemonClient) ImportSessionObserved(
 			}
 			request, err := http.NewRequestWithContext(cancellable, http.MethodPost, endpoint.url("/api/v1/sessions/import"), body)
 			if err != nil {
-				body.Close()
+				body.Close() //nolint:errcheck // importBody.Close only unlocks and always returns nil
 				return err
 			}
 			request.Header.Set("Content-Type", "application/octet-stream")
 			endpoint.authorize(request)
+			SetAcceptLanguage(request)
 			type sent struct {
 				response *http.Response
 				err      error

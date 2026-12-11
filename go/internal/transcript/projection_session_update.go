@@ -14,6 +14,7 @@ import (
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func projectSessionUpdate(
@@ -448,6 +449,13 @@ func pushStreamChunk(
 		return err
 	}
 	ordinal := event.Ordinal
+	// Only text the agent writes moves the session's agent-text time; closing
+	// the stream later or appending an image does not.
+	if agent && chunk.Content.Text != nil && strings.TrimSpace(chunk.Content.Text.Text) != "" &&
+		(mutation.LastAgentTextAtMs == nil || event.RecordedAtMs > *mutation.LastAgentTextAtMs) {
+		at := event.RecordedAtMs
+		mutation.LastAgentTextAtMs = &at
+	}
 	if existing != nil {
 		item := cloneTranscriptItem(existing)
 		switch body := item.Body.(type) {
@@ -591,13 +599,25 @@ func pushSystem(mutation *core.MaterializedSessionMutation, event *core.RelayEve
 	pushSystemWithID(mutation, event, fmt.Sprintf("system:%d", event.Ordinal), text)
 }
 
+// pushSystemMessage records a line with its words: it says the same thing in
+// English for an older reader and the log, and each reader words it itself.
+func pushSystemMessage(mutation *core.MaterializedSessionMutation, event *core.RelayEvent, words l10n.Message) {
+	pushSystemWithWords(mutation, event, fmt.Sprintf("system:%d", event.Ordinal), words.English(), &words)
+}
+
 func pushSystemWithID(mutation *core.MaterializedSessionMutation, event *core.RelayEvent, stableID string, text string) {
+	pushSystemWithWords(mutation, event, stableID, text, nil)
+}
+
+// pushSystemWithWords is pushSystemWithID for a line recorded with its words,
+// which each reader words in its own language.
+func pushSystemWithWords(mutation *core.MaterializedSessionMutation, event *core.RelayEvent, stableID string, text string, words *l10n.Message) {
 	upsert(mutation, core.TranscriptItem{
 		StableID:        stableID,
 		Position:        event.Ordinal,
 		CreatedAtMs:     event.RecordedAtMs,
 		LastChangedAtMs: event.RecordedAtMs,
-		Body:            core.TranscriptBodySystem{Text: text},
+		Body:            core.TranscriptBodySystem{Text: text, Words: words},
 	})
 }
 

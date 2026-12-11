@@ -450,6 +450,7 @@ func isSubscriptionOwner(state *core.StateState, session *core.SessionRecord) bo
 func Run(ctx context.Context, host GithubWatchHost) error {
 	failures := map[ownerRepo]feedFailure{}
 	scannedAboveCursor := map[string]*actorToolScanState{}
+	var pollFailures uint32
 	for {
 		delay := configRecheckInterval
 		if snapshot := host.GithubWatchSnapshot(); snapshot.Enabled {
@@ -457,6 +458,10 @@ func Run(ctx context.Context, host GithubWatchHost) error {
 			// where Rust's Duration::from_secs does not.
 			seconds := min(snapshot.Config.IntervalSeconds, uint64(maxInterval/time.Second))
 			delay = max(time.Duration(seconds)*time.Second, minInterval)
+			// A poll that keeps failing waits longer, up to the feeds' ceiling.
+			if pollFailures > 0 {
+				delay = max(delay, core.BackoffDelay(delay, feedFailureCeiling, pollFailures))
+			}
 		} else {
 			clear(failures)
 			clear(scannedAboveCursor)
@@ -482,8 +487,11 @@ func Run(ctx context.Context, host GithubWatchHost) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if err != nil && !isGithubEventsDisabled(err) {
-			slog.Warn("GitHub poll failed; retrying", "error", err.Error())
+		if err == nil {
+			pollFailures = 0
+		} else if !isGithubEventsDisabled(err) {
+			pollFailures = saturatingAddUint32(pollFailures, 1)
+			slog.Warn("GitHub poll failed; retrying with backoff", "error", err.Error(), "failures", pollFailures)
 		}
 	}
 }
@@ -680,7 +688,7 @@ func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot Gi
 				if isGithubEventsDisabled(err) {
 					return err
 				}
-				slog.Warn("GitHub tool scan failed", "session", actor.ID, "error", err.Error())
+				slog.Warn("GitHub tool scan failed", "session_id", actor.ID, "error", err.Error())
 			}
 		}
 		for id := range scannedAboveCursor {
@@ -1361,6 +1369,9 @@ func pollRepositoryTimelinesWithFallback(ctx context.Context, owner, repo string
 			continue
 		}
 		number := watch.Number
+		if timelineBackedOff(owner, repo, number) {
+			continue
+		}
 		polled := pollItemTimeline(ctx, watch, activeAPI, activeWorkersByOwner)
 		if polled != nil && isAccessDenied(polled) && fallback != nil {
 			retry := pollItemTimeline(ctx, watch, fallback, activeWorkersByOwner)
@@ -1378,10 +1389,56 @@ func pollRepositoryTimelinesWithFallback(ctx context.Context, owner, repo string
 			if ctx.Err() != nil {
 				break
 			}
-			slog.Warn("GitHub item timeline failed; will retry next poll", "owner", owner, "repo", repo, "number", number, "error", err.Error())
+			delay := timelineFailed(owner, repo, number)
+			slog.Warn("GitHub item timeline failed; retrying with backoff", "owner", owner, "repo", repo, "number", number, "error", err.Error(), "retry_seconds", uint64(delay/time.Second))
+		} else {
+			timelineWorked(owner, repo, number)
 		}
 	}
 	return nil
+}
+
+// timelineRetries is each watched item's run of failed timeline polls and when
+// it may be polled again. It is a retry delay only: the watches stay in the
+// database, so a restarted daemon polls every item once.
+var timelineRetries = struct {
+	mu    sync.Mutex
+	items map[string]timelineRetry
+}{items: map[string]timelineRetry{}}
+
+type timelineRetry struct {
+	failures uint32
+	retryAt  time.Time
+}
+
+func timelineKey(owner, repo string, number int64) string {
+	return fmt.Sprintf("%s/%s#%d", owner, repo, number)
+}
+
+func timelineBackedOff(owner, repo string, number int64) bool {
+	timelineRetries.mu.Lock()
+	defer timelineRetries.mu.Unlock()
+	return timelineRetries.items[timelineKey(owner, repo, number)].retryAt.After(time.Now())
+}
+
+// timelineFailed counts one more failed poll of the item and returns how long
+// it is left alone, on the same schedule and ceiling as a failing feed.
+func timelineFailed(owner, repo string, number int64) time.Duration {
+	timelineRetries.mu.Lock()
+	defer timelineRetries.mu.Unlock()
+	key := timelineKey(owner, repo, number)
+	retry := timelineRetries.items[key]
+	retry.failures = saturatingAddUint32(retry.failures, 1)
+	delay := core.BackoffDelay(minInterval, feedFailureCeiling, retry.failures)
+	retry.retryAt = time.Now().Add(delay)
+	timelineRetries.items[key] = retry
+	return delay
+}
+
+func timelineWorked(owner, repo string, number int64) {
+	timelineRetries.mu.Lock()
+	defer timelineRetries.mu.Unlock()
+	delete(timelineRetries.items, timelineKey(owner, repo, number))
 }
 
 // fetchedActivity is one item's activity as read from GitHub.

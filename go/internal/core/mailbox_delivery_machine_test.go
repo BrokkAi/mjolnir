@@ -148,17 +148,20 @@ func (reviewDecisionModel) Properties() []ModelProperty[reviewDecisionState] {
 }
 
 func TestReviewProperties(t *testing.T) {
+	t.Parallel()
 	model := reviewDecisionModel{}
 	assertAcyclic[reviewDecisionState, reviewDecisionAction](t, model)
 	ModelCheckBFS[reviewDecisionState, reviewDecisionAction](model).AssertProperties(t)
 }
 
 func TestAnsweredRefusalUncertainMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	checker := ModelCheckBFS[reviewDecisionState, reviewDecisionAction](reviewDecisionModel{refuseAsUncertain: true})
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "answered_refusal_is_definite"))
 }
 
 func TestDiscardedConsumedMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	checker := ModelCheckBFS[reviewDecisionState, reviewDecisionAction](reviewDecisionModel{discardConsumed: true})
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "consumed_mail_is_not_discarded"))
 }
@@ -242,10 +245,12 @@ func (restoreOrderProbe) Properties() []ModelProperty[restoreOrderState] {
 }
 
 func TestRestoreReofferFencesLateReceipt(t *testing.T) {
+	t.Parallel()
 	ModelCheckBFS[restoreOrderState, restoreOrderAction](restoreOrderProbe{}).AssertProperties(t)
 }
 
 func TestUnfencedRestoreReceiptMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	checker := ModelCheckBFS[restoreOrderState, restoreOrderAction](restoreOrderProbe{bypassFence: true})
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "restore_reoffers_mail_after_cut"))
 }
@@ -293,6 +298,7 @@ func (settledRestoreProbe) Properties() []ModelProperty[settledRestoreState] {
 }
 
 func TestRestoreReoffersOnlyReceiptsAbsentFromCut(t *testing.T) {
+	t.Parallel()
 	ModelCheckBFS[settledRestoreState, restoreOrderAction](settledRestoreProbe{}).AssertProperties(t)
 }
 
@@ -364,16 +370,19 @@ func (senderFailureProbe) Properties() []ModelProperty[senderFailureState] {
 }
 
 func TestSenderIsNotToldFailedAfterAcceptance(t *testing.T) {
+	t.Parallel()
 	ModelCheckBFS[senderFailureState, senderFailureAction](senderFailureProbe{}).AssertProperties(t)
 }
 
 func TestCleanupIgnoringAttemptMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	checker := ModelCheckBFS[senderFailureState, senderFailureAction](senderFailureProbe{dropAttempt: true})
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "sender_never_told_failed_after_acceptance"))
 }
 
 // Mutant: catch-up omitted its peer attempt before cleanup.
 func TestPeerCatchupWithoutAttemptMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	checker := ModelCheckBFS[senderFailureState, senderFailureAction](senderFailureProbe{peerAcceptedInitial: true})
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "sender_never_told_failed_after_acceptance"))
 }
@@ -614,6 +623,7 @@ func (m raceModel) Properties() []ModelProperty[raceState] {
 }
 
 func TestCrashBeforeSubmitAndOverlappingRetrySettle(t *testing.T) {
+	t.Parallel()
 	model := raceModel{}
 	assertAcyclic[raceState, raceAction](t, model)
 	ModelCheckBFS[raceState, raceAction](model).AssertProperties(t)
@@ -622,6 +632,7 @@ func TestCrashBeforeSubmitAndOverlappingRetrySettle(t *testing.T) {
 // --- model ---
 
 func TestClosedRecipientNeverProceedsEvenWithStaleRunningState(t *testing.T) {
+	t.Parallel()
 	for _, refuseClosed := range []bool{false, true} {
 		machine := DeliveryRecover("child", []DeliveryRow{{Key: "message"}})
 		effects := DeliveryStep(&machine, DeliveryEventRecipientReady{
@@ -644,6 +655,7 @@ func TestClosedRecipientNeverProceedsEvenWithStaleRunningState(t *testing.T) {
 }
 
 func TestErrorReadinessUsesDurableRecipientDisposition(t *testing.T) {
+	t.Parallel()
 	for _, archived := range []bool{false, true} {
 		machine := DeliveryRecover("child", []DeliveryRow{{Key: "message"}})
 		state := SessionStateError
@@ -667,6 +679,7 @@ func TestErrorReadinessUsesDurableRecipientDisposition(t *testing.T) {
 }
 
 func TestCandidateFiltersNeverExcludeARowTransition(t *testing.T) {
+	t.Parallel()
 	cleared := ClearedReason
 	for _, accepted := range []bool{false, true} {
 		for _, failure := range []*string{nil, &cleared, ptrTo("failure")} {
@@ -1313,6 +1326,7 @@ func (m *mailModel) Properties() []ModelProperty[mailState] {
 }
 
 func TestMailboxProperties(t *testing.T) {
+	t.Parallel()
 	model := &mailModel{}
 	assertAcyclic[mailState, mailActionKind](t, model)
 	ModelCheckBFS[mailState, mailActionKind](model).AssertProperties(t)
@@ -1326,45 +1340,55 @@ func assertMailMutant(t *testing.T, mutant mailMutant, property string) {
 
 // Hard-won: b0a5dd7c0: final cleanup masked an accepted worker message.
 func TestCleanupReceiptMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	assertMailMutant(t, mailMutantCleanupBlocksReceipt, "receipt_wins_over_cleanup")
 }
 
 // Hard-won: #1341: send_message refused a moving session as Closing.
 func TestMovingAdmissionMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	assertMailMutant(t, mailMutantRefuseMoving, "moving_recipient_holds_mail")
 }
 
 func TestMovingDeliveryGuardMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	assertMailMutant(t, mailMutantProceedWhileMoving, "moving_recipient_holds_mail")
 }
 
 func TestMovingGuardUnparkMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	assertMailMutant(t, mailMutantUnparkWhileMoving, "moving_offer_returns_hold")
 }
 
 func TestMovingGuardEmptyMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	assertMailMutant(t, mailMutantEmptyWhileMoving, "moving_offer_returns_hold")
 }
 
 // Hard-won: 2b74434f9: a late receipt revived mail discarded by clear.
 func TestLateReceiptAfterClearMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	assertMailMutant(t, mailMutantReceiptRevivesClear, "clear_discards_only_older_mail")
 }
 
 // Hard-won: 2b74434f9: a replayed clear discarded newer queued mail.
 func TestClearReplayMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	assertMailMutant(t, mailMutantReplayClearsNewer, "clear_discards_only_older_mail")
 }
 
 func TestClearLeavesPendingMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	assertMailMutant(t, mailMutantClearLeavesPending, "clear_discards_only_older_mail")
 }
 
 func TestFailedReceiptWriteStuckMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	assertMailMutant(t, mailMutantReceiptWriteStuck, "failed_receipt_write_remains_retryable")
 }
 
 func TestDeliveryMachineLivelockMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	cycle, found := findCycle[mailState, mailActionKind](&mailModel{mutant: mailMutantLivelock})
 	if !found {
 		t.Fatal("retry loop must be detected")
@@ -1573,17 +1597,20 @@ func (routesModel) Properties() []ModelProperty[routeState] {
 }
 
 func TestRouteProperties(t *testing.T) {
+	t.Parallel()
 	model := routesModel{}
 	assertAcyclic[routeState, routeAction](t, model)
 	ModelCheckBFS[routeState, routeAction](model).AssertProperties(t)
 }
 
 func TestDaemonClaimIgnoresInFlightPeerMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	checker := ModelCheckBFS[routeState, routeAction](routesModel{mutant: routeMutantClaimIgnoresInFlight})
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "one_route_per_request").IntoActions())
 }
 
 func TestPeerRequestIDRebindsMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	checker := ModelCheckBFS[routeState, routeAction](routesModel{mutant: routeMutantRebind})
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "peer_request_id_binds_once").IntoActions())
 }
@@ -1640,12 +1667,14 @@ func (pruneProbe) Properties() []ModelProperty[pruneState] {
 }
 
 func TestPruneProperties(t *testing.T) {
+	t.Parallel()
 	probe := pruneProbe{}
 	assertAcyclic[pruneState, pruneAction](t, probe)
 	ModelCheckBFS[pruneState, pruneAction](probe).AssertProperties(t)
 }
 
 func TestPruneAttemptMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	checker := ModelCheckBFS[pruneState, pruneAction](pruneProbe{pruneBug: true})
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "prune_keeps_attempt"))
 }
@@ -1764,6 +1793,7 @@ func (settlementModel) Properties() []ModelProperty[settlementState] {
 }
 
 func TestRecipientSettlementOrders(t *testing.T) {
+	t.Parallel()
 	model := settlementModel{mutant: settlementMutantNone}
 	assertAcyclic[settlementState, settlementAction](t, model)
 	checker := ModelCheckBFS[settlementState, settlementAction](model)
@@ -1772,6 +1802,7 @@ func TestRecipientSettlementOrders(t *testing.T) {
 }
 
 func TestRecipientSettlementMutants(t *testing.T) {
+	t.Parallel()
 	for _, mutant := range []settlementMutant{
 		settlementMutantDropAttempt,
 		settlementMutantSuspendIsClosed,
@@ -1835,6 +1866,7 @@ func (peerRefusalModel) Properties() []ModelProperty[peerRefusalState] {
 }
 
 func TestRefusalAndMutants(t *testing.T) {
+	t.Parallel()
 	model := peerRefusalModel{}
 	assertAcyclic[peerRefusalState, peerRefusalAction](t, model)
 	checker := ModelCheckBFS[peerRefusalState, peerRefusalAction](model)

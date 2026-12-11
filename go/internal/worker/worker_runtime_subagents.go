@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +37,24 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
 )
+
+// workerRootExecutable is the stable worker name used by target-side helpers.
+func workerRootExecutable(root string) string {
+	name := "hel"
+	if runtime.GOOS == "windows" {
+		name = "hel.exe"
+	}
+	return filepath.Join(root, name)
+}
+
+// helperExecutable retains the current executable on Unix and uses the
+// upgrade-stable root name on Windows.
+func helperExecutable(root string) (string, error) {
+	if runtime.GOOS == "windows" {
+		return workerRootExecutable(root), nil
+	}
+	return os.Executable()
+}
 
 // SubagentSocket is the worker root's sub-agent MCP socket.
 const SubagentSocket = "subagents.sock"
@@ -143,7 +162,7 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 		if githubSubscribe {
 			servers.Set(core.UtilMCPServer, jsonvalue.Object{
 				{Key: "type", Value: "stdio"},
-				{Key: "command", Value: filepath.Join(root, "hel")},
+				{Key: "command", Value: workerRootExecutable(root)},
 				{Key: "args", Value: subagentsStringArray(core.UtilMcpServerArgs(filepath.Join(root, UtilMCPSocket), core.HarnessKindClaude, true))},
 			})
 		}
@@ -172,7 +191,7 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 			// Delegation is part of the session's core toolset, like
 			// Claude's native Agent tool, rather than optional discovery.
 			{Key: "alwaysLoad", Value: true},
-			{Key: "command", Value: filepath.Join(root, "hel")},
+			{Key: "command", Value: workerRootExecutable(root)},
 			{Key: "args", Value: args},
 		})
 		if reviewTools {
@@ -180,7 +199,7 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 				{Key: "type", Value: "stdio"},
 				// No `alwaysLoad`: the tools are needed only before a push,
 				// so Claude loads them on demand.
-				{Key: "command", Value: filepath.Join(root, "hel")},
+				{Key: "command", Value: workerRootExecutable(root)},
 				{Key: "args", Value: subagentsStringArray(role.ReviewServerArgs(filepath.Join(root, SubagentSocket), core.HarnessKindClaude.ID()))},
 			})
 		} else {
@@ -440,7 +459,7 @@ func configureKimiSubagentMCPWithGithub(root string, sessionID string, home stri
 	if !(filepath.IsAbs(root) && privateStagedHome(root, sessionID, home) && regularFileOrAbsent(path)) {
 		return errors.New("cannot register the Kimi session tools outside a private staged profile")
 	}
-	command := filepath.Join(root, "hel")
+	command := workerRootExecutable(root)
 	socket := filepath.Join(root, SubagentSocket)
 	return editProfileJSON(path, "staged Kimi MCP configuration", func(config *jsonvalue.Object) error {
 		servers, err := subagentsObjectEntry(config, "mcpServers", "Kimi mcpServers must be an object")
@@ -839,13 +858,18 @@ func configureClaudeMailboxHook(root string, sessionID string, home string) (boo
 	if !filepath.IsAbs(root) {
 		return false, errors.New("Claude worker root must be absolute")
 	}
-	worker, err := os.Executable()
+	worker, err := helperExecutable(root)
 	if err != nil {
 		return false, fmt.Errorf("locate worker for Claude mailbox hook: %w", err)
 	}
 	socket := filepath.Join(root, "control.sock")
 	command := fmt.Sprintf("MJOLNIR_MAILBOX_HOOK=1 %s worker mailbox-hook --socket %s --event PostToolBatch",
 		core.PosixQuote(worker), core.PosixQuote(socket))
+	var args []any
+	if runtime.GOOS == "windows" {
+		command = worker
+		args = []any{"worker", "mailbox-hook", "--socket", socket, "--event", "PostToolBatch"}
+	}
 	hooks, err := subagentsObjectEntry(&settings, "hooks", fmt.Sprintf("hooks in %s must be a JSON object", path))
 	if err != nil {
 		return false, err
@@ -866,13 +890,18 @@ func configureClaudeMailboxHook(root string, sessionID string, home string) (boo
 			continue
 		}
 		handlerIndex := slices.IndexFunc(handlers, func(handler any) bool {
-			return subagentsIsMailboxHandler(handler, claudeMailboxHookMarker)
+			return subagentsIsMailboxHandler(handler, claudeMailboxHookMarker) || windowsClaudeMailboxHandler(handler, root)
 		})
 		if handlerIndex < 0 {
 			continue
 		}
 		handler := handlers[handlerIndex].(jsonvalue.Object)
 		handler.Set("command", command)
+		if args != nil {
+			handler.Set("args", args)
+		} else {
+			handler.SwapDelete("args")
+		}
 		handler.Set("timeout", core.MailboxHookTimeoutSecs)
 		handlers[handlerIndex] = handler
 		groupObject.Set("hooks", handlers)
@@ -881,13 +910,11 @@ func configureClaudeMailboxHook(root string, sessionID string, home string) (boo
 		break
 	}
 	if !found {
-		groups = append(groups, jsonvalue.Object{
-			{Key: "hooks", Value: []any{jsonvalue.Object{
-				{Key: "type", Value: "command"},
-				{Key: "command", Value: command},
-				{Key: "timeout", Value: core.MailboxHookTimeoutSecs},
-			}}},
-		})
+		handler := jsonvalue.Object{{Key: "type", Value: "command"}, {Key: "command", Value: command}, {Key: "timeout", Value: core.MailboxHookTimeoutSecs}}
+		if args != nil {
+			handler.Set("args", args)
+		}
+		groups = append(groups, jsonvalue.Object{{Key: "hooks", Value: []any{handler}}})
 	}
 	hooks.Set("PostToolBatch", groups)
 	settings.Set("hooks", hooks)
@@ -915,6 +942,32 @@ func subagentsIsMailboxHandler(handler any, marker string) bool {
 	command, _ := object.Get("command")
 	text, isText := command.(string)
 	return kind == "command" && isText && strings.HasPrefix(text, marker)
+}
+
+// Match only this session's staged or finalized worker path: a user's own
+// hel.exe hook elsewhere is not a Mjolnir registration.
+func windowsClaudeMailboxHandler(handler any, root string) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	object, ok := handler.(jsonvalue.Object)
+	if !ok {
+		return false
+	}
+	kind, _ := object.Get("type")
+	command, _ := object.Get("command")
+	text, isText := command.(string)
+	if kind != "command" || !isText {
+		return false
+	}
+	argsValue, _ := object.Get("args")
+	args, ok := argsValue.([]any)
+	if !ok || len(args) < 2 || args[0] != "worker" || args[1] != "mailbox-hook" {
+		return false
+	}
+	// WorkerID can differ from the session ID after relocation.
+	staged := filepath.Join(core.WindowsWorkerDataRoot(), "workers", filepath.Base(root), "hel.exe")
+	return strings.EqualFold(filepath.Clean(text), filepath.Clean(workerRootExecutable(root))) || strings.EqualFold(filepath.Clean(text), staged)
 }
 
 // configureClaudeSubagentSettings turns off Claude Code behavior that costs a
@@ -1091,7 +1144,7 @@ func configureCodexMCPServers(config map[string]any, path string, root string, r
 	}
 	delete(servers, core.LegacyClaudeMCPServer)
 	if utilMCP {
-		worker, err := os.Executable()
+		worker, err := helperExecutable(root)
 		if err != nil {
 			return false, err
 		}
@@ -1117,7 +1170,7 @@ func configureCodexMCPServers(config map[string]any, path string, root string, r
 		}
 		return removedAgents || removedReview || after != before, nil
 	}
-	worker, err := os.Executable()
+	worker, err := helperExecutable(root)
 	if err != nil {
 		return false, fmt.Errorf("locate worker for Codex delegation: %w", err)
 	}
@@ -1207,6 +1260,11 @@ func configureCodexProfile(root string, sessionID string, home string, environme
 // Codex's global trust bypass would also enable untrusted handlers from the
 // user's and project's config layers.
 func configureCodexMailboxHook(root string, environment map[string]string) error {
+	// Codex's Windows command hooks run through its shell. Until the bridge
+	// launches the worker directly, mailbox wakes wait for the turn boundary.
+	if runtime.GOOS == "windows" {
+		return removeCodexMailboxHook(environment)
+	}
 	if !filepath.IsAbs(root) {
 		return errors.New("Codex worker root must be absolute")
 	}
@@ -1282,6 +1340,115 @@ func configureCodexMailboxHook(root string, environment map[string]string) error
 	state.Set(fmt.Sprintf("/<session-flags>/config.toml:post_tool_use:%d:%d", groupIndex, handlerIndex),
 		jsonvalue.Object{{Key: "enabled", Value: true}, {Key: "trusted_hash", Value: hash}})
 	hooks.Set("state", state)
+	config.Set("hooks", hooks)
+	encoded, err := jsonvalue.Marshal(config)
+	if err != nil {
+		return err
+	}
+	environment[subagentsCodexConfigEnv] = string(encoded)
+	return nil
+}
+
+// A moved or reloaded session can retain our old per-thread hook. Remove only
+// that handler and keep the trust-state indices of other handlers aligned.
+func removeCodexMailboxHook(environment map[string]string) error {
+	existing, present := environment[subagentsCodexConfigEnv]
+	if !present {
+		return nil
+	}
+	parsed, err := jsonvalue.Parse([]byte(existing))
+	config, ok := parsed.(jsonvalue.Object)
+	if err != nil || !ok {
+		return fmt.Errorf("%s must be a JSON object for mailbox hooks", subagentsCodexConfigEnv)
+	}
+	hooksValue, present := config.Get("hooks")
+	if !present {
+		return nil
+	}
+	hooks, ok := hooksValue.(jsonvalue.Object)
+	if !ok {
+		return errors.New("hooks in CODEX_CONFIG must be a JSON object")
+	}
+	groupValue, present := hooks.Get("PostToolUse")
+	if !present {
+		return nil
+	}
+	groups, ok := groupValue.([]any)
+	if !ok {
+		return errors.New("hooks.PostToolUse in CODEX_CONFIG must be a JSON array")
+	}
+	type hookPositions struct {
+		group    int
+		handlers map[int]int
+	}
+	positions := make(map[int]hookPositions, len(groups))
+	keptGroups := make([]any, 0, len(groups))
+	changed := false
+	for oldGroup, group := range groups {
+		position := hookPositions{group: len(keptGroups)}
+		groupObject, isObject := group.(jsonvalue.Object)
+		if isObject {
+			value, _ := groupObject.Get("hooks")
+			if handlers, isArray := value.([]any); isArray {
+				position.handlers = make(map[int]int, len(handlers))
+				kept := make([]any, 0, len(handlers))
+				removed := false
+				for oldHandler, handler := range handlers {
+					if subagentsIsMailboxHandler(handler, codexMailboxHookMarker) {
+						changed, removed = true, true
+						continue
+					}
+					position.handlers[oldHandler] = len(kept)
+					kept = append(kept, handler)
+				}
+				if removed {
+					if len(kept) == 0 {
+						position.group = -1
+						positions[oldGroup] = position
+						continue
+					}
+					groupObject.Set("hooks", kept)
+					group = groupObject
+				}
+			}
+		}
+		positions[oldGroup] = position
+		keptGroups = append(keptGroups, group)
+	}
+	if !changed {
+		return nil
+	}
+	hooks.Set("PostToolUse", keptGroups)
+	if stateValue, present := hooks.Get("state"); present {
+		state, ok := stateValue.(jsonvalue.Object)
+		if !ok {
+			return errors.New("hooks.state in CODEX_CONFIG must be a JSON object")
+		}
+		const prefix = "/<session-flags>/config.toml:post_tool_use:"
+		adjusted := jsonvalue.Object{}
+		for _, member := range state {
+			suffix, isHook := strings.CutPrefix(member.Key, prefix)
+			groupText, handlerText, hasHandler := strings.Cut(suffix, ":")
+			groupIndex, groupErr := strconv.Atoi(groupText)
+			handlerIndex, handlerErr := strconv.Atoi(handlerText)
+			position, known := positions[groupIndex]
+			if isHook && hasHandler && groupErr == nil && handlerErr == nil && known {
+				if position.group < 0 {
+					continue
+				}
+				if position.handlers != nil {
+					var kept bool
+					handlerIndex, kept = position.handlers[handlerIndex]
+					if !kept {
+						continue
+					}
+				}
+				member.Key = fmt.Sprintf("%s%d:%d", prefix, position.group, handlerIndex)
+			}
+			adjusted = append(adjusted, member)
+		}
+		hooks.Set("state", adjusted)
+	}
 	config.Set("hooks", hooks)
 	encoded, err := jsonvalue.Marshal(config)
 	if err != nil {
@@ -4084,7 +4251,7 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 		var tasks sync.WaitGroup
 		defer tasks.Wait()
 		slots := make(chan struct{}, maxSocketTasks)
-		stop := context.AfterFunc(ctx, func() { listener.Close() })
+		stop := context.AfterFunc(ctx, func() { listener.Close() }) //nolint:errcheck // listener: closing it cannot lose data
 		defer stop()
 		for {
 			select {

@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -40,7 +41,7 @@ const (
 )
 
 // label is how a message names the runtime.
-func (r ec2Runtime) label() string {
+func (r ec2Runtime) label() l10n.Text {
 	if r == ec2RuntimeNitro {
 		return "Nitro sandbox"
 	}
@@ -60,7 +61,7 @@ func ec2RegionForZone(zone string) (string, error) {
 	parts := strings.Split(zone, "-")
 	end := slices.IndexFunc(parts, func(part string) bool { return part != "" && part[0] >= '0' && part[0] <= '9' })
 	if end < 0 {
-		return "", errors.New("cannot infer region from --zone")
+		return "", l10n.Errorf("cannot infer region from --zone")
 	}
 	number := strings.TrimRightFunc(parts[end], func(character rune) bool {
 		return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
@@ -82,7 +83,7 @@ func ec2RegionsAndZones(args *ec2CommandCreate) ([]ec2Location, error) {
 			return nil, err
 		}
 		if len(args.region) != 0 && !slices.Contains(args.region, region) {
-			return nil, fmt.Errorf("zone %s is outside the requested regions", zone)
+			return nil, l10n.Errorf("zone %s is outside the requested regions", zone)
 		}
 		index := slices.IndexFunc(locations, func(location ec2Location) bool { return location.region == region })
 		if index < 0 {
@@ -94,10 +95,10 @@ func ec2RegionsAndZones(args *ec2CommandCreate) ([]ec2Location, error) {
 		}
 	}
 	if len(locations) == 0 {
-		return nil, errors.New("pass --zone or --region")
+		return nil, l10n.Errorf("pass --zone or --region")
 	}
 	if args.subnet != nil && (len(locations) != 1 || len(locations[0].zones) != 1) {
-		return nil, errors.New("--subnet requires exactly one --zone in one region")
+		return nil, l10n.Errorf("--subnet requires exactly one --zone in one region")
 	}
 	return locations, nil
 }
@@ -126,7 +127,7 @@ func ec2AvailableZones(cloud *ec2Cloud) ([]string, error) {
 	slices.Sort(zones)
 	zones = slices.Compact(zones)
 	if len(zones) == 0 {
-		return nil, errors.New("AWS returned no available zones")
+		return nil, l10n.Errorf("AWS returned no available zones")
 	}
 	return zones, nil
 }
@@ -178,7 +179,7 @@ func (l *ec2CreateLookups) call(cloud *ec2Cloud, service, operation string, inpu
 // types, then zones.
 func ec2Create(args ec2CommandCreate, root string) error {
 	if args.runtime == ec2RuntimePodman && (args.mbxRemote != nil || args.mbxRemoteRegion != nil) {
-		fmt.Fprintln(os.Stderr, "Warning: --mbx-remote and --mbx-remote-region apply only to Nitro hosts. Ignoring them for Podman.")
+		fmt.Fprintln(os.Stderr, l10n.T("Warning: --mbx-remote and --mbx-remote-region apply only to Nitro hosts. Ignoring them for Podman."))
 		args.mbxRemote = nil
 		args.mbxRemoteRegion = nil
 	}
@@ -188,17 +189,17 @@ func ec2Create(args ec2CommandCreate, root string) error {
 			return err
 		}
 		if strings.ContainsAny(prefix, "*?") || strings.Contains(prefix, "${") {
-			return errors.New("the S3 cache prefix cannot contain IAM wildcards or policy variables")
+			return l10n.Errorf("the S3 cache prefix cannot contain IAM wildcards or policy variables")
 		}
 	} else if args.mbxRemoteRegion != nil {
-		return errors.New("--mbx-remote-region requires --mbx-remote")
+		return l10n.Errorf("--mbx-remote-region requires --mbx-remote")
 	}
 	locations, err := ec2RegionsAndZones(&args)
 	if err != nil {
 		return err
 	}
 	if args.runtime == ec2RuntimeNitro && args.zfsCache {
-		return errors.New("--zfs-cache is not available for Nitro hosts")
+		return l10n.Errorf("--zfs-cache is not available for Nitro hosts")
 	}
 	initial, err := ec2NewRecord("", locations[0].region, args.awsProfile, nil)
 	if err != nil {
@@ -214,7 +215,7 @@ func ec2Create(args ec2CommandCreate, root string) error {
 		return err
 	}
 	if target == "local" {
-		return errors.New("local is reserved for this computer")
+		return l10n.Errorf("local is reserved for this computer")
 	}
 	if err := os.MkdirAll(root, 0o777); err != nil {
 		return err
@@ -236,7 +237,7 @@ func ec2Create(args ec2CommandCreate, root string) error {
 	_, machineExists := config.Machines[core.MachineID(target)]
 	_, targetExists := config.Targets[target]
 	if machineExists || targetExists {
-		return fmt.Errorf("machine or target %s already exists", core.RustDebugString(target))
+		return l10n.Errorf("machine or target %s already exists", core.RustDebugString(target))
 	}
 	saved, err := ec2Records(root)
 	if err != nil {
@@ -245,7 +246,7 @@ func ec2Create(args ec2CommandCreate, root string) error {
 	if slices.ContainsFunc(saved, func(record ec2Record) bool {
 		return record.Target == target && record.State != ec2RecordStateCleanedUp
 	}) {
-		return fmt.Errorf("an earlier create for %s remains; use mj ec2 list, then destroy its operation before retrying", core.RustDebugString(target))
+		return l10n.Errorf("an earlier create for %s remains; use mj ec2 list, then destroy its operation before retrying", core.RustDebugString(target))
 	}
 	types := args.instanceType
 	if len(args.types) != 0 {
@@ -264,7 +265,7 @@ func ec2Create(args ec2CommandCreate, root string) error {
 			for _, instance := range instances {
 				if found, ok := ec2Tag(instance, "mj:target"); ok && found == target &&
 					!valueIs(valueMember(valueMember(instance, "State"), "Name"), "terminated") {
-					return nil, fmt.Errorf("managed EC2 host %s already exists in %s", core.RustDebugString(target), region)
+					return nil, l10n.Errorf("managed EC2 host %s already exists in %s", core.RustDebugString(target), region)
 				}
 			}
 			if len(location.zones) == 0 {
@@ -309,7 +310,7 @@ func ec2Create(args ec2CommandCreate, root string) error {
 				if err := ec2SaveAttempt(&record, root); err != nil {
 					return err
 				}
-				fmt.Fprintf(os.Stderr, "Trying %s in %s (%s).\n", instanceType, zone, region)
+				fmt.Fprintln(os.Stderr, l10n.F("Trying %s in %s (%s).", instanceType, zone, region))
 				host, err := ec2CreateAttempt(&args, ec2Placement{instanceType: instanceType, zone: zone}, cloud, &record, root, &lock, &lookups)
 				if err == nil {
 					// ec2CreateAttempt saves the success before releasing its lock.
@@ -325,9 +326,11 @@ func ec2Create(args ec2CommandCreate, root string) error {
 						}
 						fmt.Println(text)
 					} else {
-						fmt.Printf("Created %s (%s) at %s in %s (%s, %s).\n%s target: %s\n%s\n",
+						fmt.Println(l10n.F("Created %s (%s) at %s in %s (%s, %s).",
 							record.Target, ec2TextField(host, "instance_id"), ec2TextField(host, "public_ip"), zone,
-							instanceType, region, args.runtime.label(), record.Target, ec2CleanupCommand(&record))
+							instanceType, region))
+						fmt.Println(l10n.F("%s target: %s", args.runtime.label().T(), record.Target))
+						fmt.Println(ec2CleanupCommand(&record))
 						ec2ReportAttemptsToStdout(record.Attempts)
 					}
 					return nil
@@ -352,11 +355,11 @@ func ec2Create(args ec2CommandCreate, root string) error {
 				}
 				ec2ReportAttempts(record.Attempts[len(record.Attempts)-1:])
 				if !advances {
-					return fmt.Errorf("provisioning resources were retained for inspection; %s: %w", ec2CleanupCommand(&record), err)
+					return l10n.Errorf("provisioning resources were retained for inspection; %s: %w", ec2CleanupCommand(&record), err)
 				}
 				if record.State == ec2RecordStateActive {
 					if cleanupErr := ec2CleanupRecord(cloud, &record, root); cleanupErr != nil {
-						return fmt.Errorf("refusal cleanup failed; %s; no further launches attempted: %w", ec2CleanupCommand(&record), cleanupErr)
+						return l10n.Errorf("refusal cleanup failed; %s; no further launches attempted: %w", ec2CleanupCommand(&record), cleanupErr)
 					}
 				} else {
 					directory, err := record.directory(root)
@@ -382,7 +385,7 @@ func ec2Create(args ec2CommandCreate, root string) error {
 		}
 	}
 	ec2ReportAttempts(attempts)
-	return fmt.Errorf("no requested EC2 placement succeeded; all refused attempts were cleaned up (history: %s)", mjCommand("ec2 list"))
+	return l10n.Errorf("no requested EC2 placement succeeded; all refused attempts were cleaned up (history: %s)", mjCommand("ec2 list"))
 }
 
 func ec2AttemptText(attempt *ec2Attempt) string {
@@ -446,7 +449,7 @@ func ec2PrepareMbxInstanceProfile(cloud *ec2Cloud, identity any, remote string) 
 	rest, hasPrefix := strings.CutPrefix(arn, "arn:")
 	partition, _, hasPartition := strings.Cut(rest, ":")
 	if !hasPrefix || !hasPartition {
-		return "", errors.New("AWS identity has no ARN partition")
+		return "", l10n.Errorf("AWS identity has no ARN partition")
 	}
 	digestBytes := sha256.Sum256([]byte(bucket + "/" + prefix))
 	digest := core.LowerHex(digestBytes[:])
@@ -476,7 +479,7 @@ func ec2PrepareMbxInstanceProfile(cloud *ec2Cloud, identity any, remote string) 
 	// CreateRole's response omits the description, so only a role that
 	// already existed is checked against it.
 	if !created && !valueIs(valueMember(valueMember(role, "Role"), "Description"), description) {
-		return "", fmt.Errorf("IAM role %s already exists for a different purpose", name)
+		return "", l10n.Errorf("IAM role %s already exists for a different purpose", name)
 	}
 	bucketARN := "arn:" + partition + ":s3:::" + bucket
 	objectPattern := "*"
@@ -531,7 +534,7 @@ func ec2PrepareMbxInstanceProfile(cloud *ec2Cloud, identity any, remote string) 
 			return "", err
 		}
 	} else if !ec2ProfileHasRole(profile, name) {
-		return "", fmt.Errorf("IAM instance profile %s has an unexpected role", name)
+		return "", l10n.Errorf("IAM instance profile %s has an unexpected role", name)
 	}
 	return name, nil
 }
@@ -565,14 +568,14 @@ func ec2LaunchInstance(cloud *ec2Cloud, request jsonvalue.Object, profile *strin
 			request.SwapDelete("IamInstanceProfile")
 			instance, retryErr := cloud.ec2("run-instances", request)
 			if retryErr != nil {
-				return nil, false, fmt.Errorf("launch with IAM instance profile %s was denied: %s: %w", *profile, err, retryErr)
+				return nil, false, l10n.Errorf("launch with IAM instance profile %s was denied: %s: %w", *profile, err, retryErr)
 			}
-			fmt.Fprintf(os.Stderr, "Remote cache is off for this host. AWS denied launch with IAM instance profile %s. Grant iam:PassRole on the role %s to the EC2 provisioning identity: %s\n", *profile, *profile, err)
+			fmt.Fprintln(os.Stderr, l10n.F("Remote cache is off for this host. AWS denied launch with IAM instance profile %s. Grant iam:PassRole on the role %s to the EC2 provisioning identity: %s", *profile, *profile, err))
 			return instance, false, nil
 		case ec2AwsErrorCode(err, "InvalidParameterValue") && strings.Contains(err.Error(), "Invalid IAM Instance Profile"):
 			lookup := ec2Object("InstanceProfileName", *profile)
 			for {
-				fmt.Fprintf(os.Stderr, "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.\n", *profile, ec2DurationDebug(backoff))
+				fmt.Fprintln(os.Stderr, l10n.F("EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.", *profile, ec2DurationDebug(backoff)))
 				time.Sleep(backoff)
 				// The AWS CLI's standard retry behavior caps backoff at 20s.
 				backoff = min(backoff*2, 20*time.Second)
@@ -584,7 +587,7 @@ func ec2LaunchInstance(cloud *ec2Cloud, request jsonvalue.Object, profile *strin
 					if roles, ok := valueArray(valueMember(valueMember(observed, "InstanceProfile"), "Roles")); ok && len(roles) == 0 {
 						continue
 					}
-					return nil, false, fmt.Errorf("IAM instance profile %s has an unexpected role", *profile)
+					return nil, false, l10n.Errorf("IAM instance profile %s has an unexpected role", *profile)
 				}
 				if ec2AwsErrorCode(err, "NoSuchEntity") {
 					continue
@@ -640,7 +643,7 @@ func ec2CreateAttempt(
 		return nil, err
 	}
 	if len(offered) == 0 {
-		return nil, ec2PlacementUnavailable(fmt.Sprintf("%s is not offered in %s", placement.instanceType, placement.zone))
+		return nil, ec2PlacementUnavailable(l10n.F("%s is not offered in %s", placement.instanceType, placement.zone))
 	}
 	info, err := lookups.call(cloud, "ec2", "describe-instance-types", ec2Object("InstanceTypes", []any{placement.instanceType}))
 	if err != nil {
@@ -648,11 +651,11 @@ func ec2CreateAttempt(
 	}
 	types, _ := valueArray(valueMember(info, "InstanceTypes"))
 	if len(types) == 0 {
-		return nil, errors.New("AWS returned no instance type")
+		return nil, l10n.Errorf("AWS returned no instance type")
 	}
 	instanceType := types[0]
 	if args.runtime == ec2RuntimeNitro && !valueIs(valueMember(instanceType, "NitroEnclavesSupport"), "supported") {
-		return nil, ec2PlacementUnavailable(fmt.Sprintf("%s does not support Nitro Enclaves", placement.instanceType))
+		return nil, ec2PlacementUnavailable(l10n.F("%s does not support Nitro Enclaves", placement.instanceType))
 	}
 	architecture, err := requiredArray(valueMember(valueMember(instanceType, "ProcessorInfo"), "SupportedArchitectures"), "instance type has no CPU architecture")
 	if err != nil {
@@ -665,14 +668,14 @@ func ec2CreateAttempt(
 	case slices.ContainsFunc(architecture, func(value any) bool { return valueIs(value, "arm64") }):
 		amiArchitecture, platform = "arm64", "linux/arm64"
 	default:
-		return nil, errors.New("instance type does not support Ubuntu amd64 or arm64")
+		return nil, l10n.Errorf("instance type does not support Ubuntu amd64 or arm64")
 	}
 	storage := valueMember(instanceType, "InstanceStorageInfo")
 	storageSize, hasStorage := valueUnsigned(valueMember(storage, "TotalSizeInGB"))
 	nvmeSupport, hasNvme := valueString(valueMember(storage, "NvmeSupport"))
 	localNVMe := args.runtime == ec2RuntimePodman && hasStorage && storageSize > 0 && hasNvme && nvmeSupport != "unsupported"
 	if args.zfsCache && !localNVMe {
-		return nil, ec2PlacementUnavailable(fmt.Sprintf("%s has no local NVMe instance storage for --zfs-cache", placement.instanceType))
+		return nil, ec2PlacementUnavailable(l10n.F("%s has no local NVMe instance storage for --zfs-cache", placement.instanceType))
 	}
 	var subnetAnswer any
 	if args.subnet != nil {
@@ -691,13 +694,13 @@ func ec2CreateAttempt(
 		return nil, err
 	}
 	if len(subnets) == 0 && args.subnet == nil {
-		return nil, ec2PlacementUnavailable(fmt.Sprintf("%s has no default subnet; trying the next placement", placement.zone))
+		return nil, ec2PlacementUnavailable(l10n.F("%s has no default subnet; trying the next placement", placement.zone))
 	}
 	if len(subnets) != 1 {
-		return nil, fmt.Errorf("no unique default subnet in %s; pass --subnet", placement.zone)
+		return nil, l10n.Errorf("no unique default subnet in %s; pass --subnet", placement.zone)
 	}
 	if !valueIs(valueMember(subnets[0], "AvailabilityZone"), placement.zone) {
-		return nil, errors.New("--subnet is outside --zone")
+		return nil, l10n.Errorf("--subnet is outside --zone")
 	}
 	subnetID, err := requiredString(valueMember(subnets[0], "SubnetId"), "subnet has no ID")
 	if err != nil {
@@ -737,7 +740,7 @@ func ec2CreateAttempt(
 		}
 		images, _ := valueArray(valueMember(image, "Images"))
 		if len(images) == 0 {
-			return nil, errors.New("image is not published by Canonical")
+			return nil, l10n.Errorf("image is not published by Canonical")
 		}
 		rootDevice, err = requiredString(valueMember(images[0], "RootDeviceName"), "Ubuntu image has no root device")
 		if err != nil {
@@ -774,7 +777,7 @@ func ec2CreateAttempt(
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(os.Stderr, "Creating %s. Recovery/cleanup: %s\n", record.Target, ec2CleanupCommand(record))
+	fmt.Fprintln(os.Stderr, l10n.F("Creating %s. Recovery/cleanup: %s", record.Target, ec2CleanupCommand(record)))
 	key := filepath.Join(directory, "id_ed25519")
 	if _, err := ec2Checked(exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key), nil); err != nil {
 		return nil, err
@@ -905,7 +908,7 @@ func ec2CreateAttempt(
 				action.WriteString(strings.ToUpper(part[:1]))
 				action.WriteString(part[1:])
 			}
-			fmt.Fprintf(os.Stderr, "Remote cache is off for this host. AWS denied IAM profile setup (%s). Grant iam:%s to the EC2 provisioning identity.\n", err, action.String())
+			fmt.Fprintln(os.Stderr, l10n.F("Remote cache is off for this host. AWS denied IAM profile setup (%s). Grant iam:%s to the EC2 provisioning identity.", err, action.String()))
 		default:
 			return nil, err
 		}
@@ -938,9 +941,9 @@ func ec2CreateAttempt(
 		return nil, err
 	}
 	if record.LaunchUncertain {
-		return nil, errors.New("AWS launch response omitted the Spot request ID; retain the operation for recovery")
+		return nil, l10n.Errorf("AWS launch response omitted the Spot request ID; retain the operation for recovery")
 	}
-	fmt.Fprintf(os.Stderr, "Launched %s; waiting for EC2 running state and cloud-init.\n", id)
+	fmt.Fprintln(os.Stderr, l10n.F("Launched %s; waiting for EC2 running state and cloud-init.", id))
 	if _, err := cloud.call("ec2", []string{"wait", "instance-running"}, ec2Object("InstanceIds", []any{id})); err != nil {
 		return nil, err
 	}
@@ -983,12 +986,12 @@ func ec2CreateAttempt(
 			bootID = strings.TrimSpace(lines[len(lines)-1])
 		}
 		if bootID == "" {
-			return nil, errors.New("the host did not report its boot ID")
+			return nil, l10n.Errorf("the host did not report its boot ID")
 		}
 		if _, err := ec2ExecuteSSH(&ssh, "sudo systemctl --no-block reboot", nil); err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(os.Stderr, "Rebooting %s to reserve the Nitro Enclaves memory pool.\n", id)
+		fmt.Fprintln(os.Stderr, l10n.F("Rebooting %s to reserve the Nitro Enclaves memory pool.", id))
 		if err := controller.WaitForEC2Reboot(core.ProcessExecutor{}, &sshTarget, bootID); err != nil {
 			return nil, err
 		}
@@ -1005,7 +1008,7 @@ func ec2CreateAttempt(
 			return strings.TrimSpace(line) == "true:overlay"
 		})
 		if !overlay {
-			return nil, errors.New("Podman did not report rootless overlay operation")
+			return nil, l10n.Errorf("Podman did not report rootless overlay operation")
 		}
 	}
 	// Attach the persistent address after cloud-init's package downloads
@@ -1049,7 +1052,7 @@ func ec2CreateAttempt(
 	}
 	machine := core.MachineSsh{SSH: ssh, WorkspacePrefix: core.DefaultWorkspacePrefix, TargetBuildCache: cache}
 	if args.runtime == ec2RuntimePodman {
-		fmt.Fprintln(os.Stderr, "Installing mj's pinned mbx on the new host.")
+		fmt.Fprintln(os.Stderr, l10n.T("Installing mj's pinned mbx on the new host."))
 		if _, err := buildcache.InstallMbx(machine, core.ProcessExecutor{}); err != nil {
 			return nil, err
 		}
@@ -1058,7 +1061,7 @@ func ec2CreateAttempt(
 		_, machineExists := config.Machines[core.MachineID(record.Target)]
 		_, targetExists := config.Targets[record.Target]
 		if machineExists || targetExists {
-			return struct{}{}, fmt.Errorf("machine or target %s was added concurrently; the VM is retained", core.RustDebugString(record.Target))
+			return struct{}{}, l10n.Errorf("machine or target %s was added concurrently; the VM is retained", core.RustDebugString(record.Target))
 		}
 		machineID, err := core.NewMachineID(record.Target)
 		if err != nil {
@@ -1117,14 +1120,14 @@ func ec2CreateAttempt(
 		(*lock).Drop()
 		*lock = nil
 	}
-	fmt.Fprintf(os.Stderr, "Registered %s target %s.\n", args.runtime.label(), record.Target)
+	fmt.Fprintln(os.Stderr, l10n.F("Registered %s target %s.", args.runtime.label().T(), record.Target))
 	if config, err := core.ConfigLoad(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.\n", err)
+		fmt.Fprintln(os.Stderr, l10n.F("Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.", err))
 	} else {
 		engineReady := true
 		if args.runtime == ec2RuntimeNitro {
 			if err := workerstaging.EnsureMicrovmEngine(&sshTarget, core.ProcessExecutor{}); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: Nitro engine preparation failed: %s. The host is registered.\n", err)
+				fmt.Fprintln(os.Stderr, l10n.F("Warning: Nitro engine preparation failed: %s. The host is registered.", err))
 				engineReady = false
 			}
 		}
@@ -1139,18 +1142,18 @@ func ec2CreateAttempt(
 				}
 				targetPlatform := targets.TargetPlatform{Os: targets.TargetOsLinux, Architecture: architecture}
 				if err := workerstaging.PrestageHostContainerWorker(core.ProcessExecutor{}, &sshTarget, targetPlatform); err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: worker pre-stage failed: %s. The host is registered.\n", err)
+					fmt.Fprintln(os.Stderr, l10n.F("Warning: worker pre-stage failed: %s. The host is registered.", err))
 				}
 			}()
 		}
 		if engineReady {
 			for _, refresh := range targets.ImageRefreshPlanFor(&config, []string{record.Target}, nil).Pulls {
-				fmt.Fprintf(os.Stderr, "Preloading %s on %s.\n", refresh.Image, record.Target)
+				fmt.Fprintln(os.Stderr, l10n.F("Preloading %s on %s.", refresh.Image, record.Target))
 				warming.Add(1)
 				go func() {
 					defer warming.Done()
 					if _, err := daemonfeed.RefreshPreparedHostImage(&refresh, core.ProcessExecutor{}, func(daemonfeed.ImageRefreshReport) {}); err != nil {
-						fmt.Fprintf(os.Stderr, "Warning: dev image predownload failed for %s: %s. The host is registered; the background image refresher can retry.\n", refresh.Image, err)
+						fmt.Fprintln(os.Stderr, l10n.F("Warning: dev image predownload failed for %s: %s. The host is registered; the background image refresher can retry.", refresh.Image, err))
 					}
 				}()
 			}
@@ -1177,7 +1180,7 @@ func ec2DiscoverControllerCIDR() (string, error) {
 		if response.StatusCode >= 500 {
 			kind = "server"
 		}
-		return "", fmt.Errorf("HTTP status %s error (%s) for url (https://checkip.amazonaws.com/)", kind, response.Status)
+		return "", fmt.Errorf("HTTP status %s error (%s) for url (https://checkip.amazonaws.com/)", kind, response.Status) //l10n:ignore library-style HTTP status cause, as the HTTP client words it
 	}
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
@@ -1185,7 +1188,7 @@ func ec2DiscoverControllerCIDR() (string, error) {
 	}
 	address, err := netip.ParseAddr(strings.TrimSpace(string(body)))
 	if err != nil || !address.Is4() {
-		return "", fmt.Errorf("discover controller public IPv4; alternatively pass --ssh-cidr: %w", errors.New("invalid IPv4 address syntax"))
+		return "", l10n.Errorf("discover controller public IPv4; alternatively pass --ssh-cidr: %w", errors.New("invalid IPv4 address syntax")) //l10n:ignore the wrapped cause is a parser's message, as net/netip words it
 	}
 	return address.String() + "/32", nil
 }

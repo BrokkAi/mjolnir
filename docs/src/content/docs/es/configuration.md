@@ -1,7 +1,7 @@
 ---
 title: "Referencia de configuración"
 description: "Referencia completa de config.toml de Mjolnir, incluidos los perfiles, los secretos, los bundles, las máquinas, los entornos de ejecución, la revisión, el visor, las rutas y las sustituciones mediante variables de entorno."
-sourceHash: "cde0532b59e5"
+sourceHash: "44ac988cc1f8"
 ---
 
 Mjolnir guarda la configuración de cada usuario en `config.toml`. Los espacios
@@ -99,7 +99,7 @@ Las claves de nivel superior se enumeran a continuación. El antiguo interruptor
 | --- | --- | --- | --- | --- |
 | `version` | entero | sí | ninguno | Versión del esquema de configuración; usa `25`. |
 | `sidebar_size` | enumeración de cadenas | no | `"standard"` | Tamaño compartido de la barra lateral Sesiones: `minimized`, `standard` o `maximized`. |
-| `language` | enumeración de cadenas | no | `"auto"` | Idioma de la interfaz del terminal: `auto`, `en`, `fr`, `es` o `pt-BR`. La traducción está en curso: el texto aún no traducido sigue en inglés, y `auto` muestra inglés hasta que un idioma esté completo, así que indica un idioma para usarlo ya. |
+| `language` | enumeración de cadenas | no | `"auto"` | Idioma de la interfaz (terminal, visor web y aplicación de escritorio): `auto`, `en`, `fr`, `es` o `pt-BR`. `auto` sigue la configuración regional del equipo o del navegador (`LC_ALL`, `LC_MESSAGES`, `LANG` o `LANGUAGE`, o el ajuste de idioma del propio sistema en Windows y macOS) cuando Mjolnir está traducido a ella, y muestra inglés en caso contrario. |
 | `sessions_side` | enumeración de cadenas | no | `"left"` | Coloca la barra lateral Sesiones en el lado `left` o `right`. |
 | `show_stopped_sessions` | booleano | no | se ignora | Retirado. Se acepta al leer archivos de configuración, pero no tiene efecto y se omite en el siguiente guardado. Las sesiones suspendidas aparecen en el cuadro de diálogo de reanudación. Una sesión detenida cuyo fallo te necesita también permanece en Sesiones hasta que se descarta, se reanuda o se destruye. |
 | `spinner` | enumeración de cadenas | no | `"scan"` | Animación de actividad: `scan`, `pulse`, `wave`, `bars`, `shimmer` o `globe`. |
@@ -229,7 +229,7 @@ Los atajos predeterminados:
 | `previous_pane` | `prefix+shift+tab` | Enfocar el panel auxiliar anterior |
 | `pane_size` | `prefix+shift+z` | Cambiar el tamaño del panel auxiliar enfocado |
 | `pane_preset` | `prefix+b` | Alternar el preajuste de paneles del tablero |
-| `refresh` | `prefix+shift+r` | Actualizar la capacidad de los destinos y la cuota de los perfiles |
+| `refresh` | `prefix+shift+r` | Refrescar la capacidad de los destinos y la cuota de los perfiles |
 | `palette` | `prefix+:` | Abrir la paleta de comandos |
 | `cancel_operation` | `prefix+shift+c` | Cancelar un inicio, una reanudación o una detención en curso |
 | `mark_all_read` | `prefix+a` | Marcar como leída la actividad no leída de las sesiones |
@@ -611,10 +611,9 @@ Cuando `[[subagents.primary]]` está configurado, `mj new` sin más (sin
 principales configuradas.
 `[[subagents.oracle]]` es opcional e independiente de las demás categorías: se
 puede definir sin la sencilla. Indica el asesor de solo lectura que hay detrás
-de la herramienta `ask_oracle`, que se ofrece a todas las sesiones de nivel
-superior sea cual sea su elección de delegación. También se le pide una segunda
-opinión cuando la revisión antes del push se detiene en una consulta. Las
-antiguas tablas singulares
+de la herramienta `ask_oracle`, que se ofrece automáticamente a todas las sesiones propietarias de un espacio de
+trabajo, sea cual sea su elección de delegación. También se le pide una segunda opinión cuando la revisión
+antes del push se detiene en una consulta. Las antiguas tablas singulares
 `[subagents.<category>]` se siguen cargando como listas de un elemento, y las
 claves retiradas `[subagents.yolo.*]` / `use_same_on_all_targets` se ignoran al
 cargar y se omiten al guardar.
@@ -658,15 +657,7 @@ opciones retiradas `--subagent-model` y `--subagent-effort` fallan con
 indicaciones para usar las cuatro opciones por tipo. `none` (solo en la CLI)
 deja a una sesión sin herramientas de delegación, sea cual sea su harness.
 
-`mj new` y `mj move` aceptan `--oracle enabled|disabled` y
-`--subagent-oracle M` (con `--subagent-oracle-effort E` opcional, que requiere
-el modelo y rechaza `adaptive`). La opción de modelo implica `enabled` y se
-rechaza con `--oracle disabled`; ninguna de ellas necesita
-`--subagents mjolnir`. `mj new` sin `--oracle` usa la última elección hecha para
-el perfil, que al principio es activado; `mj move` sin ella conserva la elección
-de la sesión, y desactivar el oráculo conserva su sustitución de modelo. Pedir el
-oráculo cuando no hay ningún modelo configurado ni indicado inicia o mueve la
-sesión con el oráculo desactivado y un aviso.
+Cuando `[subagents].oracle` está configurado, todas las sesiones que poseen un espacio de trabajo reciben automáticamente el oráculo de solo lectura, independientemente de la política de delegación. `--subagent-oracle M` reemplaza el modelo del oráculo para esta sesión; `--subagent-oracle-effort E` es opcional, requiere el modelo y no admite `adaptive`.
 
 | Campo | Tipo TOML | Obligatorio | Valor predeterminado | Validación y comportamiento |
 | --- | --- | --- | --- | --- |
@@ -882,7 +873,7 @@ session_credentials = false
 
 Cambiar este valor predeterminado no cambia las sesiones existentes. Los workers
 excluidos no reciben ninguna variable de entorno ni ningún archivo con el token
-de GitHub, rechazan las actualizaciones del token y usan configuraciones de `gh`
+de GitHub, rechazan las renovaciones del token y usan configuraciones de `gh`
 y de Git independientes y sin autenticar. El nombre y el correo electrónico del
 autor de Git siguen disponibles. Los repositorios públicos y los datos de la API
 se siguen pudiendo leer de forma anónima. Un destino bare comparte los archivos
@@ -950,10 +941,10 @@ instalación en la página de configuración de la App instalada.
 
 Cada sesión gestionada solo puede usar repositorios de una única instalación de
 la App. Un bundle que se resuelve en varias instalaciones se rechaza al crear la
-sesión. Los tokens de la App se actualizan antes de que se acerque su caducidad
+sesión. Los tokens de la App se renuevan antes de que se acerque su caducidad
 y se entregan a las sesiones remotas o en contenedor en ejecución durante la
 sincronización de credenciales. Las sesiones bare locales también reciben
-actualizaciones periódicas cuando las credenciales de sesión están configuradas.
+renovaciones periódicas cuando las credenciales de sesión están configuradas.
 
 Consulta [Credenciales de la GitHub App](/es/github-app/) para crear una App y
 configurar sus permisos sobre los repositorios.
@@ -1118,7 +1109,7 @@ configuración registre los lanzadores de compilador en caché antes de ejecutar
 Cada sesión copia el ejecutable del host en `mbx`, dentro de su propio
 directorio de worker, y el contenedor toma una instantánea de la configuración
 de mbx del host en su propio directorio de control; el montaje de la caché compartida no contiene ninguno de los dos. Mjolnir comprueba la copia en el contenedor antes de agregar sus
-lanzadores marcados de Cargo y `mbx`. Ambos se actualizan cuando el worker de la
+lanzadores marcados de Cargo y `mbx`. Ambos se refrescan cuando el worker de la
 sesión se lanza, se actualiza o se restaura, sin interrumpir los procesos en
 ejecución.
 En Configuración, abre **Máquinas → [máquina] → Cachés de compilación**, o busca
@@ -1334,12 +1325,12 @@ entorno del contenedor.
 Comportamiento de la política de descarga:
 
 - `auto` arranca a partir de una imagen existente y solo la descarga cuando no
-  está. El daemon actualiza en segundo plano las etiquetas móviles elegibles de
+  está. El daemon refresca en segundo plano las etiquetas móviles elegibles de
   Podman, Docker y Apple container.
   Las etiquetas con versión, las referencias por digest y las imágenes locales
   siguen fijadas o en caché.
   Apple container resuelve `auto` durante el aprovisionamiento.
-- `always` y `newer` solicitan una actualización en el momento del inicio;
+- `always` y `newer` solicitan un refresco en el momento del inicio;
   Docker trata `newer` como `always` porque no tiene un modo específico de solo
   versiones más recientes.
 - `missing` solo descarga cuando no existe ninguna copia local.
@@ -1464,7 +1455,7 @@ registro privado, inicia sesión con
 sustituyendo el host, el registro y las credenciales.
 
 `mj ec2 create` precarga la imagen base más las imágenes de bundle asignadas para
-la plataforma del host. Tras una actualización correcta, el host Nitro recupera
+la plataforma del host. Tras un refresco correcto, el host Nitro recupera
 el espacio de las imágenes obsoletas y conserva los discos que usan los
 sandboxes conservados y los reemplazos de raíz preparados.
 

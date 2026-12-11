@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,24 +96,30 @@ func (e *closingChildClosingExecutor) NotifyNotice(message string) {
 }
 
 // Hard-won: #1565: a sub-agent whose turn never settled after cancellation could not be suspended and was left in error with its worker running
-func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.T) {
-	lifecycleBRequireUnix(t)
+func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_UNSETTLED_CHILD_CLOSE"
 	caseName, inChild := os.LookupEnv(child)
 	if !inChild {
+		t.Parallel()
+		testName := t.Name()
 		for _, name := range []string{"reject", "commit"} {
-			directory := t.TempDir()
-			source := filepath.Join(directory, "worker-source")
-			requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0o666))
-			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
-				Env(child, name).
-				Env("MJ_INSTANCE", "child-close-unsettled").
-				Env("MJ_WORKER_BINARY", source).
-				Env(core.LatchRelayJournalsBeforeClose, "notification").
-				IsolatedStore(directory))
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				directory := t.TempDir()
+				source := filepath.Join(directory, "worker-source")
+				requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0o666))
+				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, testName)).
+					Env(child, name).
+					Env("MJ_INSTANCE", "child-close-unsettled").
+					Env("MJ_WORKER_BINARY", source).
+					Env(core.LatchRelayJournalsBeforeClose, "notification").
+					IsolatedStore(directory))
+			})
 		}
 		return
 	}
+	checkpointBarrierCancelTimeout = 250 * time.Millisecond
 	installIsolatedWriter(t)
 	ctx := context.Background()
 	data, set := os.LookupEnv("MJ_DATA_DIR")
@@ -396,8 +403,11 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	requireNoError(t, controller.removeRawLaunchRecord(&rawSession, core.ProcessExecutor{}))
 	record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repo, "raw-session")
 	requireNoError(t, err)
-	if record != nil {
-		t.Fatalf("the raw session's launch record remains: %+v", record)
+	// A Windows session runs in the attached checkout and never wrote a
+	// launch record, so destroying it removes none.
+	windows := (core.TargetTemplateLocalBare{}).HostOS().IsWindows()
+	if removed := record == nil; removed == windows {
+		t.Fatalf("the raw session's launch record %+v was removed = %v, on a Windows host = %v", record, removed, windows)
 	}
 	record, err = checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repo, "sibling-session")
 	requireNoError(t, err)
@@ -451,9 +461,20 @@ func TestSuspendWithoutCheckpointRespectsCancellationWithoutSettlingStopped(t *t
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateRunning
 	session.TargetTemplateID = "local"
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + sessionID}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + sessionID)}
 	config := core.DefaultConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	if runtime.GOOS == "windows" {
+		// A Windows controller suspends its own machine's worker directly, not
+		// through the executor that cancels here, so the session sits on a POSIX
+		// SSH host.
+		session.Target = core.TargetLocatorSshBare{Host: "box.example.test", Workspace: "/workspace/" + sessionID}
+		config.Targets["local"] = core.TargetTemplateSshBare{
+			SSH:             core.SshConnection{Host: "box.example.test"},
+			Permissions:     core.PermissionModeYolo,
+			WorkspacePrefix: ".local/share/hel/workspaces",
+		}
+	}
 	state := core.NewStateState()
 	state.Sessions.Insert(sessionID, session)
 	controller := Controller{Config: config, State: state}
@@ -501,7 +522,7 @@ func TestSuspendWithoutCheckpointRespectsCancellationWithoutSettlingStopped(t *t
 }
 
 func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
-	lifecycleBIgnoreOnWindows(t, "#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -616,7 +637,7 @@ func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
 }
 
 func TestSuspendPreflightManagedWorktreeShownConsentMatchesCaptureRepositoryID(t *testing.T) {
-	lifecycleBIgnoreOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -741,7 +762,7 @@ func TestSuspendWithoutCheckpointRefusesCorruptArchiveWithoutConfirmNoCheckpoint
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateRunning
 	session.TargetTemplateID = "local"
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + sessionID}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + sessionID)}
 	session.Checkpoint = &core.CheckpointMetadata{
 		ArchivePath:   archivePath,
 		Sha256:        "0000000000000000000000000000000000000000000000000000000000000000",
@@ -873,7 +894,7 @@ func TestConfirmedSuspendKeepsVerifiedPartialArchive(t *testing.T) {
 	session := store.CheckpointTestSession(id)
 	session.State = core.SessionStateRunning
 	session.TargetTemplateID = "local"
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + id)}
 	archive := WriteNetworkCheckpointArchive(directory, id, 7)
 	archiveCopy := archive
 	session.Checkpoint = &archiveCopy
@@ -910,7 +931,7 @@ func TestConfirmedSuspendKeepsVerifiedPartialArchive(t *testing.T) {
 }
 
 func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
-	lifecycleBRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_FINAL_SUSPEND_FAILURE_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
@@ -1013,13 +1034,13 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 func TestFinalCheckpointWorkerProtocolRequiresBorrowedProtocolOnlyForOwningSubagents(t *testing.T) {
 	const childID = "owned-child"
 	const parentID = "parent-session"
-	owning := failedSubagentController("/workers/"+childID, childID)
-	topLevel := failedSubagentController("/workers/"+childID, childID)
+	owning := failedSubagentController(core.LocalPathFixture("/workers/"+childID), childID)
+	topLevel := failedSubagentController(core.LocalPathFixture("/workers/"+childID), childID)
 	topLevel.State.Subagents.Remove(childID)
-	borrowing := failedSubagentController("/workers/"+childID, childID)
+	borrowing := failedSubagentController(core.LocalPathFixture("/workers/"+childID), childID)
 	borrowing.State.EnvironmentOwners.Insert(childID, parentID)
 	borrowing.State.Sessions.Insert(parentID, store.CheckpointTestSession(parentID))
-	unbound := failedSubagentController("/workers/"+childID, childID)
+	unbound := failedSubagentController(core.LocalPathFixture("/workers/"+childID), childID)
 	unbound.State.EnvironmentOwners.Remove(childID)
 
 	// A worker kept across a daemon upgrade at the protocol before

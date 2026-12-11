@@ -1,7 +1,7 @@
 ---
 title: Solución de problemas
 description: Diagnosticar la configuración de Mjolnir, la autenticación, el PATH, las teclas del terminal, los destinos, el acceso web, los puntos de control y la recuperación.
-sourceHash: "9e0cfff498e0"
+sourceHash: "b15f778994c4"
 ---
 
 Empieza por el propio diagnóstico de Mjolnir. Sus comprobaciones comparten el
@@ -33,7 +33,7 @@ Luego:
 Podman, Docker y Apple container, en esta máquina o por SSH: lanza un contenedor
 desechable, ejecuta algo en él y lo elimina. No hace una prueba de humo de un
 entorno de ejecución bare en ninguna máquina. La prueba de Docker también
-demuestra la ruta de adjuntos de OverlayFS con escritura y la limpieza.
+demuestra la ruta de directorios adjuntos con escritura de OverlayFS y la limpieza.
 
 Para un traspaso autónomo a otro agente de código, genera las instrucciones de la
 plataforma e incluye el informe JSON más reciente:
@@ -253,7 +253,7 @@ Luego sigue el resultado específico del destino:
   `host.idMappings.uidmap` cubre los ID de contenedor 0 y 1; luego sigue
   [Podman para Mjolnir](/es/podman/). Para las sesiones en contenedor en macOS,
   usa Docker o Apple container.
-- **Docker:** la CLI debe llegar a un daemon de Linux. Los adjuntos de copia en
+- **Docker:** la CLI debe llegar a un daemon de Linux. Los directorios adjuntos de copia en
   escritura necesitan un soporte de OverlayFS que funcione en el host del sistema
   de archivos del daemon. Ejecuta `docker info` y sigue
   [Docker para Mjolnir](/es/docker/).
@@ -290,7 +290,7 @@ superpuesto. El aviso del inicio indica el sistema de archivos detectado.
 
 Mueve el origen a un sistema de archivos Linux local compatible si necesitas
 escribir, o mantenlo en solo lectura y escribe los resultados en el espacio de
-trabajo de la sesión. Un adjunto de copia en escritura con escritura nunca
+trabajo de la sesión. Un directorio adjunto de copia en escritura con escritura nunca
 escribe de vuelta en el origen. Consulta
 [Destinos de contenedor](/es/containers/).
 
@@ -524,6 +524,9 @@ Establece `MJ_DATA_DIR` solo cuando quieras reemplazar intencionadamente ese
 directorio de datos de la plataforma. Los fallos de conexión del worker incluyen
 el registro de salida del worker y el final de `worker.log` cuando Mjolnir
 todavía puede llegar al destino, así que conserva la cadena de errores completa.
+En Linux y macOS, un inicio nuevo del worker conserva el registro de la ejecución
+anterior como `worker.previous.log`, junto al `worker.log` actual; en Windows,
+cada inicio escribe su propio `worker-launch-<id>.log`.
 
 No adjuntes a una incidencia archivos de autenticación de harness sin procesar,
 tokens de GitHub, claves privadas TLS, archivos de recuperación ni un directorio

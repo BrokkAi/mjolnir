@@ -1,7 +1,7 @@
 ---
 title: "Référence de configuration"
 description: "Référence complète du fichier config.toml de Mjolnir, y compris les profils, les secrets, les bundles, les machines, les environnements d'exécution, la relecture, la visionneuse, les chemins et les surcharges d'environnement."
-sourceHash: "cde0532b59e5"
+sourceHash: "44ac988cc1f8"
 ---
 
 Mjolnir conserve la configuration propre à chaque utilisateur dans `config.toml`.
@@ -97,7 +97,7 @@ Les clés de premier niveau sont listées ci-dessous. L'ancien interrupteur
 | --- | --- | --- | --- | --- |
 | `version` | entier | oui | aucune | Version du schéma de configuration ; utilisez `25`. |
 | `sidebar_size` | énumération de chaînes | non | `"standard"` | Taille de la barre latérale partagée Sessions : `minimized`, `standard` ou `maximized`. |
-| `language` | énumération de chaînes | non | `"auto"` | Langue de l'interface du terminal : `auto`, `en`, `fr`, `es` ou `pt-BR`. La traduction est en cours : le texte pas encore traduit reste en anglais, et `auto` affiche l'anglais tant qu'une langue n'est pas complète ; indiquez donc une langue pour l'utiliser dès maintenant. |
+| `language` | énumération de chaînes | non | `"auto"` | Langue de l'interface (terminal, visionneuse web et application de bureau) : `auto`, `en`, `fr`, `es` ou `pt-BR`. `auto` suit les paramètres régionaux de l'ordinateur ou du navigateur (`LC_ALL`, `LC_MESSAGES`, `LANG` ou `LANGUAGE`, ou le réglage de langue du système sous Windows et macOS) lorsque Mjolnir y est traduit, et affiche l'anglais sinon. |
 | `sessions_side` | énumération de chaînes | non | `"left"` | Place la barre latérale Sessions à gauche (`left`) ou à droite (`right`). |
 | `show_stopped_sessions` | booléen | non | ignorée | Retirée. Elle est acceptée à la lecture des fichiers de configuration, mais n'a aucun effet et est omise au prochain enregistrement. Les sessions suspendues sont listées dans la boîte de dialogue de reprise. Une session arrêtée dont l'échec nécessite votre intervention reste aussi dans Sessions jusqu'à ce qu'elle soit fermée, reprise ou détruite. |
 | `spinner` | énumération de chaînes | non | `"scan"` | Animation d'activité : `scan`, `pulse`, `wave`, `bars`, `shimmer` ou `globe`. |
@@ -604,10 +604,9 @@ Lorsque `[[subagents.primary]]` est configuré, un simple `mj new` (sans
 `--profile` ni `--model`) répartit automatiquement la charge entre les choix
 principaux configurés. `[[subagents.oracle]]` est facultatif et indépendant des
 autres catégories : il peut être défini sans le choix simple. Il désigne le
-conseiller en lecture seule derrière l'outil `ask_oracle`, qui est proposé à
-chaque session de premier niveau, quel que soit son choix de délégation. Il est
-aussi consulté pour un second avis lorsque la relecture avant push se met en
-pause à un point d'étape. Les anciennes tables au singulier `[subagents.<category>]` se chargent toujours
+conseiller en lecture seule derrière l'outil `ask_oracle`, qui est automatiquement proposé à chaque session propriétaire d’un espace de
+travail, quel que soit son choix de délégation. Il est aussi consulté pour un second avis lorsque la relecture
+avant push se met en pause à un point d'étape. Les anciennes tables au singulier `[subagents.<category>]` se chargent toujours
 comme des listes à un élément, et les clés supprimées `[subagents.yolo.*]` /
 `use_same_on_all_targets` sont ignorées au chargement et omises à
 l'enregistrement.
@@ -651,15 +650,7 @@ harness. Les options retirées `--subagent-model` et `--subagent-effort` échoue
 en indiquant d'utiliser les quatre options par type. `none` (CLI uniquement) ne
 donne à une session aucun outil de délégation, quel que soit son harness.
 
-`mj new` et `mj move` acceptent `--oracle enabled|disabled` et `--subagent-oracle M`
-(avec l'option facultative `--subagent-oracle-effort E`, qui exige le modèle et
-rejette `adaptive`). L'option de modèle implique `enabled` et est refusée avec
-`--oracle disabled` ; aucune d'elles n'a besoin de `--subagents mjolnir`.
-`mj new` sans `--oracle` utilise le dernier choix fait pour le profil, activé au
-départ ; `mj move` sans cette option conserve le choix de la session, et
-désactiver l'oracle conserve sa surcharge de modèle. Demander l'oracle alors
-qu'aucun modèle n'est configuré ni fourni démarre ou déplace la session avec
-l'oracle désactivé et un avis.
+Lorsque `[subagents].oracle` est configuré, toutes les sessions qui possèdent un espace de travail reçoivent automatiquement l'oracle en lecture seule, indépendamment de la politique de délégation. `--subagent-oracle M` remplace le modèle de l'oracle pour cette session ; `--subagent-oracle-effort E` est facultatif, nécessite le modèle et refuse `adaptive`.
 
 | Champ | Type TOML | Obligatoire | Par défaut | Validation et comportement |
 | --- | --- | --- | --- | --- |

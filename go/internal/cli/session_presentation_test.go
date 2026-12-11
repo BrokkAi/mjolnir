@@ -46,7 +46,7 @@ func presentationDashboardParts() (core.Config, core.StateState) {
 	}
 	state := core.NewStateState()
 	state.Sessions.Insert("session-1", core.SessionRecord{
-		Oracle:           true,
+
 		ID:               "session-1",
 		WorkspaceID:      core.DefaultWorkspaceID,
 		Title:            "Presentation test",

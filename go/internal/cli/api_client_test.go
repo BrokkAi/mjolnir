@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
 
@@ -159,6 +160,37 @@ func serveAPI(t *testing.T, versionHeader *string) (string, *seenRequests) {
 	listening := httptest.NewServer(withVersion(versionHeader, mux))
 	t.Cleanup(listening.Close)
 	return listening.URL, seen
+}
+
+// The daemon words its answers in the language the client states, so the
+// commands people run (and not the ones agents run, which are English) say
+// theirs on every request.
+func TestTheApiClientStatesTheLanguageOfThePersonItServes(t *testing.T) {
+	var sent atomic.Pointer[string]
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/usage/report", func(w http.ResponseWriter, r *http.Request) {
+		language := r.Header.Get("Accept-Language")
+		sent.Store(&language)
+		body, err := core.SerdeJSON(core.SessionUsageReport{CostUsdTicks: core.KnownCost(0)})
+		if err != nil {
+			t.Errorf("encode report: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	})
+	listening := httptest.NewServer(withVersion(pointer("1"), mux))
+	t.Cleanup(listening.Close)
+	api, err := newAPIClient(listening.URL, "secret-token")
+	check(t, err)
+	t.Cleanup(func() { l10n.Configure("") })
+	for _, test := range []struct{ configured, want string }{{"fr", "fr"}, {"en", ""}} {
+		l10n.Configure(test.configured)
+		_, err := api.usageReport(t.Context(), &core.SessionUsageQuery{})
+		check(t, err)
+		if got := sent.Load(); got == nil || *got != test.want {
+			t.Errorf("with %q the request states %v, want %q", test.configured, got, test.want)
+		}
+	}
 }
 
 // The client serializer and the server's Axum extractor share this query:

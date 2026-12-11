@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"log/slog"
 	"math"
 	"reflect"
@@ -771,6 +772,10 @@ type TranscriptBodyPlanProposal struct {
 
 type TranscriptBodySystem struct {
 	Text string `json:"text"`
+	// Words is Text in pieces, when the line was recorded with them: each
+	// reader words it in its own language, and one that does not know the
+	// field shows Text.
+	Words *l10n.Message `json:"words,omitempty"`
 }
 
 func (TranscriptBodyMessage) isTranscriptBody()        {}
@@ -1255,6 +1260,26 @@ func (t *TranscriptItem) IsNonemptyAgentMessage() bool {
 			return true
 		}
 		if text, ok := transcriptGetStr(content, "text"); ok && strings.TrimSpace(text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAgentText reports whether the item contains non-blank agent text.
+func (t *TranscriptItem) HasAgentText() bool {
+	agent, ok := t.Body.(TranscriptBodyAgent)
+	if !ok {
+		return false
+	}
+	for _, chunk := range agent.Chunks {
+		content, ok := transcriptGet(transcriptParse(chunk), "content")
+		if !ok {
+			continue
+		}
+		kind, _ := transcriptGetStr(content, "type")
+		text, _ := transcriptGetStr(content, "text")
+		if kind == "text" && strings.TrimSpace(text) != "" {
 			return true
 		}
 	}

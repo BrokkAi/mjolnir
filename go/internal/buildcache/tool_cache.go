@@ -25,7 +25,7 @@ func ToolCachePrepare(config *core.Config, templateID string, mounts *[]core.Add
 	prepared := append([]core.AdditionalMount{}, (*mounts)...)
 	cache, err := prepareChecked(config, templateID, &prepared, executor)
 	if err != nil {
-		slog.Warn(fmt.Sprintf("native build caches unavailable: %s", alternate(err)), "target", templateID)
+		slog.Warn("native build caches unavailable", "error", alternate(err), "template_id", templateID)
 		executor.NotifyNotice(fmt.Sprintf("Native build caches are unavailable: %s. This session will start without them.", alternate(err)))
 		return nil
 	}
@@ -48,7 +48,7 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		return nil, nil
 	default:
 	}
-	if template.SSHHostOS().IsWindows() {
+	if template.HostOS().IsWindows() {
 		// A Windows host has no shared tool cache, and probing it for one
 		// would run POSIX commands there.
 		return nil, nil

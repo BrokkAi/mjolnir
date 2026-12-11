@@ -119,7 +119,7 @@ func adapterTestRecordTemplate() core.SessionRecord {
 	acpSessionTitle := "the harness title"
 	projectDirectory := "/home/dev/project"
 	return core.SessionRecord{
-		Oracle:           true,
+
 		WorkspaceID:      core.DefaultWorkspaceID,
 		ID:               "0123456789abcdef0123456789abcdef",
 		Title:            "indexed session",

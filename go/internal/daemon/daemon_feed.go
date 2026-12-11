@@ -730,6 +730,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			if entry.publicText != nil {
 				visible := entry.notice
 				visible.Text = *entry.publicText
+				visible.Words = entry.publicWords
 				public = append(public, visible)
 			}
 		}
@@ -1151,7 +1152,9 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 		if mayWait && view.sameRuntime && after != nil && *after == high {
 			waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			// A timeout and a closed feed both just end the wait.
+			waitStarted := time.Now()
 			_ = revisions.Changed(waitCtx)
+			server.RecordRuntimeWait(ctx, time.Since(waitStarted))
 			cancel()
 			if err := ctx.Err(); err != nil {
 				return wiretypes.RuntimeFrame{}, err

@@ -99,6 +99,12 @@ func TestEveryCatalogTranslatesEveryMessageOfTheSource(t *testing.T) {
 			if want, got := directives(english), directives(translated); !slices.Equal(want, got) {
 				t.Errorf("%s: %q formats %v but its translation %q formats %v", catalog.language, english, want, translated, got)
 			}
+			// ErrorChain (go/internal/core/main_error.go) splits a wrapped
+			// error at ": " + the cause, so a message that wraps one ends
+			// with it in every language: no space before the colon.
+			if strings.Contains(english, "%w") && !strings.HasSuffix(translated, ": %w") {
+				t.Errorf("%s: %q wraps an error, so its translation %q must end with \": %%w\"", catalog.language, english, translated)
+			}
 			if want, got := edges(english), edges(translated); want != got {
 				t.Errorf("%s: %q and its translation %q do not start and end with the same spaces", catalog.language, english, translated)
 			}
@@ -201,6 +207,9 @@ func TestTheConfigurationDecidesTheLanguageAndAutoFollowsTheEnvironment(t *testi
 	t.Cleanup(restore)
 	previous := detected
 	t.Cleanup(func() { detected = previous })
+	// A language that is not detected is never chosen for auto, however well
+	// the environment matches it.
+	detected = nil
 
 	environment := func(values map[string]string) func(string) string {
 		return func(name string) string { return values[name] }
@@ -269,5 +278,78 @@ func TestContextsAndLocalizersTranslateIndependently(t *testing.T) {
 	// translated as soon as some screen used it.
 	if got := For("fr").Count(2, "%d untranslated thing", "%d untranslated things", 2); got != "2 untranslated things" {
 		t.Errorf("an untranslated count reads %q", got)
+	}
+}
+
+// The system's own languages (Windows, a macOS app started from the Dock)
+// count only when the environment names no locale at all: an explicit LANG,
+// even the C locale, is the person's answer.
+func TestSystemLanguagesCountOnlyWhenTheEnvironmentNamesNone(t *testing.T) {
+	was := detected
+	detected = []Language{"fr"}
+	t.Cleanup(func() {
+		detected = was
+		state.Lock()
+		state.choice, state.environment, state.environmentSet, state.system = "", nil, false, nil
+		apply()
+		state.Unlock()
+	})
+	system := func() []string { return []string{"fr-FR", "en-US"} }
+	for _, test := range []struct {
+		name string
+		env  map[string]string
+		want Language
+	}{
+		{"no locale at all", nil, "fr"},
+		{"an explicit English locale", map[string]string{"LANG": "en_US.UTF-8"}, English},
+		{"the C locale", map[string]string{"LANG": "C"}, English},
+		{"a LANGUAGE list alone", map[string]string{"LANGUAGE": "de:en"}, English},
+	} {
+		UseEnvironment(func(name string) string { return test.env[name] })
+		UseSystem(system)
+		if got := Active(); got != test.want {
+			t.Errorf("%s: language %q, want %q", test.name, got, test.want)
+		}
+	}
+}
+
+// A message is stored as its English format and arguments and worded later, by
+// whichever client reads it: it must come back from storage saying the same
+// thing in every language, counted or in a context or not.
+func TestAMessageStoredAsJSONSaysTheSameThingWhenReadBack(t *testing.T) {
+	french := For("fr")
+	for _, words := range []Message{
+		Msg("Settings"),
+		Msg("%s (current)", "main"),
+		MsgC("workspace", "%s (current)", "main"),
+		CountMsg(3, "%d command", "%d commands", 3),
+		CountMsg(1, "%d command", "%d commands", 1),
+		Msg("Go to Session"),
+		Msg("Answer was not sent: %s", Msg("unknown session")),
+	} {
+		stored, err := json.Marshal(words)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read Message
+		if err := json.Unmarshal(stored, &read); err != nil {
+			t.Fatal(err)
+		}
+		if words.English() != read.English() || words.In(french) != read.In(french) {
+			t.Errorf("%s read back as %q (English %q), was %q (English %q)", stored, read.In(french), read.English(), words.In(french), words.English())
+		}
+	}
+	// A sentence inside a sentence is worded in the reader's language too.
+	nested := Msg("Answer was not sent: %s", Msg("unknown session"))
+	if got, want := nested.In(french), "La réponse n'a pas été envoyée : session inconnue"; got != want {
+		t.Errorf("a nested message in French is %q, want %q", got, want)
+	}
+	if got, want := nested.English(), "Answer was not sent: unknown session"; got != want {
+		t.Errorf("a nested message in English is %q, want %q", got, want)
+	}
+	// An older reader's field and a message with no format both read as empty.
+	var empty Message
+	if err := json.Unmarshal([]byte(`{}`), &empty); err != nil || !empty.IsZero() {
+		t.Errorf("an empty object read as %+v (%v)", empty, err)
 	}
 }

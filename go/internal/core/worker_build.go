@@ -19,7 +19,7 @@ import (
 
 // PackageVersion is the workspace package version (Rust's
 // `CARGO_PKG_VERSION` for mj-core); it tracks the Rust workspace.
-const PackageVersion = "3.3.0"
+const PackageVersion = "3.4.0"
 
 // testRevision is the digest part of the identity a test binary reports: no
 // commit has it. Keep it equal to `TEST_REVISION` in `build.rs`, which stamps
@@ -336,7 +336,7 @@ func executableContents(path string) (*ExecutableContents, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open worker executable %s: %w", path, err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	var contents *ExecutableContents
 	if executableMemoSupported {
 		contents, err = memoizedExecutableContents(path, input)
@@ -421,7 +421,7 @@ func VerifyUnpublishedWorkerBuild(path string) error {
 	if err != nil {
 		return fmt.Errorf("open worker executable %s: %w", path, err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	contents, err := executableContentsRead(input, false)
 	if err != nil {
 		return fmt.Errorf("read worker executable %s: %w", path, err)

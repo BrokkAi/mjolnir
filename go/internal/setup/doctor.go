@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -86,16 +87,18 @@ const (
 	CheckStatusUnsupported CheckStatus = "unsupported"
 )
 
+// Label is the status as a person reads it in the human report; the JSON
+// report carries the status itself.
 func (c CheckStatus) Label() string {
 	switch c {
 	case CheckStatusReady:
-		return "ready"
+		return l10n.Tc("check status", "ready")
 	case CheckStatusWarning:
-		return "warning"
+		return l10n.Tc("check status", "warning")
 	case CheckStatusFixable:
-		return "fixable"
+		return l10n.Tc("check status", "fixable")
 	case CheckStatusUnsupported:
-		return "unsupported"
+		return l10n.Tc("check status", "unsupported")
 	}
 	panic("unknown check status " + string(c))
 }
@@ -238,7 +241,7 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 
 func gitChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
 	command := core.NewCommandSpec("git", []string{"--version"}).WithPurpose("check local Git version")
-	results := []DoctorCheck{gitVersionCheck("git.local", "this machine", command, executor)}
+	results := []DoctorCheck{gitVersionCheck("git.local", l10n.T("this machine"), command, executor)}
 	if config.Err == nil {
 		for _, id := range slices.Sorted(maps.Keys(config.Value.Targets)) {
 			bare, ok := config.Value.Targets[id].(core.TargetTemplateSshBare)
@@ -268,9 +271,9 @@ func strictSSHValidationCommand(ssh *core.SshTarget, remoteArgs []string, purpos
 }
 
 func gitVersionCheck(id string, location string, command core.CommandSpec, executor core.CommandExecutor) DoctorCheck {
-	title := "Git on " + location
+	title := l10n.F("Git on %s", location)
 	minimum := fmt.Sprintf("%d.%d.%d", core.MinimumGitVersion[0], core.MinimumGitVersion[1], core.MinimumGitVersion[2])
-	remediation := fmt.Sprintf("Install or upgrade to Git %s or newer on %s, ensure it is the `git` found on PATH, then rerun `mj doctor`.", minimum, location)
+	remediation := l10n.F("Install or upgrade to Git %s or newer on %s, ensure it is the `git` found on PATH, then rerun `mj doctor`.", minimum, location)
 	var detail string
 	output, err := executor.Execute(&command)
 	switch {
@@ -279,16 +282,16 @@ func gitVersionCheck(id string, location string, command core.CommandSpec, execu
 		found, parsed := core.ParseGitVersion(version)
 		switch {
 		case parsed && slices.Compare(found[:], core.MinimumGitVersion[:]) >= 0:
-			return doctorCheckReady(id, title, fmt.Sprintf("%s meets the minimum required version %s.", version, minimum))
+			return doctorCheckReady(id, title, l10n.F("%s meets the minimum required version %s.", version, minimum))
 		case parsed:
-			detail = fmt.Sprintf("%s is older than %s, the oldest Git version Mjolnir supports. Before-push review cannot review merged work with it.", version, minimum)
+			detail = l10n.F("%s is older than %s, the oldest Git version Mjolnir supports. Before-push review cannot review merged work with it.", version, minimum)
 		default:
-			detail = fmt.Sprintf("Could not determine the Git version from %s; Git %s or newer is required.", core.RustDebugString(version), minimum)
+			detail = l10n.F("Could not determine the Git version from %s; Git %s or newer is required.", core.RustDebugString(version), minimum)
 		}
 	case err == nil:
-		detail = fmt.Sprintf("`git --version` failed (exit %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		detail = l10n.F("`git --version` failed (exit %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
 	default:
-		detail = "Could not run `git --version`: " + alternate(err)
+		detail = l10n.F("Could not run `git --version`: %s", alternate(err))
 	}
 	return DoctorCheckFixable(id, title, detail, remediation)
 }
@@ -300,22 +303,22 @@ func buildCacheChecks(config configStatus, executor core.CommandExecutor) []Doct
 	results := []DoctorCheck{}
 	for _, host := range buildcache.DoctorHostMbxChecks(config.Value, executor) {
 		id := "build-cache." + host.Host
-		title := "Build cache on " + host.Host
+		title := l10n.F("Build cache on %s", host.Host)
 		hostTargets := strings.Join(host.Targets, ", ")
 		switch status := host.Status.(type) {
 		case buildcache.DoctorHostMbxStatusUnsupported:
 			results = append(results, doctorCheckUnsupported(id, title, status.Value))
 		case buildcache.DoctorHostMbxStatusAbsent:
 			results = append(results, doctorCheckWarning(id, title,
-				fmt.Sprintf("No native mbx is installed; targets %s run without the shared build cache.", hostTargets),
-				fmt.Sprintf("Install mbx on %s from Settings › Setup › Machines to enable the shared build cache.", host.Host)))
+				l10n.F("No native mbx is installed; targets %s run without the shared build cache.", hostTargets),
+				l10n.F("Install mbx on %s from Settings › Setup › Machines to enable the shared build cache.", host.Host)))
 		case buildcache.DoctorHostMbxStatusCompatible:
 			results = append(results, doctorCheckReady(id, title,
-				fmt.Sprintf("Host mbx %s is compatible with the shared build cache for targets %s.", status.Value, hostTargets)))
+				l10n.F("Host mbx %s is compatible with the shared build cache for targets %s.", status.Value, hostTargets)))
 		case buildcache.DoctorHostMbxStatusUnknown:
 			results = append(results, doctorCheckWarning(id, title,
-				fmt.Sprintf("Could not check host mbx for targets %s: %s", hostTargets, status.Value),
-				fmt.Sprintf("Check access to %s and install or upgrade mbx from Settings › Setup › Machines, then rerun `mj doctor`.", host.Host)))
+				l10n.F("Could not check host mbx for targets %s: %s", hostTargets, status.Value),
+				l10n.F("Check access to %s and install or upgrade mbx from Settings › Setup › Machines, then rerun `mj doctor`.", host.Host)))
 		default:
 			panic(fmt.Sprintf("unknown host mbx status %T", host.Status))
 		}
@@ -337,11 +340,11 @@ func remoteBuildCacheChecks(config configStatus, executor core.CommandExecutor) 
 		cache := container.BuildCache
 		remote := *cache.Remote
 		checkID := "build-cache.remote." + id
-		title := "Remote build cache for target " + id
+		title := l10n.F("Remote build cache for target %s", id)
 		nitro, ok := target.(core.TargetTemplateSshNitro)
 		if !ok {
 			results = append(results, doctorCheckUnsupported(checkID, title,
-				"Remote build cache is used only on Nitro targets. This target uses its existing build cache settings."))
+				l10n.T("Remote build cache is used only on Nitro targets. This target uses its existing build cache settings.")))
 			continue
 		}
 		// Bundles can use any target. Pick the first configured bundle
@@ -356,7 +359,7 @@ func remoteBuildCacheChecks(config configStatus, executor core.CommandExecutor) 
 			}
 		}
 		if !found {
-			results = append(results, doctorCheckUnsupported(checkID, title, "no repository namespace to check"))
+			results = append(results, doctorCheckUnsupported(checkID, title, l10n.T("no repository namespace to check")))
 			continue
 		}
 		ssh := core.SshTargetFromSshConnection(&nitro.SSH)
@@ -364,13 +367,13 @@ func remoteBuildCacheChecks(config configStatus, executor core.CommandExecutor) 
 		switch {
 		case err != nil:
 			results = append(results, doctorCheckWarning(checkID, title,
-				fmt.Sprintf("Could not check %s on %s: %s", remote, ssh.Destination, alternate(err)),
-				"Verify SSH access and use Test in the Targets pane to update the Nitro engine."))
+				l10n.F("Could not check %s on %s: %s", remote, ssh.Destination, alternate(err)),
+				l10n.T("Verify SSH access and use Test in the Targets pane to update the Nitro engine.")))
 		case ready:
 			results = append(results, doctorCheckReady(checkID, title, detail))
 		default:
 			results = append(results, doctorCheckWarning(checkID, title, detail,
-				"Verify the Nitro host's instance profile and its S3 read permissions, then rerun `mj doctor`."))
+				l10n.T("Verify the Nitro host's instance profile and its S3 read permissions, then rerun `mj doctor`.")))
 		}
 	}
 	return results
@@ -394,13 +397,20 @@ func nitroRemoteCacheProbe(ssh *core.SshTarget, remote string, region *string, n
 	if err != nil {
 		return false, "", err
 	}
+	// What mbx-check prints is the remote tool's own wording, so it is
+	// matched as written; the verdicts it can give are shown in the
+	// reader's language.
 	detail := strings.TrimSpace(core.LossyUTF8(output.Stdout))
-	if (output.Status == 0 && detail == "remote cache readable") ||
-		(output.Status != 0 && (detail == "no instance role attached" || strings.HasPrefix(detail, "role cannot read "))) {
-		return output.Status == 0, detail, nil
+	switch {
+	case output.Status == 0 && detail == "remote cache readable":
+		return true, l10n.T("remote cache readable"), nil
+	case output.Status != 0 && detail == "no instance role attached":
+		return false, l10n.T("no instance role attached"), nil
+	case output.Status != 0 && strings.HasPrefix(detail, "role cannot read "):
+		return false, detail, nil
 	}
 	stderr := core.LossyUTF8(output.Stderr)
-	return false, "", fmt.Errorf("Nitro mbx-check exited with status %d: %s %s", output.Status, detail, strings.TrimSpace(stderr))
+	return false, "", l10n.Errorf("Nitro mbx-check exited with status %d: %s %s", output.Status, detail, strings.TrimSpace(stderr))
 }
 
 // Report removed workspaces whose mbx build output Mjolnir could not release.
@@ -412,28 +422,27 @@ func buildCacheReleaseCheck(failures []buildcache.ReleaseFailure) (DoctorCheck, 
 	latest := failures[len(failures)-1]
 	days := buildcache.FailureReportSecs / (24 * 60 * 60)
 	count := len(failures)
-	releases := "releases"
-	if count == 1 {
-		releases = "release"
-	}
 	return doctorCheckWarning(
 		"build-cache.release",
-		"Build output of removed sessions",
-		fmt.Sprintf("%d build cache %s failed or could not be confirmed in the last %d days. Latest status, on %s: %s",
-			count, releases, days, latest.Host, latest.Error),
-		fmt.Sprintf("On %s, run: %s. mbx also removes this output once it reaches its target.max_age.",
+		l10n.T("Build output of removed sessions"),
+		l10n.Count(count,
+			"%d build cache release failed or could not be confirmed in the last %d days. Latest status, on %s: %s",
+			"%d build cache releases failed or could not be confirmed in the last %d days. Latest status, on %s: %s",
+			count, days, latest.Host, latest.Error),
+		l10n.F("On %s, run: %s. mbx also removes this output once it reaches its target.max_age.",
 			latest.Host, latest.Remediation),
 	), true
 }
 
 func retiredHarnessSessionsCheck() (DoctorCheck, bool) {
+	title := l10n.T(retiredHarnessSessionsCheckTitle)
 	sessions, err := loadRetiredHarnessSessions()
 	if err != nil {
 		return doctorCheckWarning(
 			retiredHarnessSessionsCheckID,
-			retiredHarnessSessionsCheckTitle,
-			"Could not check the session store: "+alternate(err),
-			"Check access to the local session store, then rerun `mj doctor`.",
+			title,
+			l10n.F("Could not check the session store: %s", alternate(err)),
+			l10n.T("Check access to the local session store, then rerun `mj doctor`."),
 		), true
 	}
 	if len(sessions) == 0 {
@@ -442,28 +451,26 @@ func retiredHarnessSessionsCheck() (DoctorCheck, bool) {
 	detail := make([]string, 0, len(sessions))
 	destroy := make([]string, 0, len(sessions))
 	for _, session := range sessions {
-		target, ownership := session.TargetTemplateID, "no outstanding owned environment"
+		target, ownership := session.TargetTemplateID, l10n.T("no outstanding owned environment")
 		if environment := session.OwnedEnvironment; environment != nil {
 			switch environment.Phase {
 			case store.EnvironmentPhaseActive:
-				target, ownership = environment.Placement.TargetTemplateID, "owns an active environment"
+				target, ownership = environment.Placement.TargetTemplateID, l10n.T("owns an active environment")
 			case store.EnvironmentPhaseRetiring:
-				target, ownership = environment.Placement.TargetTemplateID, "owns a retiring environment"
+				target, ownership = environment.Placement.TargetTemplateID, l10n.T("owns a retiring environment")
 			default:
 			}
 		}
-		detail = append(detail, fmt.Sprintf("%s (%s, target %s, %s)", session.SessionID, session.HarnessKind, target, ownership))
+		detail = append(detail, l10n.F("%s (%s, target %s, %s)", session.SessionID, session.HarnessKind, target, ownership))
 		destroy = append(destroy, fmt.Sprintf("`mj destroy --session %s`", session.SessionID))
-	}
-	noun := "sessions"
-	if len(sessions) == 1 {
-		noun = "session"
 	}
 	return doctorCheckWarning(
 		retiredHarnessSessionsCheckID,
-		retiredHarnessSessionsCheckTitle,
-		fmt.Sprintf("Found %d retired-harness %s. %s", len(sessions), noun, strings.Join(detail, ", ")),
-		fmt.Sprintf("Use %s to remove the selected session and its owned environment. To look for orphan workers, run `mj recover scan`.", strings.Join(destroy, ", ")),
+		title,
+		l10n.Count(len(sessions),
+			"Found %d retired-harness session. %s", "Found %d retired-harness sessions. %s",
+			len(sessions), strings.Join(detail, ", ")),
+		l10n.F("Use %s to remove the selected session and its owned environment. To look for orphan workers, run `mj recover scan`.", strings.Join(destroy, ", ")),
 	), true
 }
 
@@ -484,7 +491,7 @@ func loadRetiredHarnessSessions() ([]store.RetiredHarnessSession, error) {
 const retiredHarnessSessionsCheckID = "store.retired_harnesses"
 
 // Nested in `retired_harness_sessions_check` in Rust.
-const retiredHarnessSessionsCheckTitle = "Retired-harness sessions"
+const retiredHarnessSessionsCheckTitle l10n.Text = "Retired-harness sessions"
 
 // Report the environment a session worker on this machine starts from.
 //
@@ -509,11 +516,11 @@ func sessionEnvironmentCheck() (DoctorCheck, bool) {
 	if err != nil {
 		return DoctorCheckFixable(
 			"session.environment",
-			"Session environment",
-			"Sessions cannot start until the account's shell environment can be read: "+core.ErrorChain(err)[0],
-			"A startup file may be waiting for input, exiting early, or taking longer than the "+
+			l10n.T("Session environment"),
+			l10n.F("Sessions cannot start until the account's shell environment can be read: %s", core.ErrorChain(err)[0]),
+			l10n.T("A startup file may be waiting for input, exiting early, or taking longer than the "+
 				"probe allows. Fix that file, then rerun `mj doctor`; an explicit "+
-				"[profiles.<id>.environment] PATH cannot be used until the probe succeeds.",
+				"[profiles.<id>.environment] PATH cannot be used until the probe succeeds."),
 		), true
 	}
 	return sessionEnvironmentCheckFrom(shell, environment, elapsed), true
@@ -527,7 +534,8 @@ func sessionEnvironmentCheckFrom(shell string, environment map[string]string, el
 	// Rust's `split_paths` on Unix is `split(':')`, which yields one empty
 	// entry for an empty PATH.
 	entries := len(strings.Split(path, string(os.PathListSeparator)))
-	shellName := "the account shell"
+	title := l10n.T("Session environment")
+	shellName := l10n.T("the account shell")
 	if name, ok := docFileName(shell); ok && utf8.ValidString(name) {
 		shellName = name
 	}
@@ -548,8 +556,8 @@ func sessionEnvironmentCheckFrom(shell string, environment map[string]string, el
 	if len(missing) == 0 {
 		return doctorCheckReady(
 			"session.environment",
-			"Session environment",
-			fmt.Sprintf("Sessions start %s as an interactive login shell (%d ms) and "+
+			title,
+			l10n.F("Sessions start %s as an interactive login shell (%d ms) and "+
 				"find node at %s, npm at %s, and npx at %s; their PATH has %d entries.",
 				shellName, milliseconds, node, npm, npx, entries),
 		)
@@ -557,24 +565,24 @@ func sessionEnvironmentCheckFrom(shell string, environment map[string]string, el
 	if curlFound {
 		return doctorCheckReady(
 			"session.environment",
-			"Session environment",
-			fmt.Sprintf("Sessions start %s as an interactive login shell (%d ms); "+
+			title,
+			l10n.F("Sessions start %s as an interactive login shell (%d ms); "+
 				"their PATH (%d entries) has no %s. Mjolnir will install its pinned "+
 				"Node.js, npm, and npx with curl before a Node-based harness starts.",
-				shellName, milliseconds, entries, joinEnglish(missing)),
+				shellName, milliseconds, entries, joinAnd(missing)),
 		)
 	}
 	return doctorCheckWarning(
 		"session.environment",
-		"Session environment",
-		fmt.Sprintf("Sessions start %s as an interactive login shell (%d ms), but "+
+		title,
+		l10n.F("Sessions start %s as an interactive login shell (%d ms), but "+
 			"their PATH (%d entries) has no %s, and it has no curl for Mjolnir to install "+
 			"its pinned Node.js.",
-			shellName, milliseconds, entries, joinEnglish(missing)),
-		"Install curl or Node.js 22 or newer with npm and npx where your shell startup files set "+
+			shellName, milliseconds, entries, joinAnd(missing)),
+		l10n.T("Install curl or Node.js 22 or newer with npm and npx where your shell startup files set "+
 			"PATH (~/.zprofile or ~/.zshrc for zsh; ~/.bash_profile or ~/.bashrc for bash; "+
 			"~/.tcshrc or ~/.cshrc and ~/.login for tcsh/csh), or set an explicit "+
-			"[profiles.<id>.environment] PATH, then restart the worker or resume the session.",
+			"[profiles.<id>.environment] PATH, then restart the worker or resume the session."),
 	)
 }
 
@@ -603,17 +611,29 @@ func resolveOnPath(path string, name string) (string, bool) {
 	return "", false
 }
 
-// Rust: #[cfg(unix)]
-func joinEnglish(items []string) string {
+// joinAnd lists items as a sentence does: `a`, `a and b`, `a, b and c`.
+func joinAnd(items []string) string {
 	switch len(items) {
 	case 0:
 		return ""
 	case 1:
 		return items[0]
-	case 2:
-		return items[0] + " and " + items[1]
 	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+	return l10n.F("%s and %s", strings.Join(items[:len(items)-1], ", "), items[len(items)-1])
+}
+
+// joinClauses lists clauses separated by semicolons, which some languages
+// space differently from English.
+func joinClauses(clauses []string) string {
+	text := ""
+	for index, clause := range clauses {
+		if index == 0 {
+			text = clause
+			continue
+		}
+		text = l10n.F("%s; %s", text, clause)
+	}
+	return text
 }
 
 func harnessDiscoveryCheck(config configStatus, executor core.CommandExecutor) DoctorCheck {
@@ -639,37 +659,40 @@ func harnessDiscoveryCheck(config configStatus, executor core.CommandExecutor) D
 }
 
 func harnessDiscoveryCheckFrom(discovered []DiscoveredHome, hasConfiguredProfiles bool, settingsKey string) DoctorCheck {
+	title := l10n.T("Harness home discovery")
 	if len(discovered) == 0 {
 		if hasConfiguredProfiles {
 			return doctorCheckReady(
 				"harness.discovery",
-				"Harness home discovery",
-				"No default or environment-overridden harness homes were found; configured profile homes are checked below.",
+				title,
+				l10n.T("No default or environment-overridden harness homes were found; configured profile homes are checked below."),
 			)
 		}
 		return DoctorCheckFixable(
 			"harness.discovery",
-			"Harness home discovery",
-			fmt.Sprintf("No %s home was found in the default or environment-overridden locations.", core.HarnessKindEveryDisplayNameOr()),
-			fmt.Sprintf("Add a profile in Settings → Agent Profiles and choose Sign in, or install and sign in to a supported harness and choose Detect profiles. Open Mjolnir, press %s for Settings.", settingsKey),
+			title,
+			l10n.F("No %s home was found in the default or environment-overridden locations.", core.HarnessKindEveryDisplayNameOrIn(l10n.Current())),
+			l10n.F("Add a profile in Settings → Agent Profiles and choose Sign in, or install and sign in to a supported harness and choose Detect profiles. Open Mjolnir, press %s for Settings.", settingsKey),
 		)
 	}
 	homes := make([]string, 0, len(discovered))
 	for _, home := range discovered {
-		authentication := "not authenticated"
-		if home.Authenticated {
-			authentication = "authenticated"
+		kind, path := home.Kind.DisplayName(), home.Path
+		switch {
+		case home.CodexProfile != nil && home.Authenticated:
+			homes = append(homes, l10n.F("%s at %s with Codex profile %s (authenticated)", kind, path, *home.CodexProfile))
+		case home.CodexProfile != nil:
+			homes = append(homes, l10n.F("%s at %s with Codex profile %s (not authenticated)", kind, path, *home.CodexProfile))
+		case home.Authenticated:
+			homes = append(homes, l10n.F("%s at %s (authenticated)", kind, path))
+		default:
+			homes = append(homes, l10n.F("%s at %s (not authenticated)", kind, path))
 		}
-		overlay := ""
-		if home.CodexProfile != nil {
-			overlay = " with Codex profile " + *home.CodexProfile
-		}
-		homes = append(homes, fmt.Sprintf("%s at %s%s (%s)", home.Kind.DisplayName(), home.Path, overlay, authentication))
 	}
 	return doctorCheckReady(
 		"harness.discovery",
-		"Harness home discovery",
-		fmt.Sprintf("Discovered %s. Configured profile authentication is checked below.", strings.Join(homes, "; ")),
+		title,
+		l10n.F("Discovered %s. Configured profile authentication is checked below.", joinClauses(homes)),
 	)
 }
 
@@ -683,7 +706,7 @@ func settingsKey(config *core.Config) string {
 	if labels := keybinds.Labels(core.KeyActionOpenSettings); len(labels) > 0 {
 		return labels[0]
 	}
-	return "the Settings command in the command palette"
+	return l10n.T("the Settings command in the command palette")
 }
 
 func AllReady(checks []DoctorCheck) bool {
@@ -697,11 +720,11 @@ func AllReady(checks []DoctorCheck) bool {
 
 func RenderHuman(checks []DoctorCheck, output io.Writer) error {
 	for _, check := range checks {
-		if _, err := fmt.Fprintf(output, "%s %s: %s\n", check.Status.Label(), check.Title, check.Detail); err != nil {
+		if _, err := fmt.Fprintln(output, l10n.F("%s %s: %s", check.Status.Label(), check.Title, check.Detail)); err != nil {
 			return err
 		}
 		if check.Remediation != nil {
-			if _, err := fmt.Fprintf(output, "  remediation: %s\n", *check.Remediation); err != nil {
+			if _, err := fmt.Fprintln(output, l10n.F("  remediation: %s", *check.Remediation)); err != nil {
 				return err
 			}
 		}
@@ -885,10 +908,10 @@ func (configGapMissing) isConfigGap()      {}
 func (configGapUnreadable) isConfigGap()   {}
 
 func (g configGapNewerVersion) Error() string {
-	return fmt.Sprintf("config.toml was written by a newer Mjolnir (config version %d)", g.value)
+	return l10n.F("config.toml was written by a newer Mjolnir (config version %d)", g.value)
 }
-func (configGapMissing) Error() string    { return "config.toml does not exist" }
-func (configGapUnreadable) Error() string { return "config.toml is not valid" }
+func (configGapMissing) Error() string    { return l10n.T("config.toml does not exist") }
+func (configGapUnreadable) Error() string { return l10n.T("config.toml is not valid") }
 
 // What a dependent check waits for, completing "cannot be checked
 // until ...".
@@ -896,11 +919,11 @@ func (configGapUnreadable) Error() string { return "config.toml is not valid" }
 func configGapAwaited(self configGap) string {
 	switch self.(type) {
 	case configGapNewerVersion:
-		return "this Mjolnir can read config.toml"
+		return l10n.T("this Mjolnir can read config.toml")
 	case configGapMissing:
-		return "config.toml exists"
+		return l10n.T("config.toml exists")
 	case configGapUnreadable:
-		return "config.toml is valid"
+		return l10n.T("config.toml is valid")
 	}
 	panic(fmt.Sprintf("unknown config gap %T", self))
 }
@@ -914,11 +937,11 @@ func configGapAwaited(self configGap) string {
 func configGapRemediation(self configGap) string {
 	switch self.(type) {
 	case configGapNewerVersion:
-		return "Update Mjolnir to the build that wrote config.toml or newer, then rerun `mj doctor`."
+		return l10n.T("Update Mjolnir to the build that wrote config.toml or newer, then rerun `mj doctor`.")
 	case configGapMissing:
-		return "Run `mj` and add an agent profile; that writes config.toml. Then rerun `mj doctor`."
+		return l10n.T("Run `mj` and add an agent profile; that writes config.toml. Then rerun `mj doctor`.")
 	case configGapUnreadable:
-		return "Fix config.toml, then rerun `mj doctor`."
+		return l10n.T("Fix config.toml, then rerun `mj doctor`.")
 	}
 	panic(fmt.Sprintf("unknown config gap %T", self))
 }
@@ -932,18 +955,19 @@ type configStatus = async.Result[*core.Config]
 // Nothing about the check can be evaluated, and nothing the user does to
 // `config.toml` would help, so the check skips and names the one real fix.
 func newerConfigSkip(id string, title string, version uint32) DoctorCheck {
-	return doctorCheckUnsupported(id, title, fmt.Sprintf(
+	return doctorCheckUnsupported(id, title, l10n.F(
 		"Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.",
 		version, core.ConfigVersion))
 }
 
 func configurationChecks(path string) (configStatus, []DoctorCheck) {
+	title := l10n.T("Mjolnir configuration")
 	if _, err := os.Stat(path); err != nil {
 		return configStatus{Err: configGapMissing{}}, []DoctorCheck{DoctorCheckFixable(
 			"config",
-			"Mjolnir configuration",
-			path+" does not exist",
-			fmt.Sprintf("Open Mjolnir and press %s for Settings to add an agent profile.", settingsKey(nil)),
+			title,
+			l10n.F("%s does not exist", path),
+			l10n.F("Open Mjolnir and press %s for Settings to add an agent profile.", settingsKey(nil)),
 		)}
 	}
 	// A config a newer build wrote is not broken TOML: replacing it
@@ -952,21 +976,22 @@ func configurationChecks(path string) (configStatus, []DoctorCheck) {
 	if found, ok := core.NewerVersionOnDisk(path); ok {
 		return configStatus{Err: configGapNewerVersion{value: found}}, []DoctorCheck{DoctorCheckFixable(
 			"config",
-			"Mjolnir configuration",
-			fmt.Sprintf("%s was written by a newer Mjolnir (config version %d; this build supports %d)", path, found, core.ConfigVersion),
-			"Update Mjolnir to that build or newer. Do not lower the version value by hand or replace the file.",
+			title,
+			l10n.F("%s was written by a newer Mjolnir (config version %d; this build supports %d)", path, found, core.ConfigVersion),
+			l10n.T("Update Mjolnir to that build or newer. Do not lower the version value by hand or replace the file."),
 		)}
 	}
 	config, err := core.ConfigLoadFrom(path)
 	if err != nil {
 		return configStatus{Err: configGapUnreadable{}}, []DoctorCheck{DoctorCheckFixable(
 			"config",
-			"Mjolnir configuration",
-			fmt.Sprintf("%s is invalid: %s", path, alternate(err)),
-			"Fix the reported error in config.toml, then rerun `mj doctor`.",
+			title,
+			l10n.F("%s is invalid: %s", path, alternate(err)),
+			l10n.T("Fix the reported error in config.toml, then rerun `mj doctor`."),
 		)}
 	}
-	results := []DoctorCheck{doctorCheckReady("config", "Mjolnir configuration", path+" is valid")}
+	results := []DoctorCheck{doctorCheckReady("config", title, l10n.F("%s is valid", path))}
+	sessionTitle := l10n.T("Session configuration")
 	// A bundle only names a set of repositories to start from; a
 	// session can start from any project directory without one, so
 	// only the missing profile keeps sessions from starting.
@@ -979,21 +1004,21 @@ func configurationChecks(path string) (configStatus, []DoctorCheck) {
 	case !hasEnabledProfile:
 		results = append(results, DoctorCheckFixable(
 			"config.session-prerequisites",
-			"Session configuration",
-			"No agent profile is enabled, so no session can start. Local targets are supplied automatically.",
-			fmt.Sprintf("Open Mjolnir and press %s for Settings to add or enable an agent profile.", settingsKey(&config)),
+			sessionTitle,
+			l10n.T("No agent profile is enabled, so no session can start. Local targets are supplied automatically."),
+			l10n.F("Open Mjolnir and press %s for Settings to add or enable an agent profile.", settingsKey(&config)),
 		))
 	case len(config.Bundles) == 0:
 		results = append(results, doctorCheckReady(
 			"config.session-prerequisites",
-			"Session configuration",
-			"An agent profile is enabled. No project bundle is configured; sessions start from a project directory, and a bundle is only needed to start from a saved set of repositories.",
+			sessionTitle,
+			l10n.T("An agent profile is enabled. No project bundle is configured; sessions start from a project directory, and a bundle is only needed to start from a saved set of repositories."),
 		))
 	default:
 		results = append(results, doctorCheckReady(
 			"config.session-prerequisites",
-			"Session configuration",
-			"At least one profile, bundle, and target are configured.",
+			sessionTitle,
+			l10n.T("At least one profile, bundle, and target are configured."),
 		))
 	}
 	return configStatus{Value: &config}, results
@@ -1007,12 +1032,13 @@ func configurationChecks(path string) (configStatus, []DoctorCheck) {
 // by the rebuild, also loses every portable worker source it would have
 // pinned. Both are invisible without this check.
 func daemonBuildCheck() DoctorCheck {
+	title := l10n.T(daemonBuildCheckTitle)
 	metadata, err := client.ReadMetadataAny()
 	if err != nil {
 		return doctorCheckReady(
 			daemonBuildCheckID,
-			daemonBuildCheckTitle,
-			"No Mjolnir daemon is running; the next command starts one from this build.",
+			title,
+			l10n.T("No Mjolnir daemon is running; the next command starts one from this build."),
 		)
 	}
 	pid := metadata.Pid
@@ -1021,29 +1047,29 @@ func daemonBuildCheck() DoctorCheck {
 	case err != nil:
 		return doctorCheckWarning(
 			daemonBuildCheckID,
-			daemonBuildCheckTitle,
-			fmt.Sprintf("Could not tell which build daemon %d runs: %s", pid, alternate(err)),
-			"Run `mj daemon restart` from this build if rebuilt code is not taking effect.",
+			title,
+			l10n.F("Could not tell which build daemon %d runs: %s", pid, alternate(err)),
+			l10n.T("Run `mj daemon restart` from this build if rebuilt code is not taking effect."),
 		)
 	case runsThisBuild == nil:
 		return doctorCheckReady(
 			daemonBuildCheckID,
-			daemonBuildCheckTitle,
-			fmt.Sprintf("Daemon %d is recorded but not running; the next command starts one from this build.", pid),
+			title,
+			l10n.F("Daemon %d is recorded but not running; the next command starts one from this build.", pid),
 		)
 	case *runsThisBuild:
 		return doctorCheckReady(
 			daemonBuildCheckID,
-			daemonBuildCheckTitle,
-			fmt.Sprintf("Daemon %d runs this build (version %s).", pid, client.ThisBuild().Describe()),
+			title,
+			l10n.F("Daemon %d runs this build (version %s).", pid, client.ThisBuild().Describe()),
 		)
 	}
 	return doctorCheckWarning(
 		daemonBuildCheckID,
-		daemonBuildCheckTitle,
-		fmt.Sprintf("%s. Two builds can report the same version, so the files are what tell them apart. Code rebuilt since that daemon started is not running.",
+		title,
+		l10n.F("%s. Two builds can report the same version, so the files are what tell them apart. Code rebuilt since that daemon started is not running.",
 			client.DescribeRunningDaemonAndClientBuilds(pid, metadata.BuildVersion)),
-		"Run `mj daemon restart` from this build. It now fails rather than reporting success if another client's build wins.",
+		l10n.T("Run `mj daemon restart` from this build. It now fails rather than reporting success if another client's build wins."),
 	)
 }
 
@@ -1051,7 +1077,7 @@ func daemonBuildCheck() DoctorCheck {
 const daemonBuildCheckID = "daemon.build"
 
 // Nested in `daemon_build_check` in Rust.
-const daemonBuildCheckTitle = "Daemon build"
+const daemonBuildCheckTitle l10n.Text = "Daemon build"
 
 // Whether a new session would run the worker binary as it is on disk now.
 //
@@ -1068,27 +1094,26 @@ func workerFreshnessChecks(config configStatus) []DoctorCheck {
 	}
 	pinned := pinnedWorkerDigests()
 	type source struct {
+		// label is what the check's id is made from, so it never changes
+		// with the language; name is the same words for a reader.
 		label        string
+		name         string
 		availability workerstaging.WorkerBinaryAvailability
 		err          error
 	}
 	sources := []source{}
-	// A machine that runs no worker, such as Windows, has none of its own
-	// to resolve; its sessions use the Linux workers checked below.
-	if core.HostRunsWorkers {
-		availability, err := workerstaging.NativeWorkerBinaryPrerequisite()
-		sources = append(sources, source{"this host", availability, err})
-	}
+	availability, err := workerstaging.NativeWorkerBinaryPrerequisite()
+	sources = append(sources, source{"this host", l10n.T("this host"), availability, err})
 	for _, arch := range containerWorkerArchitectures(config) {
 		availability, err := workerstaging.WorkerBinaryPrerequisiteForArch(arch)
-		sources = append(sources, source{arch + " Linux targets", availability, err})
+		sources = append(sources, source{arch + " Linux targets", l10n.F("%s Linux targets", arch), availability, err})
 	}
 	for _, source := range sources {
 		id := "worker.freshness." + strings.ReplaceAll(source.label, " ", "-")
-		title := "Worker binary for " + source.label
+		title := l10n.F("Worker binary for %s", source.name)
 		if source.err != nil {
 			results = append(results, doctorCheckUnsupported(id, title,
-				fmt.Sprintf("No worker binary resolves for %s: %s", source.label, alternate(source.err))))
+				l10n.F("No worker binary resolves for %s: %s", source.name, alternate(source.err))))
 			continue
 		}
 		var path string
@@ -1104,33 +1129,33 @@ func workerFreshnessChecks(config configStatus) []DoctorCheck {
 		}
 		digest, err := core.WorkerExecutableDigest(path)
 		if err != nil {
-			digest = fmt.Sprintf("unreadable (%s)", alternate(err))
+			digest = l10n.F("unreadable (%s)", alternate(err))
 		}
 		var pinnedNote string
 		switch {
 		case len(pinned) == 0:
-			pinnedNote = "the daemon has pinned no worker"
+			pinnedNote = l10n.T("the daemon has pinned no worker")
 		case slices.Contains(pinned, digest):
-			pinnedNote = "this content is in the daemon's pinned worker cache"
+			pinnedNote = l10n.T("this content is in the daemon's pinned worker cache")
 		default:
-			pinnedNote = fmt.Sprintf("the pinned worker cache holds %s instead", strings.Join(pinned, ", "))
+			pinnedNote = l10n.F("the pinned worker cache holds %s instead", strings.Join(pinned, ", "))
 		}
-		detail := fmt.Sprintf("%s has digest %s; %s.", path, digest, pinnedNote)
+		detail := l10n.F("%s has digest %s; %s.", path, digest, pinnedNote)
 		if daemon == nil {
 			results = append(results, doctorCheckReady(id, title,
-				detail+" No daemon is running, so the next session uses this file."))
+				l10n.F("%s No daemon is running, so the next session uses this file.", detail)))
 			continue
 		}
 		changed, err := workerChangedSinceDaemonStart(path, daemon.StartedAt)
 		switch {
 		case err != nil:
 			results = append(results, doctorCheckWarning(id, title,
-				fmt.Sprintf("%s Could not compare it with the daemon's start time: %s", detail, alternate(err)),
-				"Run `mj daemon restart` if rebuilt worker code is not taking effect."))
+				l10n.F("%s Could not compare it with the daemon's start time: %s", detail, alternate(err)),
+				l10n.T("Run `mj daemon restart` if rebuilt worker code is not taking effect.")))
 		case changed:
 			results = append(results, doctorCheckWarning(id, title,
-				fmt.Sprintf("%s It was rebuilt after daemon %d started, which froze the copy it serves.", detail, daemon.Pid),
-				"Run `mj daemon restart` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded."))
+				l10n.F("%s It was rebuilt after daemon %d started, which froze the copy it serves.", detail, daemon.Pid),
+				l10n.T("Run `mj daemon restart` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.")))
 		default:
 			results = append(results, doctorCheckReady(id, title, detail))
 		}
@@ -1225,11 +1250,11 @@ func workerChangedSinceDaemonStart(path string, startedAt string) (bool, error) 
 	if err != nil {
 		// chrono words its parse errors differently; an empty or truncated
 		// input and anything else are the two causes that matter here.
-		reason := "input contains invalid characters"
+		reason := l10n.T("input contains invalid characters")
 		if startedAt == "" {
-			reason = "premature end of input"
+			reason = l10n.T("premature end of input")
 		}
-		return false, fmt.Errorf("parse daemon start time %s: %s", core.RustDebugString(startedAt), reason)
+		return false, l10n.Errorf("parse daemon start time %s: %s", core.RustDebugString(startedAt), reason)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -1290,12 +1315,12 @@ func workerBinaryChecks(config configStatus) []DoctorCheck {
 	if config.Err != nil {
 		switch gap := config.Err.(type) {
 		case configGapNewerVersion:
-			return []DoctorCheck{newerConfigSkip("worker.containers", "Container worker binary", gap.value)}
+			return []DoctorCheck{newerConfigSkip("worker.containers", l10n.T("Container worker binary"), gap.value)}
 		case configGap:
 			return []DoctorCheck{DoctorCheckFixable(
 				"worker.containers",
-				"Container worker binary",
-				fmt.Sprintf("Worker availability cannot be checked until %s.", configGapAwaited(gap)),
+				l10n.T("Container worker binary"),
+				l10n.F("Worker availability cannot be checked until %s.", configGapAwaited(gap)),
 				configGapRemediation(gap),
 			)}
 		}
@@ -1329,8 +1354,8 @@ func workerBinaryChecks(config configStatus) []DoctorCheck {
 	if len(containers) == 0 {
 		return []DoctorCheck{doctorCheckUnsupported(
 			"worker.containers",
-			"Container worker binary",
-			"No container target is configured.",
+			l10n.T("Container worker binary"),
+			l10n.T("No container target is configured."),
 		)}
 	}
 	results := []DoctorCheck{}
@@ -1338,8 +1363,8 @@ func workerBinaryChecks(config configStatus) []DoctorCheck {
 		if entry.remoteKind != nil && entry.container.Platform == nil {
 			results = append(results, doctorCheckUnsupported(
 				"worker."+entry.id,
-				"Container worker binary for target "+entry.id,
-				fmt.Sprintf("Set `platform` on this %s target to check its worker binary; the remote architecture is unknown until provisioning.", *entry.remoteKind),
+				l10n.F("Container worker binary for target %s", entry.id),
+				l10n.F("Set `platform` on this %s target to check its worker binary; the remote architecture is unknown until provisioning.", *entry.remoteKind),
 			))
 			continue
 		}
@@ -1390,10 +1415,10 @@ func sshBareWorkerChecks(config configStatus, executor core.CommandExecutor) []D
 			continue
 		}
 		checkID := "worker." + id
-		title := "Worker binary for SSH target " + id
+		title := l10n.F("Worker binary for SSH target %s", id)
 		prerequisite := workerstaging.SSHWorkerBinaryPrerequisite(target, executor)
 		if prerequisite == nil {
-			results = append(results, doctorCheckUnsupported(checkID, title, fmt.Sprintf(
+			results = append(results, doctorCheckUnsupported(checkID, title, l10n.F(
 				"The platform of this host could not be read over SSH, so its worker binary is not checked; see `runtime.ssh-bare.%s`.", id)))
 			continue
 		}
@@ -1407,14 +1432,15 @@ func sshBareWorkerChecks(config configStatus, executor core.CommandExecutor) []D
 // itself fixes, such as Apple container's Apple-silicon-only images; `None`
 // takes it from the container's `platform`, else this machine's.
 func workerBinaryCheckOn(id string, container *core.ContainerTemplate, knownArch *string) DoctorCheck {
-	title := "Container worker binary for target " + id
+	title := l10n.F("Container worker binary for target %s", id)
 	image := container.Image
 	releaseImage := image == core.ReleaseContainerImage
-	if releaseImage && core.ReleaseImageCarriesWorker() {
+	carriesWorker := core.ReleaseImageCarriesWorker()
+	if releaseImage && carriesWorker {
 		return doctorCheckReady(
 			"worker."+id,
 			title,
-			fmt.Sprintf("Sessions run the worker baked into %s, this release's own image, so no host worker is needed.", image),
+			l10n.F("Sessions run the worker baked into %s, this release's own image, so no host worker is needed.", image),
 		)
 	}
 	var arch string
@@ -1431,18 +1457,16 @@ func workerBinaryCheckOn(id string, container *core.ContainerTemplate, knownArch
 	availability, err := workerstaging.WorkerBinaryPrerequisiteForArch(arch)
 	check := workerSourceCheck("worker."+id, title, triple,
 		async.Result[workerstaging.WorkerBinaryAvailability]{Value: availability, Err: err})
-	provenance := "a configured image"
-	if releaseImage {
-		provenance = "the development image published from master"
-	}
 	build := core.WorkerBuildID()
-	var choice string
-	if core.ReleaseImageCarriesWorker() {
-		choice = fmt.Sprintf("sessions run its worker when it is this Mjolnir's build (%s), and otherwise install the host worker", build)
-	} else {
-		choice = fmt.Sprintf("this build installs the host worker it was built with, and runs the image's worker only when it has none and the image's is build %s", build)
+	switch {
+	case releaseImage:
+		// The release image carries no worker, or this returned above.
+		check.Detail = l10n.F("%s is the development image published from master: this build installs the host worker it was built with, and runs the image's worker only when it has none and the image's is build %s. %s", image, build, check.Detail)
+	case carriesWorker:
+		check.Detail = l10n.F("%s is a configured image: sessions run its worker when it is this Mjolnir's build (%s), and otherwise install the host worker. %s", image, build, check.Detail)
+	default:
+		check.Detail = l10n.F("%s is a configured image: this build installs the host worker it was built with, and runs the image's worker only when it has none and the image's is build %s. %s", image, build, check.Detail)
 	}
-	check.Detail = fmt.Sprintf("%s is %s: %s. %s", image, provenance, choice, check.Detail)
 	return check
 }
 
@@ -1451,17 +1475,17 @@ func workerSourceCheck(checkID string, title string, triple string, source async
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("No usable %s worker source: %s", triple, alternate(source.Err)),
-			fmt.Sprintf("Build it with `cargo build --release --target %s -p brokk-mj-worker --bin mj-worker`, install `mj-worker-%s` beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.", triple, triple),
+			l10n.F("No usable %s worker source: %s", triple, alternate(source.Err)),
+			l10n.F("Build it with `cargo build --release --target %s -p brokk-mj-worker --bin mj-worker`, install `mj-worker-%s` beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.", triple, triple),
 		)
 	}
 	switch availability := source.Value.(type) {
 	case workerstaging.WorkerBinaryAvailabilityLocal:
 		return doctorCheckReady(checkID, title,
-			fmt.Sprintf("%s worker is available from %s: %s", triple, availability.Source, availability.Path))
+			l10n.F("%s worker is available from %s: %s", triple, availability.Source, availability.Path))
 	case workerstaging.WorkerBinaryAvailabilityRemote:
 		return doctorCheckReady(checkID, title,
-			fmt.Sprintf("%s worker will be verified and downloaded from %s when needed.", triple, availability.URL))
+			l10n.F("%s worker will be verified and downloaded from %s when needed.", triple, availability.URL))
 	}
 	panic(fmt.Sprintf("unknown worker binary availability %T", source.Value))
 }
@@ -1480,7 +1504,7 @@ func containerArchitecture(platform *string) (string, error) {
 	}
 	normalized, err := targets.NormalizeArchitecture(candidate)
 	if err != nil {
-		return "", fmt.Errorf("Container architecture %s is unsupported; Mjolnir supports x86_64 and aarch64 Linux workers.", core.RustDebugString(candidate))
+		return "", l10n.Errorf("Container architecture %s is unsupported; Mjolnir supports x86_64 and aarch64 Linux workers.", core.RustDebugString(candidate))
 	}
 	return normalized, nil
 }
@@ -1505,7 +1529,7 @@ func AppleContainerRuntimeCheck(platform *targets.ApplePlatform, executor core.C
 	observation, err := targets.ObserveAppleContainer(platform, executor)
 	return appleContainerObservationCheck(
 		"runtime.apple-container",
-		"Apple container runtime",
+		l10n.T("Apple container runtime"),
 		async.Result[targets.AppleContainerObservation]{Value: observation, Err: err},
 	)
 }
@@ -1513,33 +1537,33 @@ func AppleContainerRuntimeCheck(platform *targets.ApplePlatform, executor core.C
 func appleContainerObservationCheck(id string, title string, observation async.Result[targets.AppleContainerObservation]) DoctorCheck {
 	if observation.Err != nil {
 		return DoctorCheckFixable(
-			id, title, "Could not check Apple container: "+alternate(observation.Err),
-			"Verify that the host is reachable and that `container system status --format json` answers.",
+			id, title, l10n.F("Could not check Apple container: %s", alternate(observation.Err)),
+			l10n.T("Verify that the host is reachable and that `container system status --format json` answers."),
 		)
 	}
 	value := observation.Value
 	switch value.Kind {
 	case targets.AppleContainerObservationRunning:
 		return doctorCheckReady(
-			id, title, fmt.Sprintf("Apple container %s is available and its service is running.", value.Version),
+			id, title, l10n.F("Apple container %s is available and its service is running.", value.Version),
 		)
 	case targets.AppleContainerObservationStopped:
 		return DoctorCheck{
 			ID:          id,
 			Title:       title,
 			Status:      CheckStatusWarning,
-			Detail:      "Apple container is installed, but its service is stopped. Mjolnir starts it automatically when launching a session.",
+			Detail:      l10n.T("Apple container is installed, but its service is stopped. Mjolnir starts it automatically when launching a session."),
 			Remediation: nil,
 		}
 	case targets.AppleContainerObservationNotInstalled:
 		return DoctorCheckFixable(
-			id, title, "The `container` command is not installed: "+value.Detail,
-			"Install the official signed package: "+AppleContainerInstallURL,
+			id, title, l10n.F("The `container` command is not installed: %s", value.Detail),
+			l10n.F("Install the official signed package: %s", AppleContainerInstallURL),
 		)
 	case targets.AppleContainerObservationBroken:
 		return DoctorCheckFixable(
-			id, title, fmt.Sprintf("The Apple container check exited with status %d: %s", value.Status, value.Detail),
-			"Repair the installation or reinstall the official signed package: "+AppleContainerInstallURL,
+			id, title, l10n.F("The Apple container check exited with status %d: %s", value.Status, value.Detail),
+			l10n.F("Repair the installation or reinstall the official signed package: %s", AppleContainerInstallURL),
 		)
 	case targets.AppleContainerObservationUnsupportedPlatform:
 		return doctorCheckUnsupported(id, title, value.Detail)
@@ -1564,15 +1588,15 @@ func AppleContainerCheck(platform *targets.ApplePlatform, executor core.CommandE
 	if err := appleContainerSmokeTest(nil, &target, executor); err != nil {
 		return DoctorCheckFixable(
 			"runtime.apple-container",
-			"Apple container runtime",
-			"Disposable run/exec/remove smoke test failed: "+alternate(err),
-			"Fix the configured image or container runtime, then run `mj doctor --json --smoke` again.",
+			l10n.T("Apple container runtime"),
+			l10n.F("Disposable run/exec/remove smoke test failed: %s", alternate(err)),
+			l10n.T("Fix the configured image or container runtime, then run `mj doctor --json --smoke` again."),
 		)
 	}
 	return doctorCheckReady(
 		"runtime.apple-container",
-		"Apple container runtime",
-		"Installed, daemon running, and disposable run/exec/remove smoke test passed.",
+		l10n.T("Apple container runtime"),
+		l10n.T("Installed, daemon running, and disposable run/exec/remove smoke test passed."),
 	)
 }
 
@@ -1832,8 +1856,8 @@ func reviewResidueChecks(config configStatus) []DoctorCheck {
 	if len(leftovers) == 0 {
 		return []DoctorCheck{doctorCheckReady(
 			"review.residue",
-			"Review leftovers in your repositories",
-			"No Mjolnir refs or scratch index files were found in the configured repositories.",
+			l10n.T("Review leftovers in your repositories"),
+			l10n.T("No Mjolnir refs or scratch index files were found in the configured repositories."),
 		)}
 	}
 	details := make([]string, 0, len(leftovers))
@@ -1844,9 +1868,9 @@ func reviewResidueChecks(config configStatus) []DoctorCheck {
 			parts = append(parts, strings.Join(leftover.residue.Refs, ", "))
 		}
 		if len(leftover.residue.ScratchIndexes) > 0 {
-			parts = append(parts, core.Counted(len(leftover.residue.ScratchIndexes), "leftover scratch index file", "leftover scratch index files"))
+			parts = append(parts, l10n.Count(len(leftover.residue.ScratchIndexes), "%d leftover scratch index file", "%d leftover scratch index files", len(leftover.residue.ScratchIndexes)))
 		}
-		details = append(details, fmt.Sprintf("%s: %s", leftover.repository, strings.Join(parts, "; ")))
+		details = append(details, l10n.F("%s: %s", leftover.repository, joinClauses(parts)))
 		for _, reference := range leftover.residue.Refs {
 			commands = append(commands, fmt.Sprintf("git -C %s update-ref -d %s", leftover.repository, reference))
 		}
@@ -1857,8 +1881,8 @@ func reviewResidueChecks(config configStatus) []DoctorCheck {
 	}
 	return []DoctorCheck{DoctorCheckFixable(
 		"review.residue",
-		"Review leftovers in your repositories",
-		fmt.Sprintf("Mjolnir left these in repositories it does not own: %s.", strings.Join(details, ". ")),
-		"Remove them yourself when you are ready:\n"+strings.Join(commands, "\n"),
+		l10n.T("Review leftovers in your repositories"),
+		l10n.F("Mjolnir left these in repositories it does not own: %s.", strings.Join(details, ". ")),
+		l10n.F("Remove them yourself when you are ready:\n%s", strings.Join(commands, "\n")),
 	)}
 }

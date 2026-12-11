@@ -131,8 +131,13 @@ func removeDaemonReturnNotice(executor core.CommandExecutor, backend *core.Targe
 // Any failure before the record changes leaves the child running: the
 // lease is dropped and the actor reconnects, restarting the worker if the
 // stop got that far.
-func (c *Controller) ParkSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, quotaOrdinal *uint64) (ParkOutcome, error) {
-	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, nil, quotaOrdinal)
+//
+// judgedOrdinal, when given, is the completed turn the park was decided on.
+// It is checked against the worker's reserved snapshot, so a turn that
+// started and ended after that decision leaves the child running for its own
+// judgement instead of being stopped under a stale one.
+func (c *Controller) ParkSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, quotaOrdinal *uint64, judgedOrdinal *uint64) (ParkOutcome, error) {
+	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, nil, quotaOrdinal, judgedOrdinal)
 }
 
 // Stop a sub-agent whose first prompt can never run and record it as
@@ -146,12 +151,12 @@ func (c *Controller) ParkSubagentWorker(ctx context.Context, admission *core.Ses
 // [`ParkOutcome::Busy`] is returned. [`ParkOutcome::Parked`] means the
 // worker was stopped and the record now says `Error`.
 func (c *Controller) FailSubagentStartWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, cause string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (ParkOutcome, error) {
-	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, &cause, nil)
+	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, &cause, nil, nil)
 }
 
 // The stop behind a park and a failed start: the record becomes
 // `Parked`, or `Error` with `failure` as its cause.
-func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, failure *string, quotaOrdinal *uint64) (ParkOutcome, error) {
+func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, failure *string, quotaOrdinal *uint64, judgedOrdinal *uint64) (ParkOutcome, error) {
 	return store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (ParkOutcome, error) {
 		owner, err := store.Require(ctx, sessionID)
 		if err != nil {
@@ -243,7 +248,12 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 					assessment.CompletedOrdinal == *quotaOrdinal
 				quotaDeclined = !recovering
 			}
-			input.Barrier = core.BarrierOutcomeReached{QuotaDeclined: quotaDeclined}
+			stale := false
+			if judgedOrdinal != nil {
+				last := snapshot.Materialized.LastTurnOutcome
+				stale = last == nil || last.CompletedOrdinal != *judgedOrdinal
+			}
+			input.Barrier = core.BarrierOutcomeReached{QuotaDeclined: quotaDeclined, Stale: stale}
 		}
 		decision := core.ParkDecisionOf(&input)
 		if _, stop := decision.(core.ParkDecisionStop); !stop {
@@ -496,7 +506,7 @@ func decodeStagedOwnershipProfile(data []byte) (harvestStoppedLoginStagedOwnersh
 func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor) {
 	if _, err := c.harvestStoppedLogin(ctx, sessionID, session, backend, executor); err != nil {
 		slog.Warn("could not pull parked native login",
-			"session_id", sessionID, "profile", session.LastProfile, "error", err.Error())
+			"session_id", sessionID, "profile_id", session.LastProfile, "error", err.Error())
 	}
 }
 
@@ -851,23 +861,39 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			return observeErr
 		}
 	}
-	command := workerstaging.WorkerExitRecordCommand(backend, workerRoot)
+
 	exit, exitErr := func() (*workerstaging.WorkerExitRecord, error) {
-		output, err := executor.Execute(&command)
+		var data []byte
+		var err error
+		if workerstaging.WindowsHost(backend) != nil {
+			if !dead {
+				return nil, nil
+			}
+			var output core.CommandOutput
+			output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, "exit")
+			if err == nil && output.Status != 0 {
+				err = fmt.Errorf("read Windows worker exit: %s", output.Stderr)
+			}
+			data = output.Stdout
+		} else {
+			record := workerstaging.WorkerExitRecordReadOf(backend, workerRoot)
+			data, err = record.Read(executor)
+		}
 		if err != nil {
 			return nil, err
 		}
-		output, err = core.CheckedCommandOutput(&command, output)
+		record, err := workerstaging.ReadWorkerExitRecord(data)
 		if err != nil {
-			return nil, err
+			slog.Warn("failed wake left an unreadable exit record; continuing without its exit diagnostic", "session_id", sessionID, "error", err.Error())
+			return nil, nil
 		}
-		return workerstaging.ReadWorkerExitRecord(output.Stdout)
+		return record, nil
+
 	}()
 	var missingDirectory *core.WorkerHarnessStartupFailure
 	switch {
 	case exitErr != nil:
-		slog.Warn("could not read the failed wake's worker exit record",
-			"session_id", sessionID, "error", exitErr.Error())
+		slog.Warn("could not read the failed wake's worker exit record", "session_id", sessionID, "error", exitErr.Error())
 	case exit != nil:
 		failure := exit.HarnessStartupFailure
 		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {

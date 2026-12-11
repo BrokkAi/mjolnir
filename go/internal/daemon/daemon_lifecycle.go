@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -202,7 +203,7 @@ func (r *RuntimeState) admitPermanentCloseLifecycle(ctx context.Context, session
 // handoffNotStartedRefusal is what a queued request that yields to a waiting
 // handoff is told; it has made no mutation and its client retries.
 func handoffNotStartedRefusal() error {
-	return core.RefusalPrecondition("daemon upgrade handoff is waiting; the queued lifecycle request was not started").WithCode(core.HandoffRefusalCode)
+	return core.RefusalPreconditionf("daemon upgrade handoff is waiting; the queued lifecycle request was not started").WithCode(core.HandoffRefusalCode)
 }
 
 // watchDraining reports on the returned channel once the daemon upgrade
@@ -426,13 +427,13 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 		waited = true
 		if step.holder != nil {
 			detail := (&lifecycleHold{state: r, sessionID: sessionID, operationID: step.holder.operationID, kind: step.holder.kind}).Describe()
-			notice := "Waiting for " + detail.Subject
+			notice := l10n.Msg("Waiting for %s", detail.Subject)
 			if detail.Stage != nil {
-				notice += ": " + *detail.Stage
+				notice = l10n.Msg("Waiting for %s: %s", detail.Subject, *detail.Stage)
 			}
-			if notice != previous {
-				r.pushNotice(sessionID, notice)
-				previous = notice
+			if english := notice.English(); english != previous {
+				r.pushNoticeMsg(sessionID, notice)
+				previous = english
 			}
 		}
 		err = r.waitLifecycleAdmissionChange(ctx, yieldsToDrain, step.result, revisions, start.control)
@@ -511,7 +512,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// under the same owner lock. Cleanup must be registered before that
 	// snapshot or stay pending for the replacement daemon.
 	if kind == lifecycleKindCleanup && r.sessionGate().IsClosed() {
-		return startedLifecycle{}, core.RefusalPrecondition("daemon is shutting down; deferred cleanup remains pending").WithCode(core.HandoffRefusalCode)
+		return startedLifecycle{}, core.RefusalPreconditionf("daemon is shutting down; deferred cleanup remains pending").WithCode(core.HandoffRefusalCode)
 	}
 	var supersededRestartIntent *string
 	if err := lifecycleOwner.ensureAvailable(); err != nil {
@@ -523,7 +524,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	if kind == lifecycleKindUnpark {
 		_, closing := lifecycleOwner.inProgressCloseKind(sessionID)
 		if core.UnparkAdmissionOf(&core.UnparkAdmissionInput{CloseRequested: closing}) != core.UnparkAdmissionAdmit {
-			return startedLifecycle{}, core.RefusalPrecondition(fmt.Sprintf("sub-agent %s is closing; its worker was not started", sessionID))
+			return startedLifecycle{}, core.RefusalPreconditionf("sub-agent %s is closing; its worker was not started", sessionID)
 		}
 	}
 	if !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
@@ -545,7 +546,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	}
 	if kind == lifecycleKindResume {
 		if _, closing := lifecycleOwner.inProgressCloseKind(sessionID); closing {
-			return startedLifecycle{}, core.RefusalPrecondition("session is closing; retry Resume after close completes")
+			return startedLifecycle{}, core.RefusalPreconditionf("session is closing; retry Resume after close completes")
 		}
 	}
 	// Every close of a child has the same effect. Startup recovery
@@ -818,6 +819,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		kind:                    kind,
 		origin:                  origin,
 		operationReference:      operationReference,
+		startedAt:               time.Now(),
 		operationControl:        operationControl,
 		cancelled:               cancelled,
 		work:                    work,
@@ -887,6 +889,7 @@ type lifecycleTask struct {
 	kind                    lifecycleKind
 	origin                  core.LifecycleOrigin
 	operationReference      string
+	startedAt               time.Time
 	operationControl        LifecycleControl
 	cancelled               *atomic.Bool
 	work                    lifecycleWork
@@ -1011,7 +1014,7 @@ func (t *lifecycleTask) run() {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
 	if handedOff && kind == lifecycleKindArchiveStopped && result.Err != nil {
-		yieldReason := core.RefusalPrecondition("archive yielded to daemon handoff").WithCode(archiveHandoffRefusal)
+		yieldReason := core.RefusalPreconditionf("archive yielded to daemon handoff").WithCode(archiveHandoffRefusal)
 		result = failedLifecycleResult(lifecycleFailureOf(yieldReason))
 	}
 	if err := state.ReloadController(ctx); err != nil {
@@ -1065,6 +1068,24 @@ func (t *lifecycleTask) run() {
 	if err := reachTestHook(ctx, "lifecycle_reservation_before_result_publication"); err != nil {
 		result = failedLifecycleResult(lifecycleFailureInternal(fmt.Sprintf("test lifecycle publication hook failed: %s", errorChainText(err))))
 		failure, failed = lifecycleFailureOfResult(result)
+	}
+	if kind == lifecycleKindCreate {
+		elapsed := time.Since(t.startedAt).Milliseconds()
+		switch {
+		case handedOff:
+			// Shutdown stopped the create. Whether the replacement daemon
+			// continues it or it was rolled back is decided by the create
+			// path; the error, when there is one, says which.
+			attrs := []any{"session_id", sessionID, "elapsed_ms", elapsed, "outcome", "stopped_by_shutdown"}
+			if failed {
+				attrs = append(attrs, "error", failure.detail)
+			}
+			slog.Info("session launch finished", attrs...)
+		case failed:
+			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "failed", "error", failure.detail)
+		default:
+			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "succeeded")
+		}
 	}
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
@@ -1130,7 +1151,7 @@ func (t *lifecycleTask) run() {
 			return struct{}{}, store.RejectPendingMoveStartupPrompts(sessionID, moveOrigin, reason)
 		})
 		if err == nil {
-			state.pushNotice(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: "+reason)
+			state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", reason)
 		} else {
 			slog.Error("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
 		}
@@ -1183,7 +1204,7 @@ func (t *lifecycleTask) run() {
 		if _, err := state.startDeferredCleanup(ctx, sessionID); err != nil {
 			if !isUpgradeHandoffRefusal(err) {
 				slog.Warn("could not start retained cleanup", "session_id", sessionID, "error", errorChainText(err))
-				state.pushNotice(sessionID, "Container cleanup could not start; retry cleanup from the stopped session.")
+				state.pushNoticef(sessionID, "Container cleanup could not start; retry cleanup from the stopped session.")
 			}
 			withOwner(state, func(owner *runtimeStateOwner) struct{} {
 				for id, active := range owner.lifecycle {
@@ -1228,7 +1249,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 							return lifecycleOutcome{err: err}
 						}
 						slog.Warn("Destroy could not remove retained container upgrade resources", "session_id", sessionID, "error", errorChainText(err))
-						state.pushPublicNotice(sessionID, fmt.Sprintf("Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.", sessionID))
+						state.pushPublicNoticef(sessionID, "Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.", sessionID)
 					}
 				}
 			}

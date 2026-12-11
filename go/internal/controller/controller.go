@@ -106,18 +106,18 @@ func controllerStoreGuardLockIsFreeAt(directory string) (bool, error) {
 	}
 	locked, err := core.TryLockFile(file, false)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return false, fmt.Errorf("probe controller lock %s: %w", path, err)
 	}
 	if !locked {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return false, nil
 	}
 	if err := core.NewFileLock(file).Release(); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return false, err
 	}
-	file.Close()
+	file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	return true, nil
 }
 
@@ -136,11 +136,11 @@ func controllerStoreGuardTryAcquireAt(directory string) (*ControllerStoreGuard, 
 	}
 	locked, err := core.TryLockFile(file, false)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("lock controller store %s: %w", directory, err)
 	}
 	if !locked {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, nil
 	}
 	lock := core.NewFileLock(file)
@@ -174,11 +174,11 @@ func AcquireMigrationLockAt(directory string) (*core.FileLock, error) {
 	}
 	locked, err := core.TryLockFile(file, false)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("lock controller store %s: %w", directory, err)
 	}
 	if !locked {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, &StoreAlreadyOwnedError{DataDir: directory}
 	}
 	return core.NewFileLock(file), nil
@@ -674,7 +674,7 @@ func interpretNetworkSource(source string, shorthand core.Shorthand) (interprete
 		return interpretedRepositorySource{}, fmt.Errorf("use a Git URL, GitHub owner/repository, or an existing local repository: %w", err)
 	}
 	if stripped {
-		slog.Warn(core.HTTPUserinfoRemoved)
+		slog.Warn("HTTP userinfo removed", "detail", core.HTTPUserinfoRemoved)
 	}
 	identity := core.RepositoryIdentityFromRemoteWith(accepted, shorthand)
 	if identity == nil {
@@ -730,9 +730,9 @@ func checkSSHLogin(id string, saved *core.ProjectRepository, requested string) e
 		} else {
 			described = core.RustDebugString(login)
 		}
-		return core.RefusalUnusable(fmt.Sprintf(
+		return core.RefusalUnusablef(
 			"Project %s uses a different SSH login (%s). Select project %s to use that login, or configure a project with a different checkout folder for the other login.",
-			core.RustDebugString(id), described, core.RustDebugString(id)))
+			core.RustDebugString(id), described, core.RustDebugString(id))
 	}
 	return nil
 }
@@ -831,7 +831,6 @@ func uniqueID(base string, isUsed func(string) bool) string {
 type SessionRegistration struct {
 	ID           string
 	ReviewNotice *string
-	OracleNotice *string
 }
 
 type SessionLaunchOptions struct {
@@ -854,8 +853,6 @@ type SessionLaunchOptions struct {
 	// only; see `ExactCheckout::no_later_history`.
 	NoLaterHistory bool
 	Subagents      *core.SubagentPolicy
-	Oracle         *bool
-	OracleDefault  bool
 	OracleChoice   *core.SubagentChoice
 	// Turn review for this session; `None` follows `[review]`.
 	Review core.SessionReview
@@ -908,12 +905,12 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 	destinationIsWindows := false
 	if destination != nil {
 		if template, ok := c.Config.Targets[*destination]; ok {
-			destinationIsWindows = template.SSHHostOS().IsWindows()
+			destinationIsWindows = template.HostOS().IsWindows()
 		}
 	}
 	if sourceIsWindows || destinationIsWindows {
 		// The person asked for it, so they are told why it cannot run.
-		return core.RefusalUnusable(fmt.Sprintf("%s is not yet supported on Windows targets", operation))
+		return core.RefusalUnusablef("%s is not yet supported on Windows targets", operation)
 	}
 	return nil
 }
@@ -928,7 +925,7 @@ func (c *Controller) PreparePersistedSessions() error {
 	}
 	for _, session := range c.State.Sessions.All() {
 		if issue, ok := c.State.ConfigurationIssue(session, &c.Config); ok {
-			slog.Warn(issue, "session_id", session.ID)
+			slog.Warn("session configuration issue", "session_id", session.ID, "detail", issue)
 		}
 	}
 	if err := c.backfillTargetRuntime(); err != nil {
@@ -1108,7 +1105,6 @@ func (c *Controller) RegisterSessionReportingReview(profileID string, bundleID s
 }
 
 func (c *Controller) registerSessionWithExecutor(profileID string, bundleID string, targetID string, title string, options SessionLaunchOptions, executor core.CommandExecutor) (SessionRegistration, error) {
-	optionsOracleExplicit := options.OracleChoice != nil
 	providerKey := options.ProviderKey
 	oracleChoice := options.OracleChoice
 	launchBase := (*string)(nil)
@@ -1150,20 +1146,18 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && !core.IsBareProjectTarget(template) {
 		return SessionRegistration{}, errors.New("managed worktree creation requires a bare Git project")
 	}
-	if template.SSHHostOS().IsWindows() {
-		// Before any session record: a harness with no Windows launch
-		// would otherwise fail only when the worker starts.
-		if _, _, err := core.WindowsAmbientLaunch(profile.Kind, core.ExecutionPolicyConfiguredApprovals); err != nil {
-			return SessionRegistration{}, core.RefusalUnusable(err.Error())
-		}
+	// Before any session record: a harness with no launch on this host
+	// would otherwise fail only when the worker starts.
+	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
+		return SessionRegistration{}, core.RefusalUnusable(refusal)
 	}
-	if template.SSHHostOS().IsWindows() && (branch != nil || launchBase != nil) {
-		return SessionRegistration{}, core.RefusalUnusable(
+	if template.HostOS().IsWindows() && (branch != nil || launchBase != nil) {
+		return SessionRegistration{}, core.RefusalUnusablef(
 			"a Windows target runs in the selected checkout (managed clones are not yet " +
 				"supported, #1791), so `branch` and `base` cannot choose its starting revision")
 	}
-	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && template.SSHHostOS().IsWindows() {
-		return SessionRegistration{}, core.RefusalUnusable(
+	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && template.HostOS().IsWindows() {
+		return SessionRegistration{}, core.RefusalUnusablef(
 			"a managed clone is not yet supported on Windows targets (#1791); " +
 				"omit `create_managed_worktree` to run in the selected checkout")
 	}
@@ -1171,7 +1165,11 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		return SessionRegistration{}, errors.New("raw project directories require a bare target, and bare targets require one")
 	}
 	if options.ProjectDirectory != nil {
-		if err := core.ValidateBareProjectPath(template.SSHHostOS(), *options.ProjectDirectory); err != nil {
+		validate := func(path string) error { return core.ValidateBareProjectPath(template.HostOS(), path) }
+		if _, local := template.(core.TargetTemplateLocalBare); local {
+			validate = core.ValidateLocalBareProjectPath
+		}
+		if err := validate(*options.ProjectDirectory); err != nil {
 			return SessionRegistration{}, err
 		}
 	}
@@ -1299,28 +1297,6 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	} else {
 		subagents = core.SubagentPolicyDefaultFor(profile.Kind)
 	}
-	var oracleEnabled bool
-	if options.Oracle != nil {
-		oracleEnabled = *options.Oracle
-	} else if oracleChoice != nil {
-		oracleEnabled = true
-	} else if remembered, ok := c.State.RememberedOracleChoiceFor(profileID, providerKey); ok {
-		oracleEnabled = remembered
-	} else {
-		oracleEnabled = options.OracleDefault
-	}
-	var oracleNotice *string
-	// Only an explicit request is turned off here; an implicit one keeps
-	// the stored and remembered values for when a model is configured.
-	if oracleEnabled &&
-		((options.Oracle != nil && *options.Oracle) || optionsOracleExplicit) &&
-		(oracleChoice == nil || strings.TrimSpace(oracleChoice.Model) == "") &&
-		!c.Config.Subagents.OracleConfigured() {
-		oracleEnabled = false
-		oracleChoice = nil
-		notice := core.OracleUnavailableNotice
-		oracleNotice = &notice
-	}
 	containerWorkspace, err := core.NewContainerWorkspace(id)
 	if err != nil {
 		return SessionRegistration{}, err
@@ -1339,7 +1315,6 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		PublishedMirrorAtMs:       nil,
 		LifecycleGenerationPinned: false,
 		OracleChoice:              oracleChoice,
-		Oracle:                    oracleEnabled,
 		NotificationsIgnored:      options.NotificationsIgnored,
 		Project:                   project,
 		TargetRuntime:             &targetRuntime,
@@ -1370,7 +1345,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		ManagedWorktree:    nil,
 		Review:             storedReview,
 		// A Windows worker has no project-memory endpoint to sync.
-		NoProjectMemory:      options.NoProjectMemory || template.SSHHostOS().IsWindows(),
+		NoProjectMemory:      options.NoProjectMemory || template.HostOS().IsWindows(),
 		NoGithubEvents:       options.NoGithubEvents,
 		NoGithubCredentials:  options.NoGithubCredentials || !c.Config.Github.SessionCredentials,
 		TargetTemplateID:     targetID,
@@ -1400,7 +1375,6 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		RememberLaunchChoices: options.RememberLaunchChoices,
 		RememberContainerSize: options.RememberContainerSize,
 		SubagentPolicy:        options.SubagentPreference,
-		ReplaceOracle:         options.Oracle != nil || optionsOracleExplicit,
 		PreferenceKey:         preferenceKey,
 	})
 	if err != nil {
@@ -1415,12 +1389,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			}
 			c.State.LastSubagentPolicies[key] = policy
 		}
-		if saved.Oracle {
-			if c.State.LastOracleChoices == nil {
-				c.State.LastOracleChoices = map[string]bool{}
-			}
-			c.State.LastOracleChoices[key] = record.Oracle
-		}
+
 	}
 	c.State.EnvironmentOwners.Insert(id, id)
 	c.State.Sessions.Insert(id, record)
@@ -1440,7 +1409,6 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	return SessionRegistration{
 		ID:           id,
 		ReviewNotice: reviewNotice,
-		OracleNotice: oracleNotice,
 	}, nil
 }
 
@@ -1525,7 +1493,7 @@ func (c *Controller) RenameProfileID(oldID string, newID string) error {
 	if err != nil {
 		return err
 	}
-	defer configOwner.Close()
+	defer configOwner.Close() //nolint:errcheck // config lock: closing releases the lock; nothing is written
 	journal := configRenameJournal{Kind: configRenameKindProfile, OldID: oldID, NewID: newID}
 	if err := writeConfigRenameJournal(&journal); err != nil {
 		return err
@@ -1583,10 +1551,7 @@ func (c *Controller) RenameProfileID(oldID string, newID string) error {
 	for _, id := range affected {
 		c.State.Sessions.GetMut(id).LastProfile = newID
 	}
-	if oracle, ok := c.State.LastOracleChoices[oldID]; ok {
-		delete(c.State.LastOracleChoices, oldID)
-		c.State.LastOracleChoices[newID] = oracle
-	}
+
 	if policy, ok := c.State.LastSubagentPolicies[oldID]; ok {
 		delete(c.State.LastSubagentPolicies, oldID)
 		c.State.LastSubagentPolicies[newID] = policy
@@ -1608,7 +1573,7 @@ func (c *Controller) RenameTargetID(oldID string, newID string) error {
 	if err != nil {
 		return err
 	}
-	defer configOwner.Close()
+	defer configOwner.Close() //nolint:errcheck // config lock: closing releases the lock; nothing is written
 	journal := configRenameJournal{Kind: configRenameKindTarget, OldID: oldID, NewID: newID}
 	if err := writeConfigRenameJournal(&journal); err != nil {
 		return err

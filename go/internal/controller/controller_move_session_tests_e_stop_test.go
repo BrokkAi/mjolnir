@@ -139,8 +139,8 @@ func teLaunchJSON(t *testing.T, id string) []byte {
 	return encoded
 }
 
-func TestRecoverMoveSourceStopFencesPendingWorkerQuiescence(t *testing.T) {
-	teRequireUnix(t)
+func TestRecoverMoveSourceStopFencesPendingWorkerQuiescence(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_MOVE_STOP_RECOVERY_CHILD"
 	var modes []string
 	for _, mode := range []string{

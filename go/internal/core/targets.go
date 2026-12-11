@@ -51,12 +51,6 @@ const InstanceTag = "dev.mj.instance"
 // path under it; see ContainerWorkspaceRoot.
 const ContainerWorkspace = "/workspace"
 
-// HostRunsWorkers reports whether this machine runs Mjolnir workers itself.
-// Windows is a controller only: its sessions run on Linux, in a container or
-// on an SSH host, so it has no local bare target and no local worker to probe
-// a profile with.
-const HostRunsWorkers = runtime.GOOS != "windows"
-
 // ProvisionStageKind names a ProvisionStage variant. The values are the Rust
 // variant names, which serde writes for this externally tagged enum.
 type ProvisionStageKind string
@@ -1733,7 +1727,7 @@ func withSSHRefusalRetry(
 			return CommandOutput{}, fmt.Errorf("%s failed: %w", command.Purpose, err)
 		}
 		if !SleepUnlessCancelled(delay, isCancelled) {
-			return CommandOutput{}, fmt.Errorf("operation cancelled while %s", command.Purpose)
+			return CommandOutput{}, fmt.Errorf("%w while %s", ErrOperationCancelled, command.Purpose)
 		}
 	}
 }
@@ -2000,7 +1994,7 @@ func streamCommandWithStdin(
 ) (CommandOutput, error) {
 	started := time.Now()
 	if isCancelled() {
-		return CommandOutput{}, errors.New("operation cancelled")
+		return CommandOutput{}, ErrOperationCancelled
 	}
 	ownTree := !command.Detaches
 	child, stdin, stdout, stderr, err := spawnTargetChild(process, true, ownTree)
@@ -2065,7 +2059,7 @@ func streamCommandWithStdin(
 			// --spec -`, never exits while the write end is still open. It
 			// closes before the progress guard reports the end.
 			defer func() {
-				stdin.Close()
+				stdin.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 				if progress != nil {
 					progress.end()
 				}
@@ -2079,7 +2073,7 @@ func streamCommandWithStdin(
 					// and the exit status says why.
 					return inputResult{}
 				default:
-					return inputResult{err: errors.New("operation cancelled")}
+					return inputResult{err: ErrOperationCancelled}
 				}
 			}
 			// The command stage owns SSH startup and post-EOF work. Start the
@@ -2105,7 +2099,7 @@ func streamCommandWithStdin(
 				// length-less child never sees EOF after a partial stream.
 				if isCancelled() {
 					<-childDone
-					return inputResult{err: errors.New("operation cancelled")}
+					return inputResult{err: ErrOperationCancelled}
 				}
 				count, err := input.Read(buffer)
 				if count > 0 {
@@ -2208,7 +2202,7 @@ func streamCommandWithStdin(
 				}
 				endReply()
 				joinWriter()
-				return nil, fmt.Errorf("operation cancelled while %s", command.Purpose)
+				return nil, fmt.Errorf("%w while %s", ErrOperationCancelled, command.Purpose)
 			}
 			if status == nil && inputFailed.Load() {
 				terminateCancellableChild(child, false)
@@ -2535,17 +2529,21 @@ func targetsSeconds(duration time.Duration) string {
 	return strconv.FormatFloat(duration.Seconds(), 'f', -1, 64)
 }
 
+// ErrOperationCancelled identifies an operation stopped by cancellation.
+var ErrOperationCancelled = errors.New("operation cancelled")
+
 type cancelledOperationError struct {
 	message string
 	cause   error
 }
 
-func (e *cancelledOperationError) Error() string { return e.message }
-func (e *cancelledOperationError) Unwrap() error { return e.cause }
+func (e *cancelledOperationError) Error() string        { return e.message }
+func (e *cancelledOperationError) Unwrap() error        { return e.cause }
+func (e *cancelledOperationError) Is(target error) bool { return target == ErrOperationCancelled }
 
 func (e CancellableProcessExecutor) cancellationError(purpose string) error {
 	if e.cancelled.Load() || e.shutdownRequested() {
-		return errors.New("operation cancelled while " + purpose)
+		return fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
 	}
 	if e.token != nil {
 		if cause := e.token.Err(); cause != nil {
@@ -2564,7 +2562,7 @@ func (e CancellableProcessExecutor) cancellationError(purpose string) error {
 			return fmt.Errorf("timed out after %s s while %s", targetsSeconds(timeout), purpose)
 		}
 	}
-	return errors.New("operation cancelled while " + purpose)
+	return fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
 }
 
 func (e CancellableProcessExecutor) checkCancelled(purpose string) error {
@@ -2580,10 +2578,8 @@ func (e CancellableProcessExecutor) describeCancellation(command *CommandSpec, e
 	if err == nil || !e.IsCancelled() {
 		return err
 	}
-	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-		if strings.HasPrefix(cause.Error(), "operation cancelled") {
-			return e.cancellationError(command.Purpose)
-		}
+	if errors.Is(err, ErrOperationCancelled) {
+		return e.cancellationError(command.Purpose)
 	}
 	return err
 }
@@ -2713,7 +2709,7 @@ func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool) (child *targe
 	var parentEnds, childEnds []*os.File
 	closeAll := func(files []*os.File) {
 		for _, file := range files {
-			file.Close()
+			file.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		}
 	}
 	pipe := func(open func() (*os.File, *os.File, error)) (read, write *os.File, err error) {
@@ -2846,7 +2842,7 @@ func pipeCollectorSpawnObserved(pipe *os.File, gate *StartGate, output *os.File,
 	go func() {
 		defer close(collector.task.done)
 		// Stopping drops this end of the pipe.
-		defer pipe.Close()
+		defer pipe.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		var scan *StartScan
 		if gate != nil {
 			scan = NewStartScan()
@@ -3002,7 +2998,7 @@ func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *
 		if err != nil {
 			return CommandOutput{}, fmt.Errorf("create compressed SSH output: %w", err)
 		}
-		defer compressed.Close()
+		defer compressed.Close() //nolint:errcheck // unnamed scratch file, already read back
 		result, err := e.runOnceOutput(command, gate, compressed)
 		if err != nil {
 			return CommandOutput{}, err
@@ -3982,26 +3978,28 @@ func (p ImagePullPolicy) AtLaunch(image string) ImagePullPolicy {
 	return p.Resolve(image)
 }
 
-// Describe is what this policy does to image, in the words a settings screen
+// Describe is DescribeIn in this process's language.
+func (p ImagePullPolicy) Describe(image string) string { return p.DescribeIn(l10n.Current(), image) }
+
+// DescribeIn is what this policy does to image, in the words a settings screen
 // can show. Auto is derived rather than an alias, so it names the launch
 // behavior and the background refresh it implies, from the same image
-// reading Resolve uses. It is in the interface's language; only settings
-// show it.
-func (p ImagePullPolicy) Describe(image string) string {
+// reading Resolve uses. It is in l's language; only settings show it.
+func (p ImagePullPolicy) DescribeIn(l l10n.Localizer, image string) string {
 	switch p {
 	case ImagePullPolicyAlways:
-		return l10n.T("Pull every launch")
+		return l.T("Pull every launch")
 	case ImagePullPolicyNewer:
-		return l10n.T("Pull when the registry is newer")
+		return l.T("Pull when the registry is newer")
 	case ImagePullPolicyMissing:
-		return l10n.T("Pull only if missing")
+		return l.T("Pull only if missing")
 	case ImagePullPolicyNever:
-		return l10n.T("Never pull")
+		return l.T("Never pull")
 	case ImagePullPolicyAuto, "": // the zero value is Rust's default, Auto
 		if p.Resolve(image) == ImagePullPolicyNewer {
-			return l10n.T("Pull if missing at launch; refresh :latest in background")
+			return l.T("Pull if missing at launch; refresh :latest in background")
 		}
-		return l10n.T("Pull if missing")
+		return l.T("Pull if missing")
 	}
 	panic(fmt.Sprintf("unclassified image pull policy %v", p))
 }
@@ -4886,18 +4884,22 @@ func CommandOverSSH(class SshTrafficClass, command CommandSpec, ssh *SshTarget) 
 	return command
 }
 
-// ContainerEndpoint is the container this locator names and where its
-// engine runs; false for a target without one.
-// HostOS is the operating system of the host this locator's commands run on.
-// Only a bare SSH runtime can name `Windows` (see
-// TargetConversionErrorWindowsHostNeedsBareRuntime).
+// HostOS is the operating system of the host this locator's worker runs on
+// (sessionHostOS): this machine's for a local bare session, the configured
+// one for a bare SSH session.
 func (l *TargetsTargetLocator) HostOS() SshHostOs {
-	if l.Kind == TargetsTargetLocatorSshBare {
-		return l.SSH.hostOS()
+	switch l.Kind {
+	case TargetsTargetLocatorLocalBare:
+		return sessionHostOS(sessionHostThisMachine, SshHostOsPosix)
+	case TargetsTargetLocatorSshBare:
+		return sessionHostOS(sessionHostSSHMachine, l.SSH.hostOS())
+	default:
+		return sessionHostOS(sessionHostPOSIX, SshHostOsPosix)
 	}
-	return SshHostOsPosix
 }
 
+// ContainerEndpoint is the container this locator names and where its
+// engine runs; false for a target without one.
 func (l *TargetsTargetLocator) ContainerEndpoint() (ContainerEndpoint, bool) {
 	var ssh *SshTarget
 	switch l.Kind {
@@ -5158,6 +5160,9 @@ func LocatorCommand(class SshTrafficClass, locator *TargetsTargetLocator, args [
 	}
 }
 
+// WindowsWorkerDataRoot is the home-relative root for Windows SSH workers.
+func WindowsWorkerDataRoot() string { return `.local\share\hel` }
+
 // WorkerRoot is the worker root of a session on its target.
 func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error) {
 	if err := VerifyLocator(locator, sessionID); err != nil {
@@ -5179,7 +5184,7 @@ func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error)
 		case SshHostOsPosix:
 			return ".local/share/hel/workers/" + worker, nil
 		case SshHostOsWindows:
-			return `.local\share\hel\workers\` + worker, nil
+			return JoinForSSH(SshHostOsWindows, WindowsWorkerDataRoot(), `workers\`+worker), nil
 		}
 		panic("unclassified SSH host os " + string(locator.SSH.hostOS()))
 	default:

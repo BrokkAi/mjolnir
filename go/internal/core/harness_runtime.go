@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,14 +93,37 @@ func ManagedHarnessManifestForInstall(harness HarnessKind, installID string) Man
 	return ManagedHarnessManifest{schema: 1, harness: harness, installID: installID}
 }
 
+// LookupEnvironment returns the value a child process receives. On Windows,
+// duplicate case-insensitive names use the lexicographically last spelling,
+// matching the sorted environment passed to process creation.
+func LookupEnvironment(environment map[string]string, name string) (string, bool) {
+	_, value, found := LookupEnvironmentKey(environment, name)
+	return value, found
+}
+
+// LookupEnvironmentKey also reports the spelling selected from the map.
+func LookupEnvironmentKey(environment map[string]string, name string) (string, string, bool) {
+	if runtime.GOOS != "windows" {
+		value, ok := environment[name]
+		return name, value, ok
+	}
+	var selected, value string
+	var found bool
+	for key, candidate := range environment {
+		if strings.EqualFold(key, name) && (!found || key > selected) {
+			selected, value, found = key, candidate, true
+		}
+	}
+	return selected, value, found
+}
+
 // ManagedHarnessCacheRoot resolves the shared managed-harness cache root from
 // the target environment.
 //
-// A non-empty `XDG_CACHE_HOME` takes precedence over `HOME/.cache`; the
-// resulting base must be absolute on every target. An empty argument is the
-// same as an absent one.
-func ManagedHarnessCacheRoot(xdgCacheHome, home string) (string, error) {
-	base, err := managedCacheBase(xdgCacheHome, home)
+// On Windows the base is LocalAppData; elsewhere a non-empty XDG_CACHE_HOME
+// takes precedence over HOME/.cache. The base must be absolute.
+func ManagedHarnessCacheRoot(environment map[string]string) (string, error) {
+	base, err := managedCacheBase(environment)
 	if err != nil {
 		return "", err
 	}
@@ -108,16 +132,37 @@ func ManagedHarnessCacheRoot(xdgCacheHome, home string) (string, error) {
 
 // ManagedNodeCacheRoot resolves the cache directory that holds Mjolnir's
 // pinned Node.js releases.
-func ManagedNodeCacheRoot(xdgCacheHome, home string) (string, error) {
-	base, err := managedCacheBase(xdgCacheHome, home)
+func ManagedNodeCacheRoot(environment map[string]string) (string, error) {
+	base, err := managedCacheBase(environment)
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(base, managedNodeDir), nil
 }
 
-func managedCacheBase(xdgCacheHome, home string) (string, error) {
-	base := xdgCacheHome
+func managedCacheBase(environment map[string]string) (string, error) {
+	if runtime.GOOS == "windows" {
+		base, _ := LookupEnvironment(environment, "LocalAppData")
+		if !filepath.IsAbs(base) {
+			return "", fmt.Errorf("managed harness cache needs an absolute LocalAppData: %s", base)
+		}
+		return filepath.Join(base, managedRuntimesDir), nil
+	}
+	return legacyManagedCacheBase(environment)
+}
+
+// SpeechRuntimeCacheRoot keeps speech installations at their original cache location.
+func SpeechRuntimeCacheRoot(environment map[string]string) (string, error) {
+	base, err := legacyManagedCacheBase(environment)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "speech"), nil
+}
+
+func legacyManagedCacheBase(environment map[string]string) (string, error) {
+	home, _ := LookupEnvironment(environment, "HOME")
+	base, _ := LookupEnvironment(environment, "XDG_CACHE_HOME")
 	if base == "" {
 		if home == "" {
 			return "", errors.New("managed harness installation needs HOME or XDG_CACHE_HOME")
@@ -600,6 +645,18 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 		return "sh", []string{"-c", "if command -v opencode >/dev/null 2>&1; then opencode=opencode; elif [ -x \"$HOME/.opencode/bin/opencode\" ]; then opencode=\"$HOME/.opencode/bin/opencode\"; else echo 'Mjolnir needs compatible OpenCode on PATH or a Mjolnir-managed installation' >&2; exit 127; fi; " + OpencodeACPScript()}
 	}
 	panic(fmt.Sprintf("unknown harness kind %v", harness))
+}
+
+// TargetLaunchRefusal is why a harness cannot launch on template's host, if
+// it cannot. Registration refuses on it, and automatic placement leaves such
+// profiles out of its draw.
+func TargetLaunchRefusal(harness HarnessKind, template TargetTemplate) (string, bool) {
+	if template.HostOS().IsWindows() {
+		if _, _, err := WindowsAmbientLaunch(harness, ExecutionPolicyConfiguredApprovals); err != nil {
+			return err.Error(), true
+		}
+	}
+	return "", false
 }
 
 // WindowsAmbientLaunch is the command that starts harness's ACP server on a

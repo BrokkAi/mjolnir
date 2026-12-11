@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -96,7 +97,7 @@ func locateClientNativeSession(harness core.HarnessKind, homes []string, selecti
 		candidates = append(candidates, candidate{home: home, located: located})
 	}
 	if len(candidates) == 0 {
-		return "", mjimport.LocatedNativeSession{}, fmt.Errorf("no importable native session: %s", strings.Join(failures, "; "))
+		return "", mjimport.LocatedNativeSession{}, l10n.Errorf("no importable native session: %s", strings.Join(failures, "; "))
 	}
 	// sort_by_key is stable and pop takes the last: the newest, and the
 	// later home among equals.
@@ -125,13 +126,13 @@ func persistImportedSessionCancellable(
 	}
 	defer daemon.Close()
 	if prepared.Checkpoint == nil {
-		return false, errors.New("import has no archive")
+		return false, errors.New("import has no archive") //l10n:ignore internal invariant: an import is always staged with its archive
 	}
 	file, err := os.Open(prepared.Checkpoint.ArchivePath)
 	if err != nil {
 		return false, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	api, err := daemon.HTTP(ctx)
 	if err != nil {
 		return false, err
@@ -170,7 +171,7 @@ func persistImportedSessionCancellable(
 			case registering.updates <- update:
 				return nil
 			case <-ctx.Done():
-				return fmt.Errorf("import progress consumer closed: %w", ctx.Err())
+				return l10n.Errorf("import progress consumer closed: %w", ctx.Err())
 			}
 		},
 		cancel,
@@ -186,7 +187,7 @@ func persistImportedSessionCancellable(
 		return false, err
 	}
 	if installed == nil {
-		return false, errors.New("imported session disappeared")
+		return false, l10n.Errorf("imported session disappeared")
 	}
 	*session = *installed
 	return true, nil
@@ -278,29 +279,36 @@ func discoverImportProfile(profileID string, harnessKind core.HarnessKind, home 
 		Scan:        tui.ImportScanPending{},
 	}
 	var lastPublish *time.Time
-	gitAvailability := map[string]*string{}
+	// What the Git check found for each directory: why it cannot be imported,
+	// and whether that is because it is in no repository.
+	type gitCheck struct {
+		reason  *string
+		missing bool
+	}
+	gitAvailability := map[string]gitCheck{}
 	err := mjimport.ScanNativeSessions(harnessKind, home, cache, func(progress mjimport.SessionScanProgress[mjimport.NativeSessionListing]) {
 		profile.Scan = tui.ImportScanRunning{Scanned: progress.Scanned, Total: progress.Total}
 		if session := progress.Session; session != nil {
 			cwd := session.Cwd
 			option := importSessionOption(*session)
 			if option.UnavailableReason == nil {
-				reason, known := gitAvailability[cwd]
+				check, known := gitAvailability[cwd]
 				if !known {
 					_, found, err := mjimport.GitRootForPath(cwd)
 					switch {
 					case err != nil:
-						message := fmt.Sprintf("could not inspect Git repo: %v", err)
-						reason = &message
+						message := l10n.F("could not inspect Git repo: %v", err)
+						check.reason = &message
 					case !found:
-						message := "missing Git repo"
-						reason = &message
+						message := l10n.T("missing Git repo")
+						check.reason, check.missing = &message, true
 					}
-					gitAvailability[cwd] = reason
+					gitAvailability[cwd] = check
 				}
-				if reason != nil {
-					message := *reason
+				if check.reason != nil {
+					message := *check.reason
 					option.UnavailableReason = &message
+					option.MissingGitRepo = check.missing
 				}
 			}
 			pushUniqueSession(&profile.Sessions, option)
@@ -402,12 +410,12 @@ func reportImportArchiveProgress(progress mjimport.ImportArchiveProgress, report
 	switch progress := progress.(type) {
 	case mjimport.ImportArchiveProgressRepository:
 		total := progress.Total
-		report(progress.Current, &total, fmt.Sprintf("Preparing repository %d/%d: %s", progress.Current, progress.Total, progress.ID), true)
+		report(progress.Current, &total, l10n.F("Preparing repository %d/%d: %s", progress.Current, progress.Total, progress.ID), true)
 	case mjimport.ImportArchiveProgressUntrackedFile:
 		total := progress.Total
-		report(progress.Current, &total, fmt.Sprintf("Preparing file %d/%d: %s", progress.Current, progress.Total, progress.Path), progress.Current == 1 || progress.Current == progress.Total)
+		report(progress.Current, &total, l10n.F("Preparing file %d/%d: %s", progress.Current, progress.Total, progress.Path), progress.Current == 1 || progress.Current == progress.Total)
 	case mjimport.ImportArchiveProgressWritingArchive:
-		report(1, nil, "Saving imported session…", true)
+		report(1, nil, l10n.T("Saving imported session…"), true)
 	}
 }
 
@@ -482,7 +490,7 @@ func importSessionFromProfile(
 	cancelled *atomic.Bool,
 	report importReport,
 ) (dashboardImportTaskResult, error) {
-	report(1, nil, "Locating native session…", true)
+	report(1, nil, l10n.T("Locating native session…"), true)
 	profile, err := ctrl.Config.NamedProfile(pending.profileID)
 	if err != nil {
 		return nil, err
@@ -503,7 +511,7 @@ func importSessionFromProfile(
 		return nil, err
 	}
 	four := 4
-	report(2, &four, "Native session parsed.", true)
+	report(2, &four, l10n.T("Native session parsed."), true)
 	resolution, err := resolveBackgroundImportBundle(&ctrl.Config, &transcript, home, safety.accepted)
 	if err != nil {
 		return nil, err
@@ -519,7 +527,7 @@ func importSessionFromProfile(
 	}
 	archiveDirectory, err := os.MkdirTemp("", "")
 	if err != nil {
-		return nil, fmt.Errorf("create import staging directory: %w", err)
+		return nil, l10n.Errorf("create import staging directory: %w", err)
 	}
 	// The directory belongs to the success once there is one; until then
 	// every exit removes it, as dropping Rust's TempDir does.
@@ -556,11 +564,11 @@ func importSessionFromProfile(
 	}
 	session := ctrl.State.Sessions.GetMut(imported.SessionID)
 	if session == nil {
-		return nil, errors.New("import did not add its session to controller state")
+		return nil, errors.New("import did not add its session to controller state") //l10n:ignore internal invariant: the importer always adds the session it returns
 	}
 	session.CreateManagedWorktree = safety.createManagedWorktree
 	four = 4
-	report(4, &four, "Finalizing imported session…", true)
+	report(4, &four, l10n.T("Finalizing imported session…"), true)
 	succeeded = true
 	return dashboardImportTaskResultImported{success: &dashboardImportSuccess{
 		archiveDirectory: archiveDirectory,

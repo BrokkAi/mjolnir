@@ -933,6 +933,7 @@ func (r *DurableRelay) LiveSessionBaseline() (core.LiveSessionBaseline, error) {
 	return core.LiveSessionBaseline{
 		DeliveredInitialPrompts: delivered,
 		State:                   state,
+		FinishedKeyPins:         r.snapshot.PinnedFinishedKeys(),
 		Queue:                   queue,
 		Questions:               questions,
 		UnavailableQuestions:    unavailable,
@@ -1134,6 +1135,8 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 	if mailbox := restored.Mailbox; mailbox != nil {
 		snapshot.PendingMailboxEvents = mailbox.PendingEvents
 		snapshot.DeliveredMailboxEventKeys = mailbox.DeliveredEventKeys
+		snapshot.ReleasedFinishedKeys = mailbox.ReleasedFinishedKeys
+		snapshot.FinishedKeyPins = mailbox.FinishedKeyPins
 		snapshot.MailboxPromptContexts = mailbox.PromptContexts
 		blocks := func(values []json.RawMessage) ([]acpschema.ContentBlock, error) {
 			if values == nil {

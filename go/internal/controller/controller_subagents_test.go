@@ -40,6 +40,7 @@ func subagentsInChild(t *testing.T, marker string, configure func(test *targets.
 
 // Hard-won: #1331: report cleanup must not escape into unrelated reports or symlink targets.
 func TestReportCleanupPreservesOtherChildrenAndRefusesPathAndSymlinkEscapes(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	temp := t.TempDir()
 	root := filepath.Join(temp, ".mj/agents")
 	outside := filepath.Join(temp, "outside")
@@ -139,6 +140,13 @@ func requireDirectory(t *testing.T, path string) {
 func runPrepareScript(t *testing.T, directory string, excludeIn *string) string {
 	t.Helper()
 	argv := prepareReportDirArgv(directory, excludeIn)
+	// The script runs on the session's POSIX target; here a POSIX shell on
+	// this machine plays it.
+	if argv[0] == "sh" {
+		shell, err := core.POSIXShell()
+		requireNoError(t, err)
+		argv[0] = shell
+	}
 	command := exec.Command(argv[0], argv[1:]...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -146,7 +154,9 @@ func runPrepareScript(t *testing.T, directory string, excludeIn *string) string 
 	if err := command.Run(); err != nil {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
-	return strings.TrimRight(stdout.String(), " \t\n\r")
+	printed, err := core.POSIXShellPathOnHost(strings.TrimRight(stdout.String(), " \t\n\r"))
+	requireNoError(t, err)
+	return printed
 }
 
 // A bare project's report root is inside the project, so the script
@@ -420,6 +430,7 @@ func TestOwningOrchestratorUsesOneParentSlotAndHasItsOwnWorkerSlots(t *testing.T
 }
 
 func TestReviewerRegistrationPreloadsInitialInputAndPreservesLegacyGroups(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	root := t.TempDir()
 	if !subagentsInChild(t, "MJ_TEST_REVIEWER_INITIAL_INPUT", func(test *targets.IsolatedTest) {
 		test.Env("MJ_INSTANCE", "slice-b-reviewer-registration")
@@ -535,7 +546,7 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 		session.TargetTemplateID = "localhost"
 		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
 		session.ProjectDirectory = &workdir
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + id)}
 		requireNoError(t, store.SaveSession(&session))
 	}
 	makePrimary("primary-enabled", true)
@@ -602,9 +613,6 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	}
 	if owns, known := controller.State.OwnsEnvironment(sup.ChildSessionID); !known || owns {
 		t.Fatalf("owns = %v, known = %v", owns, known)
-	}
-	if controller.State.Sessions.Index(sup.ChildSessionID).Oracle {
-		t.Fatal("the orchestrator may consult an oracle")
 	}
 	if controller.State.Sessions.Index(sup.ChildSessionID).OracleChoice != nil {
 		t.Fatal("the orchestrator has an oracle choice")

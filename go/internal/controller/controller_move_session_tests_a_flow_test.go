@@ -26,7 +26,6 @@ import (
 )
 
 func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !taInChild(t, "MJ_BARE_EXPLICIT_SIZE_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
@@ -34,12 +33,16 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 	dir := t.TempDir()
 	config := core.DefaultConfig()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
-	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	// An SSH bare target is a bare target with fixed resources like the local
+	// one, and unlike the local one it is a POSIX host on every controller: a
+	// Windows target refuses a Move before it reads the size (#1795).
+	config.Targets["bare"] = lifecycleDSSHBareTemplate("builder", "agent")
 	session := store.CheckpointTestSession("explicit-size")
 	session.State = core.SessionStateRunning
 	session.LastProfile = "codex"
 	session.TargetTemplateID = "bare"
-	session.ProjectDirectory = &dir
+	project := "/srv/project"
+	session.ProjectDirectory = &project
 	requireNoError(t, store.SaveSession(&session))
 	controller := Controller{Config: config, State: core.NewStateState()}
 	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
@@ -58,8 +61,8 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 		Consent:                 core.SuspendConsent{},
 		SkipKeepPaths:           []string{},
 		Subagents:               nil,
-		Oracle:                  nil,
-		OracleChoice:            nil,
+
+		OracleChoice: nil,
 	}
 	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 	_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil)
@@ -77,7 +80,6 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 // minimum, preparation must refuse with the minimum-size error a new
 // launch gets, instead of sealing a size nobody can run.
 func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !taInChild(t, "MJ_MOVE_MINIMUM_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
@@ -128,7 +130,7 @@ func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
 }
 
 func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !taInChild(t, "MJ_MOVE_NO_UTILITY_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
@@ -174,8 +176,8 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		AdditionalMounts:        nil,
 		ResourceAllocation:      nil,
 		Subagents:               nil,
-		Oracle:                  nil,
-		OracleChoice:            nil,
+
+		OracleChoice: nil,
 	}
 	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
 	requireNoError(t, err)
@@ -199,15 +201,12 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		if !prepared.InPlace {
 			t.Fatalf("a sub-agent in state %v must move in place", state)
 		}
-		oracle := !session.Oracle
-		selection.Oracle = &oracle
+		selection.OracleChoice = &core.SubagentChoice{Model: "other"}
 		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
-		if err == nil {
-			t.Fatalf("a sub-agent in state %v changed its oracle", state)
+		if err == nil || !strings.Contains(taOuterMessage(err), "cannot change delegation or oracle") {
+			t.Fatalf("a sub-agent changed its oracle choice: %v", err)
 		}
-		if !strings.Contains(taOuterMessage(err), "cannot change delegation or oracle") {
-			t.Fatalf("%s", alternateErrorText(err))
-		}
+
 	}
 
 	other, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman"}`))
@@ -297,6 +296,29 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	if !prepared.InPlace {
 		t.Fatal("an orchestrator's cross-harness Move must stay in place")
 	}
+
+	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
+		controller.State.Sessions.GetMut(session.ID).State = state
+		controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+		cross := preparation.Selection
+		otherTarget := "local-bare-yolo"
+		cross.TargetTemplateID = &otherTarget
+		_, err := controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil)
+		requireNoError(t, err)
+		// A different target kind reaches normal destination validation too.
+		otherTarget = "other-target"
+		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil)
+		if err == nil || !strings.Contains(taOuterMessage(err), "raw session has no accepted project bundle") {
+			t.Fatalf("owning orchestrator in state %v did not reach destination validation: %v", state, err)
+		}
+		controller.State.Sessions.Insert(parent.ID, parent)
+		controller.State.EnvironmentOwners.Insert(parent.ID, parent.ID)
+		controller.State.EnvironmentOwners.Insert(session.ID, parent.ID)
+		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil)
+		if err == nil || !strings.Contains(taOuterMessage(err), "sub-agent sessions can only move in place on their current target: target changed") {
+			t.Fatalf("borrowed orchestrator in state %v: got %v", state, err)
+		}
+	}
 }
 
 // taSubagentJSON is the relation record the Rust tests decode from `json!`.
@@ -332,29 +354,29 @@ func taUpdateSubagentRecord(t *testing.T, childID string, record *core.SubagentR
 
 // Hard-won: #1631: retrying a partially started Move without --queue defaulted to Discard and was refused.
 func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !taInChild(t, "MJ_RETRY_LOCKED_QUEUE_CHILD", FakeWorkerDispatcher()) {
 		return
 	}
 	installIsolatedWriter(t)
 	ctx := context.Background()
 	dir := t.TempDir()
-	checkout := filepath.Join(dir, "checkout")
 	sourceHome := filepath.Join(dir, "source-home")
 	destHome := filepath.Join(dir, "dest-home")
-	requireNoError(t, os.MkdirAll(checkout, 0o777))
 	requireNoError(t, os.MkdirAll(sourceHome, 0o777))
 	requireNoError(t, os.MkdirAll(destHome, 0o777))
 	config := core.DefaultConfig()
 	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, sourceHome)
 	config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindClaude, destHome)
-	config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
+	// An SSH bare target, not the local one: the Move is the subject, and a
+	// Windows controller refuses a Move to or from its own machine (#1795).
+	config.Targets["ssh-bare"] = lifecycleDSSHBareTemplate("builder", "agent")
 	session := store.CheckpointTestSession("sess-locked-queue")
 	session.HarnessKind = core.HarnessKindClaude
 	session.State = core.SessionStateStopped
 	session.LastProfile = "source"
-	session.TargetTemplateID = "local-bare"
+	session.TargetTemplateID = "ssh-bare"
 	session.Target = nil
+	checkout := "/srv/project"
 	session.ProjectDirectory = &checkout
 	requireNoError(t, store.SaveSession(&session))
 	controller := Controller{Config: config, State: core.NewStateState()}
@@ -363,6 +385,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
 
 	failed := SourceRecoveryOperation(&session)
+	failed.Selection.TargetTemplateID = &session.TargetTemplateID
 	failed.Phase = core.MovePhaseFailed
 	failed.Queue = core.ResumeQueueDispositionStart
 	failed.QueueAdmissionStarted = true
@@ -378,7 +401,27 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	catalog := profilecatalog.NewProfileCatalog(ctx)
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
-	executor := core.ProcessExecutor{}
+	// The SSH host is a stand-in that answers what preparing the Move asks
+	// about the project and the host, and nothing after: the Move stops
+	// where it first needs the host, once it was accepted.
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch command.Purpose {
+		case "verify SSH connectivity", "validate bare SSH Git project":
+			return core.CommandOutput{Status: 0}, nil
+		case "detect target platform":
+			return core.CommandOutput{Stdout: []byte("Linux x86_64\n")}, nil
+		case "read current branch":
+			return core.CommandOutput{Stdout: []byte("main\n")}, nil
+		case "list Git remotes":
+			return core.CommandOutput{Stdout: []byte("origin\n")}, nil
+		case "read Git fetch URL", "read Git push URL":
+			return core.CommandOutput{Stdout: []byte("https://example.invalid/project.git\n")}, nil
+		}
+		if strings.HasPrefix(command.Purpose, "read Git configuration key") {
+			return core.CommandOutput{Status: 1}, nil
+		}
+		return core.CommandOutput{}, fmt.Errorf("the SSH host of this test does not answer %q", command.Purpose)
+	}}
 	admission := store.SessionAdmission(session.ID)
 
 	// 1) Empty captured queue: explicit conflicting choice is still refused;
@@ -603,7 +646,6 @@ func (h *handoffObservingExecutor) StopBorrowedWorkersBeforeQuiesce(context.Cont
 
 // Hard-won: #1639: cross-target Move held daemon upgrade admission across resumable phases.
 func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !taInChild(t, "MJ_MOVE_HANDOFF_YIELD_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
@@ -731,7 +773,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 }
 
 func TestRecoveringAReadyCrossTargetMoveRetiresClosedSourceTranscripts(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !taInChild(t, "MJ_MOVE_CLOSED_CHILD_RECOVERY", core.TestWorkerExecutable()) {
 		return
 	}

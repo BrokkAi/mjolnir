@@ -285,7 +285,7 @@ func TestCancellableExecutorTerminatesARunningProcess(t *testing.T) {
 	command := helperCommand(t, "sleep").WithPurpose("test cancellable process")
 	_, err := executor.Execute(&command)
 	<-done
-	if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+	if !errors.Is(err, core.ErrOperationCancelled) {
 		t.Fatalf("%v", err)
 	}
 	if time.Since(started) >= 2*time.Second {
@@ -364,7 +364,7 @@ func TestCancellableExecutorInterruptsABlockedStdinPipe(t *testing.T) {
 	_, err := executor.ExecuteWithStdin(&command, input)
 
 	<-done
-	if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+	if !errors.Is(err, core.ErrOperationCancelled) {
 		t.Fatalf("%v", err)
 	}
 	if time.Since(started) >= 2*time.Second {
@@ -632,7 +632,6 @@ func TestSSHDockerAbsenceDoesNotHideUnavailableDaemon(t *testing.T) {
 }
 
 func TestDockerAttachmentInitFailureStopsHelperAndRemovesBackingStorage(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	environment := fakeDockerEnvironment(t)
 	name := mustResourceName(t, testSession)
 	template := containerTemplate("fake:image", core.ImagePullPolicyNever, nil, core.TargetsPodmanWorkspaceStorage{})
@@ -662,7 +661,6 @@ func TestDockerAttachmentInitFailureStopsHelperAndRemovesBackingStorage(t *testi
 }
 
 func TestDockerVMAttachmentSharesSourceIsolatesWritesAndCleansUp(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	skipUnlessIgnoredTestsRequested(t, "requires a running Docker daemon and cached session-base image")
 	source, err := dockerOverlaySmokeDirectory(runtime.GOOS == "darwin")
 	if err != nil {
@@ -751,7 +749,6 @@ func TestDockerVMAttachmentSharesSourceIsolatesWritesAndCleansUp(t *testing.T) {
 }
 
 func TestDockerCleanupRetainsBackingVolumeWhenOverlayRemovalFails(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	environment := fakeDockerEnvironment(t)
 	name := mustResourceName(t, testSession)
 	seedDockerCleanupState(t, environment, name)
@@ -818,7 +815,7 @@ func TestProjectMemoryRelayRidesTheBulkLaneWhileTheLiveRelayStaysOnControl(t *te
 		}
 	}
 	// A target without SSH has no lane; the same worker proxy is used.
-	local := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/var/lib/hel/workers/" + testSession}
+	local := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: core.LocalPathFixture("/var/lib/hel/workers/" + testSession)}
 	memory, err := ProjectMemoryRelayCommand(local, testSession)
 	if err != nil {
 		t.Fatal(err)
@@ -983,7 +980,6 @@ func TestMoveDestinationGenerationsHaveIndependentContainerAndVolumeOwnership(t 
 
 // Hard-won: #1508: a failed process probe was reported as worker death, allowing duplicate boots.
 func TestWorkerLivenessDoesNotReportDeathWhenTheProbeFails(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	workers := t.TempDir()
 	root := filepath.Join(workers, "0123456789abcdef")
 	if err := os.Mkdir(root, 0o755); err != nil {
@@ -1031,7 +1027,6 @@ func TestWorkerLivenessDoesNotReportDeathWhenTheProbeFails(t *testing.T) {
 }
 
 func TestPodmanQuiesceAndRemoveSucceedWhenDeadExecConmonCausesStopTimeout(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	skipUnlessIgnoredTestsRequested(t, "requires rootless Podman and cached session-base image")
 	session, err := core.NewSessionID()
 	if err != nil {

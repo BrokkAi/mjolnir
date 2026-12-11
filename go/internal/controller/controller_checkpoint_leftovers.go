@@ -306,8 +306,16 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 		if stop() {
 			return swept
 		}
+		// A copy whose removal failed is left alone for the host's backoff, so
+		// one bad path is not retried on every sweep. The ledger's key is
+		// opaque, so the path joins the host in it.
+		pathKey := hostKey + " " + entry.Path
+		if hostIsBackedOff(pathKey, now) {
+			continue
+		}
 		bytes, err := removeHostCacheFile(host, entry.Path, executor)
 		if err == nil {
+			clearHostSweepBackoff(pathKey)
 			clearHostSweepBackoff(hostKey)
 			if _, deleteErr := store.DeleteHostSnapshotCacheEntry(entry.ID); deleteErr != nil {
 				slog.Warn("could not delete expired host_snapshot_cache row after removing file",
@@ -330,6 +338,7 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 				// The host answered; only this path failed. Its other
 				// rows are still worth trying.
 				clearHostSweepBackoff(hostKey)
+				recordHostSweepFailure(pathKey, now)
 			} else {
 				recordHostSweepFailure(hostKey, now)
 				return swept

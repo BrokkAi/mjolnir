@@ -70,9 +70,7 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 		}
 		// Retain Located until capture completes: its lease protects the
 		// running CLI.
-		if located.Managed != nil {
-			defer located.Managed.Release()
-		}
+		defer located.Release()
 		for name, value := range located.Environment {
 			runEnvironment[name] = value
 		}
@@ -95,7 +93,7 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 	if err != nil {
 		return nil, fmt.Errorf("stage Antigravity quota login: %w", err)
 	}
-	defer os.RemoveAll(staged)
+	defer core.RemoveAllLeftover(staged, core.LeftoverSecret)
 	_, login, err := core.ReadCredentialFile(core.HarnessKindAntigravity, source)
 	if err != nil {
 		return nil, err

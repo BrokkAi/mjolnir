@@ -174,7 +174,7 @@ func TestATargetWhoseLocatorCannotBeDiscoveredIsRemovedAgain(t *testing.T) {
 // nothing that a failure could leak.
 func TestABareProjectFailureRemovesNothing(t *testing.T) {
 	target := &core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}
-	plan, err := targets.ProvisionBareProjectPlan(target, provisionedSession, "/srv/project")
+	plan, err := targets.ProvisionBareProjectPlan(target, provisionedSession, core.LocalPathFixture("/srv/project"))
 	requireNoError(t, err)
 	executor := provRecordingExecutorSucceeding()
 
@@ -644,5 +644,12 @@ func TestDockerCgroupLimitsReuseLocalPreflightAndProbeSSHOnce(t *testing.T) {
 	}
 	if notices := remoteExecutor.notices; len(notices) == 0 || !strings.Contains(notices[0], "On dev@docker.example.test") {
 		t.Fatalf("%q", notices)
+	}
+}
+
+func TestSubagentRetryRefusesUnknownWorkerOwnership(t *testing.T) {
+	err := sessionruntime.WorkerStartupFailure{OwnershipUnknown: true}
+	if subagentStartIsRetryable(err) {
+		t.Fatal("unknown ownership allowed retry")
 	}
 }

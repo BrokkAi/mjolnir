@@ -8,8 +8,6 @@
 // environment (the fixture is written by the parent, so the child starts from
 // exactly what the Rust test leaves for its `mj`).
 
-//go:build unix
-
 package cli
 
 import (
@@ -19,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,8 +47,14 @@ func isolatedLoginEnvironment(environment []string, root string) []string {
 		"MJ_CONFIG_DIR":       filepath.Join(root, "mj-config"),
 		"MJ_DATA_DIR":         filepath.Join(root, "mj-data"),
 		"MJ_DAEMON_CONTAINER": "login-isolation-test",
-		"PATH":                filepath.Join(root, "tools") + ":/usr/bin:/bin",
+		"PATH":                filepath.Join(root, "tools") + string(os.PathListSeparator) + loginIsolationSystemPath(),
 		loginIsolationRoot:    root,
+	}
+	if runtime.GOOS == "windows" {
+		// Windows finds a home in these, not in HOME.
+		set["USERPROFILE"] = root
+		set["LOCALAPPDATA"] = root
+		set["APPDATA"] = root
 	}
 	var result []string
 	for _, entry := range environment {
@@ -63,6 +68,15 @@ func isolatedLoginEnvironment(environment []string, root string) []string {
 		result = append(result, name+"="+value)
 	}
 	return result
+}
+
+// loginIsolationSystemPath is what follows the fake tools on the child's PATH:
+// the system's own programs and nothing a host may have installed.
+func loginIsolationSystemPath() string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("SystemRoot"), "System32")
+	}
+	return "/usr/bin:/bin"
 }
 
 func loginIsolationDefaultHome(root string, kind core.HarnessKind) string {
@@ -99,19 +113,33 @@ func loginIsolationWrite(t *testing.T, path string, contents []byte, mode os.Fil
 	}
 }
 
+// loginIsolationInstallAgy puts the fake `agy` in directory. Unix gets a
+// regular executable file: locate_in_image canonicalizes `agy`, which would
+// follow a symlink to the fake command dispatcher. Windows starts only
+// executables, so there it is the launcher InstallFakeCommand builds, a real
+// file whose canonical path is its own.
+func loginIsolationInstallAgy(t *testing.T, directory string, script string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		core.InstallFakeCommand(directory, "agy", script)
+		return
+	}
+	loginIsolationWrite(t, filepath.Join(directory, "agy"), []byte(script), 0o755)
+}
+
 // loginIsolationFakeManagedAntigravity is `install_fake_managed_antigravity`.
 func loginIsolationFakeManagedAntigravity(t *testing.T, root string, script string) {
 	t.Helper()
 	kind := core.HarnessKindAntigravity
 	selected := core.Pin(kind)
-	cache, err := core.ManagedHarnessCacheRoot("", root)
+	cache, err := core.ManagedHarnessCacheRoot(map[string]string{"HOME": root, "LocalAppData": root})
 	if err != nil {
 		t.Fatal(err)
 	}
 	install := core.ManagedHarnessInstallDir(cache, kind)
 	agy := filepath.Join(install, selected.Entrypoint)
 	loginIsolationMkdirAll(t, filepath.Dir(agy))
-	loginIsolationWrite(t, agy, []byte(script), 0o755)
+	loginIsolationInstallAgy(t, filepath.Dir(agy), script)
 	loginIsolationWrite(t, filepath.Join(install, core.LeaseFile), nil, 0o644)
 	manifest, err := json.Marshal(core.ManagedHarnessManifestForInstall(kind, selected.InstallID))
 	if err != nil {
@@ -170,7 +198,7 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			configTOML += fmt.Sprintf("[profiles.p-%s]\nkind = %s\nhome = \"%s\"\n\n", kind.ID(), kindTOML, profileHome)
+			configTOML += fmt.Sprintf("[profiles.p-%s]\nkind = %s\nhome = %q\n\n", kind.ID(), kindTOML, profileHome)
 		}
 		loginIsolationWrite(t, filepath.Join(configDir, "config.toml"), []byte(configTOML), 0o644)
 
@@ -193,7 +221,7 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 		// before running `mj`.
 		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"%s\"; exit 0; fi\ntarget=\"$HOME/.gemini\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in --gemini-dir) shift; target=\"$1\" ;; esac\n  shift\ndone\nmkdir -p \"$target/antigravity-cli\"\nprintf profile-account > \"$target/antigravity-cli/antigravity-oauth-token\"\n", core.AntigravityVersion)
 		loginIsolationFakeManagedAntigravity(t, root, script)
-		loginIsolationWrite(t, filepath.Join(tools, "agy"), []byte(script), 0o755)
+		loginIsolationInstallAgy(t, tools, script)
 		core.InstallFakeCommand(tools, "dsh",
 			"#!/bin/sh\necho \"dsh should never be invoked by login\" >&2\nexit 99\n")
 	}) {
@@ -268,7 +296,7 @@ func TestHeadlessAntigravityAcpLoginFallsBackToProfileScopedTerminalLogin(t *tes
 		profileHome := loginIsolationProfileHome(root, core.HarnessKindAntigravity)
 		loginIsolationMkdirAll(t, profileHome)
 		loginIsolationWrite(t, filepath.Join(configDir, "config.toml"),
-			[]byte(fmt.Sprintf("version = 23\n\n[profiles.gemini2]\nkind = \"antigravity\"\nhome = \"%s\"\n", profileHome)), 0o644)
+			[]byte(fmt.Sprintf("version = 23\n\n[profiles.gemini2]\nkind = \"antigravity\"\nhome = %q\n", profileHome)), 0o644)
 
 		// Fake `agy` (regular executable so `find_command` canonicalization
 		// keeps its path) that:
@@ -306,7 +334,7 @@ while IFS= read -r line; do
 done
 `, core.AntigravityVersion)
 		loginIsolationFakeManagedAntigravity(t, root, script)
-		loginIsolationWrite(t, filepath.Join(tools, "agy"), []byte(script), 0o755)
+		loginIsolationInstallAgy(t, tools, script)
 	}) {
 		return
 	}

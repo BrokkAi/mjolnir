@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 var sshProbe = []string{"ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5", "git@github.com"}
@@ -60,7 +61,7 @@ func (bareHostSsh) isBareHost()   {}
 func bareHostLocation(self bareHost) string {
 	switch host := self.(type) {
 	case bareHostLocal:
-		return "this machine"
+		return l10n.T("this machine")
 	case bareHostSsh:
 		return host.value.Destination
 	default:
@@ -132,7 +133,7 @@ func probeGithubSSH(host bareHost, executor core.CommandExecutor) githubSsh {
 	if strings.Contains(stderr, "successfully authenticated") || strings.Contains(stdout, "successfully authenticated") {
 		return githubSshAuthenticated{}
 	}
-	reported := "no output"
+	reported := l10n.T("no output")
 	for _, line := range docRustLines(stderr) {
 		if line = strings.TrimSpace(line); line != "" {
 			reported = line
@@ -175,7 +176,7 @@ func probeHTTPSCredentials(host bareHost, executor core.CommandExecutor) httpsCr
 	).WithSensitiveStdin([]byte("protocol=https\nhost=github.com\n\n"))
 	command.SensitiveOutput = true
 	output, err := executor.Execute(&command)
-	const noHelper = "no Git credential helper supplies a password for github.com"
+	noHelper := l10n.T("no Git credential helper supplies a password for github.com")
 	switch {
 	case err == nil && output.Status == 0:
 		for _, line := range bytes.Split(output.Stdout, []byte("\n")) {
@@ -187,9 +188,9 @@ func probeHTTPSCredentials(host bareHost, executor core.CommandExecutor) httpsCr
 	case err == nil:
 		return httpsCredentialsUnavailable{value: noHelper}
 	case isCommandTimedOut(err):
-		return httpsCredentialsUnavailable{value: "`git credential fill` did not answer in time; a credential helper may be waiting for input"}
+		return httpsCredentialsUnavailable{value: l10n.T("`git credential fill` did not answer in time; a credential helper may be waiting for input")}
 	default:
-		return httpsCredentialsUnavailable{value: fmt.Sprintf("could not run `git credential fill`: %s", alternate(err))}
+		return httpsCredentialsUnavailable{value: l10n.F("could not run `git credential fill`: %s", alternate(err))}
 	}
 }
 
@@ -238,26 +239,26 @@ func githubAccessCheck(checkID string, title string, host bareHost, executor cor
 		for _, index := range indexes {
 			names = append(names, remotesByIndex[index])
 		}
-		return strings.Join(names, " and ")
+		return joinAnd(names)
 	}
 	switch {
 	case refusal == nil && httpsGap == nil:
 		var route string
 		switch {
 		case len(overSSH) == 0:
-			route = fmt.Sprintf("GitHub over HTTPS: Git on %s rewrites SSH GitHub URLs to HTTPS, and a Git credential helper there supplies github.com credentials.", location)
+			route = l10n.F("GitHub over HTTPS: Git on %s rewrites SSH GitHub URLs to HTTPS, and a Git credential helper there supplies github.com credentials.", location)
 		case len(overHTTPS) == 0:
-			route = fmt.Sprintf("GitHub over SSH: `ssh -T git@github.com` authenticates noninteractively on %s.", location)
+			route = l10n.F("GitHub over SSH: `ssh -T git@github.com` authenticates noninteractively on %s.", location)
 		default:
-			route = fmt.Sprintf("GitHub over SSH for %s and over HTTPS for %s: on %s, `ssh -T git@github.com` authenticates and a Git credential helper supplies github.com credentials.", remotes(overSSH), remotes(overHTTPS), location)
+			route = l10n.F("GitHub over SSH for %s and over HTTPS for %s: on %s, `ssh -T git@github.com` authenticates and a Git credential helper supplies github.com credentials.", remotes(overSSH), remotes(overHTTPS), location)
 		}
 		return doctorCheckReady(checkID, title, route)
 	case refusal == nil:
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("Git on %s rewrites %s to HTTPS, but %s. Mjolnir's source fetch and publication checks there will fail for those GitHub remotes; agents' pushes in a session use the session's synced GitHub token instead.", location, remotes(overHTTPS), *httpsGap),
-			fmt.Sprintf("On %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH). Or, if that host uses a GitHub SSH key, remove the rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`. Rerun `mj doctor` afterwards.", location),
+			l10n.F("Git on %s rewrites %s to HTTPS, but %s. Mjolnir's source fetch and publication checks there will fail for those GitHub remotes; agents' pushes in a session use the session's synced GitHub token instead.", location, remotes(overHTTPS), *httpsGap),
+			l10n.F("On %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH). Or, if that host uses a GitHub SSH key, remove the rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`. Rerun `mj doctor` afterwards.", location),
 		)
 	case httpsGap == nil:
 		fixes := make([]string, 0, len(overSSH))
@@ -267,14 +268,14 @@ func githubAccessCheck(checkID string, title string, host bareHost, executor cor
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("A Git credential helper on %s supplies github.com credentials, but Git there does not rewrite %s to HTTPS, and SSH fails: %s. Agents' pushes to SSH GitHub remotes will fail.", location, remotes(overSSH), sshGap(refusal)),
-			fmt.Sprintf("On %s, run %s, then rerun `mj doctor`.", location, strings.Join(fixes, " and ")),
+			l10n.F("A Git credential helper on %s supplies github.com credentials, but Git there does not rewrite %s to HTTPS, and SSH fails: %s. Agents' pushes to SSH GitHub remotes will fail.", location, remotes(overSSH), sshGap(refusal)),
+			l10n.F("On %s, run %s, then rerun `mj doctor`.", location, joinAnd(fixes)),
 		)
 	default:
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("%s cannot reach GitHub noninteractively. SSH: %s. HTTPS: %s.", location, sshGap(refusal), *httpsGap),
+			l10n.F("%s cannot reach GitHub noninteractively. SSH: %s. HTTPS: %s.", location, sshGap(refusal), *httpsGap),
 			noAccessRemediation(location, refusal.kind, len(overHTTPS) > 0),
 		)
 	}
@@ -283,13 +284,13 @@ func githubAccessCheck(checkID string, title string, host bareHost, executor cor
 func sshGap(refusal *sshRefusal) string {
 	switch refusal.kind {
 	case sshFailureUntrustedHostKey:
-		return fmt.Sprintf("GitHub's host key is unknown or has changed (%s)", refusal.reported)
+		return l10n.F("GitHub's host key is unknown or has changed (%s)", refusal.reported)
 	case sshFailureUnauthenticated:
-		return fmt.Sprintf("GitHub accepted no SSH key (%s)", refusal.reported)
+		return l10n.F("GitHub accepted no SSH key (%s)", refusal.reported)
 	case sshFailureUnreachable:
-		return fmt.Sprintf("github.com did not answer (%s)", refusal.reported)
+		return l10n.F("github.com did not answer (%s)", refusal.reported)
 	default:
-		return fmt.Sprintf("`ssh -T git@github.com` failed (%s)", refusal.reported)
+		return l10n.F("`ssh -T git@github.com` failed (%s)", refusal.reported)
 	}
 }
 
@@ -299,18 +300,18 @@ func noAccessRemediation(location string, ssh sshFailure, rewritten bool) string
 	var sshFix string
 	switch ssh {
 	case sshFailureUntrustedHostKey:
-		sshFix = fmt.Sprintf("Trust GitHub's SSH host key on %s: run `ssh -T git@github.com` there by hand, accept the key only if its fingerprint matches %s, and if the key changed run `ssh-keygen -R github.com` first", location, fingerprintsURL)
+		sshFix = l10n.F("Trust GitHub's SSH host key on %s: run `ssh -T git@github.com` there by hand, accept the key only if its fingerprint matches %s, and if the key changed run `ssh-keygen -R github.com` first", location, fingerprintsURL)
 	case sshFailureUnreachable:
-		sshFix = fmt.Sprintf("Make sure %s can reach github.com on port 22, then add a GitHub SSH key there", location)
+		sshFix = l10n.F("Make sure %s can reach github.com on port 22, then add a GitHub SSH key there", location)
 	default:
-		sshFix = fmt.Sprintf("Add a GitHub SSH key to %s (`ssh-keygen -t ed25519`, then add the public key at https://github.com/settings/keys)", location)
+		sshFix = l10n.F("Add a GitHub SSH key to %s (`ssh-keygen -t ed25519`, then add the public key at https://github.com/settings/keys)", location)
 	}
 	if rewritten {
-		sshFix = fmt.Sprintf("%s, and remove the HTTPS rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`", sshFix)
+		sshFix = l10n.F("%s, and remove the HTTPS rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`", sshFix)
 	}
 	commands := rewriteCommands()
 	scpRewrite, sshRewrite := commands[0], commands[1]
-	return fmt.Sprintf("%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `mj doctor` afterwards.", sshFix, location, scpRewrite, sshRewrite)
+	return l10n.F("%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `mj doctor` afterwards.", sshFix, location, scpRewrite, sshRewrite)
 }
 
 // bareHostEnv is one `(&str, &str)` environment pair of `BareHost::command`.

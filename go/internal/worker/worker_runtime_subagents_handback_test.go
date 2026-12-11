@@ -1,6 +1,6 @@
 // Port of mj-worker/src/worker_runtime/subagents/handback_tests.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

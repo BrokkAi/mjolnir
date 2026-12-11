@@ -410,7 +410,6 @@ type ControllerActionNew struct {
 	NoLaterHistory bool `json:"no_later_history,omitempty" serde:"default"`
 	// Subagents omitted uses the selected profile's subagent setting.
 	Subagents    *core.SubagentPolicy `json:"subagents" serde:"default"`
-	Oracle       *bool                `json:"oracle,omitempty" serde:"default"`
 	OracleChoice *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
 	// Review for this session. Omitted (nil) follows `[review]`; decoded by
 	// deserializeSessionReview.
@@ -896,10 +895,10 @@ func (ActionOutcomeFailed) SessionID() *string         { return nil }
 
 func (ActionOutcomeAccepted) rejection() *apiError { return nil }
 func (ActionOutcomeSessionBusy) rejection() *apiError {
-	return newApiError(http.StatusConflict, "another operation is already running for this session")
+	return newApiErrorf(http.StatusConflict, "another operation is already running for this session")
 }
 func (ActionOutcomeNotCancellable) rejection() *apiError {
-	return newApiError(http.StatusConflict, "the session has no cancellable operation")
+	return newApiErrorf(http.StatusConflict, "the session has no cancellable operation")
 }
 
 // rejection: a refusal is a precondition the caller can fix, so it answers 4xx
@@ -910,11 +909,7 @@ func (o ActionOutcomeRefused) rejection() *apiError {
 	if o.Refusal.Kind() == core.RefusalKindPrecondition {
 		status = http.StatusConflict
 	}
-	var code *string
-	if value, ok := o.Refusal.Code(); ok {
-		code = &value
-	}
-	return newApiError(status, o.Refusal.Message()).withCode(code)
+	return apiErrorFromRefusal(status, o.Refusal)
 }
 func (o ActionOutcomeFailed) rejection() *apiError {
 	return newApiError(

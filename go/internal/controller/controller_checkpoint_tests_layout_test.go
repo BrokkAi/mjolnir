@@ -21,16 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// checkpointTestsSkipOnWindows is Rust's `#[cfg_attr(windows, ignore = ...)]`.
-func checkpointTestsSkipOnWindows(t *testing.T, reason string) {
-	t.Helper()
-}
-
-// checkpointTestsRequireUnix is Rust's `#[cfg(unix)]` on a test.
-func checkpointTestsRequireUnix(t *testing.T) {
-	t.Helper()
-}
-
 // managedWorktreeExportCapture builds the layout for a managed-worktree
 // session whose worktree holds one commit of its own, and returns the capture
 // along with the commits it has to distinguish.
@@ -68,7 +58,6 @@ func managedWorktreeExportCapture(t *testing.T, clearRecordedBase bool) (checkpo
 // directory but claims no Git state, so a restore can never rewrite or check
 // out the user's own files there.
 func TestAPlainProjectDirectoryIsCapturedWithoutGit(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1292: a bare project directory runs mkdir and requires POSIX paths")
 	skipWhenUnported(t, func() {
 		directory := t.TempDir()
 		requireNoError(t, os.WriteFile(filepath.Join(directory, "todo.md"), []byte("# todo\n"), 0o666))
@@ -117,7 +106,6 @@ func TestAPlainProjectDirectoryIsCapturedWithoutGit(t *testing.T) {
 
 // Hard-won: 074faa0c0155: managed worktree checkpoints omitted every commit after using the live HEAD as base
 func TestAManagedWorktreeCheckpointBundlesFromTheRecordedBase(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	skipWhenUnported(t, func() {
 		capture, creationCommit, worktreeHead := managedWorktreeExportCapture(t, false)
 		if capture.Mode != checkpoint.CheckpointRepositoryCaptureDeltaFrom {
@@ -134,7 +122,6 @@ func TestAManagedWorktreeCheckpointBundlesFromTheRecordedBase(t *testing.T) {
 
 // Hard-won: 074faa0c0155: legacy managed worktree checkpoints omitted commits by using the live HEAD as base
 func TestAManagedWorktreeWithoutARecordedBaseUsesItsBranchCreationCommit(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	skipWhenUnported(t, func() {
 		capture, creationCommit, worktreeHead := managedWorktreeExportCapture(t, true)
 		if capture.Mode != checkpoint.CheckpointRepositoryCaptureDeltaFrom {

@@ -1,7 +1,7 @@
 // Port of the tests in mj-worker/src/worker_runtime/subagents.rs (its
 // `tests` and `review_gate_tests` modules) and their test-only helpers.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -15,9 +15,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -26,6 +26,30 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
 )
+
+func expectedTestWorker(root string) string {
+	name := "hel"
+	if runtime.GOOS == "windows" {
+		name = "hel.exe"
+	}
+	return filepath.Join(root, name)
+}
+
+func assertClaudeMailboxHandler(t *testing.T, handler any, root string) {
+	t.Helper()
+	command, _ := subagentsGet(handler, "command").(string)
+	if runtime.GOOS == "windows" {
+		want := []string{"worker", "mailbox-hook", "--socket", filepath.Join(root, "control.sock"), "--event", "PostToolBatch"}
+		if command != expectedTestWorker(root) || !slices.Equal(subagentsStrings(subagentsGet(handler, "args")), want) {
+			t.Fatalf("Windows mailbox hook = %v", handler)
+		}
+		return
+	}
+	want := fmt.Sprintf("%s%s worker mailbox-hook --socket %s --event PostToolBatch", claudeMailboxHookMarker, core.PosixQuote(subagentsExecutable(t)), core.PosixQuote(filepath.Join(root, "control.sock")))
+	if command != want {
+		t.Fatalf("mailbox command = %q, want %q", command, want)
+	}
+}
 
 // configureCodexMCP registers the owned server in Codex's session-private
 // profile (Rust's test-only configure_codex_mcp).
@@ -184,16 +208,8 @@ func subagentsExecutable(t *testing.T) string {
 // subagentsSocketPair is Rust's UnixStream::pair.
 func subagentsSocketPair(t *testing.T) (net.Conn, net.Conn) {
 	t.Helper()
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	subagentsMust(t, err)
-	conn := func(fd int, name string) net.Conn {
-		file := os.NewFile(uintptr(fd), name)
-		defer file.Close()
-		connection, err := net.FileConn(file)
-		subagentsMust(t, err)
-		return connection
-	}
-	return conn(fds[0], "client"), conn(fds[1], "server")
+	client, server := testUnixStreamPair(t)
+	return client, server
 }
 
 // subagentsServeOnce runs subagentsServeOne on its own goroutine; the
@@ -342,6 +358,7 @@ func TestSubscribeProfilesRemoveLegacyRegistrationAndPassGate(t *testing.T) {
 
 // Hard-won: #1473: OpenCode must retain each message before acknowledging the relay lease.
 func TestOpencodeMailboxPluginRetainsBeforeAckAndDeduplicatesRetries(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	root := t.TempDir()
 	environment := map[string]string{
 		"OPENCODE_CONFIG_CONTENT": "{ // keep user plugins\n\"plugins\": [\"user-plugin\"], \"permissions\": [] }",
@@ -499,7 +516,7 @@ func TestAKimiReviewerRegistersHandbackInItsPrivateRuntimeProfile(t *testing.T) 
 	if subagentsGet(server, "runtime_id") != "local" || subagentsGet(server, "transport") != "stdio" {
 		t.Fatalf("server = %v", server)
 	}
-	if subagentsGet(server, "command") != filepath.Join(root, "hel") {
+	if subagentsGet(server, "command") != expectedTestWorker(root) {
 		t.Fatalf("server = %v", server)
 	}
 	expected := []string{"worker", "subagent-mcp", "--socket", filepath.Join(root, SubagentSocket), "--harness", "kimi", "--role", "child"}
@@ -564,7 +581,7 @@ func TestClaudeProfileRepairAcceptsSymlinkedAncestorsWithDifferentPathSpellings(
 			t.Fatalf("%s: the hook must be installed", home)
 		}
 		config := subagentsJSONFile(t, filepath.Join(home, ".claude.json"))
-		if subagentsGet(config, "mcpServers", "mj-agents", "command") != filepath.Join(root, "hel") {
+		if subagentsGet(config, "mcpServers", "mj-agents", "command") != expectedTestWorker(root) {
 			t.Fatalf("config = %v", config)
 		}
 		settings := subagentsJSONFile(t, filepath.Join(home, "settings.json"))
@@ -577,10 +594,7 @@ func TestClaudeProfileRepairAcceptsSymlinkedAncestorsWithDifferentPathSpellings(
 		}) {
 			t.Fatalf("allow = %q", got)
 		}
-		command := subagentsGet(settings, "hooks", "PostToolBatch", 0, "hooks", 0, "command").(string)
-		if !strings.HasSuffix(command, fmt.Sprintf("--socket %s --event PostToolBatch", core.PosixQuote(filepath.Join(root, "control.sock")))) {
-			t.Fatalf("command = %s", command)
-		}
+		assertClaudeMailboxHandler(t, subagentsGet(settings, "hooks", "PostToolBatch", 0, "hooks", 0), root)
 	}
 }
 
@@ -630,7 +644,7 @@ func TestClaudeMailboxHookResolvesTheWorkerSocketAndPreservesProfileSettings(t *
 		hooks, _ := subagentsGet(group, "hooks").([]any)
 		for _, hook := range hooks {
 			command, _ := subagentsGet(hook, "command").(string)
-			if strings.HasPrefix(command, claudeMailboxHookMarker) {
+			if strings.HasPrefix(command, claudeMailboxHookMarker) || (runtime.GOOS == "windows" && command == expectedTestWorker(workerRoot)) {
 				mailboxHooks = append(mailboxHooks, hook.(map[string]any))
 			}
 		}
@@ -641,11 +655,7 @@ func TestClaudeMailboxHookResolvesTheWorkerSocketAndPreservesProfileSettings(t *
 	if mailboxHooks[0]["timeout"] != float64(core.MailboxHookTimeoutSecs) {
 		t.Fatalf("timeout = %v", mailboxHooks[0]["timeout"])
 	}
-	expectedCommand := fmt.Sprintf("%s%s worker mailbox-hook --socket %s --event PostToolBatch",
-		claudeMailboxHookMarker, core.PosixQuote(subagentsExecutable(t)), core.PosixQuote(filepath.Join(workerRoot, "control.sock")))
-	if mailboxHooks[0]["command"] != expectedCommand {
-		t.Fatalf("command = %v", mailboxHooks[0]["command"])
-	}
+	assertClaudeMailboxHandler(t, mailboxHooks[0], workerRoot)
 
 	subagentsWrite(t, path, `{"model":"opus"}`)
 	hooked, err = configureClaudeMailboxHook(workerRoot, "session", stagedHome)
@@ -657,9 +667,7 @@ func TestClaudeMailboxHookResolvesTheWorkerSocketAndPreservesProfileSettings(t *
 	if repaired["model"] != "opus" {
 		t.Fatalf("repaired = %v", repaired)
 	}
-	if command, _ := subagentsGet(repaired, "hooks", "PostToolBatch", 0, "hooks", 0, "command").(string); !strings.HasPrefix(command, claudeMailboxHookMarker) {
-		t.Fatalf("command = %v", command)
-	}
+	assertClaudeMailboxHandler(t, subagentsGet(repaired, "hooks", "PostToolBatch", 0, "hooks", 0), workerRoot)
 
 	// An earlier local session ran from the person's own home, and its
 	// staged path links there. Neither path may be edited.
@@ -699,10 +707,7 @@ func TestClaudeMailboxHookRepairsARemoteProfileOutsideTheWorkerRoot(t *testing.T
 		t.Fatal("the hook must be repaired")
 	}
 	settings := subagentsJSONFile(t, filepath.Join(home, "settings.json"))
-	command := subagentsGet(settings, "hooks", "PostToolBatch", 0, "hooks", 0, "command").(string)
-	if !strings.HasSuffix(command, fmt.Sprintf("--socket %s --event PostToolBatch", core.PosixQuote(filepath.Join(root, "control.sock")))) {
-		t.Fatalf("command = %s", command)
-	}
+	assertClaudeMailboxHandler(t, subagentsGet(settings, "hooks", "PostToolBatch", 0, "hooks", 0), root)
 
 	// Another session's profile, or one that is not under `profiles`, is
 	// not this session's.
@@ -836,6 +841,12 @@ func TestCodexThreadMailboxHookPreservesOverridesAndTrustsOnlyItsHandler(t *test
 		t.Fatalf("config = %v", config)
 	}
 	groups := subagentsGet(config, "hooks", "PostToolUse").([]any)
+	if runtime.GOOS == "windows" {
+		if len(groups) != 1 || !reflect.DeepEqual(groups[0], userHook) || subagentsGet(config, "hooks", "state") != nil {
+			t.Fatalf("Windows must preserve only the user hook: %v", config)
+		}
+		return
+	}
 	if !reflect.DeepEqual(groups[0], userHook) || len(groups) != 2 {
 		t.Fatalf("groups = %v", groups)
 	}
@@ -875,9 +886,7 @@ func TestMailboxHooksReplaceOldHandlersAndPreserveUserHandlers(t *testing.T) {
 	if len(claudeHooks) != 2 || subagentsGet(claudeHooks[0], "command") != "user-hook" {
 		t.Fatalf("hooks = %v", claudeHooks)
 	}
-	if command := subagentsGet(claudeHooks[1], "command").(string); !strings.HasPrefix(command, claudeMailboxHookMarker) {
-		t.Fatalf("command = %s", command)
-	}
+	assertClaudeMailboxHandler(t, claudeHooks[1], claudeRoot)
 
 	codexRoot := t.TempDir()
 	userHook := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "user-hook"}}}
@@ -893,6 +902,12 @@ func TestMailboxHooksReplaceOldHandlersAndPreserveUserHandlers(t *testing.T) {
 	var codex map[string]any
 	subagentsMust(t, json.Unmarshal([]byte(environment[subagentsCodexConfigEnv]), &codex))
 	groups := subagentsGet(codex, "hooks", "PostToolUse").([]any)
+	if runtime.GOOS == "windows" {
+		if len(groups) != 1 || !reflect.DeepEqual(groups[0], userHook) || len(subagentsGet(codex, "hooks", "state").(map[string]any)) != 0 {
+			t.Fatalf("Windows must retain only the user hook: %v", codex)
+		}
+		return
+	}
 	if len(groups) != 2 || !reflect.DeepEqual(groups[0], userHook) {
 		t.Fatalf("groups = %v", groups)
 	}
@@ -905,6 +920,7 @@ func TestMailboxHooksReplaceOldHandlersAndPreserveUserHandlers(t *testing.T) {
 }
 
 func TestClaudeDelegationLaunchesFromACheckoutAfterRemoteProfileRepair(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	for _, check := range []struct {
 		role    core.SubagentMcpRole
 		oldRoot string
@@ -916,7 +932,7 @@ func TestClaudeDelegationLaunchesFromACheckoutAfterRemoteProfileRepair(t *testin
 	} {
 		// The fake server connects to the socket by its full path, so the
 		// directory is short as Rust's tempdir is (sun_path holds 108 bytes).
-		temp, err := os.MkdirTemp("/tmp", "mj-delegation")
+		temp, err := os.MkdirTemp(testShortTempRoot(), "mj-delegation")
 		subagentsMust(t, err)
 		t.Cleanup(func() { os.RemoveAll(temp) })
 		root := filepath.Join(temp, "worker with spaces")
@@ -1300,6 +1316,9 @@ enabled = false
 `
 			subagentsWrite(t, path, originalText)
 			worker := subagentsExecutable(t)
+			if runtime.GOOS == "windows" {
+				worker = expectedTestWorker(root)
+			}
 			socket := filepath.Join(root, SubagentSocket)
 			staged, err := configureCodexMCP(root, home, &role, policy)
 			subagentsMust(t, err)
@@ -1951,14 +1970,13 @@ func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *test
 	subagentsReplyBudget = 300 * time.Millisecond
 	defer func() { subagentsReplyBudget = budget }()
 	for _, daemonReadsIt := range []bool{false, true} {
-		directory, err := os.MkdirTemp("/tmp", "")
+		directory, err := os.MkdirTemp(testShortTempRoot(), "")
 		subagentsMust(t, err)
 		t.Cleanup(func() { os.RemoveAll(directory) })
 		endpoint, err := SubagentEndpointOpen(directory)
 		subagentsMust(t, err)
 		endpoint.recordCollection()
-		listener, err := core.BindUnixListener(filepath.Join(directory, "test.sock"))
-		subagentsMust(t, err)
+		listener := testListenLocal(t, filepath.Join(directory, "test.sock"))
 		served := make(chan error, 1)
 		go func() {
 			stream, err := listener.Accept()
@@ -1968,7 +1986,7 @@ func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *test
 			}
 			served <- subagentsServeOne(context.Background(), stream, endpoint.clone())
 		}()
-		client, err := core.ConnectUnixStream(filepath.Join(directory, "test.sock"))
+		client, err := core.ConnectLocalStream(filepath.Join(directory, "test.sock"))
 		subagentsMust(t, err)
 		body, err := json.Marshal(subagentsTestRequest("r-list"))
 		subagentsMust(t, err)
@@ -2670,7 +2688,7 @@ func TestTheReviewServerIsRegisteredForEveryRoleWhenTheLaunchOffersReviewTools(t
 				if _, ok := review["alwaysLoad"]; ok {
 					t.Fatalf("review = %v", review)
 				}
-				if review["command"] != filepath.Join(root, "hel") {
+				if review["command"] != expectedTestWorker(root) {
 					t.Fatalf("review = %v", review)
 				}
 				if got := subagentsStrings(review["args"]); !slices.Equal(got, reviewArgs("claude")) {
@@ -2725,7 +2743,7 @@ func TestAProfileStagedWithReviewToolsUnderMjAgentsIsUpgradedOnStart(t *testing.
 	subagentsWrite(t, filepath.Join(home, ".claude.json"), string(staged))
 	subagentsWrite(t, filepath.Join(home, "settings.json"), `{"permissions":{"allow":["mcp__mj-agents__request_review","mcp__mj-agents__override_review"]}}`)
 	subagentsWrite(t, filepath.Join(home, "config.toml"), fmt.Sprintf(
-		"[mcp_servers.mj-agents]\ncommand = \"/old/hel\"\nargs = [\"worker\", \"subagent-mcp\", \"--socket\", \"%s\", \"--role\", \"parent\", \"--review-gate\"]\n",
+		"[mcp_servers.mj-agents]\ncommand = \"/old/hel\"\nargs = [\"worker\", \"subagent-mcp\", \"--socket\", %q, \"--role\", \"parent\", \"--review-gate\"]\n",
 		socket))
 	parent := subagentsRole(core.SubagentMcpRoleParent)
 

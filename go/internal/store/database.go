@@ -37,7 +37,10 @@ const githubQueryRevision int64 = 188
 const decisionCardsRevision int64 = 189
 const reviewCheckinCardsRevision int64 = 190
 const subagentReportMarksRevision int64 = 191
-const schemaVersion int64 = subagentReportMarksRevision
+const agentTextWatermarkRevision int64 = 192
+const finishedPinRevision int64 = 193
+const sessionNoticeWordsRevision int64 = 194
+const schemaVersion int64 = sessionNoticeWordsRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.
@@ -54,7 +57,6 @@ func TestSession(id, bundle string) core.SessionRecord {
 	acpSessionTitle := "Agent title"
 	lastCheckpointError := "temporary recovery failure"
 	return core.SessionRecord{
-		Oracle:             true,
 		WorkspaceID:        core.DefaultWorkspaceID,
 		ID:                 id,
 		Title:              "test session",

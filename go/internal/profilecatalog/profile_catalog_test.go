@@ -96,10 +96,8 @@ func TestPendingModelEffortsShareOneAttemptAndUnchangedProfilesStayWarm(t *testi
 		if len(partial.Efforts) != 0 {
 			t.Fatalf("efforts %v", partial.Efforts)
 		}
-		if !slices.ContainsFunc(partial.Unavailable, func(reason string) bool {
-			return strings.Contains(reason, "effort discovery pending")
-		}) {
-			t.Fatalf("unavailable %v", partial.Unavailable)
+		if len(partial.Pending) == 0 {
+			t.Fatalf("pending %v (unavailable %v)", partial.Pending, partial.Unavailable)
 		}
 		// Adding a different profile must leave this model's pending owner
 		// intact.
@@ -728,10 +726,10 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 			}
 		}
 		for message, want := range map[string]int{
-			" message=profile discovery failed profile=": 2,
-			" message=profile discovery still failing":   3,
-			" message=profile capabilities stay unknown": 1,
-			" message=profile discovery recovered":       2,
+			" message=profile discovery failed profile_id=": 2,
+			" message=profile discovery still failing":      3,
+			" message=profile capabilities stay unknown":    1,
+			" message=profile discovery recovered":          2,
 		} {
 			if got := strings.Count(events, message); got != want {
 				t.Fatalf("%d events %q, want %d:\n%s", got, message, want, events)

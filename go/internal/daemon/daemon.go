@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -252,20 +253,24 @@ func (quotaRefreshIntentProbeProfiles) isQuotaRefreshIntent()    {}
 type surfaceNotice struct {
 	notice     wiretypes.RuntimeNotice
 	publicText *string
+	// publicWords is publicText in pieces, when it was made in pieces.
+	publicWords *l10n.Message
 }
 
 type RuntimeState struct {
-	mailboxWake      mailboxReconcileWake
-	launchID         *string
-	attachmentsField async.Mutex[map[string]attachment]
-	phoneStatusField async.Mutex[client.WebViewerStatus]
-	WebViewer        *ViewerControl
-	apiCredential    async.OnceLock[string]
-	everAttached     atomic.Bool
-	revisions        runtimeRevisions
-	workspacesTx     *async.WatchSender[[]core.WorkspaceRecord]
-	workspaceRefresh async.Mutex[struct{}]
-	sessionManager   sessionruntime.SessionManagerControl
+	forceDestroyPreemptTimeout time.Duration
+	startupRetryBackoff        time.Duration
+	mailboxWake                mailboxReconcileWake
+	launchID                   *string
+	attachmentsField           async.Mutex[map[string]attachment]
+	phoneStatusField           async.Mutex[client.WebViewerStatus]
+	WebViewer                  *ViewerControl
+	apiCredential              async.OnceLock[string]
+	everAttached               atomic.Bool
+	revisions                  runtimeRevisions
+	workspacesTx               *async.WatchSender[[]core.WorkspaceRecord]
+	workspaceRefresh           async.Mutex[struct{}]
+	sessionManager             sessionruntime.SessionManagerControl
 	// Shared with the role-assignment sync task, which invalidates the
 	// owner's last persisted snapshot when a write fails.
 	ownerField   *async.Mutex[runtimeStateOwner]

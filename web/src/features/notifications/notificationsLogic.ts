@@ -3,6 +3,7 @@
 
 import type {
   DecisionCard,
+  NotificationDismissal,
   NotificationMessageSelector,
   NotificationStackEntry,
   SessionAttention,
@@ -19,6 +20,11 @@ export interface InboxItem {
   timestamp: number;
 }
 
+export interface AcceptedDismissal {
+  target: string;
+  card: boolean;
+}
+
 const BADGE_RANK: Record<InboxBadge, number> = {
   needs_input: 0,
   important: 1,
@@ -31,9 +37,43 @@ function isFailedAttention(attention: SessionAttention | undefined): boolean {
   return attention === 'failed' || attention === 'unreachable';
 }
 
-/** `notifications_ignored` is a detail-only field; summary rows may omit it. */
+/** A session whose failure needs a person, not merely a status row. */
+export function isFailedSession(row: SessionRow): boolean {
+  return isFailedAttention(row.attention);
+}
+
+/**
+ * The dismissal the daemon currently publishes. A card owns its own dismissal;
+ * a failed session without a card falls back to the row's dismissal.
+ */
+export function publishedDismissal(row: SessionRow): NotificationDismissal | null {
+  if (row.notification_card) return row.notification_card.dismissal;
+  if (!isFailedSession(row)) return null;
+  return row.notification_dismissal ?? null;
+}
+
+/** The target a Dismiss button would send right now. */
+export function dismissalTarget(row: SessionRow): NotificationDismissal | null {
+  return row.notification_card
+    ? row.notification_card.dismissal
+    : row.notification_dismissal ?? null;
+}
+
+export function acceptedMatches(
+  row: SessionRow,
+  accepted: Record<string, AcceptedDismissal>,
+): boolean {
+  const seen = accepted[row.id];
+  if (!seen) return false;
+  return (
+    seen.card === Boolean(row.notification_card) &&
+    seen.target === JSON.stringify(publishedDismissal(row))
+  );
+}
+
+/** Whether this session's notifications are muted on the server. */
 export function notificationsIgnored(row: SessionRow): boolean {
-  return (row as { notifications_ignored?: boolean }).notifications_ignored === true;
+  return row.notifications_ignored === true;
 }
 
 /**
@@ -108,10 +148,9 @@ export function badgeTone(badge: InboxBadge): string {
 
 /**
  * Every session needing attention, newest first, with priority breaking ties.
- * Muted notifications do not appear. Activity is a pure feed: nothing here
- * is dismissed or muted from the card itself.
+ * Ignored and already-dismissed notifications do not appear.
  */
-export function inboxItems(rows: Iterable<SessionRow>): InboxItem[] {
+export function inboxItems(rows: Iterable<SessionRow>, accepted: Record<string, AcceptedDismissal> = {}): InboxItem[] {
   const items: InboxItem[] = [];
   for (const row of rows) {
     if (notificationsIgnored(row)) continue;
@@ -123,6 +162,7 @@ export function inboxItems(rows: Iterable<SessionRow>): InboxItem[] {
       attention === 'important' ||
       isFailedAttention(attention);
     if (!include) continue;
+    if (acceptedMatches(row, accepted)) continue;
     items.push({
       row,
       badge: inboxBadge(row),

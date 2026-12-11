@@ -133,11 +133,7 @@ func SpeechRuntimeDownloadBytes() (uint64, error) {
 }
 
 func speechRoot(environment map[string]string) (string, error) {
-	cacheRoot, err := core.ManagedHarnessCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(cacheRoot), "speech"), nil
+	return core.SpeechRuntimeCacheRoot(environment)
 }
 
 // runtimeAt is the runtime an install directory holds, and whether every file
@@ -250,7 +246,7 @@ func (m *speechManifest) ensure(ctx context.Context, environment map[string]stri
 	if err != nil {
 		return SpeechRuntime{}, err
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	staged, _ := m.runtimeAt(staging, engine)
 	for _, directory := range []string{filepath.Dir(staged.Encoder), filepath.Dir(staged.Program)} {
 		if err := os.MkdirAll(directory, 0o777); err != nil {
@@ -332,7 +328,7 @@ func extractBzip2Members(ctx context.Context, archive string, members map[string
 	if err != nil {
 		return fmt.Errorf("open archive %s: %w", archive, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	reader := tar.NewReader(bzip2.NewReader(cancellableReader{ctx: ctx, inner: bufio.NewReaderSize(file, 1024*1024)}))
 	remaining := len(members)
 	found := map[string]bool{}

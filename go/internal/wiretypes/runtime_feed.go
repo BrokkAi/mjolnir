@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // FeedMarshalJSON encodes v as serde_json does for the shapes here: without
@@ -283,47 +284,14 @@ func (p RuntimeProjection) MarshalJSON() ([]byte, error) {
 	if value.SubagentParents == nil {
 		value.SubagentParents = SortedStringSet{}
 	}
-	encoded, err := FeedMarshalJSON(value)
-	if err != nil {
-		return nil, err
+	wrapped := struct {
+		plain
+		EnvironmentOwners *core.SnapshotMap[string, string] `json:"environment_owners,omitempty"`
+	}{plain: value}
+	if !value.EnvironmentOwners.IsEmpty() {
+		wrapped.EnvironmentOwners = &value.EnvironmentOwners
 	}
-	return feedOmitEmptyMembers(encoded, "environment_owners")
-}
-
-// feedOmitEmptyMembers removes each named member whose value is an empty
-// object or list: serde's skip_serializing_if = "is_empty" on a map that Go
-// encodes as a struct, where omitempty does not apply.
-func feedOmitEmptyMembers(encoded []byte, names ...string) ([]byte, error) {
-	value, err := jsonvalue.Parse(encoded)
-	if err != nil {
-		return nil, err
-	}
-	object, ok := value.(jsonvalue.Object)
-	if !ok {
-		return encoded, nil
-	}
-	changed := false
-	for _, name := range names {
-		member, found := object.Get(name)
-		if !found {
-			continue
-		}
-		empty := false
-		switch typed := member.(type) {
-		case jsonvalue.Object:
-			empty = len(typed) == 0
-		case []any:
-			empty = len(typed) == 0
-		}
-		if empty {
-			object.Delete(name)
-			changed = true
-		}
-	}
-	if !changed {
-		return encoded, nil
-	}
-	return jsonvalue.Marshal(object)
+	return FeedMarshalJSON(wrapped)
 }
 
 // Equal is Rust's derived PartialEq.
@@ -2226,4 +2194,24 @@ func serializeClientProjection(projection any) ([]byte, error) {
 		object.Set("last_turn_outcome", outcomeObject)
 	}
 	return jsonvalue.Marshal(object)
+}
+
+// NoticesIn is the frame with the notices it carries worded in l's language:
+// the daemon serves terminals of several languages from one publication, so
+// each response words them for the client it answers. The frame itself is not
+// changed; a notice made as a plain sentence stays English.
+func (f RuntimeFrame) NoticesIn(l l10n.Localizer) RuntimeFrame {
+	if f.Projection != nil {
+		projection := *f.Projection
+		projection.Metadata.Notices = NoticesIn(projection.Metadata.Notices, l)
+		f.Projection = &projection
+	}
+	if f.Changes != nil && f.Changes.Metadata != nil {
+		changes := *f.Changes
+		metadata := *changes.Metadata
+		metadata.Notices = NoticesIn(metadata.Notices, l)
+		changes.Metadata = &metadata
+		f.Changes = &changes
+	}
+	return f
 }

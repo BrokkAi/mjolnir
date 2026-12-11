@@ -16,6 +16,7 @@ import (
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func projectionEvent(t testing.TB, previous *core.MaterializedSession, observation core.RelayObservation) core.RelayEvent {
@@ -769,7 +770,7 @@ func TestGoldenMailboxDeliveryTranscript(t *testing.T) {
 
 	// A wake starts an autonomous turn, with no invented local user prompt.
 	projectionApplyObservation(t, &session, projectionStarted("mailbox-wake-mixed-events", 700))
-	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Working on the delivered messages."))
+	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Working on the delivered "))
 	// Hook acknowledgments can carry a batch, and a replay must retain each
 	// original position rather than append another copy.
 	hookMessages := []core.MailboxEvent{
@@ -792,7 +793,9 @@ func TestGoldenMailboxDeliveryTranscript(t *testing.T) {
 	delivered := projectionHookDelivery(hookMessages, "PostToolUse", "batch-lease")
 	projectionApplyObservation(t, &session, delivered)
 	projectionApplyObservation(t, &session, delivered)
-	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Responding after delivery."))
+	// A delivery mid-stream does not split the agent's message: the rest of
+	// it joins the same row, and the delivered rows follow the message.
+	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("messages."))
 
 	question, err := core.ElicitationRequestFromACPParams("away-question", json.RawMessage(`{
 		"mode":"form", "sessionId":"session", "message":"Claude Code requests permission:\ntouch afk-created.txt",
@@ -1807,6 +1810,9 @@ func TestACancelOfATurnTheHarnessStartedEndsItAsInterrupted(t *testing.T) {
 func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session-1")
 	projectionApplyObservation(t, &session, projectionAgentChunk("hel", "answer-1"))
+	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 100 {
+		t.Fatalf("first text watermark = %v", session.LastAgentTextAtMs)
+	}
 	if latest := session.Transcript[0].LatestContentEventOrdinal; latest == nil || *latest != 1 {
 		t.Fatalf("latest content ordinal = %v", latest)
 	}
@@ -1815,6 +1821,9 @@ func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	}
 
 	projectionApplyObservation(t, &session, projectionAgentChunk("lo", "answer-1"))
+	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 200 {
+		t.Fatalf("appended text watermark = %v", session.LastAgentTextAtMs)
+	}
 	if session.UnreadAgentMessagesAfter(0) != 1 || session.UnreadAgentMessagesAfter(1) != 1 {
 		t.Fatal("unread agent messages after the second chunk")
 	}
@@ -1830,6 +1839,10 @@ func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	}
 
 	projectionApplyObservation(t, &session, projectionPromptCompleted("prompt-1", "end_turn"))
+	// Closing the stream changes the item but carries no text.
+	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 200 {
+		t.Fatalf("text watermark after the turn closed = %v", session.LastAgentTextAtMs)
+	}
 	if latest := session.Transcript[0].LatestContentEventOrdinal; latest == nil || *latest != 2 {
 		t.Fatalf("latest content ordinal = %v", latest)
 	}
@@ -1923,6 +1936,13 @@ func TestBackwardRelayClockNeverRegressesTranscriptChangeTimes(t *testing.T) {
 	}
 	if activity := session.GetLastActivityAtMs(); activity == nil || *activity != 1_000 {
 		t.Fatalf("last activity = %v", activity)
+	}
+	retired := projectionEvent(t, &session, core.RelayObservationFinishedKeysRetired{EventKeys: []string{core.SubagentReportKey("parent", "child", nil)}})
+	retired.RecordedAtMs = 2_000
+	projectionRedigest(t, &retired)
+	projectionApply(t, &session, retired)
+	if activity := session.GetLastActivityAtMs(); activity == nil || *activity != 1_000 {
+		t.Fatalf("retirement changed last activity = %v", activity)
 	}
 }
 
@@ -2621,6 +2641,48 @@ func TestClearPreservesHistoryAndAddsOneDurableContextBoundary(t *testing.T) {
 	}
 }
 
+// A notice the relay journal holds with its words becomes a system line that
+// keeps them, so each reader words it; one without words stays plain text.
+func TestARecordedNoticeBecomesASystemLineThatKeepsItsWords(t *testing.T) {
+	session := core.MaterializedSessionEmpty("notice-words")
+	words := l10n.Msg("Settings")
+	projectionApplyObservation(t, &session, core.RelayObservationNotice{Message: words.English(), Words: &words})
+	projectionApplyObservation(t, &session, core.RelayObservationNotice{Message: "Written without words"})
+	var lines []core.TranscriptBodySystem
+	for _, item := range session.Transcript {
+		if body, ok := item.Body.(core.TranscriptBodySystem); ok {
+			lines = append(lines, body)
+		}
+	}
+	if len(lines) != 2 {
+		t.Fatalf("the transcript holds %d system lines, want 2: %+v", len(lines), lines)
+	}
+	if lines[0].Text != "Settings" || lines[0].Words == nil || lines[0].Words.In(l10n.For("fr")) != "Paramètres" {
+		t.Errorf("the recorded line is %+v, want its English text and its words", lines[0])
+	}
+	if lines[1].Text != "Written without words" || lines[1].Words != nil {
+		t.Errorf("the plain line is %+v, want English text only", lines[1])
+	}
+}
+
+// The lines the projection writes itself from what the worker observed carry
+// their words too, so a warning reads in each reader's language while the
+// English text beside it stays what an older reader and the log show.
+func TestAWarningTheWorkerObservedBecomesASystemLineWordedForEachReader(t *testing.T) {
+	session := core.MaterializedSessionEmpty("warning-words")
+	projectionApplyObservation(t, &session, core.RelayObservationWarning{Message: "disk is nearly full"})
+	var line core.TranscriptBodySystem
+	for _, item := range session.Transcript {
+		if body, ok := item.Body.(core.TranscriptBodySystem); ok {
+			line = body
+		}
+	}
+	french := l10n.For("fr")
+	if line.Text != "warning: disk is nearly full" || line.Words == nil || line.Words.In(french) != french.F("warning: %s", "disk is nearly full") || line.Words.In(french) == line.Text {
+		t.Errorf("the warning line is %+v, want its English text and words that say it in French", line)
+	}
+}
+
 func TestWindowedCurrentTurnKeepsStreamingAndToolUpdatesIdenticalToFullHistory(t *testing.T) {
 	full := core.MaterializedSessionEmpty("window-stream")
 	// Multiple settled turns, with enough text to exceed a pipe buffer too.
@@ -2742,6 +2804,7 @@ func TestCanonicalRoundTripPreservesCursorAndLogicalPositions(t *testing.T) {
 	session.AppliedEventDigest = strings.Repeat("a", 64)
 	activity := int64(40)
 	session.LastActivityAtMs = &activity
+	session.LastAgentTextAtMs = &activity
 	title := "Build it"
 	session.SessionTitle = &title
 	exitCode := uint32(0)
@@ -3589,5 +3652,26 @@ func TestUnqueuedClearRejectionLeavesAcceptedOrdinalNone(t *testing.T) {
 	}
 	if result.AcceptedOrdinal != nil {
 		t.Fatalf("accepted ordinal = %d", *result.AcceptedOrdinal)
+	}
+}
+
+func TestFinishedPinsProjectFromBothDeliveryPaths(t *testing.T) {
+	current := core.MaterializedSessionEmpty("pins")
+	pin := core.FinishedKeyPin{EventKey: "subagent-finished-example", PinID: "pin-123"}
+	event := core.MailboxEvent{Key: pin.EventKey, Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "done"}}
+	for name, observation := range map[string]core.RelayObservation{
+		"wake": core.RelayObservationCommandQueued{CommandID: "mailbox-wake-test", Command: core.RelayCommandMailboxWake{Events: []core.MailboxEvent{event}}, CreatedAtMs: 1, FinishedKeyPins: []core.FinishedKeyPin{pin}},
+		"hook": core.RelayObservationMailboxEventsDelivered{EventKeys: []string{pin.EventKey}, Events: []core.MailboxEvent{event}, Path: core.MailboxDeliveryPathToolHook, FinishedKeyPins: []core.FinishedKeyPin{pin}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := projectionEvent(t, &current, observation)
+			projected, err := ProjectRelayEvent(&current, &e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(projected.Mutation.FinishedKeyPins, []core.FinishedKeyPin{pin}) {
+				t.Fatalf("pins %v", projected.Mutation.FinishedKeyPins)
+			}
+		})
 	}
 }

@@ -503,29 +503,11 @@ func open(path string) (*Connection, error) {
 	return openWriter(path)
 }
 
-// testsAllowUnpooledReaders is Rust's `cfg!(test)` inside mj-store: true
-// only in this package's own test binary (set in lib_test.go), never merely
-// because a downstream package enabled core's shared test fixtures. The
-// global flag leaked across packages: every downstream test binary that
-// called core.EnableTestFixtures forced every store read onto a fresh
-// writable connection re-parsing the whole schema (~200 ms per read under
-// -race) instead of the pooled strict readers Rust's downstream tests use.
-var testsAllowUnpooledReaders bool
-
 // openReader opens an existing database without permitting schema or data
 // mutation. Client processes use this path so an accidental write fails
 // locally instead of competing with the daemon's writer. Callers Close the
 // reader when done, as Rust drops it.
 func openReader(path string) (*reader, error) {
-	if testsAllowUnpooledReaders {
-		// Migration fixtures intentionally read older or uninitialized
-		// schemas. The unpooled connection keeps SQLite's DEFERRED default.
-		connection, err := openWritable(path)
-		if err != nil {
-			return nil, err
-		}
-		return &reader{Connection: connection}, nil
-	}
 	r, err := openReadOnlyReader(path)
 	if err == nil || !core.TestFixturesEnabled() || !shouldBootstrapTestReader(err) {
 		return r, err
@@ -5844,6 +5826,69 @@ PRAGMA user_version=%[1]d;`, reviewCheckinCardsRevision))
 			_, err = tx.Exec(subagentReportMarksSQL() + fmt.Sprintf(`
 INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
 PRAGMA user_version=%[1]d;`, subagentReportMarksRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Older explicit-column writers preserve this nullable watermark.
+	if version < agentTextWatermarkRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`ALTER TABLE materialized_sessions ADD COLUMN last_agent_text_at_ms INTEGER;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, agentTextWatermarkRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Older daemons cannot preserve pin identity through mailbox restoration.
+	if version < finishedPinRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`ALTER TABLE mailbox_delivery_state ADD COLUMN pin_id TEXT;
+UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, finishedPinRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: a nullable column. An older daemon's explicit-column INSERT
+	// leaves it NULL and its SELECT never reads it, so it records and
+	// delivers the English text, which every row keeps beside the words. O(1):
+	// no existing row is touched.
+	if version < sessionNoticeWordsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`ALTER TABLE session_notices ADD COLUMN words TEXT;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, sessionNoticeWordsRevision))
 			if err != nil {
 				return err
 			}

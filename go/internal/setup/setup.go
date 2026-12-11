@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -292,7 +291,7 @@ func HarnessCLIInstalled(kind core.HarnessKind, executor core.CommandExecutor) (
 	if targets.IsMissingCommand(err) {
 		return false, true
 	}
-	slog.Debug("installation probe unavailable: "+alternate(err), "harness", kind.ID())
+	slog.Debug("installation probe unavailable", "error", alternate(err), "harness", kind.ID())
 	return false, false
 }
 
@@ -421,10 +420,7 @@ func BuildConfig(homes []DiscoveredHome, repository *string) core.Config {
 		})
 	}
 
-	// Rust: `#[cfg(unix)]`.
-	if runtime.GOOS != "windows" {
-		config.Targets["localhost"] = core.TargetTemplateLocalBare{}
-	}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	return config
 }
 

@@ -1,6 +1,6 @@
 // Port of the tests in mj-worker/src/worker_runtime/review_capture.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -22,7 +22,7 @@ import (
 // resolved paths, and macOS temporary directories sit behind a symlink.
 func reviewCaptureTestRoot(t *testing.T) string {
 	t.Helper()
-	root, err := core.Canonicalize(t.TempDir())
+	root, err := core.Canonicalize(core.ShortTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestResolvingRepositoriesNamesRootsAndWritesNoRefs(t *testing.T) {
 	if !isOk || !isRoots {
 		t.Fatalf("missing roots: %#v", result)
 	}
-	if !slices.Equal(resolved.Roots, []string{worktree, root}) {
+	if !slices.Equal(resolved.Roots, []string{filepath.ToSlash(worktree), filepath.ToSlash(root)}) {
 		t.Fatalf("roots = %q", resolved.Roots)
 	}
 	if refs := testSupportGit(root, "for-each-ref"); refs != refsBefore {
@@ -153,7 +153,7 @@ func TestScopedPushCaptureIgnoresDirtyRootAndAcceptsLinkedWorktree(t *testing.T)
 		if len(repositories) != 1 {
 			t.Fatalf("repositories = %#v", repositories)
 		}
-		if repositories[0].Root != worktree {
+		if repositories[0].Root != filepath.ToSlash(worktree) {
 			t.Fatalf("root = %s", repositories[0].Root)
 		}
 		reviewedTree = repositories[0].CurrentTree
@@ -237,7 +237,7 @@ func TestScopedPushCaptureStartsANewWorktreeAtItsForkPoint(t *testing.T) {
 		t.Fatalf("repositories = %#v", repositories)
 	}
 	delta := repositories[0]
-	if delta.Root != worktree {
+	if delta.Root != filepath.ToSlash(worktree) {
 		t.Fatalf("root = %s", delta.Root)
 	}
 	if !reviewCaptureHasCommit(delta.BaseCommit, strings.TrimSpace(base)) {
@@ -286,7 +286,7 @@ func TestScopedPushCaptureReviewsAnOrphanWorktreeFromTheEmptyTree(t *testing.T) 
 		t.Fatalf("repositories = %#v", repositories)
 	}
 	delta := repositories[0]
-	if delta.Root != worktree {
+	if delta.Root != filepath.ToSlash(worktree) {
 		t.Fatalf("root = %s", delta.Root)
 	}
 	if delta.BaseCommit != nil {
@@ -475,7 +475,7 @@ func TestAnOverridePinsOnlyTheOverriddenRefAndSetReviewBasePromotesIt(t *testing
 	if !ok || !set.Changed {
 		t.Fatalf("set_review_base did not answer with the base: %#v", result)
 	}
-	if set.Root != repository || set.Commit != head || set.Tree != tree {
+	if set.Root != filepath.ToSlash(repository) || set.Commit != head || set.Tree != tree {
 		t.Fatalf("set = %#v", set)
 	}
 	if got := testSupportGit(repository, "rev-parse", "refs/mj/reviewed/"+tree); got != head {
@@ -775,7 +775,8 @@ func TestACaptureReportsLandingForTheChainHeadsItChecks(t *testing.T) {
 	// Before a new commit exists after landing, capture falls back to the
 	// session start and still covers landed, so it is not reported as landed.
 	atLanded := reviewCaptureCapture(nil)
-	atLanded.ChainHeads = map[string]string{root: landed}
+	gitRoot := testSupportGit(root, "rev-parse", "--show-toplevel")
+	atLanded.ChainHeads = map[string]string{gitRoot: landed}
 	atLandedResult, err := capture.Handle(ctx, atLanded)
 	if err != nil {
 		t.Fatalf("at landed head: %v", err)
@@ -793,8 +794,8 @@ func TestACaptureReportsLandingForTheChainHeadsItChecks(t *testing.T) {
 		heads map[string]string
 		want  []string
 	}{
-		{"landed", map[string]string{root: landed}, []string{root}},
-		{"unpushed", map[string]string{root: unpushed}, nil},
+		{"landed", map[string]string{gitRoot: landed}, []string{gitRoot}},
+		{"unpushed", map[string]string{gitRoot: unpushed}, nil},
 		{"no heads", nil, nil},
 	} {
 		request := reviewCaptureCapture(nil)

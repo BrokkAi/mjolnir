@@ -12,7 +12,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -22,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const workspaceSettingsFlushTimeout = 5 * time.Second
@@ -45,7 +45,7 @@ type settingSnapshot[T any] struct {
 // copy, compare or default every T (ConversationLayout holds maps and a
 // tree), so the constructor is given clone, zero and equal.
 type workspaceSettingPersistence[T any] struct {
-	settingName string
+	settingName l10n.Text
 	requested   map[string]T
 	baseline    map[string]T
 	// sender is the watch sender; nil once finish dropped it.
@@ -150,7 +150,7 @@ func cloneSettingMap[T any](source map[string]T, clone func(T) T) map[string]T {
 // runs under the task's context, which ends when the task is aborted, so a
 // stalled save is dropped as Rust drops its future.
 func newWorkspaceSettingPersistence[T any](
-	settingName string,
+	settingName l10n.Text,
 	initial map[string]T,
 	notices chat.Notices,
 	clone func(T) T,
@@ -219,8 +219,8 @@ func newWorkspaceSettingPersistence[T any](
 				// flight. Do not report that expected failure or make
 				// shutdown fail in that case.
 				if _, present := receiver.Borrow().requested[workspaceID]; present {
-					message := fmt.Sprintf("Could not save %s for %s: %v", settingName, workspaceID, err)
-					slog.Warn(message)
+					message := l10n.F("Could not save %s for %s: %v", settingName.T(), workspaceID, err)
+					slog.Warn("workspace setting save failed", "detail", message)
 					reports.SetFailure(message)
 					failures[workspaceID] = message
 				} else {
@@ -295,7 +295,7 @@ func (w *workspaceSettingPersistence[T]) publish() {
 		baseline:  cloneSettingMap(w.baseline, w.clone),
 	}
 	if w.sender.Send(snapshot) != nil {
-		w.notices.SetFailure(fmt.Sprintf("Could not save %s: background saver stopped", w.settingName))
+		w.notices.SetFailure(l10n.F("Could not save %s: background saver stopped", w.settingName.T()))
 	}
 }
 
@@ -325,14 +325,14 @@ func (w *workspaceSettingPersistence[T]) wait(ctx context.Context) {
 	}
 	result, joinErr := task.Join(context.Background())
 	if joinErr != nil {
-		result = fmt.Errorf("%s save task failed: %w", w.settingName, joinErr)
+		result = l10n.Errorf("%s save task failed: %w", w.settingName.T(), joinErr)
 	}
 	w.task = nil
 	w.failure = nil
 	if result != nil {
 		message := result.Error()
 		w.failure = &message
-		slog.Warn(message)
+		slog.Warn("workspace setting save failed", "detail", message)
 		w.notices.SetFailure(message)
 	}
 }
@@ -355,9 +355,9 @@ func (w *workspaceSettingPersistence[T]) finish() error {
 		defer cancel()
 		w.wait(ctx)
 		if w.isRunning() {
-			return fmt.Errorf(
+			return l10n.Errorf(
 				"Timed out saving %s after %d seconds; the latest choice may not have been saved",
-				w.settingName, int(workspaceSettingsFlushTimeout/time.Second))
+				w.settingName.T(), int(workspaceSettingsFlushTimeout/time.Second))
 		}
 	}
 	failure := w.failure

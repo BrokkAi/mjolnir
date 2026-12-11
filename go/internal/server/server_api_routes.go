@@ -314,7 +314,7 @@ func requireAPIAuth(state *serverState, r *http.Request, next Next) (*Response, 
 	// streams have been cancelled.
 	if state.shutdown != nil && state.shutdown.Err() != nil {
 		code := DaemonHandoffCode
-		return nil, ApiFailureUnavailable("the daemon is shutting down; reconnect").WithCode(&code)
+		return nil, ApiFailureUnavailablef("the daemon is shutting down; reconnect").WithCode(&code)
 	}
 	if loopbackAuthenticated(state, r.Header) {
 		return next(r), nil
@@ -327,7 +327,7 @@ func requireAPIAuth(state *serverState, r *http.Request, next Next) (*Response, 
 	if err != nil {
 		var refusal *apiError
 		if errors.As(err, &refusal) && refusal.status == http.StatusUnauthorized {
-			return nil, NewApiFailure(http.StatusUnauthorized, "supply the API token from the api-token file as a bearer token")
+			return nil, NewApiFailuref(http.StatusUnauthorized, "supply the API token from the api-token file as a bearer token")
 		}
 		return nil, ApiFailureFromError(r.Context(), err)
 	}

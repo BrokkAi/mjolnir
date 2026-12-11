@@ -22,8 +22,20 @@ var modulePath = strings.TrimSuffix(l10nPackage, "/internal/l10n")
 // files whose drawing calls are checked: in internal/client only the
 // settings descriptors and formatters the terminal shows.
 var drawingScope = map[string]func(file string) bool{
-	modulePath + "/internal/chat": func(string) bool { return true },
-	modulePath + "/internal/tui":  func(string) bool { return true },
+	modulePath + "/internal/chat":  func(string) bool { return true },
+	modulePath + "/internal/tui":   func(string) bool { return true },
+	modulePath + "/internal/cli":   func(string) bool { return true },
+	modulePath + "/internal/setup": func(string) bool { return true },
+	// What the daemon sends a client in words: refusals, failures, notices.
+	modulePath + "/internal/server":         func(string) bool { return true },
+	modulePath + "/internal/daemon":         func(string) bool { return true },
+	modulePath + "/internal/controller":     func(string) bool { return true },
+	modulePath + "/internal/core":           func(string) bool { return true },
+	modulePath + "/internal/sessionruntime": func(string) bool { return true },
+	modulePath + "/internal/targets":        func(string) bool { return true },
+	modulePath + "/internal/store":          func(string) bool { return true },
+	modulePath + "/internal/buildcache":     func(string) bool { return true },
+	modulePath + "/internal/profilecatalog": func(string) bool { return true },
 	modulePath + "/internal/client": func(file string) bool {
 		name := path.Base(file)
 		return strings.HasPrefix(name, "settings") || strings.HasSuffix(name, "_format.go")
@@ -51,7 +63,6 @@ var drawing = map[string][]string{
 
 	// Notices and errors shown in the footer or a dialog.
 	"chat.ChatState.SetNotice":                {"notice"},
-	"chat.ChatState.conversationNotice":       {"text"},
 	"chat.ChatState.setConnectionNotice":      {"text"},
 	"chat.Notices.Set":                        {"notice"},
 	"chat.Notices.SetFailure":                 {"notice"},
@@ -102,7 +113,75 @@ var drawing = map[string][]string{
 	"client.SettingsRow":              {"Label", "Help"},
 	"client.SettingsAction":           {"Label"},
 	"client.AddEntry":                 {"Label", "Prompt"},
+
+	// The command line: what it prints, and the sentence of its errors.
+	"cli.printLines": {"lines"},
+	"cli.UsageError": {"Message"},
+
+	// The doctor's checks: what a check says in `mj doctor`'s report, which
+	// is worded in the language of whoever runs it, and the reasons its
+	// machine and profile probes carry to the dashboard.
+	"setup.DoctorCheck":                    {"Title", "Detail", "Remediation"},
+	"setup.doctorCheckReady":               {"title", "detail"},
+	"setup.doctorCheckWarning":             {"title", "detail", "remediation"},
+	"setup.DoctorCheckFixable":             {"title", "detail", "remediation"},
+	"setup.doctorCheckUnsupported":         {"title", "detail"},
+	"setup.newerConfigSkip":                {"title"},
+	"setup.workerSourceCheck":              {"title"},
+	"setup.appleContainerObservationCheck": {"title"},
+	"setup.githubAccessCheck":              {"title"},
+	"setup.gitVersionCheck":                {"location"},
+	"setup.notChecked":                     {"reason"},
+	"setup.CatalogsNotChecked":             {"Value"},
+	"setup.httpsCredentialsUnavailable":    {"value"},
+	"setup.SshConnectivityFailed":          {"Detail", "Remediation"},
+	"setup.MachineProbeOutcomeUnreachable": {"Detail", "Remediation"},
+	"setup.RuntimeProbe":                   {"Detail"},
+	"setup.ProfilePresenceFailure":         {"Detail", "BrowserReason"},
+
+	// What the daemon answers a client with: a refusal, an API failure and a
+	// notice are sentences the client's language words, so they are made with
+	// the f constructors (core.RefusalPreconditionf, server.ApiFailureConflictf,
+	// ...) or, for a notice, with a l10n.Message.
+	"core.RefusalPrecondition":             {"message"},
+	"core.RefusalUnusable":                 {"message"},
+	"server.apiErrorBadRequest":            {"message"},
+	"server.apiErrorNotFound":              {"message"},
+	"server.newApiError":                   {"message"},
+	"server.NewApiFailure":                 {"message"},
+	"server.ApiFailureBadRequest":          {"message"},
+	"server.ApiFailureConflict":            {"message"},
+	"server.ApiFailureNotFound":            {"message"},
+	"server.ApiFailureUnavailable":         {"message"},
+	"daemon.RuntimeState.pushNotice":       {"text"},
+	"daemon.RuntimeState.PushNotice":       {"message"},
+	"daemon.ApiBackend.PushNotice":         {"message"},
+	"daemon.RuntimeState.pushPublicNotice": {"text"},
 }
+
+// libraryDrawing is the standard library calls the command line (and only
+// it) prints or builds a sentence with. A variadic parameter is checked for
+// every argument it receives. Text that is not for a person (JSON for a
+// program, a file's contents, a log line, an agent's prompt, an invariant
+// that never reaches anyone) ends its line with //l10n:ignore <why>.
+var libraryDrawing = map[string][]string{
+	"fmt.Print":      {"a"},
+	"fmt.Println":    {"a"},
+	"fmt.Printf":     {"format"},
+	"fmt.Fprint":     {"a"},
+	"fmt.Fprintln":   {"a"},
+	"fmt.Fprintf":    {"format"},
+	"fmt.Errorf":     {"format"},
+	"errors.New":     {"text"},
+	"io.WriteString": {"s"},
+}
+
+// libraryScope is the package whose calls to libraryDrawing are checked.
+const libraryScope = "/internal/cli"
+
+// unconverted is the packages of the drawing scope whose text is not all
+// translated yet, which a run reports only with -strict.
+var unconverted = map[string]bool{}
 
 // optOut is the comment that excuses a literal on its line from the check.
 const optOut = "//l10n:ignore"
@@ -125,6 +204,12 @@ func readable(literal string) bool {
 func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File) {
 	inScope := drawingScope[pkg.PkgPath]
 	if inScope == nil || !inScope(filePath) {
+		return
+	}
+	// Packages are converted a package at a time;
+	// until a package is done a run checks its text only when asked
+	// (-strict).
+	if unconverted[pkg.PkgPath] && !c.strict {
 		return
 	}
 	info := pkg.TypesInfo
@@ -177,6 +262,23 @@ func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File
 			}
 			function = function.Origin()
 			signature := function.Type().(*types.Signature)
+			if function.Pkg() != nil && strings.HasSuffix(pkg.PkgPath, libraryScope) {
+				libraryKey := function.Pkg().Path() + "." + function.Name()
+				for _, name := range libraryDrawing[libraryKey] {
+					for index := range signature.Params().Len() {
+						if signature.Params().At(index).Name() != name {
+							continue
+						}
+						last := index
+						if signature.Variadic() && index == signature.Params().Len()-1 && !node.Ellipsis.IsValid() {
+							last = len(node.Args) - 1
+						}
+						for argument := index; argument <= last && argument < len(node.Args); argument++ {
+							check(libraryKey, node.Args[argument])
+						}
+					}
+				}
+			}
 			receiver := ""
 			if signature.Recv() != nil {
 				receiver = baseTypeName(signature.Recv().Type())
@@ -222,8 +324,16 @@ func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File
 }
 
 // reportDrawn reports expression if it is a plain string constant a person
-// reads and its line does not opt out.
+// reads (or the constant format of a fmt.Sprintf that builds one) and its line
+// does not opt out.
 func (c *collector) reportDrawn(pkg *packages.Package, filePath string, excused map[int]bool, what string, expression ast.Expr) {
+	if call, ok := expression.(*ast.CallExpr); ok {
+		// fmt.Sprintf("... %s", x) as the text: the format is the message.
+		if function := callee(pkg.TypesInfo, call); function != nil && function.Pkg() != nil &&
+			function.Pkg().Path() == "fmt" && function.Name() == "Sprintf" && len(call.Args) > 0 {
+			expression = call.Args[0]
+		}
+	}
 	tv, ok := pkg.TypesInfo.Types[expression]
 	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String || isText(tv.Type) {
 		return

@@ -129,6 +129,39 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 		return core.RelayEvent{}, errors.New("relay event ordinal exhausted")
 	}
 	ordinal := r.snapshot.LatestOrdinal + 1
+	var pinKeys []string
+	switch value := observation.(type) {
+	case core.RelayObservationMailboxEventsDelivered:
+		pinKeys = value.EventKeys
+	case core.RelayObservationCommandQueued:
+		if wake, ok := value.Command.(core.RelayCommandMailboxWake); ok {
+			for _, event := range wake.Events {
+				pinKeys = append(pinKeys, event.Key)
+			}
+		}
+	default:
+		// No other observation carries mailbox events to pin.
+	}
+	var pins []core.FinishedKeyPin
+	for _, key := range pinKeys {
+		if core.IsSubagentFinishedKey(key) {
+			id, err := core.NewCommandID("pin")
+			if err != nil {
+				return core.RelayEvent{}, err
+			}
+			pins = append(pins, core.FinishedKeyPin{EventKey: key, PinID: id})
+		}
+	}
+	switch value := observation.(type) {
+	case core.RelayObservationMailboxEventsDelivered:
+		value.FinishedKeyPins = pins
+		observation = value
+	case core.RelayObservationCommandQueued:
+		value.FinishedKeyPins = pins
+		observation = value
+	default:
+		// No other observation has finished-key pins to set.
+	}
 	// Clamp before digesting so the recorded digest covers what was actually
 	// written, and so recording an observation cannot fail on size alone.
 	observation, err := core.ClampObservation(observation, core.RelayEventByteBudget-core.RelayEventEnvelopeReserve)

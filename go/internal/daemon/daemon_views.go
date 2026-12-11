@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -821,14 +822,52 @@ func (r *RuntimeState) pushPublicNotice(sessionID string, text string) {
 	r.pushSurfaceNotice(sessionID, text, &text)
 }
 
-func (r *RuntimeState) pushNoticeWithPublicText(text string, publicText string) {
-	r.pushSurfaceNotice("", text, &publicText)
+// pushNoticef is pushNotice for a notice each client's language words: format
+// and args are what l10n.F takes.
+func (r *RuntimeState) pushNoticef(sessionID string, format l10n.Text, args ...any) {
+	words := l10n.Msg(format, args...)
+	r.pushSurfaceNoticeWords(sessionID, words, nil)
+}
+
+// pushPublicNoticef is pushPublicNotice for a notice each client's language
+// words.
+func (r *RuntimeState) pushPublicNoticef(sessionID string, format l10n.Text, args ...any) {
+	words := l10n.Msg(format, args...)
+	r.pushSurfaceNoticeWords(sessionID, words, &words)
+}
+
+// pushNoticeMsg is pushNoticef for a message made beforehand, when the code
+// chooses between whole sentences.
+func (r *RuntimeState) pushNoticeMsg(sessionID string, words l10n.Message) {
+	r.pushSurfaceNoticeWords(sessionID, words, nil)
+}
+
+// pushNoticeWithPublicTextf pushes a notice that belongs to no session, in
+// the words each client's language gives it: words is the notice and public
+// the text a browser may see in its place.
+func (r *RuntimeState) pushNoticeWithPublicTextf(words l10n.Message, public l10n.Message) {
+	r.pushSurfaceNoticeWords("", words, &public)
 }
 
 func (r *RuntimeState) pushSurfaceNotice(sessionID string, text string, publicText *string) {
-	notice := wiretypes.RuntimeNotice{ID: r.nextNoticeID.Add(1) - 1, SessionID: sessionID, Text: text}
+	r.recordSurfaceNotice(wiretypes.RuntimeNotice{SessionID: sessionID, Text: text}, publicText, nil)
+}
+
+// pushSurfaceNoticeWords is pushSurfaceNotice for a notice made in pieces;
+// public, when set, is the words a browser may see.
+func (r *RuntimeState) pushSurfaceNoticeWords(sessionID string, words l10n.Message, public *l10n.Message) {
+	var publicText *string
+	if public != nil {
+		text := public.English()
+		publicText = &text
+	}
+	r.recordSurfaceNotice(wiretypes.RuntimeNotice{SessionID: sessionID, Text: words.English(), Words: &words}, publicText, public)
+}
+
+func (r *RuntimeState) recordSurfaceNotice(notice wiretypes.RuntimeNotice, publicText *string, publicWords *l10n.Message) {
 	notices := r.notices.Lock()
-	*notices = append(*notices, surfaceNotice{notice: notice, publicText: publicText})
+	notice.ID = r.nextNoticeID.Add(1) - 1
+	*notices = append(*notices, surfaceNotice{notice: notice, publicText: publicText, publicWords: publicWords})
 	if excess := len(*notices) - pushSurfaceNoticeRetainedNotices; excess > 0 {
 		*notices = slices.Delete(*notices, 0, excess)
 	}

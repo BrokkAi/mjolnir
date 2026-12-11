@@ -251,6 +251,7 @@ func (m orchestratorModel) Key(s orchState) string { return modelKey(s) }
 func (m orchestratorModel) ValueKey(s orchState) any { return s }
 
 func TestOrchestratorWaitsForDescendants(t *testing.T) {
+	t.Parallel()
 	m := orchestratorModel{mutant: orchMutantNone}
 	modelAssertAcyclic(t, m)
 	c := modelCheck(m, 0)
@@ -270,11 +271,18 @@ func orchCaught(t *testing.T, mutant orchMutant) {
 	c.AssertAnyDiscovery(t, "descendants_hold_settlement")
 }
 
-func TestSkippingDescendantLookupMutant(t *testing.T) { orchCaught(t, orchMutantSkipLookup) }
+func TestSkippingDescendantLookupMutant(t *testing.T) {
+	t.Parallel()
+	orchCaught(t, orchMutantSkipLookup)
+}
 
-func TestIgnoringActiveDescendantsMutant(t *testing.T) { orchCaught(t, orchMutantIgnoreActive) }
+func TestIgnoringActiveDescendantsMutant(t *testing.T) {
+	t.Parallel()
+	orchCaught(t, orchMutantIgnoreActive)
+}
 
 func TestSettlementStallsAfterDescendantsMutant(t *testing.T) {
+	t.Parallel()
 	c := modelCheck(orchestratorModel{mutant: orchMutantStall}, 0)
 	for _, p := range c.model.Properties() {
 		if p.Expectation == ModelSometimes &&
