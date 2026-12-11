@@ -183,5 +183,8 @@ func LocalWorkerBinaryExists(workerRoot string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return info.Mode().IsRegular(), nil
+	if !info.Mode().IsRegular() {
+		return false, errors.New("worker executable is not a regular file")
+	}
+	return true, nil
 }

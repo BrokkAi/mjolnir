@@ -44,26 +44,33 @@ type localWindowsCleanup struct {
 }
 
 // run stops the worker, when the root has one, then removes the paths.
-func (c *localWindowsCleanup) run(executor core.CommandExecutor) ([]core.CommandOutput, error) {
+func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlWorkerStager) ([]core.CommandOutput, error) {
 	var outputs []core.CommandOutput
 	if c.stop != localStopNone {
 		control := ControlCommand{
 			command:     WindowsTarget{}.ControlCommand(c.root, "stop", c.stop == localStopKill).WithPurpose(c.purpose),
 			localWorker: &localWorkerControl{root: c.root},
 		}
-		output, answered, err := control.localWorker.answerWithoutWorker()
-		if err != nil {
-			return nil, err
-		}
-		if !answered {
+
+		output, answered, err := control.localWorker.answerWithoutWorker(stager)
+		if err == nil && !answered {
 			output, err = executor.Execute(&control.command)
-			if err != nil {
-				return nil, err
-			}
-			if output, err = core.CheckedCommandOutput(&control.command, output); err != nil {
-				return nil, err
+			if err == nil {
+				output, err = core.CheckedCommandOutput(&control.command, output)
 			}
 		}
+		if err != nil {
+			// Destroy may stop the identified job in-process when its root
+			// executable is missing or cannot run; never remove first.
+			if c.stop != localStopKill || stager == nil {
+				return nil, err
+			}
+			if stopErr := stager.StopLocalWindowsOwner(c.root); stopErr != nil {
+				return nil, fmt.Errorf("%s: %w", c.purpose, stopErr)
+			}
+			output = core.CommandOutput{}
+		}
+
 		outputs = append(outputs, output)
 	}
 	for _, path := range c.remove {

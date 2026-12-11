@@ -15,8 +15,8 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/dc1610af6c8272441fd72818fd25d790/recon.md`, not checked in) and the parent's probe of running-executable replacement on `minastirith`; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1e8ff0be769e597877cdebe4179a8156/findings.md` of that session's clone).
 - [x] (2026-12-10) Milestone 1: Go store, promotion, verified repair and collection pushed as ca7edfc2d; native tests and Windows CI lane 48670271420 passed.
-- [ ] Milestone 2 in progress, including the host-store runner and Go ownership probe after the round 6 check-in: Windows forms of every target-side step of staging, sweep, cleanup, promotion, configuration refresh, recovery digest and prompt-discard repair; a Windows compatibility test for stopping an older worker. Tell the managed-harness implementer when this is on `master`.
-- [ ] Follow-up #2012: port the prepared-store lifecycle and missing-executable ownership rule to local Windows before enabling local sessions.
+- [x] Milestone 2 pushed on master as 678e21e7b: host-store runner, coherent Windows ownership probe, Windows staging, promotion, recovery and control compatibility.
+- [x] Follow-up #2012: local Windows recovery prepares its store pin outside admission, promotes without the store lock, and applies the SSH missing-executable ownership rule; an identified owner can be stopped before destroy removes its root.
 - [ ] Milestone 3: remove the daemon's Windows skip, after the managed-harness track's Milestone 4 is on `master`; live proof on `minastirith`, including deferral while busy or with a live shell, recovery after interruption, and the store race on a separate Windows host.
 
 - [ ] (2026-12-10) Milestone 1 in progress: reworking store primitives after the user selected a single Go store; native and CI validation pending. A copy-based promotion failed the hard-link assertion before the staging-pin revision. Review found the link-count metadata handle could block promotion and did not support long paths; it now shares deletion and uses an extended-length path. Native tests cover both cases.
@@ -47,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 
 ## Decision Log
+
+- Decision: local Windows recovery follows the same prepared-pin lifecycle and missing-executable rule as SSH. The local daemon observes the existing root lock in process, and destroy stops the identified owner using the existing birth-qualified worker job before removing files. Readiness and diagnosis use one coherent lock/record observation. The stager interface owns both local checks and stop; #2012 must land before local sessions are offered.
+  Date/Author: 2026-12-11, parent after the local-sessions plan merge.
 
 - Decision: the Windows store uses the shared `core.OpenWindowsFile` for link metadata, digest reads and timestamp updates, with read/write/delete sharing and long-path handling.
   Date/Author: 2026-12-11, parent after Milestone 2.

@@ -232,6 +232,16 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 	return relayBlocking(ctx, "worker recovery task failed", func() (WorkerRecoveryOutcome, error) {
 		var staged *workerstaging.PreparedWorkerBinary
 		state := windowsRecoveryBinaryNotPrepared
+		windowsLocator := plan.WindowsProbeLocator
+		localWindows := false
+		if windowsLocator == nil {
+			if refresh, ok := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred); ok {
+				if target, ok := targets.WindowsTargetOf(&refresh.Refresh.Locator); ok && target.Local() {
+					windowsLocator = &refresh.Refresh.Locator
+					localWindows = true
+				}
+			}
+		}
 		defer func() {
 			if staged != nil {
 				staged.Close()
@@ -258,6 +268,19 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				defer stop()
 				executor = wrap(core.NewCancellableProcessExecutor(attempt.Cancellation()))
 			}
+			if localWindows {
+				refresh := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred)
+				var err error
+				staged, err = workerstaging.PrepareRecoveryWorkerBinary(executor, &refresh.Refresh)
+				if err == nil {
+					if staged == nil {
+						state = windowsRecoveryBinaryCurrent
+					} else {
+						state = windowsRecoveryBinaryPinned
+					}
+				}
+				return WorkerRecoveryOutcome{}, false, err
+			}
 			source, err := workerstaging.WorkerBinaryFor(plan.WindowsProbeLocator, executor)
 			if err == nil {
 				_, err = workerstaging.NewWindowsStoreRunner(executor, plan.WindowsProbeLocator, source)
@@ -277,14 +300,14 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			return WorkerRecoveryOutcome{}, false, err
 		}
 		var preparationError error
-		if plan.WindowsProbeLocator != nil {
+		if windowsLocator != nil {
 			cancelled := new(atomic.Bool)
 			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
 			executor := wrap(core.NewCancellableProcessExecutor(cancelled))
 			probeExecutor := wrap(core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout))
 			// An already-running or starting worker needs no evidence build.
 			// Ask its frozen control before considering a potentially large upload.
-			output, err := workerstaging.ProbeWorkerLiveness(probeExecutor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot)
+			output, err := workerstaging.ProbeWorkerLiveness(probeExecutor, windowsLocator, "", plan.WindowsProbeRoot)
 			probeFailed := err != nil
 			if probeFailed || strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead" {
 				var outcome WorkerRecoveryOutcome
@@ -334,7 +357,7 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout)
 				return recoverWorkerWithAdmission(work, plan, restartUnresponsive, sessionID, admission, wrap(executor), state, staged)
 			}()
-			if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || plan.WindowsProbeLocator == nil || round != 0 {
+			if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || windowsLocator == nil || round != 0 {
 				return outcome, err
 			}
 			if preparationError != nil {
@@ -588,7 +611,13 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 		copied := refresh.Refresh
 		deferred = &copied
 	}
-	if deferred != nil && workerstaging.WindowsHost(&deferred.Locator) != nil {
+	_, windowsTarget := func() (targets.WindowsTarget, bool) {
+		if deferred == nil {
+			return targets.WindowsTarget{}, false
+		}
+		return targets.WindowsTargetOf(&deferred.Locator)
+	}()
+	if deferred != nil && windowsTarget {
 		switch state {
 		case windowsRecoveryBinaryNotPrepared:
 			return workerstaging.ErrWindowsWorkerNeedsPreparation

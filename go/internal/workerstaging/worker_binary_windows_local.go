@@ -13,16 +13,14 @@
 package workerstaging
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // localWindows is whether locator is a local Windows session: a worker on
@@ -92,47 +90,38 @@ func installLocalWindowsWorkerBinary(locator *core.TargetsTargetLocator, session
 	return published
 }
 
-// localWindowsWorkerProbe is ProbeWorker and DiagnoseWorkerReadOnly for a
-// local Windows root: the startup and exit records are read here, and the
-// live pid is the lock holder `hel.exe worker holder` reports, asked only
-// when the root has its worker, as the SSH probe asks it.
-func localWindowsWorkerProbe(executor core.CommandExecutor, workerRoot string) (*WorkerProbe, error) {
-	startup, err := targets.LocalWorkerRecord(workerRoot, core.WorkerStartupFile)
-	if err != nil {
-		return nil, fmt.Errorf("read the worker's startup record: %w", err)
+// localWindowsWorkerProbe observes ownership and records under one root lock.
+func localWindowsWorkerProbe(_ core.CommandExecutor, workerRoot string) (*WorkerProbe, error) {
+	type records struct {
+		startup, exit []byte
+		err           error
 	}
-	exit, err := targets.LocalWorkerRecord(workerRoot, core.WorkerExitFile)
-	if err != nil {
-		return nil, fmt.Errorf("read the worker's exit record: %w", err)
-	}
-	holder := ""
-	present, err := targets.LocalWorkerBinaryExists(workerRoot)
+	observed, err := worker.WorkerRootOwnerProbeUnlocked(workerRoot, func() records {
+		startup, err := targets.LocalWorkerRecord(workerRoot, core.WorkerStartupFile)
+		if err != nil {
+			return records{err: err}
+		}
+		exit, err := targets.LocalWorkerRecord(workerRoot, core.WorkerExitFile)
+		return records{startup: startup, exit: exit, err: err}
+	})
 	if err != nil {
 		return nil, err
 	}
-	if present {
-		command := targets.WindowsTarget{}.ControlCommand(workerRoot, "holder", false).
-			WithPurpose("probe worker state")
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return nil, err
+	switch observed.Kind {
+	case worker.RootLockHeld:
+		return &WorkerProbe{Holder: "held"}, nil
+	case worker.RootLockMissing:
+		return &WorkerProbe{Holder: "missing"}, nil
+	case worker.RootLockUnlocked:
+		if observed.Value.err != nil {
+			return nil, observed.Value.err
 		}
-		output, err = core.CheckedCommandOutput(&command, output)
-		if err != nil {
-			return nil, err
-		}
-		holder = strings.TrimSpace(lossyText(output.Stdout))
-		if holder != "" {
-			if _, err := strconv.ParseUint(holder, 10, 32); err != nil {
-				return nil, fmt.Errorf("the worker lock holder is not a pid: %q", holder)
-			}
-		}
+		document := append([]byte(`{"holder":"free","pids":[],"startup":`), observed.Value.startup...)
+		document = append(document, []byte(`,"exit":`)...)
+		document = append(document, observed.Value.exit...)
+		document = append(document, '}')
+		return parseWindowsProbe(document)
+	default:
+		return nil, errors.New("unknown worker lock status")
 	}
-	var document bytes.Buffer
-	document.WriteString(`{"startup":`)
-	document.Write(startup)
-	document.WriteString(`,"exit":`)
-	document.Write(exit)
-	document.WriteString(`,"pids":[` + holder + `]}`)
-	return parseWorkerProbe(&core.CommandOutput{Stdout: document.Bytes()})
 }

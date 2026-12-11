@@ -316,3 +316,10 @@ func TestUnavailableWorkerExitRecordDoesNotReadLocalFiles(t *testing.T) {
 		t.Fatal("empty reader must report unavailable")
 	}
 }
+
+func (*windowsFallbackFixture) CheckLocalWindowsOwner(string) error {
+	return fmt.Errorf("unexpected local ownership check")
+}
+func (*windowsFallbackFixture) StopLocalWindowsOwner(string) error {
+	return fmt.Errorf("unexpected local owner stop")
+}

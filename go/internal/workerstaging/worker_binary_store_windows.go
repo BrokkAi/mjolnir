@@ -371,7 +371,7 @@ func LinkWindowsWorkerForRoot(store, digest, root, sweepRoot string, live []stri
 			return err
 		}
 		if actual != digest {
-			return errors.New("stored Mjolnir worker digest mismatch")
+			return ErrWindowsStoreDigestMismatch
 		}
 		if err := linkWindowsEntry(entry, root, requireRoot); err != nil {
 			return err

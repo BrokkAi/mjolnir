@@ -1,0 +1,292 @@
+//go:build windows
+
+package workerstaging
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+func TestLocalWindowsOwnerHelper(t *testing.T) {
+	root := os.Getenv("MJ_TEST_LOCAL_OWNER_ROOT")
+	if root == "" {
+		return
+	}
+	owner, err := worker.WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	pid := uint32(os.Getpid())
+	birth, err := core.ProcessBirthIdentity(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := core.OwnedJobAssignCurrentProcessNamed(core.WorkerJobName(pid, birth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.Close()
+	if os.Getenv("MJ_TEST_SKIP_RECORD") == "1" {
+		if err := os.WriteFile(filepath.Join(root, "ready"), []byte("ready"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Minute)
+		return
+	}
+	data, err := json.Marshal(map[string]any{"pid": pid, "process_birth": birth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.WorkerStartupFile), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ready"), []byte("ready"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Minute)
+}
+
+func TestLocalWindowsMissingExecutableDestroy(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(map[bool]string{false: "failed-create", true: "held-owner"}[held], func(t *testing.T) {
+			data := t.TempDir()
+			t.Setenv("MJ_DATA_DIR", data)
+			const id = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+			root := filepath.Join(data, "workers", id)
+			if err := os.MkdirAll(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+			var child *exec.Cmd
+			if held {
+				exe, err := os.Executable()
+				if err != nil {
+					t.Fatal(err)
+				}
+				child = exec.Command(exe, "-test.run=^TestLocalWindowsOwnerHelper$")
+				child.Env = append(os.Environ(), "MJ_TEST_LOCAL_OWNER_ROOT="+root)
+				if err := child.Start(); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if child != nil {
+						_ = child.Process.Kill()
+						_ = child.Wait()
+					}
+				}()
+				deadline := time.Now().Add(20 * time.Second)
+				for {
+					if _, err := os.Stat(filepath.Join(root, "ready")); err == nil {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("owner did not start")
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			if held {
+				probe, err := localWindowsWorkerProbe(core.ProcessExecutor{}, root)
+				if err != nil || probe.Holder != "held" || !probe.Alive() || len(probe.Pids) != 0 {
+					t.Fatalf("probe=%+v err=%v", probe, err)
+				}
+			}
+			out, err := ProbeWorkerLiveness(core.ProcessExecutor{}, locator, id, root)
+			if held {
+				if err == nil || !strings.Contains(err.Error(), "destroy the session") {
+					t.Fatalf("output=%+v err=%v", out, err)
+				}
+			} else if err != nil || strings.TrimSpace(string(out.Stdout)) != "dead" {
+				t.Fatalf("output=%+v err=%v", out, err)
+			}
+			plan, err := targets.ClosePlan(locator, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := plan.Execute(core.ProcessExecutor{}, ControlWorker{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("root remains: %v", err)
+			}
+			if held {
+				if err := child.Wait(); err == nil {
+					t.Fatal("owner was not terminated")
+				}
+				child = nil
+			}
+		})
+	}
+}
+
+func TestLocalWindowsPreparedPinPromotesWithoutStoreLock(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "worker-binaries")
+	root := filepath.Join(dir, "workers", "session")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(dir, "source")
+	if err := os.WriteFile(source, []byte("new worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "hel.prepared-test.exe"
+	if err := stageLocalWindowsWorker(storePath, root, name, source, digest, []string{name}, true); err != nil {
+		t.Fatal(err)
+	}
+	locked, release, lockDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		lockDone <- withWindowsStoreLock(storePath, func() error { close(locked); <-release; return nil })
+	}()
+	select {
+	case <-locked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("store lock was not acquired")
+	}
+	promoted := make(chan error, 1)
+	go func() { promoted <- promoteLocalWindowsWorker(root, name) }()
+	select {
+	case err := <-promoted:
+		if err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("promotion waited for the store lock")
+	}
+	close(release)
+	if err := <-lockDone; err != nil {
+		t.Fatal(err)
+	}
+	actual, err := WindowsFileDigest(filepath.Join(root, "hel.exe"))
+	if err != nil || actual != digest {
+		t.Fatalf("digest=%s err=%v", actual, err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageLocalWindowsWorker(storePath, root, name, source, digest, []string{name}, true); err == nil {
+		t.Fatal("staged into removed root")
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("root recreated: %v", err)
+	}
+}
+
+func TestLocalWindowsUnloadableExecutableCanBeDestroyed(t *testing.T) {
+	for _, directory := range []bool{false, true} {
+		t.Run(map[bool]string{false: "invalid-file", true: "directory"}[directory], func(t *testing.T) {
+			data := t.TempDir()
+			t.Setenv("MJ_DATA_DIR", data)
+			const id = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+			root := filepath.Join(data, "workers", id)
+			if err := os.MkdirAll(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			exe := filepath.Join(root, "hel.exe")
+			if directory {
+				if err := os.Mkdir(exe, 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(exe, []byte("not an executable"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+			_, err := ProbeWorkerLiveness(core.ProcessExecutor{}, locator, id, root)
+			if err == nil || !strings.Contains(err.Error(), "unknown") || !strings.Contains(err.Error(), "destroy the session") {
+				t.Fatalf("liveness error: %v", err)
+			}
+			plan, err := targets.ClosePlan(locator, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := plan.Execute(core.ProcessExecutor{}, ControlWorker{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("root remains: %v", err)
+			}
+		})
+	}
+}
+
+func TestLocalWindowsDestroyKeepsFilesIfOwnerCannotBeStopped(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("MJ_DATA_DIR", data)
+	const id = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	root := filepath.Join(data, "workers", id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(exe, "-test.run=^TestLocalWindowsOwnerHelper$")
+	child.Env = append(os.Environ(), "MJ_TEST_LOCAL_OWNER_ROOT="+root, "MJ_TEST_SKIP_RECORD=1")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(root, "ready")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("owner did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	plan, err := targets.ClosePlan(locator, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Execute(core.ProcessExecutor{}, ControlWorker{}); err == nil {
+		t.Fatal("destroy succeeded without identifying the lock owner")
+	}
+	if _, err := os.Stat(filepath.Join(root, "ready")); err != nil {
+		t.Fatalf("destroy removed live owner's files: %v", err)
+	}
+}
+
+func TestLocalWindowsRefreshUsesInstalledWorker(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "root")
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	installed := filepath.Join(root, "launch.json")
+	body := []byte(strings.Repeat("configuration", 7000))
+	digest := InstalledFileDigestCommand(locator, installed, "digest")
+	write := writeLaunchConfigCommand(locator, installed, body)
+	for _, command := range []core.CommandSpec{digest, write} {
+		if command.Program != filepath.Join(root, "hel.exe") {
+			t.Fatalf("unexpected worker command: %+v", command)
+		}
+	}
+	if len(digest.Args) < 2 || digest.Args[0] != "worker" || digest.Args[1] != "windows-store" {
+		t.Fatalf("unexpected digest args: %v", digest.Args)
+	}
+	if len(write.Args) < 2 || write.Args[0] != "worker" || write.Args[1] != "write-private-file" {
+		t.Fatalf("unexpected write args: %v", write.Args)
+	}
+	payload, ok := write.SensitiveStdin()
+	if !ok || string(payload) != string(body) {
+		t.Fatal("private configuration was not passed intact on stdin")
+	}
+}

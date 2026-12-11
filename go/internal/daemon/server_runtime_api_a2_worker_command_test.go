@@ -500,3 +500,10 @@ func TestAStoppedSessionsBundleExportReadsItsStoredCheckpoint(t *testing.T) {
 		t.Errorf("%s", reason)
 	}
 }
+
+func (controlStager) CheckLocalWindowsOwner(string) error {
+	return errors.New("local Windows owner check unsupported by test stager")
+}
+func (controlStager) StopLocalWindowsOwner(string) error {
+	return errors.New("local Windows owner stop unsupported by test stager")
+}

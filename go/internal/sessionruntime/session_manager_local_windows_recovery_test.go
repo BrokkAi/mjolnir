@@ -1,0 +1,174 @@
+//go:build windows
+
+package sessionruntime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+type localRecoveryFixture struct {
+	core.CancellableProcessExecutor
+	gate            *core.RecoveryGate
+	session         string
+	probes, digests int
+	restarted       bool
+	alwaysAlive     bool
+}
+
+func (e *localRecoveryFixture) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "probe Mjolnir worker daemon liveness":
+		e.probes++
+		if e.probes == 1 || e.alwaysAlive {
+			return core.CommandOutput{Stdout: []byte("alive\n")}, nil
+		}
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	case "test local installed digest":
+		e.digests++
+		attempt, refusal := e.gate.TryStart(e.session, core.BackgroundWorkRelayRecovery)
+		if refusal != nil {
+			return core.CommandOutput{}, errors.New("digest read held admission")
+		}
+		defer attempt.Release()
+		admission := attempt.Admission()
+		defer admission.Release()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		owner, err := store.WorkerPermitAcquire(ctx, e.session, admission)
+		if err != nil {
+			return core.CommandOutput{}, fmt.Errorf("digest read held permit: %w", err)
+		}
+		owner.Release()
+		return core.CommandOutput{Stdout: []byte("old")}, nil
+	case "test local restart":
+		e.restarted = true
+		return core.CommandOutput{}, nil
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected local recovery command %q", command.Purpose)
+	}
+}
+
+func TestLocalWindowsRecoveryPreparesOutsidePermit(t *testing.T) {
+	const marker = "MJ_TEST_LOCAL_WINDOWS_RECOVERY"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	root := filepath.Join(t.TempDir(), "workers", id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldImage := filepath.Join(t.TempDir(), "old-worker.exe")
+	if err := os.WriteFile(oldImage, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(oldImage, filepath.Join(root, "hel.exe")); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "worker.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	record, err := store.ReadDurableSessionRecord(id)
+	if err != nil || record == nil {
+		t.Fatalf("record: %v", err)
+	}
+	target := core.TargetLocatorLocalBare{WorkerRoot: root}
+	record.Target = target
+	if err := store.SaveSession(record); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	liveness, err := targets.NewWorkerControlPlan("local liveness", []targets.ControlCommand{workerstaging.WorkerLivenessCommand(locator, root)}, locator, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit := workerstaging.WorkerExitRecordReadOf(locator, root)
+	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: *locator, SessionID: id, InstalledDigest: core.NewCommandSpec("unused", nil).WithPurpose("test local installed digest")}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, LivenessProbe: liveness, ExitRecord: &exit, WindowsProbeRoot: root, BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test local restart"))}
+	gate := core.NewRecoveryGate()
+	fixture := &localRecoveryFixture{gate: gate, session: id}
+	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		fixture.CancellableProcessExecutor = executor
+		return fixture
+	})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || fixture.probes != 3 || fixture.digests != 1 || !fixture.restarted {
+		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
+	}
+	expected, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, err := workerstaging.WindowsFileDigest(filepath.Join(root, "hel.exe"))
+	if err != nil || actual != expected {
+		t.Fatalf("installed digest %s want %s: %v", actual, expected, err)
+	}
+}
+
+func TestLocalWindowsRecoveryAliveSkipsPreparation(t *testing.T) {
+	const marker = "MJ_TEST_LOCAL_WINDOWS_ALIVE"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	root := filepath.Join(t.TempDir(), "workers", id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "hel.exe"), []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target := core.TargetLocatorLocalBare{WorkerRoot: root}
+	record, err := store.ReadDurableSessionRecord(id)
+	if err != nil || record == nil {
+		t.Fatalf("record: %v", err)
+	}
+	record.Target = target
+	if err := store.SaveSession(record); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	liveness, err := targets.NewWorkerControlPlan("local liveness", []targets.ControlCommand{workerstaging.WorkerLivenessCommand(locator, root)}, locator, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: *locator, SessionID: id, InstalledDigest: core.NewCommandSpec("unused", nil).WithPurpose("test local installed digest")}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, LivenessProbe: liveness, WindowsProbeRoot: root, BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}}
+	gate := core.NewRecoveryGate()
+	fixture := &localRecoveryFixture{gate: gate, session: id, alwaysAlive: true}
+	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		fixture.CancellableProcessExecutor = executor
+		return fixture
+	})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindAlive || fixture.digests != 0 || fixture.probes != 2 {
+		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
+	}
+	storeRoot, err := workerstaging.StoreRoot(locator, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(storeRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected store preparation: %v", err)
+	}
+}

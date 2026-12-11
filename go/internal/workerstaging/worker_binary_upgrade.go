@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +50,7 @@ type PreparedWorkerBinary struct {
 	name          string
 	cleanup       core.CommandSpec
 	cleanupNeeded bool
+	localPath     string
 	executor      core.CommandExecutor
 	locator       core.TargetsTargetLocator
 	sessionID     string
@@ -94,7 +96,7 @@ func LiveStagingRegisterAndSweep(executor core.CommandExecutor, locator *core.Ta
 	}
 	defer owner.Release()
 	live, names := liveStagingRegister(sessionID, name)
-	if WindowsHost(locator) != nil {
+	if _, ok := targets.WindowsTargetOf(locator); ok {
 		return live, nil
 	}
 	if _, err := targets.ExecuteChecked(executor, sweepStaleStagingsCommand(locator, root, names)); err != nil {
@@ -186,7 +188,7 @@ func (p *PreparedWorkerBinary) Install(owner *store.WorkerPermit) error {
 
 func (p *PreparedWorkerBinary) InstallWithExecutor(owner *store.WorkerPermit, executor core.CommandExecutor) error {
 	err := InstallStagedWorkerBinary(owner, p.name, executor, &p.locator, p.sessionID)
-	if err == nil && WindowsHost(&p.locator) != nil {
+	if _, windows := targets.WindowsTargetOf(&p.locator); err == nil && windows {
 		p.cleanupNeeded = false
 		p.live.Release()
 		p.live = nil
@@ -200,6 +202,12 @@ func (p *PreparedWorkerBinary) Name() string { return p.name }
 // Close discards the private staging files, then unregisters the staging
 // (Rust: Drop).
 func (p *PreparedWorkerBinary) Close() {
+	if p.cleanupNeeded && p.localPath != "" {
+		if err := os.Remove(p.localPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("worker binary staging cleanup failed", "error", err, "staging", p.name)
+		}
+		p.cleanupNeeded = false
+	}
 	if p.cleanupNeeded {
 		if _, err := targets.ExecuteChecked(core.NewShutdownOnly(p.executor), p.cleanup); err != nil {
 			slog.Warn("worker binary staging cleanup failed", "error", err.Error(), "staging", p.name)
@@ -231,7 +239,8 @@ func PrepareRecoveryWorkerBinary(executor core.CommandExecutor, refresh *session
 	if targets.InstalledDigestMatches(executor, &refresh.InstalledDigest, expected) {
 		return nil, nil
 	}
-	return stageWorkerBinaryForUpgrade(executor, &refresh.Locator, refresh.SessionID, worker, WindowsHost(&refresh.Locator) != nil)
+	_, windows := targets.WindowsTargetOf(&refresh.Locator)
+	return stageWorkerBinaryForUpgrade(executor, &refresh.Locator, refresh.SessionID, worker, windows)
 }
 
 // FileSize is the bytes a local file will take on the target.
@@ -253,7 +262,8 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		return nil, err
 	}
 	staging := "hel.prepared-" + id
-	if WindowsHost(locator) != nil {
+	windows, windowsTarget := targets.WindowsTargetOf(locator)
+	if windowsTarget {
 		staging += ".exe"
 	}
 	root, err := core.WorkerRoot(locator, sessionID)
@@ -267,7 +277,7 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 	// The guard exists before the first byte is written, so a failed or
 	// cancelled upload removes its partial `.next` file on the way out.
 	prepared := &PreparedWorkerBinary{
-		cleanupNeeded: WindowsHost(locator) == nil,
+		cleanupNeeded: !windowsTarget,
 		cleanup: core.LocatorCommand(core.SshTrafficClassControl, locator, []string{
 			"rm", "-f", "--", root + "/" + staging, root + "/" + staging + ".next",
 		}).WithPurpose("discard private worker staging"),
@@ -285,7 +295,35 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		return nil, err
 	}
 
-	if ssh := WindowsHost(locator); ssh != nil {
+	if windowsTarget && windows.Local() {
+		source, ok := worker.HostBinary()
+		if !ok {
+			return fail(errors.New("Windows worker needs a host binary"))
+		}
+		if err := core.VerifyWorkerBuild(source); err != nil {
+			return fail(err)
+		}
+		digest, err := core.WorkerExecutableDigest(source)
+		if err != nil {
+			return fail(err)
+		}
+		storeRoot, err := StoreRoot(locator, sessionID)
+		if err != nil {
+			return fail(err)
+		}
+		prepared.localPath = filepath.Join(root, staging)
+		prepared.cleanupNeeded = true
+		gate := StoreGateFor(locator, root+"/staging")
+		guard, err := LockGate(executor, gate, sessionID, "stage and sweep private worker binary")
+		if err != nil {
+			return fail(err)
+		}
+		err = stageLocalWindowsWorker(storeRoot, root, staging, source, digest, liveStagingNames(sessionID), requireRoot)
+		guard.Release()
+		if err != nil {
+			return fail(err)
+		}
+	} else if ssh := WindowsHost(locator); ssh != nil {
 		source, ok := worker.HostBinary()
 		if !ok {
 			return fail(errors.New("Windows worker needs a host binary"))
@@ -335,6 +373,9 @@ func InstallStagedWorkerBinary(owner *store.WorkerPermit, staging string, execut
 	root, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {
 		return err
+	}
+	if windows, ok := targets.WindowsTargetOf(locator); ok && windows.Local() {
+		return promoteLocalWindowsWorker(root, staging)
 	}
 	if ssh := WindowsHost(locator); ssh != nil {
 		prepared := windowsJoin(root, staging)
@@ -674,6 +715,9 @@ func binaryUploadPlan(locator *core.TargetsTargetLocator, sessionID string, sour
 const installedFileDigestScript = "case $(uname -s) in Darwin) exec shasum -a 256 -- \"$1\";; Linux) exec sha256sum -- \"$1\";; *) echo 'unsupported target operating system for worker digest' >&2; exit 1;; esac"
 
 func InstalledFileDigestCommand(locator *core.TargetsTargetLocator, path, purpose string) core.CommandSpec {
+	if windows, ok := targets.WindowsTargetOf(locator); ok && windows.Local() {
+		return windows.WorkerCommand(core.SshTrafficClassControl, filepath.Dir(path), []string{"windows-store", "--operation", "digest", "--root", path}).WithPurpose(purpose)
+	}
 	if ssh := WindowsHost(locator); ssh != nil {
 		path = windowsText(path)
 		index := strings.LastIndex(path, `\`)
@@ -715,6 +759,9 @@ func WorkerLaunchRefreshPlan(locator *core.TargetsTargetLocator, sessionID strin
 }
 
 func writeLaunchConfigCommand(locator *core.TargetsTargetLocator, installed string, body []byte) core.CommandSpec {
+	if windows, ok := targets.WindowsTargetOf(locator); ok && windows.Local() {
+		return windows.WorkerCommand(core.SshTrafficClassBulk, filepath.Dir(installed), []string{"write-private-file", "--path", installed, "--size", strconv.Itoa(len(body))}).WithSensitiveStdin(body)
+	}
 	if ssh := WindowsHost(locator); ssh != nil {
 		installed = windowsText(installed)
 		index := strings.LastIndex(installed, `\`)
@@ -753,7 +800,7 @@ func WorkerBinaryRefreshPlan(locator *core.TargetsTargetLocator, sessionID strin
 }
 
 func workerBinaryName(locator *core.TargetsTargetLocator) string {
-	if WindowsHost(locator) != nil {
+	if _, ok := targets.WindowsTargetOf(locator); ok {
 		return "hel.exe"
 	}
 	return "hel"

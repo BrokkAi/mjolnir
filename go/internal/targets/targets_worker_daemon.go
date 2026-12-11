@@ -81,6 +81,8 @@ fi
 // the means to stage what it needs.
 type ControlWorkerStager interface {
 	StageControlWorker(caller core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, root string) error
+	CheckLocalWindowsOwner(root string) error
+	StopLocalWindowsOwner(root string) error
 }
 
 // RunStagedControlCommand runs one control command, staging the control
@@ -236,9 +238,18 @@ type localWorkerControl struct {
 
 // answerWithoutWorker is the command's output when the root has no worker
 // binary; false when it has one and the command must run.
-func (l *localWorkerControl) answerWithoutWorker() (core.CommandOutput, bool, error) {
+func (l *localWorkerControl) answerWithoutWorker(stager ControlWorkerStager) (core.CommandOutput, bool, error) {
 	present, err := LocalWorkerBinaryExists(l.root)
-	if err != nil || present {
+	if err != nil {
+		return core.CommandOutput{}, false, fmt.Errorf("Windows worker ownership is unknown; destroy the session: %w", err)
+	}
+	if present {
+		return core.CommandOutput{}, false, nil
+	}
+	if stager == nil {
+		return core.CommandOutput{}, false, errors.New("Windows worker ownership is unknown; destroy the session")
+	}
+	if err := stager.CheckLocalWindowsOwner(l.root); err != nil {
 		return core.CommandOutput{}, false, err
 	}
 	return core.CommandOutput{Status: 0, Stdout: []byte(l.withoutWorker)}, true, nil
@@ -250,13 +261,16 @@ func (l *localWorkerControl) answerWithoutWorker() (core.CommandOutput, bool, er
 // it.
 func RunControl(caller core.CommandExecutor, stager ControlWorkerStager, locator *core.TargetsTargetLocator, sessionID string, command ControlCommand) (core.CommandOutput, error) {
 	if local := command.localWorker; local != nil {
-		if output, answered, err := local.answerWithoutWorker(); err != nil || answered {
+		if output, answered, err := local.answerWithoutWorker(stager); err != nil || answered {
 			return output, err
 		}
 	}
 	spec := command.command
-	return RunStagedControlCommand(caller, stager, locator, sessionID, &spec)
-
+	output, err := RunStagedControlCommand(caller, stager, locator, sessionID, &spec)
+	if command.localWorker != nil && (err != nil || output.Status != 0) {
+		return output, fmt.Errorf("Windows worker control is unknown; destroy the session: %v (status %d)", err, output.Status)
+	}
+	return output, err
 }
 
 // UnstagedCommand is only for a caller that handles status 78 itself or
@@ -352,7 +366,7 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 	for i := range p.commands {
 		command := &p.commands[i]
 		if p.localWorkers != nil && p.localWorkers[i] != nil {
-			output, answered, err := p.localWorkers[i].answerWithoutWorker()
+			output, answered, err := p.localWorkers[i].answerWithoutWorker(stager)
 			if err != nil {
 				return nil, err
 			}
@@ -385,6 +399,9 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 				}
 				output, err = fallback.ResolveWindowsControlFailure(executor, &detail.locator, detail.root, detail.subcommand, output, err)
 			}
+			if i < len(p.localWorkers) && p.localWorkers[i] != nil && (err != nil || output.Status != 0) {
+				return nil, fmt.Errorf("Windows worker control is unknown; destroy the session: %v (status %d)", err, output.Status)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -396,7 +413,7 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 		outputs = append(outputs, checked)
 	}
 	if p.localCleanup != nil {
-		cleaned, err := p.localCleanup.run(executor)
+		cleaned, err := p.localCleanup.run(executor, stager)
 		if err != nil {
 			return nil, err
 		}
