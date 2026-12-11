@@ -16,12 +16,63 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("MJ_STORE_SELF_UNLINK") == "1" {
+		path, err := os.Executable()
+		if err == nil {
+			err = RemoveWindowsWorkerPin("", path)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv("MJ_STORE_HELPER") == "1" {
+		if ready := os.Getenv("MJ_STORE_READY"); ready != "" {
+			if err := os.WriteFile(ready, []byte("ready"), 0600); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
 		for {
 			time.Sleep(time.Hour)
 		}
 	}
 	os.Exit(m.Run())
+}
+
+func TestWindowsSelfRemoveRunningPin(t *testing.T) {
+	base := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(base, "store", "hel.exe")
+	if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entry, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pin := filepath.Join(base, "self.exe")
+	if err := os.Link(entry, pin); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(pin)
+	cmd.Env = append(os.Environ(), "MJ_STORE_SELF_UNLINK=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("self removal: %v: %s", err, out)
+	}
+	if _, err := os.Stat(pin); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pin still exists: %v", err)
+	}
+	if _, err := os.Stat(entry); err != nil {
+		t.Fatalf("store entry was removed: %v", err)
+	}
 }
 
 func TestWindowsCleanupDoesNotWaitForStoreLock(t *testing.T) {
@@ -558,13 +609,43 @@ func TestWindowsRemoveRunningPin(t *testing.T) {
 	if err := os.Link(entry, pin); err != nil {
 		t.Fatal(err)
 	}
+	other := filepath.Join(base, "other.exe")
+	if err := os.Link(entry, other); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(pin)
-	cmd.Env = append(os.Environ(), "MJ_STORE_HELPER=1")
+	ready := filepath.Join(base, "ready")
+	cmd.Env = append(os.Environ(), "MJ_STORE_HELPER=1", "MJ_STORE_READY="+ready)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	time.Sleep(time.Second)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("running image did not signal readiness")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stale := filepath.Join(base, "hel.prepared-stale.exe")
+	if err := os.Link(entry, stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := sweepWindowsWorkerStagingsLocked(base, nil); err != nil {
+		t.Fatalf("sweep mapped image: %v", err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale link remains: %v", err)
+	}
+	if err := RemoveWindowsWorkerPin(store, other); err != nil {
+		t.Fatalf("remove another link while image is mapped: %v", err)
+	}
+	if _, err := os.Stat(other); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("other link remains: %v", err)
+	}
 	if err := RemoveWindowsWorkerPin(store, pin); err != nil {
 		t.Fatal(err)
 	}
