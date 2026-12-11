@@ -292,6 +292,7 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 }
 
 func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	// The suspend preflight reads the session's Move from the store.
 	if !inIsolatedStore(t) {
 		return

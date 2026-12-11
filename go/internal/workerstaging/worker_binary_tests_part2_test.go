@@ -734,6 +734,9 @@ func workerPermitFor(t *testing.T, session, reason string) *store.WorkerPermit {
 // as this worker's and gives up on a healthy daemon.
 // Hard-won: a6ad3cc: concurrent checkpoint, upgrade, and recovery paths shared worker launch logs
 func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.T) {
+	if !core.LocalSessionsAvailable {
+		t.Skip("#1291: starts a local bare worker with its POSIX launch, which a Windows controller does not run yet")
+	}
 	const child = "MJ_TEST_PRIVATE_WORKER_LAUNCH_LOGS"
 	if _, ok := os.LookupEnv(child); !ok {
 		directory := t.TempDir()

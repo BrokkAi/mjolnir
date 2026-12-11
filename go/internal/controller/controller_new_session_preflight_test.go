@@ -162,6 +162,7 @@ func TestPreflightProposesTrackingRepairsWithoutWritingOrContactingRemotes(t *te
 }
 
 func TestBarePreflightResolvesDirectoryAndWorktreeDefaultsWithoutMutation(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	skipWhenUnported(t, func() {
 		repository := CommittedRepository(t)
 		controller := ConfigOnlyController(ResumeCompatibilityConfig())
