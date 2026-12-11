@@ -267,6 +267,48 @@ describe('session store: snapshot and stream frames', () => {
     release();
   });
 
+  it('reports a 404 that raced a stream update without marking the session missing or reading again', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    const release = retainSessionDetail('s1');
+    let answer: ((response: Response) => void) | undefined;
+    mockFetch({ '/api/v1/sessions/s1/row': () => new Promise<Response>(resolve => { answer = resolve; }) });
+    const missingEpoch = sessions().missingEpoch;
+    const pending = sessions().ensureSessionDetail('s1');
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    // The stream shows the session while the older lookup is still out.
+    sessions().applyFrame(delta(1, 2, { sessions: [['s1', liveRow('s1')]] }));
+    answer?.(jsonResponse({ error: 'gone' }, { status: 404 }));
+    await expect(pending).rejects.toThrow('gone');
+    expect(sessions().missingSessions.s1).toBeUndefined();
+    expect(sessions().missingEpoch).toBe(missingEpoch);
+    expect(sessions().details.s1?.retry).toBeUndefined();
+    expect(selectDetailError(sessions(), 's1')).toBe('gone');
+    release();
+  });
+
+  it('keeps a session missing and reports its Retry when that 404 raced a stream update', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    const release = retainSessionDetail('s1');
+    let reads = 0;
+    let answer: ((response: Response) => void) | undefined;
+    mockFetch({ '/api/v1/sessions/s1/row': () => ++reads === 1
+      ? jsonResponse({ error: 'gone' }, { status: 404 })
+      : new Promise<Response>(resolve => { answer = resolve; }) });
+    await sessions().ensureSessionDetail('s1').catch(() => {});
+    expect(sessions().missingSessions.s1).toBe(true);
+    const missingEpoch = sessions().missingEpoch;
+    const retry = sessions().ensureSessionDetail('s1', { force: true });
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    sessions().applyFrame(delta(1, 2, { sessions: [['s1', summaryRow('s1')]] }));
+    answer?.(jsonResponse({ error: 'still gone' }, { status: 404 }));
+    await expect(retry).rejects.toThrow('still gone');
+    expect(sessions().missingSessions.s1).toBe(true);
+    expect(sessions().missingEpoch).toBe(missingEpoch);
+    expect(sessions().details.s1?.retry).toBeUndefined();
+    expect(selectDetailError(sessions(), 's1')).toBe('still gone');
+    release();
+  });
+
   it('keeps detail epochs only for sessions still held, cached or being fetched', async () => {
     sessions().applySnapshot(snapshot([liveRow('a'), liveRow('b')], { sequence: 1 }));
     let release!: (response: Response) => void;
@@ -515,7 +557,7 @@ describe('session store: snapshot and stream frames', () => {
       await vi.advanceTimersByTimeAsync(0);
       sessions().applyFrame(delta(1, 2, { detail_changed: ['ancestor'] }));
       fail();
-      await pending;
+      await expect(pending).rejects.toThrow('busy');
       await vi.advanceTimersByTimeAsync(DETAIL_RETRY_BACKOFF_MS);
       expect(requests).toBe(2);
       expect(selectSessionRow(sessions(), 'ancestor')?.title).toBe('Found');

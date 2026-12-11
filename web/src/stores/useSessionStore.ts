@@ -725,8 +725,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         pruneElicitationSubmissionsForSessions(get().sessionsById);
       } catch (error) {
         if (!authoritative()) return;
-        if (get().details[id]?.epoch !== epoch) { scheduleDetailRetry(id); return; }
-        if (error instanceof ApiError && error.status === 404) {
+        // The caller always learns how its read failed. If the session changed meanwhile, the
+        // failure may describe the older state: a 404 then marks nothing missing (only a 404 for
+        // the current state may) and leaves any existing mark, since a missing session is read
+        // again only on request; any other failure is read again after a backoff.
+        const raced = get().details[id]?.epoch !== epoch;
+        const notFound = error instanceof ApiError && error.status === 404;
+        if (notFound && !raced) {
           set(state => ({
             ...dropSessionDetail(state, id),
             missingSessions: { ...state.missingSessions, [id]: true },
@@ -735,6 +740,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           throw error;
         }
         set(state => ({ details: { ...state.details, [id]: { ...state.details[id], error: describe(error) } } }));
+        if (raced && !notFound) scheduleDetailRetry(id);
         throw error;
       } finally {
         if (authoritative()) set(state => {

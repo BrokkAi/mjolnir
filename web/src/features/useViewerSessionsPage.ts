@@ -99,13 +99,14 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
           seen.add(row.id);
           return true;
         });
-        // A refresh re-reads only pages that loaded; a Load more that failed stays reported, with
-        // its cursor for Retry, until it is retried or the query changes.
-        const keepFailure = replay && previous.queryKey === key && previous.failedCursor !== undefined;
+        // A refresh re-reads only pages that loaded; a Load more that failed stays reported until it
+        // is retried or the query changes. It was a request for the page after the loaded ones, so
+        // Retry resumes from the refreshed boundary, and nothing is left to retry without more pages.
+        const keepFailure = replay && previous.queryKey === key && previous.failedCursor !== undefined && result.has_more;
         return {
           queryKey: key, rows, total: result.total, loading: false, hasMore: result.has_more, nextCursor: result.next_cursor,
           error: keepFailure ? previous.error : '',
-          failedCursor: keepFailure ? previous.failedCursor : undefined,
+          failedCursor: keepFailure ? result.next_cursor : undefined,
         };
       });
     };

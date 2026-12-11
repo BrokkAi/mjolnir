@@ -51,12 +51,16 @@ it('keeps a failed Load more reported when an unrelated 404 refreshes the list',
   useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
   let pageTwoAttempts = 0;
   let firstPageReads = 0;
+  const cursors: string[] = [];
   mockFetch({
     '/api/v1/viewer/sessions': url => {
-      if (!new URL(url, 'http://localhost').searchParams.get('cursor')) {
+      const cursor = new URL(url, 'http://localhost').searchParams.get('cursor');
+      if (!cursor) {
         firstPageReads += 1;
-        return jsonResponse({ sessions: [liveRow('a')], total: 2, has_more: true, next_cursor: 'next' });
+        // The refresh moves the page boundary: the first page now ends at another row.
+        return jsonResponse({ sessions: [liveRow('a')], total: 2, has_more: true, next_cursor: firstPageReads === 1 ? 'old-boundary' : 'new-boundary' });
       }
+      cursors.push(cursor);
       if (++pageTwoAttempts === 1) return jsonResponse({ error: 'failed' }, { status: 500 });
       return jsonResponse({ sessions: [liveRow('b')], total: 2, has_more: false });
     },
@@ -75,6 +79,8 @@ it('keeps a failed Load more reported when an unrelated 404 refreshes the list',
   act(() => result.current.retry());
   await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['a', 'b']));
   expect(result.current.error).toBe('');
+  // Retry resumed from the refreshed boundary, not the one the failed request used.
+  expect(cursors).toEqual(['old-boundary', 'new-boundary']);
 });
 
 it.each(['suspended', 'stopped', 'children'] as const)('ignores unrelated child invalidations during %s pagination and replays loaded pages for its own change', async scope => {
