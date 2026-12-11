@@ -32,6 +32,7 @@ it('confirms choices, expands evidence and sends note or dismissal through decis
   useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [card] });
   useSessionStore.setState({ dispatchAction: dispatch });
   render(<NotificationsView />);
+  expect(screen.getByRole('button', { name: /Alpha/ })).toHaveAccessibleDescription('Fast');
   expect(screen.getByRole('table')).toHaveTextContent('Low');
   expect(screen.getByText('Evidence')).toBeInTheDocument();
   fireEvent.click(screen.getByText(/\? 1 Why/));

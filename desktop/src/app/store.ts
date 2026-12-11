@@ -3,6 +3,7 @@
 // The first pane's session is the web stores' route, which stays its owner.
 
 import { create } from 'zustand';
+import type { SessionRow } from '@/api/types';
 import { useUiStore } from '@/stores/useUiStore';
 
 export type GroupBy = 'attention' | 'project' | 'target';
@@ -32,6 +33,7 @@ function load(): Saved {
 /** An open session actions menu: whose it is, what opened it, and where it hangs. */
 export interface SessionMenuAnchor {
   sessionId: string;
+  row?: SessionRow;
   /** A row's menu also offers what the conversation header shows as buttons. */
   from: 'row' | 'header';
   x: number;

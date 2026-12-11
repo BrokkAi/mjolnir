@@ -29,6 +29,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 const nativeAgeCutoff int64 = 1_800_000_000
@@ -244,7 +246,7 @@ func TestAliasedProfileKeyPoliciesReuseExistingRowsAndReconcileDeletions(t *test
 		home := filepath.Join(directory, fmt.Sprintf("%s-%t", tool, configured))
 		nativeAgeFixtures(t, home, tool)
 		alias := filepath.Join(directory, fmt.Sprintf("%s-%t-alias", tool, configured))
-		if err := os.Symlink(home, alias); err != nil {
+		if err := core.InstallDirectoryLink(home, alias); err != nil {
 			t.Fatal(err)
 		}
 		root := filepath.Join(alias, "sessions")
@@ -373,7 +375,7 @@ func TestStandaloneAndEmbeddedWritersShareAliasIdentityWithoutChurnOrLostNotes(t
 				t.Fatal(err)
 			}
 			alias := filepath.Join(directory, "alias")
-			if err := os.Symlink(home, alias); err != nil {
+			if err := core.InstallDirectoryLink(home, alias); err != nil {
 				t.Fatal(err)
 			}
 			conn := nativeAgeMemory(t)
@@ -516,7 +518,7 @@ func TestAliasesDoNotReconcileADifferentStoreNestedUnderTheSameDirectory(t *test
 		nativeAgeFixtures(t, outer, tool)
 		nativeAgeFixtures(t, nested, tool)
 		alias := filepath.Join(directory, "nested-alias")
-		if err := os.Symlink(nested, alias); err != nil {
+		if err := core.InstallDirectoryLink(nested, alias); err != nil {
 			t.Fatal(err)
 		}
 		conn := nativeAgeMemory(t)
@@ -543,7 +545,7 @@ func TestExistingDuplicateAliasOwnerDoesNotChangeWhenFilesRowsAreReplaced(t *tes
 	home := filepath.Join(directory, "home")
 	nativeAgeFixtures(t, home, "grok-build")
 	alias := filepath.Join(directory, "alias")
-	if err := os.Symlink(home, alias); err != nil {
+	if err := core.InstallDirectoryLink(home, alias); err != nil {
 		t.Fatal(err)
 	}
 	canonical := kgCanonical(t, filepath.Join(home, "sessions/%2Fwork/recent"))
@@ -656,7 +658,7 @@ func TestConcurrentAliasWritersChooseOneIdentityWithoutLockingFilesystemReads(t 
 		home := filepath.Join(directory, "home")
 		nativeAgeFixtures(t, home, tool)
 		alias := filepath.Join(directory, "alias")
-		if err := os.Symlink(home, alias); err != nil {
+		if err := core.InstallDirectoryLink(home, alias); err != nil {
 			t.Fatal(err)
 		}
 		database := filepath.Join(directory, "index.db")
@@ -726,7 +728,7 @@ func TestStaleAliasInventoryPreservesConcurrentInsertsAndUpdates(t *testing.T) {
 	home := filepath.Join(directory, "home")
 	nativeAgeFixtures(t, home, "grok-build")
 	alias := filepath.Join(directory, "alias")
-	if err := os.Symlink(home, alias); err != nil {
+	if err := core.InstallDirectoryLink(home, alias); err != nil {
 		t.Fatal(err)
 	}
 	conn := nativeAgeMemory(t)

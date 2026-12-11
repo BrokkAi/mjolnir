@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Chrono's DateTime<Utc> range in whole seconds since the epoch
@@ -313,5 +315,5 @@ func kgCanonicalize(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(absolute)
+	return core.EvalSymlinks(absolute)
 }

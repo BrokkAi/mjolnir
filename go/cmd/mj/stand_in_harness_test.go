@@ -15,8 +15,7 @@ import (
 )
 
 // standInHarnessProgram is the program a session's worker starts for the
-// stand-in: Kimi Code, which a Windows session runs from PATH as `kimi acp`
-// (core.WindowsAmbientLaunch), as given, with no managed install.
+// stand-in: Kimi Code, run from the isolated managed cache seeded by the test.
 const standInHarnessProgram = "kimi"
 
 // standInReplyPrefix starts the stand-in's answer to every prompt, which

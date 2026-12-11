@@ -1,7 +1,8 @@
+import { ActionCardBadge, ActionCardOption, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
 import { useState } from 'react';
 import type { DecisionCard, DecisionResponseKind, SessionRow } from '../../api/types';
 import { MarkdownContent } from '../../components/MarkdownContent';
-import { t, tc, tf } from '../../l10n';
+import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { relativeTime } from './notificationsLogic';
@@ -37,17 +38,17 @@ export function DecisionCardItem({ card, row, workspaceName, now, active }: {
     if (qa.id) qaCounts.set(qa.id, (qaCounts.get(qa.id) ?? 0) + 1);
   }
   const checkin = card.kind === 'review_checkin';
-  const button = 'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
-  return <article tabIndex={0} className={`rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'}`} onKeyDown={event => {
+  const button = CARD_BUTTON_CLASS;
+  return <ActionCardShell active={active} onKeyDown={event => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key < '1' || event.key > '9') return;
     const option = card.options[Number(event.key) - 1];
     if (option && !card.suspended && !pending) { event.preventDefault(); setSelected(option.id); }
   }}>
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-      <span className="rounded-full border border-accent/50 px-2 py-1 font-semibold text-accent">{t('Decision')}</span>
-      {checkin && <span className="rounded-full border border-warn/50 bg-warn/10 px-2 py-1 font-semibold text-warn">
+      <ActionCardBadge tone="accent">{t('Decision')}</ActionCardBadge>
+      {checkin && <ActionCardBadge tone="warn">
         {card.review_round != null ? tf('Review check-in · Round %d', card.review_round) : t('Review check-in')}{card.review_root ? ` · ${card.review_root.split(/[\\/]/).filter(Boolean).pop()}` : ''}
-      </span>}
+      </ActionCardBadge>}
       {workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span>
       <span>{relativeTime(card.created_at_ms, now)}</span>
       <span>{card.suspended ? t('Suspended — resume to answer') : row.attention === 'working' ? t('● working') : t('Idle')}</span>
@@ -63,13 +64,9 @@ export function DecisionCardItem({ card, row, workspaceName, now, active }: {
         {block.note && <p className="text-sm text-muted">{block.note}</p>}
       </>}
     </section>)}
-    <div className="mt-3 space-y-2">{card.options.map((option, i) => <button key={option.id} type="button" disabled={card.suspended || pending} aria-pressed={selected === option.id} onClick={() => setSelected(option.id)} className={`block w-full rounded-lg border p-3 text-left disabled:opacity-50 ${selected === option.id ? 'border-accent bg-accent/10' : 'border-line'}`}>
-      <span className="font-semibold">{i + 1}. {option.label}</span> {option.recommended && <span className="text-xs text-accent">{tc('decision option', 'Recommended')}</span>}
-      {i < 9 && <span className="float-right text-xs text-muted">⌘{i + 1} / Ctrl+{i + 1}</span>} {/* l10n-ignore: key names */}
-      {option.consequence && <span className="block text-sm text-muted">{option.consequence}</span>}
-    </button>)}</div>
+    <div className="mt-3 space-y-2">{card.options.map((option, i) => <ActionCardOption key={option.id} index={i} label={option.label} recommended={option.recommended} description={option.consequence} selected={selected === option.id} disabled={card.suspended || pending} onSelect={() => setSelected(option.id)} />)}</div>
     {selected && <button type="button" className={`${button} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}
-    <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={button} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
+    <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
     <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
       <input aria-label={t('Quick Reply')} className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('Quick Reply')} disabled={card.suspended || pending} />
       <button className={button} disabled={card.suspended || pending || !draft.trim()}>{t('Send')}</button>
@@ -77,5 +74,5 @@ export function DecisionCardItem({ card, row, workspaceName, now, active }: {
     {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
     <div className="mt-3 flex gap-2">{!checkin && <button type="button" className={button} disabled={card.suspended || pending} onClick={() => void respond('dismiss')}>{t('Dismiss')}</button>}
       <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>{t('Open Session ↗')}</button></div>
-  </article>;
+  </ActionCardShell>;
 }

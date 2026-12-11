@@ -184,7 +184,7 @@ func validateOpaqueToken(label string, limit int, bytes []byte) (string, error) 
 // Following one would let whatever created it choose where the secret is
 // read from or written to.
 func refuseSymlinkedToken(label, path string) error {
-	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+	if info, err := os.Lstat(path); err == nil && ModeIsLink(info.Mode()) {
 		return fmt.Errorf("%s destination %s is a symbolic link", label, path)
 	}
 	return nil
@@ -2525,7 +2525,7 @@ func ReadCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
 		last := index == len(components)-1
 		metadata, err := os.Lstat(path)
 		switch {
-		case err == nil && metadata.Mode()&fs.ModeSymlink != 0:
+		case err == nil && ModeIsLink(metadata.Mode()):
 			return nil, nil
 		case err == nil && !last && !metadata.IsDir():
 			return nil, nil

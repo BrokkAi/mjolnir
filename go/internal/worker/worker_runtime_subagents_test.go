@@ -559,7 +559,7 @@ func TestClaudeProfileRepairAcceptsSymlinkedAncestorsWithDifferentPathSpellings(
 	alias := filepath.Join(temp, "data-link")
 	stagedRoot := filepath.Join(data, "workers/session")
 	subagentsMust(t, os.MkdirAll(filepath.Join(stagedRoot, "profile"), 0o777))
-	subagentsMust(t, os.Symlink(data, alias))
+	subagentsMust(t, core.InstallDirectoryLink(data, alias))
 	aliasRoot := filepath.Join(alias, "workers/session")
 	owner, err := WorkerRootOwnerAcquire(aliasRoot)
 	subagentsMust(t, err)
@@ -676,7 +676,7 @@ func TestClaudeMailboxHookResolvesTheWorkerSocketAndPreservesProfileSettings(t *
 	subagentsWrite(t, sourceSettings, `{"user":"source"}`)
 	legacyRoot := t.TempDir()
 	linkedHome := filepath.Join(legacyRoot, "profile")
-	subagentsMust(t, os.Symlink(sourceHome, linkedHome))
+	subagentsMust(t, core.InstallDirectoryLink(sourceHome, linkedHome))
 	for _, home := range []string{sourceHome, linkedHome} {
 		hooked, err := configureClaudeMailboxHook(legacyRoot, "session", home)
 		subagentsMust(t, err)
@@ -765,7 +765,7 @@ func TestClaudeMailboxRepairRejectsNestedSymlinks(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
 	home := filepath.Join(root, "profile")
-	subagentsMust(t, os.Symlink(outside, home))
+	subagentsMust(t, core.InstallDirectoryLink(outside, home))
 	path := filepath.Join(outside, "settings.json")
 	// Check both missing hooks and a hook that the startup repair would
 	// refresh.
@@ -779,7 +779,8 @@ func TestClaudeMailboxRepairRejectsNestedSymlinks(t *testing.T) {
 	}
 	subagentsMust(t, os.Remove(home))
 	subagentsMust(t, os.Mkdir(home, 0o777))
-	subagentsMust(t, os.Symlink(path, filepath.Join(home, "settings.json")))
+	_, err := core.InstallObstructingLink(path, filepath.Join(home, "settings.json"))
+	subagentsMust(t, err)
 	before := subagentsRead(t, path)
 	hooked, err := configureClaudeMailboxHook(root, "session", home)
 	subagentsMust(t, err)
@@ -791,7 +792,7 @@ func TestClaudeMailboxRepairRejectsNestedSymlinks(t *testing.T) {
 	// spelled through the real directory. Unrelated profiles stay unsafe.
 	subagentsMust(t, os.Remove(filepath.Join(home, "settings.json")))
 	linkedRoot := filepath.Join(outside, "worker-link")
-	subagentsMust(t, os.Symlink(root, linkedRoot))
+	subagentsMust(t, core.InstallDirectoryLink(root, linkedRoot))
 	unrelatedHome := filepath.Join(outside, "profile")
 	subagentsMust(t, os.Mkdir(unrelatedHome, 0o777))
 	for _, pair := range [][2]string{
@@ -1239,7 +1240,7 @@ func TestTheClaudeRegistrationNeverEditsAProfileThatMayBeThePersonsOwn(t *testin
 	own := t.TempDir()
 	subagentsWrite(t, filepath.Join(own, ".claude.json"), "{}")
 	// An earlier local session linked its profile to the person's home.
-	subagentsMust(t, os.Symlink(own, filepath.Join(root, "profile")))
+	subagentsMust(t, core.InstallDirectoryLink(own, filepath.Join(root, "profile")))
 	home := filepath.Join(root, "profile")
 	for _, role := range []core.SubagentMcpRole{core.SubagentMcpRoleParent, core.SubagentMcpRoleChild} {
 		if _, err := configureClaudeSubagentMCP(root, "session", home, &role, true, true, true, false); err == nil {
@@ -1519,7 +1520,7 @@ func TestLegacyCodexHomesStayOnAcpWithoutWritingTheUsersProfile(t *testing.T) {
 		t.Fatal("the person's home is not a staged profile")
 	}
 	staged := filepath.Join(root, "profile")
-	subagentsMust(t, os.Symlink(source, staged))
+	subagentsMust(t, core.InstallDirectoryLink(source, staged))
 	for _, home := range []string{source, staged} {
 		for _, role := range []*core.SubagentMcpRole{subagentsRole(core.SubagentMcpRoleParent), subagentsRole(core.SubagentMcpRoleChild), nil} {
 			if configure(home, role) {
@@ -1549,7 +1550,7 @@ func TestLegacyCodexHomesStayOnAcpWithoutWritingTheUsersProfile(t *testing.T) {
 	sourceConfig := filepath.Join(sourceSession, "config.toml")
 	subagentsWrite(t, sourceConfig, original)
 	profiles := filepath.Join(root, "profiles")
-	subagentsMust(t, os.Symlink(source, profiles))
+	subagentsMust(t, core.InstallDirectoryLink(source, profiles))
 	remoteHome := filepath.Join(profiles, "session")
 	for _, role := range []*core.SubagentMcpRole{nil, subagentsRole(core.SubagentMcpRoleParent), subagentsRole(core.SubagentMcpRoleChild)} {
 		if privateStagedHome(root, "session", remoteHome) {
@@ -1572,7 +1573,7 @@ func TestLegacyCodexHomesStayOnAcpWithoutWritingTheUsersProfile(t *testing.T) {
 	subagentsMust(t, os.Remove(profiles))
 	subagentsMust(t, os.MkdirAll(remoteHome, 0o777))
 	ancestor := filepath.Join(source, "worker-alias")
-	subagentsMust(t, os.Symlink(root, ancestor))
+	subagentsMust(t, core.InstallDirectoryLink(root, ancestor))
 	if !privateStagedHome(root, "session", filepath.Join(ancestor, "profiles/session")) {
 		t.Fatal("a linked ancestor still names a private home")
 	}
@@ -2894,7 +2895,7 @@ func TestConfigureAntigravityMailboxHookWritesAndProtectsPrivatePlugin(t *testin
 	if err := os.Remove(filepath.Join(pluginDir, "hooks.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(targetFile, filepath.Join(pluginDir, "hooks.json")); err != nil {
+	if _, err := core.InstallObstructingLink(targetFile, filepath.Join(pluginDir, "hooks.json")); err != nil {
 		t.Fatal(err)
 	}
 	if configured, err := configureAntigravityMailboxHook(root, "session-1", home); err != nil || configured {
@@ -2909,7 +2910,7 @@ func TestConfigureAntigravityMailboxHookWritesAndProtectsPrivatePlugin(t *testin
 	if err := os.MkdirAll(outsideDir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outsideDir, pluginDir); err != nil {
+	if err := core.InstallDirectoryLink(outsideDir, pluginDir); err != nil {
 		t.Fatal(err)
 	}
 	if configured, err := configureAntigravityMailboxHook(root, "session-1", home); err != nil || configured {

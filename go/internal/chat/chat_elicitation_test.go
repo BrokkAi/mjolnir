@@ -619,9 +619,8 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	// (askUserQuestionsToCreateRequest): a single-select and a multi-select
 	// question, each with its "Other" companion.
 	claude := newElicitationDialog(elFromParams(t, "claude-questions", elFixture(t, "claude-ask-user-question.json")))
-	elAppendGoldenState(&output, "Claude question starts with its first option picked", elRenderedInPane(claude, 100, 20), nil)
-	// Keep the default pick while writing: arrows to the text box under the
-	// choices pass Memcached without picking it, and the pick stays Redis.
+	elAppendGoldenState(&output, "Claude question starts with no option picked", elRenderedInPane(claude, 100, 20), nil)
+	// Arrows to the text box under the choices pass Memcached without picking it.
 	elKey(claude, tea.KeyDown, 0)
 	elKey(claude, tea.KeyDown, 0)
 	claude.paste("Keep TTLs short")
@@ -643,8 +642,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			"submitted: " + elResponseDebug(*answer),
 			"harness: " + elResultResponseDebug(harness, harnessErr),
 		})
-	// Take back the default pick so the text alone is the whole answer, also
-	// when the arrows pass every option on the way to it.
+	// Pick Redis explicitly, then type Other while the pick remains available.
 	own := newElicitationDialog(claude.req)
 	elKey(own, ' ', 0)
 	elKey(own, tea.KeyDown, 0)
@@ -663,7 +661,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	if answer == nil {
 		t.Fatal("submitting with an unanswered question still answers")
 	}
-	elAppendGoldenState(&output, "Claude default taken back, arrows to Other pick nothing on the way",
+	elAppendGoldenState(&output, "Claude explicit pick stays while arrows go to Other",
 		buffer, []string{"submitted: " + elResponseDebug(*answer)})
 
 	// A click or Space toggles an option: it picks it, replacing any other
@@ -677,7 +675,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	later := func(clicks int) time.Time { return start.Add(DoubleClickInterval * 3 * time.Duration(clicks)) }
 	toggles := newElicitationDialog(claude.req)
 	elKey(toggles, ' ', 0)
-	steps := []string{"Space takes back default Redis: " + pageAnswer(toggles)}
+	steps := []string{"Space picks Redis: " + pageAnswer(toggles)}
 	for click, step := range []struct{ label, target string }{
 		{"click Redis", "Redis"},
 		{"click Memcached", "Memcached"},
@@ -701,7 +699,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	// double-click lands twice on one screen cell, and the first click moves
 	// the cursor, which reflows the rows below it, so the second click lands
 	// on whatever row now occupies that cell. Starting from the default
-	// cursor on Redis, that is Other on the recorded form and Dragonfly once
+	// cursor on the first option, that is Other on the recorded form and Dragonfly once
 	// a third option follows Memcached.
 	withDragonfly := elFixture(t, "claude-ask-user-question.json")
 	question := elPath(withDragonfly, "requestedSchema", "properties", "question_0").(map[string]any)
@@ -734,25 +732,43 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	}
 	elAppendGoldenState(&output, "Claude double-click picks the option and answers", elRenderedInPane(double, 100, 20), steps)
 
-	// Enter answers with what is already there. It takes the option under
-	// the cursor only when the question would otherwise be empty. Explicitly
-	// take back Redis before exercising Enter on an empty answer.
+	// Enter submits what is already there; it never turns the cursor into a
+	// pick. A required question with no pick or Other text stays unanswered.
 	empty := newElicitationDialog(claude.req)
-	elKey(empty, ' ', 0)
 	elKey(empty, tea.KeyDown, 0)
 	elKey(empty, tea.KeyEnter, 0)
 	written := newElicitationDialog(claude.req)
-	elKey(written, ' ', 0)
 	elKey(written, tea.KeyDown, 0)
 	elKey(written, tea.KeyDown, 0)
 	written.paste("Valkey")
 	elKey(written, tea.KeyUp, 0)
 	buffer = elRenderedInPane(written, 100, 20)
 	elKey(written, tea.KeyEnter, 0)
-	elAppendGoldenState(&output, "Claude Enter on an option answers with what is there", buffer, []string{
+	elAppendGoldenState(&output, "Claude Enter does not pick the cursor option", buffer, []string{
 		"Enter on Memcached, nothing picked, Other blank: " + pageAnswer(empty),
 		"Enter on Memcached, nothing picked, Other holds Valkey: " + pageAnswer(written),
 	})
+
+	ordinary := elRequest(core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{
+		{Value: "alpha", Title: "Alpha"},
+		{Value: "beta", Title: "Beta"},
+	}}, true)
+	ordinary.Fields[0].Title = "Required choice"
+	ordinary.Fields[0].Description = elText("Choose one option.")
+	ordinaryDialog := newElicitationDialog(ordinary)
+	ordinaryBuffer := elRenderedInPane(ordinaryDialog, 100, 14)
+	elKey(ordinaryDialog, tea.KeyEnter, 0)
+	ordinaryError := "none"
+	if ordinaryDialog.error != nil {
+		ordinaryError = *ordinaryDialog.error
+	}
+	elKey(ordinaryDialog, ' ', 0)
+	ordinaryResponse := elKey(ordinaryDialog, tea.KeyEnter, 0)
+	elAppendGoldenState(&output, "ordinary required single-select Enter requires a deliberate pick", ordinaryBuffer,
+		[]string{
+			"Enter on Alpha, nothing picked: error=" + core.RustDebugString(ordinaryError),
+			"Space then Enter: " + elOptionResponseDebug(ordinaryResponse),
+		})
 
 	// Tool permissions share the three form actions; rejection is chosen
 	// from their permission options. Preserve the harness response
@@ -796,6 +812,69 @@ func TestGoldenElicitationDialog(t *testing.T) {
 		skip, skipErr := dialog.req.HarnessResponse(core.ElicitationResponse{Action: core.ElicitationResponseDecline})
 		elAppendGoldenState(&output, c.label, elRenderedInPane(dialog, 100, 14),
 			[]string{"skip: " + elResultResponseDebug(skip, skipErr)})
+		if c.skip {
+			unpicked := newElicitationDialog(request)
+			unpickedSubmit := elKey(unpicked, tea.KeyEnter, 0)
+			errorText := "none"
+			if unpicked.error != nil {
+				errorText = *unpicked.error
+			}
+			picked := newElicitationDialog(request)
+			elKey(picked, ' ', 0)
+			pickedSubmit := elKey(picked, tea.KeyEnter, 0)
+			// Workers before 6fefea316 sent every permission form a default.
+			defaulted := elFromParams(t, c.id, map[string]any{
+				"mode": "form", "sessionId": "session-1",
+				"message": c.message,
+				"requestedSchema": map[string]any{"type": "object", "required": []any{"choice"}, "properties": map[string]any{
+					"choice": map[string]any{"type": "string", "title": "Permission", "oneOf": c.options, "default": c.options[0].(map[string]any)["const"]},
+				}},
+			})
+			defaulted.ToolPermission = &core.ToolPermissionForm{Skip: c.skip}
+			defaultedDialog := newElicitationDialog(defaulted)
+			defaultedSubmit := elKey(defaultedDialog, tea.KeyEnter, 0)
+			defaultedError := "none"
+			if defaultedDialog.error != nil {
+				defaultedError = *defaultedDialog.error
+			}
+			// The arrows and the wheel only move; a click picks.
+			moved := newElicitationDialog(request)
+			elKey(moved, tea.KeyDown, 0)
+			movedSubmit := elKey(moved, tea.KeyEnter, 0)
+			wheeled := newElicitationDialog(request)
+			column, row := elLabelCell(t, wheeled, "Yes, and don")
+			wheeled.handleMouse(tea.MouseWheelMsg{X: column, Y: row, Button: tea.MouseWheelDown})
+			wheeledSubmit := elKey(wheeled, tea.KeyEnter, 0)
+			clicked := newElicitationDialog(request)
+			elClickQuestionButton(t, clicked, "No")
+			clickedSubmit := elKey(clicked, tea.KeyEnter, 0)
+			start := time.Unix(1_700_000_000, 0)
+			doubled := newElicitationDialog(request)
+			elClickQuestionButtonAt(t, doubled, "Yes", start)
+			doubledSubmit := elClickQuestionButtonAt(t, doubled, "Yes", start.Add(100*time.Millisecond))
+			dragged := newElicitationDialog(request)
+			yesColumn, yesRow := elLabelCell(t, dragged, "Yes")
+			noColumn, noRow := elLabelCell(t, dragged, "No")
+			elClickCellAt(dragged, yesColumn, yesRow, start)
+			dragged.handleMouseAt(tea.MouseClickMsg{X: noColumn, Y: noRow, Button: tea.MouseLeft}, start.Add(50*time.Millisecond))
+			draggedSubmit := dragged.handleMouseAt(tea.MouseReleaseMsg{X: yesColumn, Y: yesRow, Button: tea.MouseLeft}, start.Add(100*time.Millisecond))
+			kept := newElicitationDialog(request)
+			elKey(kept, ' ', 0)
+			elKey(kept, tea.KeyDown, 0)
+			keptSubmit := elKey(kept, tea.KeyEnter, 0)
+			steps := []string{
+				"Enter with nothing picked: response=" + elOptionResponseDebug(unpickedSubmit) + ", error=" + core.RustDebugString(errorText),
+				"Space then Enter: " + elOptionResponseDebug(pickedSubmit),
+				"Enter on a form that carries a default: response=" + elOptionResponseDebug(defaultedSubmit) + ", error=" + core.RustDebugString(defaultedError),
+				"Down then Enter: " + elOptionResponseDebug(movedSubmit),
+				"Wheel over the options then Enter: " + elOptionResponseDebug(wheeledSubmit),
+				"Click No then Enter: " + elOptionResponseDebug(clickedSubmit),
+				"Double-click Yes: " + elOptionResponseDebug(doubledSubmit),
+				"Click Yes, then press on No and release on Yes: " + elOptionResponseDebug(draggedSubmit) + ", value=" + elFieldValueDebug(dragged.values[0]),
+				"Space, Down, Enter: " + elOptionResponseDebug(keptSubmit),
+			}
+			elAppendGoldenState(&output, "Claude permission requires a deliberate pick", elRenderedInPane(unpicked, 100, 14), steps)
+		}
 	}
 
 	smallest := newElicitationDialog(elPairedRequest(1, true))
@@ -880,20 +959,19 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	core.AssertGolden(t, "testdata", "elicitation-dialog", output.String())
 }
 
-func TestAClaudeQuestionStartsWithItsRecommendedOptionPicked(t *testing.T) {
+func TestAClaudeQuestionStartsAtTheFirstOptionWithoutPickingIt(t *testing.T) {
 	params := elFixture(t, "claude-ask-user-question.json")
 	elPath(params, "requestedSchema", "properties", "question_0", "oneOf", 1).(map[string]any)["title"] = "Memcached (Recommended)"
 	dialog := newElicitationDialog(elFromParams(t, "claude-recommended", params))
-	if dialog.optionCursors[0] != 1 {
-		t.Fatalf("the cursor starts on the pick: %d", dialog.optionCursors[0])
+	if dialog.optionCursors[0] != 0 {
+		t.Fatalf("the cursor starts at the first option: %d", dialog.optionCursors[0])
 	}
-	content, err := dialog.questionContent(0)
-	if got, want := elResultContentDebug(content, err), `Ok({"question_0": String("Memcached")})`; got != want {
-		t.Fatalf("question content = %s, want %s", got, want)
+	if selected := dialog.values[dialog.displayFields[0].field].(*fieldValueSingle).Selected; selected != nil {
+		t.Fatalf("the option was preselected: %d", *selected)
 	}
 }
 
-func TestClaudeQuestionsStartWithTheirRecommendedOrFirstOptionPicked(t *testing.T) {
+func TestClaudeQuestionsStartAtTheFirstOptionWithoutPickingIt(t *testing.T) {
 	params := elFixture(t, "claude-ask-user-question.json")
 	elPath(params, "requestedSchema", "properties", "question_0", "oneOf", 1).(map[string]any)["title"] = "Memcached (Recommended)"
 	question := elPath(params, "requestedSchema", "properties", "question_1").(map[string]any)
@@ -902,17 +980,13 @@ func TestClaudeQuestionsStartWithTheirRecommendedOrFirstOptionPicked(t *testing.
 	delete(question, "items")
 	question["oneOf"] = items["anyOf"]
 	dialog := newElicitationDialog(elFromParams(t, "claude-mixed-recommendations", params))
-	if dialog.optionCursors[0] != 1 {
-		t.Fatalf("Q1 starts on its recommendation: %d", dialog.optionCursors[0])
+	if dialog.optionCursors[0] != 0 || dialog.optionCursors[1] != 0 {
+		t.Fatalf("cursors start at the first options: %v", dialog.optionCursors)
 	}
-	if dialog.optionCursors[1] != 0 {
-		t.Fatalf("Q2 starts on its first option: %d", dialog.optionCursors[1])
-	}
-	for index, value := range []string{"Memcached", "linux"} {
-		content, err := dialog.questionContent(index)
-		want := fmt.Sprintf(`Ok({"question_%d": String(%q)})`, index, value)
-		if got := elResultContentDebug(content, err); got != want {
-			t.Fatalf("question %d content = %s, want %s", index, got, want)
+	for index := range 2 {
+		single := dialog.values[dialog.displayFields[index].field].(*fieldValueSingle)
+		if single.Selected != nil {
+			t.Fatalf("question %d starts with %v selected", index, *single.Selected)
 		}
 	}
 }
@@ -1039,15 +1113,18 @@ func TestAnsweringAdvancesOneQuestionAndOnlySendsConfirmedAnswers(t *testing.T) 
 	if len(dialog.unanswered()) != 3 {
 		t.Fatalf("unanswered = %v", dialog.unanswered())
 	}
+	elKey(dialog, ' ', 0)
 	elAssertResponse(t, elKey(dialog, tea.KeyEnter, 0), nil)
 	if dialog.currentQuestion != 1 || len(dialog.unanswered()) != 2 {
 		t.Fatalf("question %d, unanswered %v", dialog.currentQuestion, dialog.unanswered())
 	}
 	elKey(dialog, tea.KeyDown, 0)
+	elKey(dialog, ' ', 0)
 	elAssertResponse(t, elKey(dialog, tea.KeyEnter, 0), nil)
 	if dialog.currentQuestion != 2 {
 		t.Fatalf("question %d", dialog.currentQuestion)
 	}
+	elKey(dialog, ' ', 0)
 	elAssertResponse(t, elKey(dialog, tea.KeyEnter, 0), elAccept(map[string]core.ElicitationValue{
 		"question_0": core.ElicitationValueString("alpha"),
 		"question_1": core.ElicitationValueString("beta"),
@@ -1055,10 +1132,11 @@ func TestAnsweringAdvancesOneQuestionAndOnlySendsConfirmedAnswers(t *testing.T) 
 	}))
 }
 
-func TestNavigatingPastDefaultsRequiresASeparateDeliberatePartialSubmission(t *testing.T) {
+func TestNavigatingPastUnansweredQuestionsRequiresASeparateDeliberatePartialSubmission(t *testing.T) {
 	dialog := newElicitationDialog(elPairedRequest(3, false))
 	elKey(dialog, tea.KeyRight, tea.ModAlt)
 	elKey(dialog, tea.KeyRight, tea.ModAlt)
+	elKey(dialog, ' ', 0)
 	elAssertResponse(t, elKey(dialog, tea.KeyEnter, 0), nil)
 	warning := elRendered(dialog)
 	for _, want := range []string{"2 unanswered", "Question 1", "Question 2"} {
@@ -1091,12 +1169,14 @@ func TestEscapeFromTheWarningReturnsToTheFirstUnansweredQuestion(t *testing.T) {
 
 func TestEditingAConfirmedAnswerRequiresConfirmationAgain(t *testing.T) {
 	dialog := newElicitationDialog(elPairedRequest(2, false))
+	elKey(dialog, ' ', 0)
 	elKey(dialog, tea.KeyEnter, 0)
 	elKey(dialog, tea.KeyLeft, tea.ModAlt)
 	if len(dialog.unanswered()) != 1 {
 		t.Fatalf("unanswered = %v", dialog.unanswered())
 	}
 	elKey(dialog, tea.KeyDown, 0)
+	elKey(dialog, ' ', 0)
 	if len(dialog.unanswered()) != 2 {
 		t.Fatalf("unanswered = %v", dialog.unanswered())
 	}
@@ -1263,6 +1343,8 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 	dialog := newElicitationDialog(elPairedRequest(2, false))
 	elKey(dialog, tea.KeyEnd, 0)
 	dialog.paste(" ")
+	column, row := elLabelCell(t, dialog, "Alpha")
+	elClickCellAt(dialog, column, row, time.Now())
 	elAssertResponse(t, elClickQuestionButton(t, dialog, "Answer & Next"), nil)
 	elAssertResponse(t, elClickQuestionButton(t, dialog, "Answer & Next"), nil)
 	if !dialog.confirmingUnanswered {
@@ -1279,7 +1361,7 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 		t.Fatal("confirmation action remains visible")
 	}
 	elAssertResponse(t, elClickCellAt(dialog, column, row, time.Now()),
-		elAccept(map[string]core.ElicitationValue{"question_1": core.ElicitationValueString("alpha")}))
+		elAccept(map[string]core.ElicitationValue{"question_0": core.ElicitationValueString("alpha")}))
 }
 
 func TestMultilineQuestionTextWrapsScrollsAndSurvivesResize(t *testing.T) {

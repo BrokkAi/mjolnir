@@ -22,6 +22,9 @@
     "attached directories": {
       "none": "nenhum"
     },
+    "attached directory": {
+      "Source:": "Origem:"
+    },
     "billing class": {
       "subscription": "assinatura",
       "unknown": "desconhecida",
@@ -177,6 +180,9 @@
       "unreachable": "inacessível",
       "worker events failed verification": "os eventos do worker falharam na verificação"
     },
+    "repository origin": {
+      "Source:": "Origem:"
+    },
     "repository role": {
       "Also": "Também",
       "Main": "Principal"
@@ -255,7 +261,7 @@
       "stopped": "parado"
     },
     "target kind": {
-      "missing": "ausente"
+      "missing": "inexistente"
     },
     "targets": {
       "none configured": "nenhum configurado"
@@ -810,6 +816,7 @@
     "%s sessions cannot spawn Mjolnir sub-agents": "As sessões %s não podem iniciar subagentes do Mjolnir",
     "%s sessions use their harness's own delegation; Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile": "As sessões %s usam a delegação própria do harness delas; os subagentes do Mjolnir precisam de um perfil Claude, Codex, DSH ou OpenCode",
     "%s set the %s pane to %s.": "%s definiu o painel %s como %s.",
+    "%s set to %s": "%s definido como %s",
     "%s staged %s. Review and press Save to keep, or Esc to discard.": "%s preparou %s. Revise e pressione Salvar para manter, ou Esc para descartar.",
     "%s started %s": "%s: início %s",
     "%s stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.": "%s fica nesta máquina e deixará de acompanhar esta sessão. As edições feitas no contêiner não voltam automaticamente; faça push da branch ou mova a sessão de volta.",
@@ -927,6 +934,7 @@
     "/goal %s is not supported by this adapter.": "/goal %s não é compatível com este adaptador.",
     "/implement is only available while the agent is idle": "/implement só está disponível enquanto o agente está ocioso",
     "/plan is only available while the agent is idle": "/plan só está disponível enquanto o agente está ocioso",
+    "1 event (%d) could not be verified and was skipped": "1 evento (%d) não pôde ser verificado e foi ignorado",
     "5H": "5H",
     "5H reset due, awaiting reading": "redefinição 5H pendente, aguardando leitura",
     "5H resets %s": "Redefinição 5H: %s",
@@ -1035,6 +1043,7 @@
     "An SSH destination cannot start with '-'.": "Um destino SSH não pode começar com '-'.",
     "An agent": "Um agente",
     "An agent profile is enabled. No project bundle is configured; sessions start from a project directory, and a bundle is only needed to start from a saved set of repositories.": "Há um perfil de agente ativado. Nenhum bundle de projeto está configurado; as sessões iniciam a partir de um diretório de projeto, e um bundle só é necessário para iniciar a partir de um conjunto salvo de repositórios.",
+    "An earlier pending question could not be recovered because its saved history was discarded. Ask the agent to repeat it.": "Uma pergunta pendente anterior não pôde ser recuperada porque o histórico salvo dela foi descartado. Peça ao agente que a repita.",
     "An entry named %s already exists.": "Já existe uma entrada chamada %s.",
     "An image attachment failed; remove its marker or attach it again": "Um anexo de imagem falhou; remova o marcador ou anexe-o novamente",
     "An image upload was interrupted. Re-paste the failed attachment to retry.": "O envio de uma imagem foi interrompido. Cole novamente o anexo com falha para tentar de novo.",
@@ -1285,15 +1294,16 @@
     "Client token: %s; discovery: %s": "Token de cliente: %s; descoberta: %s",
     "Clipboard read already in progress…": "Leitura da área de transferência já em andamento…",
     "Clipboard: %s paste text/image (Ctrl-Alt-V if intercepted by your terminal) · Backspace/Delete remove image markers\n\nAvailable commands:\n!<command> — run a Bash command in this session [mj]\n%s": "Área de transferência: %s colar texto/imagem (Ctrl-Alt-V se o seu terminal interceptar) · Backspace/Delete remover marcadores de imagem\n\nComandos disponíveis:\n!<comando> — executar um comando Bash nesta sessão [mj]\n%s",
+    "Clone %s (default branch %s) into %s on a detached head; push to %s.": "Clonar %s (branch padrão %s) em %s com HEAD desanexado; push para %s.",
     "Clone %s (default branch %s) into %s on branch %s; push to %s.": "Clonar %s (branch padrão %s) em %s na branch %s; push para %s.",
-    "Clone %s (default branch %s) into %s on branch a detached head; push to %s.": "Clonar %s (branch padrão %s) em %s com HEAD desanexado; push para %s.",
     "Clone of %s": "Clone de %s",
     "Close": "Fechar",
     "Close pane": "Fechar o painel",
     "Close this window to come back.": "Feche esta janela para voltar.",
     "Closed": "Fechada",
-    "Closing": "Fechando",
+    "Closing": "Fechamento",
     "Code Review": "Revisão de código",
+    "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": "Codex no Windows: %d permissões de arquivos do Linux omitidas (lista completa: log do daemon): %s",
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Somente Codex: o nome de um arquivo de perfil no diretório da conta, como ds para ds.config.toml, aplicado sobre o config.toml como codex -p ds.",
     "Codex profile": "Perfil do Codex",
     "Codex with a custom provider: newest-flash, session (the session's model), or a model name. Blank: newest-flash.": "Codex com um provedor personalizado: newest-flash, session (o modelo da sessão) ou um nome de modelo. Em branco: newest-flash.",
@@ -1724,6 +1734,7 @@
     "Earlier messages": "Mensagens anteriores",
     "Earlier messages could not be loaded; showing the recent history only.": "Não foi possível carregar as mensagens anteriores; mostrando apenas o histórico recente.",
     "Earlier messages failed to load: %v": "O carregamento das mensagens anteriores falhou: %v",
+    "Earlier turns were compacted by the native harness.": "Os turnos anteriores foram compactados pelo harness nativo.",
     "Edit CPU, memory, and mounts for the next time the container is created.": "Editar CPU, memória e montagens para a próxima vez que o contêiner for criado.",
     "Edit all configuration in the Settings modal.": "Editar toda a configuração na janela modal Configurações.",
     "Edit container size and mounts": "Editar o tamanho e as montagens do contêiner",
@@ -1929,6 +1940,7 @@
     "Harness reasoning effort to select before the first prompt": "Esforço de raciocínio do harness a selecionar antes do primeiro prompt",
     "Hidden tracked edits": "Edições rastreadas ocultas",
     "History ID of a session to continue, whoever ran it: a Mjolnir session is resumed or restored, another tool's session is imported and then resumed": "ID de histórico de uma sessão a continuar, não importa quem a executou: uma sessão do Mjolnir é retomada ou restaurada; a sessão de outra ferramenta é importada e depois retomada",
+    "History before recovery unavailable. Earlier transcript, including events through %d, was not recovered; the agent's own conversation is intact.": "Histórico anterior à recuperação indisponível. A transcrição anterior, incluindo os eventos até %d, não foi recuperada; a conversa do próprio agente está intacta.",
     "History failed · Sync:": "Falha no histórico · Sincronização:",
     "History index is from a newer version": "O índice do histórico é de uma versão mais recente",
     "History unavailable: %v": "Histórico indisponível: %v",
@@ -3128,6 +3140,7 @@
     "Session must be running (idle) or parked to fix suspend blockers (current state: %s).": "A sessão deve estar em execução (ociosa) ou em repouso para corrigir os bloqueios de suspensão (estado atual: %s).",
     "Session name cannot be empty.": "O nome da sessão não pode ficar vazio.",
     "Session no longer exists": "A sessão não existe mais",
+    "Session not found": "Sessão não encontrada",
     "Session opening cancelled. Press Enter in Sessions to retry.": "Abertura da sessão cancelada. Pressione Enter em Sessões para tentar novamente.",
     "Session opening did not respond within %d seconds": "A abertura da sessão não respondeu em %d segundos",
     "Session order": "Ordem das sessões",
@@ -3238,7 +3251,6 @@
     "Source host is gone. Restore from the checkpoint archive taken at %s; later work is not included.": "O host de origem não existe mais. A restauração usa o arquivo do ponto de controle feito em %s; o trabalho posterior não está incluído.",
     "Source host is gone. Restore from the live checkpoint taken at %s; later work is not included.": "O host de origem não existe mais. A restauração usa o ponto de controle ao vivo feito em %s; o trabalho posterior não está incluído.",
     "Source is unavailable; Move will recover its saved data without starting its old harness.": "A origem está indisponível; Mover recuperará os dados salvos sem iniciar o harness antigo.",
-    "Source:": "Fonte:",
     "Source: %s": "Origem: %s",
     "Space folds the selected session's project; 1 to 9 fold by number.": "Space recolhe o projeto da sessão selecionada; 1 a 9 recolhem pelo número.",
     "Space pick": "Space escolher",
@@ -3598,7 +3610,7 @@
     "This session moved out of %s and into the %s target, where its checkout is on a detached head. Its branch %s stays in %s.": "Esta sessão saiu de %s e passou para o destino %s, onde a cópia de trabalho dela está em um HEAD desanexado. A branch %s dela permanece em %s.",
     "This session moved out of %s and into the %s target, where its checkout is on a detached head. The checkout on this machine stays where it is.": "Esta sessão saiu de %s e passou para o destino %s, onde a cópia de trabalho dela está em um HEAD desanexado. A cópia de trabalho desta máquina permanece onde está.",
     "This session moved out of its %s target and into %s. Its branch %s is now %s.": "Esta sessão saiu do destino %s e passou para %s. A branch %s dela agora é %s.",
-    "This session moved out of its %s target and into %s. Its branch a detached head is now %s.": "Esta sessão saiu do destino %s e passou para %s. O HEAD desanexado dela agora é a branch %s.",
+    "This session moved out of its %s target and into %s. Its detached head is now branch %s.": "Esta sessão saiu do destino %s e passou para %s. O HEAD desanexado dela agora é a branch %s.",
     "This session was %s. Use Destroy to remove its record.": "Esta sessão foi %s. Use Destruir para remover o registro dela.",
     "This session's attached directories %s don't apply on a bare target and were dropped.": "Os diretórios anexados desta sessão (%s) não se aplicam a um destino bare e foram removidos.",
     "This session's container size and attached directories %s don't apply on a bare target and were dropped.": "O tamanho do contêiner e os diretórios anexados desta sessão (%s) não se aplicam a um destino bare e foram removidos.",

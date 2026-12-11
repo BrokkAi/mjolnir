@@ -648,7 +648,7 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 		if err != nil {
 			return err
 		}
-		if metadata.Mode()&fs.ModeSymlink != 0 {
+		if ModeIsLink(metadata.Mode()) {
 			if links == linksSkip {
 				continue
 			}
@@ -775,7 +775,7 @@ func installTree(home string, dir string, entries []*SkillsEntry, kept []string)
 	destination := filepath.Join(home, dir)
 	incoming := filepath.Join(home, dir+".hel-incoming")
 	retired := filepath.Join(home, dir+".hel-retired")
-	if metadata, err := os.Lstat(destination); err == nil && metadata.Mode()&fs.ModeSymlink != 0 {
+	if metadata, err := os.Lstat(destination); err == nil && ModeIsLink(metadata.Mode()) {
 		return fmt.Errorf("skills destination %s is a symbolic link", destination)
 	}
 	for _, path := range []string{incoming, retired} {

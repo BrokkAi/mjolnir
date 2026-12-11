@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   RawConversionPreview,
@@ -15,6 +15,7 @@ import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, mockFetch, snapshot } from '../../../test-utils';
 import ResumeView from '../ResumeView';
+import { SuspendedSessions } from '../SuspendedSessions';
 import { RawConversionPreview as Preview } from '../RawConversionPreview';
 
 const GIB = 1024 ** 3;
@@ -159,10 +160,76 @@ afterEach(() => {
 });
 
 describe('resume and session history', () => {
+  it('removes a resumed live session immediately', async () => {
+    seedStore([]);
+    mockFetch({ '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }) });
+    render(<SuspendedSessions workspaceId="w1" />);
+    expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
+    act(() => useSessionStore.setState({ sessionsById: { s1: liveRow('s1', { capabilities: { ...liveRow('s1').capabilities, resume: false } }) } }));
+    expect(screen.queryByRole('button', { name: /Paused work/ })).not.toBeInTheDocument();
+    expect(screen.getByText('0 suspended sessions')).toBeInTheDocument();
+  });
+
+  it('loads suspended sessions in pages', async () => {
+    seedStore([]);
+    const { urls } = mockFetch({
+      '/api/v1/viewer/sessions': url => {
+        const cursor = new URL(url, 'http://localhost').searchParams.get('cursor');
+        return jsonResponse(cursor === 'page-2'
+          ? { sessions: [liveRow('s2', { title: 'Second page' })], total: 2, has_more: false }
+          : { sessions: [suspendedSummary()], total: 2, has_more: true, next_cursor: 'page-2' });
+      },
+    });
+    render(<SuspendedSessions workspaceId="w1" />);
+    expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByRole('button', { name: /Second page/ })).toBeInTheDocument();
+    expect(urls().some(url => url.includes('cursor=page-2'))).toBe(true);
+  });
+
+  it('shows loading and error states instead of empty or absent copy while suspended pages and details load', async () => {
+    seedStore([]);
+    let resolvePage!: (response: Response) => void;
+    let resolveDetail!: (response: Response) => void;
+    mockFetch({
+      '/api/v1/viewer/sessions': () =>
+        new Promise<Response>(resolve => {
+          resolvePage = resolve;
+        }),
+      '/api/v1/sessions/s-deep/row': () =>
+        new Promise<Response>(resolve => {
+          resolveDetail = resolve;
+        }),
+    });
+
+    const view = render(<SuspendedSessions workspaceId="w1" sessionId="s-deep" />);
+    expect(screen.getByText('Loading…')).toBeInTheDocument();
+    expect(screen.queryByText(/No suspended sessions/)).not.toBeInTheDocument();
+    expect(screen.queryByText('0 suspended sessions')).not.toBeInTheDocument();
+    expect(screen.getByText('Loading session details…')).toBeInTheDocument();
+    expect(screen.queryByText(/no longer in the snapshot/i)).not.toBeInTheDocument();
+
+    await act(async () => resolvePage(jsonResponse({ error: 'catalog unavailable' }, { status: 500 })));
+    await act(async () => resolveDetail(jsonResponse({ error: 'row missing' }, { status: 404 })));
+    expect(await screen.findByText('catalog unavailable')).toBeInTheDocument();
+    expect(screen.getByText('row missing')).toBeInTheDocument();
+    expect(screen.queryByText(/No suspended sessions/)).not.toBeInTheDocument();
+    expect(screen.queryByText('0 suspended sessions')).not.toBeInTheDocument();
+    view.unmount();
+
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [], total: 0, has_more: false }),
+    });
+    render(<SuspendedSessions workspaceId="w1" />);
+    expect(await screen.findByText('No suspended sessions in this workspace.')).toBeInTheDocument();
+    expect(screen.getByText('0 suspended sessions')).toBeInTheDocument();
+  });
+
   it('runs the resume preflight, shows a raw-checkout conversion, and acknowledges before resuming', async () => {
     seedStore([suspendedSummary()]);
     const bodies: Record<string, unknown>[] = [];
     const { urls } = mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
       '/api/v1/sessions/s1/row': () =>
         jsonResponse({ revision: 1, row: suspendedDetail() } as SessionRowResponse),
       '/api/v1/preflight/resume': () =>

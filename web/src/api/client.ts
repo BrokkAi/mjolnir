@@ -1,3 +1,4 @@
+import { resolveSessionInterned, type ViewerSessionsQuery, type ViewerSessionsResponse, type ViewerSessionsPage } from './types';
 // HTTP transport for the Mjolnir viewer API.
 //
 // One entry point, `apiFetch`, owns the cross-cutting rules:
@@ -80,13 +81,18 @@ export class ApiError extends Error {
 
 /** The auth owner and the upgrade banner register here; the transport stays store-free. */
 export interface ApiHooks {
+  /**
+   * The auth owner's current sign-in. A request belongs to the sign-in it
+   * started under and runs the hooks below only while that sign-in is current.
+   */
+  signIn: () => number;
   /** A request got `401`. */
   onUnauthorized: () => void;
   /** An upgrade handoff started (`true`) or ended (`false`). */
   onUpgrade: (pending: boolean) => void;
 }
 
-let hooks: ApiHooks = { onUnauthorized: () => {}, onUpgrade: () => {} };
+let hooks: ApiHooks = { signIn: () => 0, onUnauthorized: () => {}, onUpgrade: () => {} };
 
 export function configureApi(next: Partial<ApiHooks>): void {
   hooks = { ...hooks, ...next };
@@ -140,11 +146,14 @@ async function drain(response: Response): Promise<void> {
   await response.arrayBuffer().catch(() => {});
 }
 
-async function waitForUpgrade(signal?: AbortSignal): Promise<void> {
+/** Wait out an upgrade handoff; stops early once the request's sign-in ends. */
+async function waitForUpgrade(signal: AbortSignal | undefined, current: () => boolean): Promise<void> {
+  if (!current()) return;
   hooks.onUpgrade(true);
   try {
     for (;;) {
       await sleep(UPGRADE_POLL_MS, signal);
+      if (!current()) return;
       try {
         const probe = await fetch('/', { signal, cache: 'no-store' });
         await drain(probe);
@@ -154,12 +163,17 @@ async function waitForUpgrade(signal?: AbortSignal): Promise<void> {
       }
     }
   } finally {
-    hooks.onUpgrade(false);
+    if (current()) hooks.onUpgrade(false);
   }
 }
 
-/** Fetch with credentials and upgrade handling; the caller reads the body. */
-export async function rawFetch(path: string, request: ApiRequest = {}): Promise<Response> {
+/**
+ * One request with credentials, upgrade handling and sign-in ownership.
+ * `read` turns the response into the caller's result; a request whose
+ * sign-in ended before that finished fails instead of handing its result,
+ * or its error, to the next sign-in.
+ */
+async function send<T>(path: string, request: ApiRequest, read: (response: Response) => Promise<T>): Promise<T> {
   const url = withQuery(path, request.query);
   // The daemon words its refusals in the language this page is shown in.
   const headers: Record<string, string> = { 'accept-language': activeLanguage(), ...request.headers };
@@ -175,20 +189,44 @@ export async function rawFetch(path: string, request: ApiRequest = {}): Promise<
     body,
     signal: request.signal,
   };
+  const signIn = hooks.signIn();
+  const current = () => hooks.signIn() === signIn;
   for (;;) {
     const response = await fetch(url, init);
+    // A request its owner cancelled while the body drained decides nothing,
+    // and one whose sign-in has ended speaks for no one: neither raises the
+    // upgrade banner or signs the viewer out.
     if (response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
       await drain(response);
-      await waitForUpgrade(request.signal);
+      request.signal?.throwIfAborted();
+      await waitForUpgrade(request.signal, current);
+      // Never resend under a later sign-in; fail as that sign-in's requests do.
+      if (!current()) throw new ApiError(t('unauthorized'), 401);
       continue;
     }
     if (response.status === 401) {
       await drain(response);
-      hooks.onUnauthorized();
+      request.signal?.throwIfAborted();
+      if (current()) hooks.onUnauthorized();
       throw new ApiError(t('unauthorized'), 401);
     }
-    return response;
+    const settled = await read(response).then(
+      value => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    if (!current()) throw new ApiError(t('unauthorized'), 401);
+    if (!settled.ok) throw settled.error;
+    return settled.value;
   }
+}
+
+/**
+ * Fetch with credentials and upgrade handling; the caller reads the body, so
+ * only the response, not the body, is checked against the sign-in. For
+ * streams outside the signed-in viewer (the desktop terminal window).
+ */
+export function rawFetch(path: string, request: ApiRequest = {}): Promise<Response> {
+  return send(path, request, async response => response);
 }
 
 async function failure(response: Response): Promise<ApiError> {
@@ -208,20 +246,22 @@ async function failure(response: Response): Promise<ApiError> {
 }
 
 /** JSON request. Resolves `undefined` for `202`/`204` (empty body). */
-export async function apiFetch<T>(path: string, request: ApiRequest = {}): Promise<T> {
-  const response = await rawFetch(path, request);
-  if (!response.ok) throw await failure(response);
-  if (response.status === 202 || response.status === 204) {
-    await drain(response);
-    return undefined as T;
-  }
-  return (await response.json()) as T;
+export function apiFetch<T>(path: string, request: ApiRequest = {}): Promise<T> {
+  return send(path, request, async response => {
+    if (!response.ok) throw await failure(response);
+    if (response.status === 202 || response.status === 204) {
+      await drain(response);
+      return undefined as T;
+    }
+    return (await response.json()) as T;
+  });
 }
 
-export async function apiFetchText(path: string, request: ApiRequest = {}): Promise<string> {
-  const response = await rawFetch(path, request);
-  if (!response.ok) throw await failure(response);
-  return response.text();
+export function apiFetchText(path: string, request: ApiRequest = {}): Promise<string> {
+  return send(path, request, async response => {
+    if (!response.ok) throw await failure(response);
+    return response.text();
+  });
 }
 
 const seg = encodeURIComponent;
@@ -405,19 +445,20 @@ export const getNotificationMessage = (
  * `POST /api/v1/actions`. Accepted actions answer `202` with an empty body;
  * `set-container-settings` may answer a `ContainerUpgradePreview` instead.
  */
-export async function dispatchAction(action: ControllerAction): Promise<ActionResult> {
-  const response = await rawFetch('/api/v1/actions', { method: 'POST', json: action });
-  if (!response.ok) throw await failure(response);
-  if (response.status === 202 || response.status === 204) {
+export function dispatchAction(action: ControllerAction): Promise<ActionResult> {
+  return send('/api/v1/actions', { method: 'POST', json: action }, async (response): Promise<ActionResult> => {
+    if (!response.ok) throw await failure(response);
+    if (response.status === 202 || response.status === 204) {
+      await drain(response);
+      return { accepted: true };
+    }
+    if (action.action === 'set-container-settings') {
+      const preview = (await response.json()) as ContainerUpgradePreview;
+      return { accepted: true, preview };
+    }
     await drain(response);
     return { accepted: true };
-  }
-  if (action.action === 'set-container-settings') {
-    const preview = (await response.json()) as ContainerUpgradePreview;
-    return { accepted: true, preview };
-  }
-  await drain(response);
-  return { accepted: true };
+  });
 }
 
 /** `ControllerAction::Destroy` is `#[serde(skip)]`; destroy has its own route. */
@@ -568,4 +609,9 @@ export function getUsageReport(query: import('./types').UsageReportQuery = {}, s
   if (query.include_suspended !== undefined) params.set('include_suspended', String(query.include_suspended));
   const suffix = params.toString();
   return apiFetch(`/api/v1/usage/report${suffix ? `?${suffix}` : ''}`, { signal });
+}
+
+export async function getViewerSessions(params: ViewerSessionsQuery, signal?: AbortSignal): Promise<ViewerSessionsPage> {
+  const response = await apiFetch<ViewerSessionsResponse>('/api/v1/viewer/sessions', { query: { ...params }, signal });
+  return { ...response, sessions: response.sessions.map(row => resolveSessionInterned(row, response.interned ?? {})) };
 }

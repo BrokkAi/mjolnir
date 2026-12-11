@@ -283,7 +283,7 @@ func TestPlanningAConversionRecordsTheCheckoutsNetworkRemote(t *testing.T) {
 	if !slices.Equal(conversion.source.PushURLs, []string{FixtureFetchURL}) {
 		t.Fatalf("push URLs = %v, want [%s]", conversion.source.PushURLs, FixtureFetchURL)
 	}
-	canonical, err := filepath.EvalSymlinks(checkout)
+	canonical, err := core.EvalSymlinks(checkout)
 	requireNoError(t, err)
 	// Rust compares the two paths component by component.
 	if !core.HostPathEqual(conversion.checkout, canonical) {
@@ -921,7 +921,7 @@ func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *te
 	requireNoError(t, os.Mkdir(outside, 0o777))
 	requireNoError(t, os.WriteFile(filepath.Join(readOnly, "file"), []byte("remove me"), 0o666))
 	requireNoError(t, os.WriteFile(filepath.Join(outside, "file"), []byte("keep me"), 0o666))
-	requireNoError(t, os.Symlink(outside, filepath.Join(readOnly, "link")))
+	requireNoError(t, core.InstallDirectoryLink(outside, filepath.Join(readOnly, "link")))
 	requireNoError(t, os.Chmod(outside, 0o500))
 	requireNoError(t, os.Chmod(readOnly, 0o500))
 	// The mode the platform gives `outside`: 0500 on Unix, read-only (0555)

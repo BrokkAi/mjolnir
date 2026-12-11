@@ -27,7 +27,7 @@ import (
 // ends at the first part that does not exist, since nothing below it exists
 // either.
 func RejectSymlinks(root string, relative string, missingAllowed bool) error {
-	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+	if info, err := os.Lstat(root); err == nil && ModeIsLink(info.Mode()) {
 		return fmt.Errorf("%s is a symbolic link", root)
 	}
 	current := root
@@ -35,7 +35,7 @@ func RejectSymlinks(root string, relative string, missingAllowed bool) error {
 		current = rustPathPush(current, component.text)
 		info, err := os.Lstat(current)
 		switch {
-		case err == nil && info.Mode()&fs.ModeSymlink != 0:
+		case err == nil && ModeIsLink(info.Mode()):
 			return fmt.Errorf("%s reaches %s through a symbolic link", rustPathPush(root, relative), current)
 		case err == nil:
 		case missingAllowed && errors.Is(err, fs.ErrNotExist):
@@ -251,7 +251,7 @@ func (d *ConfinedDir) Entries() ([]ConfinedEntry, error) {
 			return nil, fmt.Errorf("inspect %s: %w", rustPathPush(d.path, entry.Name()), err)
 		}
 		switch {
-		case mode&fs.ModeSymlink != 0:
+		case ModeIsLink(mode):
 		case mode.IsDir():
 			kind = EntryKindDirectory
 		case mode.IsRegular():

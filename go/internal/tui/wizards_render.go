@@ -1467,7 +1467,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	popupBounds := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), body.Dy())
 	// The label column fits the widest label and a space, so no label is
 	// cut and every field starts in the same column.
-	sourceLabel, destinationLabel, accessLabel := l10n.T("Source:"), l10n.T("Destination:"), l10n.T("Access:")
+	sourceLabel, destinationLabel, accessLabel := l10n.Tc("attached directory", "Source:"), l10n.T("Destination:"), l10n.T("Access:")
 	labelWidth := 1 + max(
 		chat.RawLine(sourceLabel).Width(),
 		chat.RawLine(destinationLabel).Width(),
