@@ -3,6 +3,7 @@
 package targets
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -364,6 +365,59 @@ func TestLocalWindowsControlPreservesFailure(t *testing.T) {
 			}
 			_, err = plan.Execute(execute, &windowsFallbackFixture{})
 			assert(err)
+		})
+	}
+}
+
+func TestLocalWindowsDestroyCancellationKeepsFiles(t *testing.T) {
+	for _, failure := range []error{core.ErrOperationCancelled, context.DeadlineExceeded} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "hel.exe")
+			if err := os.WriteFile(binary, []byte("worker"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, failure }}
+			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
+			_, err := cleanup.run(executor, &windowsFallbackFixture{})
+			if !errors.Is(err, failure) {
+				t.Fatalf("cancellation: %v", err)
+			}
+			if _, err := os.Stat(binary); err != nil {
+				t.Fatalf("destroy removed files: %v", err)
+			}
+		})
+	}
+}
+
+func TestLocalWindowsDestroyUnexpectedStopFailureKeepsFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		output core.CommandOutput
+		err    error
+	}{
+		{"executor failure", core.CommandOutput{}, errors.New("executor failed")},
+		{"unrelated path failure", core.CommandOutput{}, &os.PathError{Op: "open", Path: "unrelated", Err: os.ErrPermission}},
+		{"worker failed", core.CommandOutput{Status: 1, Stderr: []byte("worker stop failed")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "hel.exe")
+			if err := os.WriteFile(binary, []byte("worker"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return tc.output, tc.err }}
+			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
+			_, err := cleanup.run(executor, &windowsFallbackFixture{})
+			if err == nil {
+				t.Fatal("unexpectedly succeeded")
+			}
+			if tc.err != nil && !errors.Is(err, tc.err) {
+				t.Fatalf("lost executor error: %v", err)
+			}
+			if _, err := os.Stat(binary); err != nil {
+				t.Fatalf("destroy removed files: %v", err)
+			}
 		})
 	}
 }

@@ -258,7 +258,10 @@ func PrepareRecoveryWorkerBinaryWithSource(executor core.CommandExecutor, refres
 		if err != nil {
 			return nil, err
 		}
-		digest, err := localWindowsFileDigest(filepath.Join(root, "hel.exe"))
+		digest, err := localWindowsFileDigest(filepath.Join(root, "hel.exe"), executor)
+		if errors.Is(err, core.ErrOperationCancelled) {
+			return nil, err
+		}
 		matches = err == nil && strings.EqualFold(digest, source.Digest)
 	} else {
 		matches = targets.InstalledDigestMatches(executor, &refresh.InstalledDigest, source.Digest)
@@ -330,10 +333,7 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		if len(verified) != 0 {
 			digest = verified[0]
 		} else {
-			if err := core.VerifyWorkerBuild(source); err != nil {
-				return fail(err)
-			}
-			digest, err = core.WorkerExecutableDigest(source)
+			digest, err = core.VerifiedWorkerBuildDigestCancelled(source, executor.CancellationRequested)
 			if err != nil {
 				return fail(err)
 			}
@@ -908,19 +908,19 @@ func RefreshInstalledWorkerBinary(executor core.CommandExecutor, locator *core.T
 // without resolving a real worker binary for a target architecture.
 func ReplaceTargetWorkerBinaryIfStale(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, installedDigest *core.CommandSpec, source string) (bool, error) {
 	// Digest equality is meaningful only after the source matches this build.
-	if err := core.VerifyWorkerBuild(source); err != nil {
-		return false, err
-	}
-	expected, err := core.WorkerExecutableDigest(source)
-	if err != nil {
-		return false, err
-	}
 	if target, ok := targets.WindowsTargetOf(locator); ok && target.Local() {
+		expected, err := core.VerifiedWorkerBuildDigestCancelled(source, executor.CancellationRequested)
+		if err != nil {
+			return false, err
+		}
 		root, err := core.WorkerRoot(locator, sessionID)
 		if err != nil {
 			return false, err
 		}
-		digest, err := localWindowsFileDigest(filepath.Join(root, "hel.exe"))
+		digest, err := localWindowsFileDigest(filepath.Join(root, "hel.exe"), executor)
+		if errors.Is(err, core.ErrOperationCancelled) {
+			return false, err
+		}
 		if err == nil && strings.EqualFold(digest, expected) {
 			return false, nil
 		}
@@ -928,6 +928,13 @@ func ReplaceTargetWorkerBinaryIfStale(executor core.CommandExecutor, locator *co
 			return false, fmt.Errorf("replace stale relay worker binary: %w", err)
 		}
 		return true, nil
+	}
+	if err := core.VerifyWorkerBuild(source); err != nil {
+		return false, err
+	}
+	expected, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		return false, err
 	}
 	installed, err := executor.Execute(installedDigest)
 	if err != nil {

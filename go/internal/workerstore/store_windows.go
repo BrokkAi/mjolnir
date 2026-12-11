@@ -520,6 +520,11 @@ func sweepWindowsWorkerStagingsLocked(root string, live []string) error {
 // WindowsFileDigest returns a SHA-256 without blocking renames.
 func WindowsFileDigest(path string) (string, error) { return windowsFileDigest(path) }
 
+// WindowsFileDigestCancelled hashes an image while observing cancellation.
+func WindowsFileDigestCancelled(path string, cancelled func() bool) (string, error) {
+	return windowsFileDigestCancelled(path, cancelled)
+}
+
 // WindowsWorkerSelfMatches hashes this running image using shared-delete access.
 func WindowsWorkerSelfMatches(expected string) (bool, error) {
 	if !windowsDigestName(expected) {

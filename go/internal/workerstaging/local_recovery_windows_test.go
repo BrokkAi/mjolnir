@@ -513,3 +513,32 @@ func withWindowsStoreLock(path string, fn func() error) error {
 	defer windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, ov)
 	return fn()
 }
+
+type cancelLocalDigestExecutor struct {
+	core.ProcessExecutor
+	checks atomic.Int32
+}
+
+func (e *cancelLocalDigestExecutor) CancellationRequested() bool { return e.checks.Add(1) > 1 }
+
+func TestLocalWindowsRecoveryDigestCancellation(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "workers", "session1")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "hel.exe"), make([]byte, 256*1024), 0600); err != nil {
+		t.Fatal(err)
+	}
+	executor := &cancelLocalDigestExecutor{}
+	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, SessionID: "session1"}
+	prepared, err := PrepareRecoveryWorkerBinaryWithSource(executor, &refresh, RecoveryWorkerSource{Path: "unused", Digest: strings.Repeat("a", 64)})
+	if prepared != nil {
+		prepared.Close()
+	}
+	if !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("expected cancelled digest, got %v", err)
+	}
+	if got := executor.checks.Load(); got < 2 {
+		t.Fatalf("digest did not check between reads: %d", got)
+	}
+}

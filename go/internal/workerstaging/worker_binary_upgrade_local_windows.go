@@ -57,4 +57,6 @@ func promoteLocalWindowsWorker(root, staging string) error {
 	return workerstore.PromoteWindowsWorker(filepath.Join(root, staging), filepath.Join(root, "hel.exe"))
 }
 
-func localWindowsFileDigest(path string) (string, error) { return workerstore.WindowsFileDigest(path) }
+func localWindowsFileDigest(path string, executor core.CommandExecutor) (string, error) {
+	return workerstore.WindowsFileDigestCancelled(path, executor.CancellationRequested)
+}

@@ -9,9 +9,14 @@
 package targets
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -53,22 +58,32 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 		}
 
 		output, answered, err := control.localWorker.answerWithoutWorker(stager)
-		if err == nil && !answered {
+		fallback := false
+		if err != nil {
+			present, existsErr := LocalWorkerBinaryExists(c.root)
+			fallback = (!present && existsErr == nil) || errors.Is(existsErr, errLocalWorkerNotRegular)
+		} else if !answered {
 			output, err = executor.Execute(&control.command)
-			if err == nil {
+			if err != nil {
+				fallback = isUnstartableLocalWindowsWorker(control.command.Program, err)
+			} else {
 				output, err = core.CheckedCommandOutput(&control.command, output)
 			}
 		}
 		if err != nil {
-			// Destroy may stop the identified job in-process when its root
-			// executable is missing or cannot run; never remove first.
-			if c.stop != localStopKill || stager == nil {
+			if errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || executor.CancellationRequested() {
+				return nil, err
+			}
+			if !fallback || c.stop != localStopKill || stager == nil {
 				return nil, err
 			}
 			if stopErr := stager.StopLocalWindowsOwner(c.root); stopErr != nil {
 				return nil, fmt.Errorf("%s: %w", c.purpose, stopErr)
 			}
 			output = core.CommandOutput{}
+		}
+		if executor.CancellationRequested() {
+			return nil, core.ErrOperationCancelled
 		}
 
 		outputs = append(outputs, output)
@@ -84,6 +99,18 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 		}
 	}
 	return outputs, nil
+}
+
+// A failed process start can be repaired by stopping the owner in-process.
+// Do not interpret failures after the worker started as an unloadable image.
+func isUnstartableLocalWindowsWorker(executable string, err error) bool {
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || !strings.EqualFold(filepath.Clean(pathErr.Path), filepath.Clean(executable)) {
+		return false
+	}
+	// ERROR_BAD_EXE_FORMAT is 193 and ERROR_EXE_MACHINE_TYPE_MISMATCH
+	// is 216 in the Windows system error codes.
+	return errors.Is(pathErr, os.ErrNotExist) || errors.Is(pathErr, os.ErrPermission) || errors.Is(pathErr, syscall.Errno(193)) || errors.Is(pathErr, syscall.Errno(216))
 }
 
 // removeLocalWindowsTree removes path and everything under it; a path that

@@ -65,7 +65,7 @@ func installLocalWindowsWorkerBinary(executor core.CommandExecutor, locator *cor
 	if executor.CancellationRequestedWithoutDeadline() {
 		return core.ErrOperationCancelled
 	}
-	digest, err := core.WorkerExecutableDigest(source)
+	digest, err := localWindowsFileDigest(source, executor)
 	if err != nil {
 		return err
 	}
