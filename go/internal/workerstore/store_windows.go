@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -67,6 +68,34 @@ func withWindowsStoreLockCancelled(store string, cancelled func() bool, fn func(
 	return fn()
 }
 
+// Windows SSH requires the built-in OpenSSH server (Windows 10 1809 or
+// Server 2019 and later), whose NTFS supports POSIX deletion and ignoring the
+// read-only attribute. DeleteFile
+// rejects hardlinks to a mapped executable, including the caller's own image.
+func removeWindowsStoreLink(path string) (result error) {
+	// Delete the named reparse point itself, never its target.
+	f, err := core.OpenWindowsFile(path, windows.DELETE, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, f.Close()) }()
+	const deleteFlag, posixSemantics, ignoreReadOnly = uint32(1), uint32(2), uint32(0x10)
+	flags := deleteFlag | posixSemantics | ignoreReadOnly
+	err = windows.SetFileInformationByHandle(windows.Handle(f.Fd()), windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, windows.ERROR_NOT_SUPPORTED) || errors.Is(err, windows.ERROR_INVALID_FUNCTION) || errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_CALL_NOT_IMPLEMENTED) {
+		filesystem := make([]uint16, 256)
+		name := "unknown"
+		if volumeErr := windows.GetVolumeInformationByHandle(windows.Handle(f.Fd()), nil, 0, nil, nil, nil, &filesystem[0], uint32(len(filesystem))); volumeErr == nil {
+			name = windows.UTF16ToString(filesystem)
+		}
+		return fmt.Errorf("cannot remove worker store link %q: filesystem %s does not support POSIX deletion: %w", path, name, err)
+	}
+	return &os.PathError{Op: "remove", Path: path, Err: err}
+}
+
 func windowsLinkCount(path string) (count uint32, result error) {
 	f, err := core.OpenWindowsFile(path, windows.FILE_READ_ATTRIBUTES, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 	if err != nil {
@@ -115,7 +144,7 @@ func CopyWindowsUpload(path string, input io.Reader, cancelled func() bool) (res
 	}
 	defer func() {
 		if result != nil {
-			result = errors.Join(result, os.Remove(path))
+			result = errors.Join(result, removeWindowsStoreLink(path))
 		}
 	}()
 	_, copyErr := io.Copy(output, cancellableWindowsReader{reader: input, cancelled: cancelled})
@@ -179,7 +208,7 @@ func promoteWindowsWorker(prepared, root string) error {
 		return err
 	}
 	if os.SameFile(old, next) {
-		return os.Remove(prepared)
+		return removeWindowsStoreLink(prepared)
 	}
 	count, err := windowsLinkCount(root)
 	if err != nil {
@@ -223,7 +252,7 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 			if count != 1 {
 				continue
 			}
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			if err := removeWindowsStoreLink(path); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 				return err
 			}
 			continue
@@ -271,7 +300,7 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 		if count != 1 {
 			continue
 		}
-		if err := os.Remove(path); err != nil {
+		if err := removeWindowsStoreLink(path); err != nil {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 				continue
 			}
@@ -334,7 +363,7 @@ func PublishAndLinkWindowsWorkerForRootCancelled(store, upload, digest, root, sw
 				if err := retired.Close(); err != nil {
 					return err
 				}
-				if err := os.Remove(name); err != nil {
+				if err := removeWindowsStoreLink(name); err != nil {
 					return err
 				}
 				if err := os.Rename(entry, name); err != nil {
@@ -382,7 +411,7 @@ func linkWindowsEntry(entry, root string, requireRoot bool) error {
 		if e.IsDir() || !strings.HasPrefix(e.Name(), ".hel-link-") {
 			continue
 		}
-		if err := os.Remove(filepath.Join(filepath.Dir(root), e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeWindowsStoreLink(filepath.Join(filepath.Dir(root), e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -405,10 +434,10 @@ func linkWindowsEntry(entry, root string, requireRoot bool) error {
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	if err := os.Remove(name); err != nil {
+	if err := removeWindowsStoreLink(name); err != nil {
 		return err
 	}
-	defer os.Remove(name)
+	defer removeWindowsStoreLink(name)
 	if err := os.Link(entry, name); err != nil {
 		return err
 	}
@@ -462,7 +491,7 @@ func LinkWindowsWorkerForRootCancelled(store, digest, root, sweepRoot string, li
 
 // RemoveWindowsWorkerPin removes a unique link without serializing collection.
 func RemoveWindowsWorkerPin(_ string, pin string) error {
-	err := os.Remove(pin)
+	err := removeWindowsStoreLink(pin)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -509,7 +538,7 @@ func sweepWindowsWorkerStagingsLocked(root string, live []string) error {
 			}
 		}
 		if !keep {
-			if err := os.Remove(filepath.Join(root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := removeWindowsStoreLink(filepath.Join(root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
