@@ -1854,7 +1854,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			}
 			delete(c.checkpointArchivePending, id)
 			if result.Err != nil {
-				failures = append(failures, fmt.Sprintf("%s: %s", id, *result.Err)) //l10n:ignore a session id and its cause, joined for a list
+				failures = append(failures, fmt.Sprintf("%s: %s", id, *result.Err))
 				continue
 			}
 			if hasTarget {

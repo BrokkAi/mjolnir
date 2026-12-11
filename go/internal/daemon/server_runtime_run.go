@@ -162,7 +162,11 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		daemonRuntime.browserConversations(),
 		server.ServerRequests{ActionTx: actionTx},
 		server.BrowserSource{
-			Revisions: daemonRuntime.revisions.subscribe(),
+			Revisions:          daemonRuntime.revisions.subscribe(),
+			WatchConversations: func() func() { _, release := daemonRuntime.acquireBrowserConversations(); return release },
+			ProjectConversation: func(reqCtx context.Context, id string) (*client.WebBrowserTranscript, error) {
+				return daemonRuntime.projectBrowserConversation(reqCtx, terminationCtx, id)
+			},
 			Views: func(cursor *wiretypes.RuntimeCursor) (server.BrowserViews, error) {
 				return daemonRuntime.browserViews(cursor)
 			},
@@ -256,18 +260,37 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		actionReplies := pendingActionReplies{}
 		launchWorkspaces := map[uint64]string{}
 		conversationProjectionTx, conversationProjectionRx := async.NewMpsc[conversationProjectionResult](conversationProjectionChannelCapacity)
-		conversationProjections := newConversationProjectionDispatcher(conversationProjectionTx, projectionShutdown)
+		conversationProjections := newConversationProjectionDispatcherWithGate(conversationProjectionTx, projectionShutdown, daemonRuntime.browserProjectionPermits())
 		defer func() {
 			// The loop owns the probes: every one still running stops.
 			projectSources.Drop()
 			projectSources.jobs.AbortAll()
 		}()
 		transcripts := initial.Transcripts
-		for id, tail := range transcripts.All() {
-			if record := controllerArg.State.Sessions.GetShared(id); record != nil && record.State.IsActive() {
-				conversationProjections.enqueue(tail.Materialized())
+		browserDemandRx := daemonRuntime.browserConversationDemandWatch()
+		defer browserDemandRx.Close()
+		defer conversationProjections.clear(0)
+		var activeDemandGen uint64
+		syncDemand := func(demand browserConversationDemand) {
+			if !demand.active {
+				if activeDemandGen != 0 {
+					conversationProjections.clear(0)
+					activeDemandGen = 0
+				}
+				return
+			}
+			if demand.generation == activeDemandGen {
+				return
+			}
+			conversationProjections.clear(demand.generation)
+			activeDemandGen = demand.generation
+			for id, tail := range transcripts.All() {
+				if record := controllerArg.State.Sessions.GetShared(id); record != nil && record.State.IsActive() {
+					conversationProjections.enqueue(tail)
+				}
 			}
 		}
+		syncDemand(browserDemandRx.BorrowAndUpdate())
 	loop:
 		for {
 			projectSources.synchronize(&controllerArg)
@@ -302,6 +325,12 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				if id, source, found := projectSources.complete(resolved.Value); found {
 					daemonRuntime.installBrowserProjectSource(id, source)
 				}
+			case <-browserDemandRx.ChangedReady():
+				if err := browserDemandRx.Changed(termination); err != nil {
+					failure = feedStopped(termination.Err() != nil, "the browser demand feed stopped")
+					break loop
+				}
+				syncDemand(browserDemandRx.BorrowAndUpdate())
 			case <-daemonRevisions.ChangedReady():
 				if err := daemonRevisions.Changed(termination); err != nil {
 					failure = feedStopped(
@@ -316,20 +345,22 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					failure = err
 					break loop
 				}
-				for id, record := range controllerArg.State.Sessions.Changes(published.Records, deepEqualValues[core.SessionRecord]) {
-					if record == nil || !record.State.IsActive() {
-						conversationProjections.forget(id)
-					} else if before := controllerArg.State.Sessions.GetShared(id); before == nil || !before.State.IsActive() {
-						if tail := published.Transcripts.GetShared(id); tail != nil {
-							conversationProjections.enqueue(tail.Materialized())
+				if activeDemandGen != 0 {
+					for id, record := range controllerArg.State.Sessions.Changes(published.Records, deepEqualValues[core.SessionRecord]) {
+						if record == nil || !record.State.IsActive() {
+							conversationProjections.forget(id)
+						} else if before := controllerArg.State.Sessions.GetShared(id); before == nil || !before.State.IsActive() {
+							if tail := published.Transcripts.GetShared(id); tail != nil {
+								conversationProjections.enqueue(tail)
+							}
 						}
 					}
-				}
-				for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
-					if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
-						conversationProjections.enqueue(tail.Materialized())
-					} else {
-						conversationProjections.forget(id)
+					for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
+						if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
+							conversationProjections.enqueue(tail)
+						} else {
+							conversationProjections.forget(id)
+						}
 					}
 				}
 				transcripts = published.Transcripts
@@ -353,11 +384,13 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				if state, found := daemonRuntime.SessionState(projected.sessionID); found {
 					sessionActive = state.IsActive()
 				}
-				if !sessionActive {
+				if !sessionActive && projected.demandGeneration == activeDemandGen && activeDemandGen != 0 {
 					conversationProjections.forget(projected.sessionID)
 				}
-				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive); finished {
-					daemonRuntime.installBrowserConversation(sessionID, key, transcript)
+				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive && activeDemandGen != 0 && projected.demandGeneration == activeDemandGen); finished {
+					if retryTail := daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration); retryTail != nil {
+						conversationProjections.retryAfterRejection(sessionID, key, retryTail)
+					}
 				}
 				// SessionManagerUpdates has a synchronous pending fast
 				// path. Yield after each completion so a hot stream of

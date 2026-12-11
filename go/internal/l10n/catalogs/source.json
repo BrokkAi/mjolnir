@@ -20240,6 +20240,11 @@
         "internal/setup/setup_startup.go"
       ]
     },
+    "open superseded Mjolnir daemon: %w": {
+      "in": [
+        "internal/cli/daemon_process_windows.go"
+      ]
+    },
     "open the conversation to interrupt its shell": {
       "in": [
         "internal/tui/actions.go"
@@ -21758,6 +21763,7 @@
     },
     "stop superseded Mjolnir daemon: %w": {
       "in": [
+        "internal/cli/daemon_process_windows.go",
         "internal/cli/daemon_signal_unix.go"
       ]
     },

@@ -1809,20 +1809,36 @@ pull_policy = "never"
         if status != 202:
             raise ScenarioFailure(f"resume after active Stop returned {status}")
         self.wait_snapshot(
-            lambda value: (session := self.session(value, session_id) or {}).get("state")
-            == "running"
-            and session.get("conversation_available"),
-            "resumed session transcript available from active Stop archive",
+            lambda value: (self.session(value, session_id) or {}).get("state")
+            == "running",
+            "resumed session running after active Stop archive",
         )
-        status, transcript = self.request("GET", f"/api/v1/conversations/{session_id}")
-        if status != 200 or not isinstance(transcript, dict):
-            raise ScenarioFailure(f"resumed transcript returned {status}: {transcript!r}")
-        lines = [
-            line
-            for entry in transcript.get("entries", [])
-            for line in entry.get("lines", [])
-        ]
-        if lines.count(prompt) != 1:
+        status = 0
+        transcript: object = None
+        lines: list[object] = []
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            status, transcript = self.request(
+                "GET", f"/api/v1/conversations/{session_id}"
+            )
+            if status == 200 and isinstance(transcript, dict):
+                lines = [
+                    line
+                    for entry in transcript.get("entries", [])
+                    for line in entry.get("lines", [])
+                ]
+                if lines.count(prompt) == 1:
+                    break
+                if lines.count(prompt) > 1:
+                    raise ScenarioFailure(
+                        f"interrupted prompt was not recovered exactly once: {lines!r}"
+                    )
+            time.sleep(0.1)
+        else:
+            if status != 200 or not isinstance(transcript, dict):
+                raise ScenarioFailure(
+                    f"resumed transcript returned {status}: {transcript!r}"
+                )
             raise ScenarioFailure(
                 f"interrupted prompt was not recovered exactly once: {lines!r}"
             )

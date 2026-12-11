@@ -4377,6 +4377,7 @@
     "open folder %s: %w": "no se pudo abrir la carpeta %s: %w",
     "open old daemon waiter lock: %w": "abrir el bloqueo del proceso de espera del daemon anterior: %w",
     "open setup lock: %w": "apertura del bloqueo de la configuración inicial: %w",
+    "open superseded Mjolnir daemon: %w": "abrir el daemon de Mjolnir reemplazado: %w",
     "open the conversation to interrupt its shell": "abre la conversación para interrumpir su shell",
     "operation %s owns more than one VM; inspect its AWS tags before destroying it": "la operación %s posee más de una VM; inspecciona sus etiquetas de AWS antes de destruirla",
     "operation cancelled": "operación cancelada",

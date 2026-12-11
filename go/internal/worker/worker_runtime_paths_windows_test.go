@@ -37,10 +37,11 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 		{`\\?\C:`, `\\?\C:\`},
 		{`\\?\UNC\server\share`, `\\?\UNC\server\share\`},
 		{`\\.\C:`, `\\.\C:\`},
-		{`//server/share/Dir`, `\\SERVER\share\dir`},
-		{`//?/C:/Dir`, `\\?\c:\dir`},
-		{`//?/UNC/Server/Share/Dir`, `\\?\UNC\server\share\dir`},
-		{`//./C:/Dir`, `\\.\c:\dir`},
+		{`//server/share/Dir`, `\\SERVER\share\Dir`},
+		{`\\σ\share\Dir`, `\\ς\SHARE\Dir`},
+		{`//?/C:/Dir`, `\\?\c:\Dir`},
+		{`//?/UNC/Server/Share/Dir`, `\\?\UNC\server\share\Dir`},
+		{`//./C:/Dir`, `\\.\c:\Dir`},
 	} {
 		if got := gitSandboxPathCompare(tc.a, tc.b); got != 0 {
 			t.Errorf("sandbox ordering differs: %q and %q: %d", tc.a, tc.b, got)
@@ -60,10 +61,10 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 		path, base, relative string
 		inside               bool
 	}{
-		{`C:\Repo\.git\hooks`, `c:/repo`, `.git\hooks`, true},
+		{`C:\Repo\.git\hooks`, `c:/Repo`, `.git\hooks`, true},
 		{`C:\Repository\.git`, `C:\repo`, "", false},
 		{`D:\repo\.git`, `C:\repo`, "", false},
-		{`\\server\share\Repo\.git`, `\\SERVER\SHARE\repo`, `.git`, true},
+		{`\\server\share\Repo\.git`, `\\SERVER\SHARE\Repo`, `.git`, true},
 	} {
 		got, ok := workerRuntimeStripPrefix(tc.path, tc.base)
 		if got != tc.relative || ok != tc.inside {
@@ -73,13 +74,13 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 	if got, ok := workerRuntimePathParent(`C:\Repo\.git\hooks`); !ok || got != `C:\Repo\.git` {
 		t.Fatalf("parent = %q, %v", got, ok)
 	}
-	if !workerRuntimePathEqual(`C:\REPO\.git`, `c:/repo/.git`) {
-		t.Fatal("case and separators should match")
+	if !workerRuntimePathEqual(`C:\Repo\.git`, `c:/Repo/.git`) || workerRuntimePathEqual(`C:\REPO\.git`, `c:/repo/.git`) {
+		t.Fatal("volume case should fold; ordinary components should not")
 	}
 	if got := workerRuntimePathComponents(`C:\Users\Mixed`); len(got) != 4 || got[2] != "Users" || got[3] != "Mixed" {
 		t.Fatalf("components = %q", got)
 	}
-	if !gitSandboxStartsWith(`C:\Repo\.git\hooks`, `c:/repo/.GIT`) {
+	if !gitSandboxStartsWith(`C:\Repo\.git\hooks`, `c:/Repo/.git`) {
 		t.Fatal("sandbox missed git ancestor")
 	}
 	config := core.WorkerLaunchConfig{Cwd: `\\server\share`, WritableDirectories: []string{`\\server\share\`}}
