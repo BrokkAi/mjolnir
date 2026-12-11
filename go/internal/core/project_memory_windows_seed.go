@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -45,6 +46,13 @@ func WindowsMemorySeed(operation, destination, boot string, sequence uint64, inp
 		return fmt.Errorf("lock project memory seed: %w", err)
 	}
 	defer lock.Drop()
+	previousSeed := filepath.Join(parent, ".memory-seed-previous")
+	if strings.EqualFold(filepath.Clean(destination), filepath.Clean(previousSeed)) {
+		return errors.New("project memory seed destination conflicts with its recovery path")
+	}
+	if err := recoverWindowsMemorySeed(destination, previousSeed); err != nil {
+		return err
+	}
 	file := lock.File()
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -78,11 +86,27 @@ func WindowsMemorySeed(operation, destination, boot string, sequence uint64, inp
 		if err := os.Remove(filepath.Join(staging, ProjectMemorySeedCompleteMarker)); err != nil {
 			return err
 		}
-		if err := os.RemoveAll(destination); err != nil {
+		hadPrevious := false
+		if _, err := os.Lstat(destination); err == nil {
+			if err := os.Rename(destination, previousSeed); err != nil {
+				return fmt.Errorf("preserve previous project memory seed: %w", err)
+			}
+			hadPrevious = true
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		if err := os.Rename(staging, destination); err != nil {
+			if hadPrevious {
+				if restoreErr := os.Rename(previousSeed, destination); restoreErr != nil {
+					return errors.Join(fmt.Errorf("publish project memory seed: %w", err), fmt.Errorf("restore previous project memory seed: %w", restoreErr))
+				}
+			}
 			return fmt.Errorf("publish project memory seed: %w", err)
+		}
+		if hadPrevious {
+			if err := os.RemoveAll(previousSeed); err != nil {
+				slog.Warn("could not remove previous project memory seed", "path", previousSeed, "error", err)
+			}
 		}
 		if err := file.Truncate(0); err != nil {
 			return err
@@ -98,6 +122,39 @@ func WindowsMemorySeed(operation, destination, boot string, sequence uint64, inp
 		return os.RemoveAll(staging)
 	}
 	panic("validated project memory seed operation is unknown")
+}
+
+// A crash can leave the prior seed aside either before or after publication.
+// Restore it only when there is no live seed; otherwise the live one wins.
+func recoverWindowsMemorySeed(destination, previous string) error {
+	if _, err := os.Lstat(previous); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect previous project memory seed: %w", err)
+	}
+	if _, err := os.Lstat(destination); errors.Is(err, os.ErrNotExist) {
+		if err := os.Rename(previous, destination); err != nil {
+			return fmt.Errorf("restore previous project memory seed: %w", err)
+		}
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect project memory seed: %w", err)
+	}
+	currentInfo, currentErr := os.Stat(destination)
+	if currentErr != nil {
+		return fmt.Errorf("inspect live project memory seed: %w", currentErr)
+	}
+	previousInfo, previousErr := os.Stat(previous)
+	if previousErr != nil {
+		return fmt.Errorf("inspect previous project memory seed: %w", previousErr)
+	}
+	if os.SameFile(currentInfo, previousInfo) {
+		return errors.New("previous project memory seed aliases the live seed")
+	}
+	if err := os.RemoveAll(previous); err != nil {
+		return fmt.Errorf("remove superseded project memory seed: %w", err)
+	}
+	return nil
 }
 
 func sweepWindowsMemorySeedStages(parent, boot string, sequence uint64, publish bool) error {
