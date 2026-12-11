@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -224,9 +224,13 @@ func LogCredentialSyncActions(result *core.CredentialSyncResult) {
 
 // One credential-sync notice and whether it only reports routine syncs.
 type CredentialNotice struct {
-	Text    string
+	// Words is the notice for each client's language to word.
+	Words   l10n.Message
 	Routine bool
 }
+
+// Text is the notice in English, for the log.
+func (n CredentialNotice) Text() string { return n.Words.English() }
 
 // The notice with the one decision about how loudly to log it. A routine
 // summary of syncs that went well is not a warning; a failure, an
@@ -236,8 +240,8 @@ type CredentialNotice struct {
 // answers to an event-triggered reconciliation are worth a notice. A nil
 // loginVerdict is Rust's `None`.
 func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult, state *core.StateState, loginVerdict core.LoginFailureVerdict) (CredentialNotice, bool) {
-	warning := func(text string) (CredentialNotice, bool) {
-		return CredentialNotice{Text: text, Routine: false}, true
+	warning := func(words l10n.Message) (CredentialNotice, bool) {
+		return CredentialNotice{Words: words, Routine: false}, true
 	}
 	// Completed event-triggered syncs always speak. An authentication
 	// failure is handled once per failed turn; only an empty response
@@ -263,15 +267,15 @@ func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult,
 			// login, a reconciliation that failed, or a cause that stays
 			// unknown. A stale login that was or will be replaced by the
 			// renewed one needs nothing from them.
-			var conclusion string
 			_, isRefused := loginVerdict.(core.LoginFailureVerdictRefused)
 			unrefused, isUnrefused := loginVerdict.(core.LoginFailureVerdictUnrefused)
 			_, isRenewed := loginVerdict.(core.LoginFailureVerdictRenewed)
 			switch {
 			case isRefused:
-				conclusion = fmt.Sprintf("the provider refused the login checked during reconciliation. Run `mj login --profile %s`.", profile)
+				return warning(l10n.Msg("Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.",
+					profile, session, profile))
 			case syncFailure != nil:
-				conclusion = fmt.Sprintf("credential reconciliation failed: %s.", *syncFailure)
+				return warning(l10n.Msg("Auth failure on profile %s (session %s): credential reconciliation failed: %s.", profile, session, *syncFailure))
 			case isRenewed && result.PushedTo(sessionID):
 				slog.Info("the session held a stale login. The renewed login was pushed.",
 					"profile_id", profile, "session_id", sessionID)
@@ -281,14 +285,14 @@ func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult,
 					"profile_id", profile, "session_id", sessionID)
 				return CredentialNotice{}, false
 			case isUnrefused:
-				conclusion = fmt.Sprintf("a refusal of the profile's current login was not established: %s.", unrefused.Reason)
+				return warning(l10n.Msg("Auth failure on profile %s (session %s): a refusal of the profile's current login was not established: %s.",
+					profile, session, unrefused.Reason))
 			default:
 				return CredentialNotice{}, false
 			}
-			return warning(fmt.Sprintf("Auth failure on profile %s (session %s): %s", profile, session, conclusion))
 		}
 		if syncFailure != nil {
-			return warning(fmt.Sprintf("Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.",
+			return warning(l10n.Msg("Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.",
 				session, result.ProfileID, *syncFailure))
 		}
 		answered := slices.ContainsFunc(result.Outcomes, func(outcome core.CredentialSyncOutcome) bool {
@@ -305,16 +309,16 @@ func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult,
 				})
 		})
 		if replaced {
-			return warning(fmt.Sprintf("Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.",
+			return warning(l10n.Msg("Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.",
 				session, result.ProfileID))
 		}
-		return warning(fmt.Sprintf("Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.",
+		return warning(l10n.Msg("Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.",
 			session, result.ProfileID))
 	}
 
-	failures := map[credentialFailureKey]string{}
+	failures := map[credentialFailureKey]l10n.Message{}
 	if result.Failure != nil {
-		failures[credentialFailureKeyOf(result.ProfileID, nil, nil)] = fmt.Sprintf("Credential sync for profile %s failed: %s", result.ProfileID, *result.Failure)
+		failures[credentialFailureKeyOf(result.ProfileID, nil, nil)] = l10n.Msg("Credential sync for profile %s failed: %s", result.ProfileID, *result.Failure)
 	}
 	// Every failure of a step is said: a second one under the same key is
 	// added to the first, never put in its place.
@@ -326,7 +330,7 @@ func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult,
 	}
 	for _, key := range sortedCredentialFailureKeys(details) {
 		session := state.SessionNoticeName(key.session)
-		failures[key] = fmt.Sprintf("Credential sync for profile %s (session %s) failed: %s",
+		failures[key] = l10n.Msg("Credential sync for profile %s (session %s) failed: %s",
 			result.ProfileID, session, strings.Join(details[key], "; "))
 	}
 	// A key that stopped failing is forgotten silently, so the same failure
@@ -356,39 +360,41 @@ func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult,
 	}
 	// Every key is recorded as reported, so every newly failed step is
 	// said now, in one notice.
-	newMessages := []string{}
+	newMessages := []l10n.Message{}
 	if c.lastFailures == nil && len(failures) > 0 {
 		c.lastFailures = map[credentialFailureKey]string{}
 	}
 	for _, key := range sortedCredentialFailureKeys(failures) {
-		message := failures[key]
+		// The English sentence is the failure's identity: it holds the
+		// profile, the session and every detail.
+		message := failures[key].English()
 		if previous, found := c.lastFailures[key]; !found || previous != message {
-			newMessages = append(newMessages, message)
+			newMessages = append(newMessages, failures[key])
 		}
 		c.lastFailures[key] = message
 	}
 	if len(newMessages) > 0 {
-		return warning(strings.Join(newMessages, " "))
+		return warning(joinNotices(newMessages))
 	}
 
-	parts := []string{}
+	parts := []l10n.Message{}
 	if skills := result.SkillsSessions(); skills > 0 {
-		parts = append(parts, fmt.Sprintf("Synced skills for profile %s to %d session(s).", result.ProfileID, skills))
+		parts = append(parts, l10n.CountMsg(skills, "Synced skills for profile %s to %d session.", "Synced skills for profile %s to %d sessions.", result.ProfileID, skills))
 	}
 	if githubPushed := result.GithubTokenPushedSessions(); githubPushed > 0 {
-		parts = append(parts, fmt.Sprintf("Synced the GitHub CLI token to %d session(s).", githubPushed))
+		parts = append(parts, l10n.CountMsg(githubPushed, "Synced the GitHub CLI token to %d session.", "Synced the GitHub CLI token to %d sessions.", githubPushed))
 	}
 	if githubRemoved := result.GithubTokenRemovedSessions(); githubRemoved > 0 {
-		parts = append(parts, fmt.Sprintf("Removed the GitHub CLI token from %d session(s).", githubRemoved))
+		parts = append(parts, l10n.CountMsg(githubRemoved, "Removed the GitHub CLI token from %d session.", "Removed the GitHub CLI token from %d sessions.", githubRemoved))
 	}
 	if slopcopPushed := result.SlopcopLoginPushedSessions(); slopcopPushed > 0 {
-		parts = append(parts, fmt.Sprintf("Synced the slopcop login to %d session(s).", slopcopPushed))
+		parts = append(parts, l10n.CountMsg(slopcopPushed, "Synced the slopcop login to %d session.", "Synced the slopcop login to %d sessions.", slopcopPushed))
 	}
 	if slopcopRemoved := result.SlopcopLoginRemovedSessions(); slopcopRemoved > 0 {
-		parts = append(parts, fmt.Sprintf("Removed the slopcop login from %d session(s).", slopcopRemoved))
+		parts = append(parts, l10n.CountMsg(slopcopRemoved, "Removed the slopcop login from %d session.", "Removed the slopcop login from %d sessions.", slopcopRemoved))
 	}
 	if len(parts) == 0 {
 		return CredentialNotice{}, false
 	}
-	return CredentialNotice{Text: strings.Join(parts, " "), Routine: true}, true
+	return CredentialNotice{Words: joinNotices(parts), Routine: true}, true
 }
