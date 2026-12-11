@@ -261,7 +261,7 @@
       "stopped": "parado"
     },
     "target kind": {
-      "missing": "ausente"
+      "missing": "inexistente"
     },
     "targets": {
       "none configured": "nenhum configurado"
@@ -1298,7 +1298,7 @@
     "Close pane": "Fechar o painel",
     "Close this window to come back.": "Feche esta janela para voltar.",
     "Closed": "Fechada",
-    "Closing": "Fechando",
+    "Closing": "Fechamento",
     "Code Review": "Revisão de código",
     "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": "Codex no Windows: %d permissões de arquivos do Linux omitidas (lista completa: log do daemon): %s",
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Somente Codex: o nome de um arquivo de perfil no diretório da conta, como ds para ds.config.toml, aplicado sobre o config.toml como codex -p ds.",

@@ -1298,7 +1298,7 @@
     "Close pane": "Cerrar el panel",
     "Close this window to come back.": "Cierra esta ventana para volver.",
     "Closed": "Cerrada",
-    "Closing": "Cerrando",
+    "Closing": "Cierre",
     "Code Review": "Revisión de código",
     "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": "Codex en Windows: se omitieron %d permisos de archivos de Linux (lista completa: registro del daemon): %s",
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Solo Codex: el nombre de un archivo de perfil en el directorio de la cuenta, como ds para ds.config.toml, aplicado sobre config.toml como codex -p ds.",

@@ -49,7 +49,7 @@
     },
     "profile availability": {
       "Available": "Disponible",
-      "Missing": "Ausente",
+      "Missing": "Inexistente",
       "Unknown": "Desconocido"
     },
     "prompt history scope": {
@@ -108,7 +108,7 @@
     },
     "target availability": {
       "Available": "Disponible",
-      "Missing": "Ausente",
+      "Missing": "Inexistente",
       "Unknown": "Desconocido"
     },
     "theme": {
