@@ -375,10 +375,18 @@ func TestFreshWindowsCreatePreparesRepointedDestinationBeforeRegistration(t *tes
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("MJ_TEST_CREATE_HOSTS", root)
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", "fresh_create_before_controller_load")
+	t.Setenv("MJ_TEST_HOOK_DIR", root)
 	script := `#!/bin/sh
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in *old.test*) host=old;; *new.test*) host=new;; *) host=other;; esac
 printf '%s\n' "$*" >> "$MJ_TEST_CREATE_HOSTS/commands"
+if [ "$host" = new ] && [ -e "$MJ_TEST_CREATE_HOSTS/observe-provision" ] && [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; then
+  : > "$MJ_TEST_CREATE_HOSTS/provision-observed"
+  while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; do sleep 0.01; done
+fi
 case "$*" in
  *powershell.exe*)
    for last do :; done
@@ -472,8 +480,43 @@ esac
 		if !ok || ssh.SSH.Host != "new.test" {
 			t.Fatalf("registered connection = %+v", got.registered.Session.TargetRuntime.Connection)
 		}
+		pollDaemonTest(t, daemonTestWait, "create controller load", func() bool {
+			_, err := os.Stat(filepath.Join(root, "fresh_create_before_controller_load.reached"))
+			return err == nil
+		})
+		template.SSH.Host = "third.test"
+		config.Targets["winbox"] = template
+		if err := config.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "commands"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "observe-provision"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "fresh_create_before_controller_load.continue"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if !publisher.Send(async.Result[struct{}]{}) {
+			t.Fatal("publication was not accepted")
+		}
+		pollDaemonTest(t, daemonTestWait, "registered host provisioning", func() bool {
+			_, err := os.Stat(filepath.Join(root, "provision-observed"))
+			return err == nil
+		})
+		record, err := store.ReadDurableSessionRecord(got.registered.Session.ID)
+		if err != nil || record == nil || record.State != core.SessionStateProvisioning {
+			t.Fatalf("registered host contact was not provisioning: %+v, %v", record, err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "allow-provision"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		commands, _ := os.ReadFile(filepath.Join(root, "commands"))
+		if strings.Contains(string(commands), "third.test") {
+			t.Fatalf("provisioning contacted repointed host: %s", commands)
+		}
 		control.RequestCancel("test complete")
-		publisher.Drop()
 		ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 		defer cancel()
 		state.waitCreateOutcome(ctx, got.registered.Session.ID)

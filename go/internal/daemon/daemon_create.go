@@ -904,7 +904,12 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	// From here the create owns the publication, whether or not admission
 	// accepts it.
 	owned = true
+	var checkedConfig *core.Config
+	if template, ok := preparedConfig.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
+		checkedConfig = &preparedConfig
+	}
 	if err := r.startCreateLifecycle(ctx, sessionID, control, createInputs{
+		preparedConfig:        checkedConfig,
 		child:                 nil,
 		publication:           publication,
 		rememberLaunchChoices: request.RememberLaunchChoices,
@@ -990,6 +995,19 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 	}
 	result, err := r.admitLifecycle(ctx, sessionID, lifecycleKindCreate, start,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			if inputs.preparedConfig != nil {
+				if core.TestHooksEnabled() {
+					if err := core.ReachTestHook("fresh_create_before_controller_load"); err != nil {
+						return nil, err
+					}
+				}
+				loaded, err := blocking(ctx, controller.ControllerLoad)
+				if err != nil {
+					return nil, err
+				}
+				loaded.Config = *inputs.preparedConfig
+				inputs.preparedController = &loaded
+			}
 			return state.runAdmittedCreate(ctx, sessionID, control.Cancelled, control, inputs, recovering, scheduledAt)
 		})
 	if err != nil {
@@ -1469,6 +1487,7 @@ type createInputs struct {
 	child                 *core.SubagentRecord
 	preparedWindowsHosts  *windowsCreateHostInventory
 	preparedController    *controller.Controller
+	preparedConfig        *core.Config
 	releasePreparation    func()
 }
 

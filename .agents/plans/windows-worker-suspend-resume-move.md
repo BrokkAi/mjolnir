@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [ ] Speculative round 21 follow-up: fresh Windows Create carries its checked registration configuration into provisioning while loading current session state after lifecycle admission; pending the user’s decision.
+
 - [x] Round 20: Retry Launch checks the recorded access settings using provisioning's shared comparison before preparing any host, including after a destination change.
 
 - [x] Round 19: Windows Retry Launch refuses repointed access settings as POSIX does; stopped-proof local cleanup checks cancellation before each removal.
