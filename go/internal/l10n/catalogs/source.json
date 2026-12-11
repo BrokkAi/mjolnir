@@ -1741,6 +1741,12 @@
       ],
       "other": "%d hours selected"
     },
+    "%d idle sub-agent was stopped too": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "%d idle sub-agents were stopped too"
+    },
     "%d important": {
       "in": [
         "internal/tui/notify.go"
@@ -2150,6 +2156,7 @@
     },
     "%s %s": {
       "in": [
+        "internal/core/subagent.go",
         "internal/daemon/daemon_views.go"
       ]
     },
@@ -8606,6 +8613,12 @@
       "in": [
         "internal/tui/dashboard_standby.go"
       ]
+    },
+    "In-place harness swap kept %d sub-agent attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "In-place harness swap kept %d sub-agents attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message."
     },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
       "in": [
@@ -15237,6 +15250,24 @@
         "internal/tui/actions.go"
       ]
     },
+    "Suspend stopped %d idle sub-agent.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d idle sub-agents."
+    },
+    "Suspend stopped %d working sub-agent: %s.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d working sub-agents: %s."
+    },
+    "Suspend stopped %d working sub-agent: %s; %s.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d working sub-agents: %s; %s."
+    },
     "Suspend with history only": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -15996,6 +16027,11 @@
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": {
+      "in": [
+        "internal/core/subagent.go"
       ]
     },
     "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.": {

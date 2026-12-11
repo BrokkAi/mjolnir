@@ -753,7 +753,7 @@ func TestInPlaceSubagentPromptRosterUsesLatestChildState(t *testing.T) {
 		if prompt == nil || !strings.Contains(*prompt, "fresh-child; running") {
 			t.Fatalf("prompt = %v", prompt)
 		}
-		if notice == nil || !strings.Contains(*notice, "kept 1 sub-agent attached") {
+		if notice == nil || !strings.Contains(notice.English(), "kept 1 sub-agent attached") {
 			t.Fatalf("notice = %v", notice)
 		}
 
@@ -764,7 +764,7 @@ func TestInPlaceSubagentPromptRosterUsesLatestChildState(t *testing.T) {
 		if prompt == nil || !strings.Contains(*prompt, "fresh-child; parked") {
 			t.Fatalf("prompt = %v", prompt)
 		}
-		if notice == nil || !strings.Contains(*notice, "kept 1 sub-agent attached") {
+		if notice == nil || !strings.Contains(notice.English(), "kept 1 sub-agent attached") {
 			t.Fatalf("notice = %v", notice)
 		}
 	})
