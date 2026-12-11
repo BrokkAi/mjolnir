@@ -704,17 +704,38 @@ func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
 }
 
 // Output that is not the probe's document is an error, not a worker with
-// nothing to report.
+// nothing to report. The probe script runs through the executor on a POSIX
+// SSH host everywhere and on a local bare root everywhere but Windows,
+// where a local root is read directly (localWindowsWorkerProbe).
 func TestAProbeThatPrintsSomethingElseIsAnError(t *testing.T) {
 	const session = "0123456789abcdef0123456789abcdef"
-	garbage := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
-		return commandOutputOf(0, "{\"startup\":{\"step\":\"start\"}--- worker.log", ""), nil
-	}}
-	root := core.LocalPathFixture("/nonexistent/" + session)
-	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
-
-	_, err := ProbeWorker(garbage, &locator, session, root)
-	requireErrorContains(t, err, "read the worker probe")
+	garbage := func() *workerTestExecutor {
+		return &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return commandOutputOf(0, "{\"startup\":{\"step\":\"start\"}--- worker.log", ""), nil
+		}}
+	}
+	type placement struct {
+		name    string
+		locator core.TargetsTargetLocator
+		root    string
+	}
+	ssh := sshBareLocator(session)
+	sshRoot, err := core.WorkerRoot(&ssh, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placements := []placement{{"ssh bare", ssh, sshRoot}}
+	if runtime.GOOS != "windows" {
+		root := core.LocalPathFixture("/nonexistent/" + session)
+		placements = append(placements, placement{"local bare",
+			core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, root})
+	}
+	for _, placed := range placements {
+		t.Run(placed.name, func(t *testing.T) {
+			_, err := ProbeWorker(garbage(), &placed.locator, session, placed.root)
+			requireErrorContains(t, err, "read the worker probe")
+		})
+	}
 }
 
 func workerPermitFor(t *testing.T, session, reason string) *store.WorkerPermit {

@@ -26,7 +26,7 @@ import (
 // hang guard: a worker, its harness and a daemon start on a loaded runner.
 const localSessionWait = 3 * time.Minute
 
-func TestALocalWindowsSessionAnswersAndLeavesNothingWhenDestroyed(t *testing.T) {
+func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDestroyed(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("on Linux and macOS a local session runs a Mjolnir-managed harness install, which this stand-in is not; " +
 			"a local Windows session runs its harness from PATH (core.WindowsAmbientLaunch)")
@@ -159,9 +159,35 @@ kind = "bare"
 	pid := workerPID(t, workerRoot)
 	answer("hello from a local session")
 
+	// The worker owns the turn and runs on without the daemon: a restarted
+	// daemon finds the same worker, with the session running again, and the
+	// session answers a second prompt through it.
+	succeed("daemon", "restart")
+	waitUntilRunning("after the daemon restart")
+	if after := workerPID(t, workerRoot); after != pid {
+		t.Fatalf("the daemon restart replaced the worker: pid %d, then %d", pid, after)
+	}
+	if !processExists(pid) {
+		t.Fatalf("the worker %d did not outlive the daemon restart", pid)
+	}
+	answer("hello again after a daemon restart")
+
 	succeed("destroy", "--session", session, "--json")
-	if _, err := os.Lstat(workerRoot); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the worker root %s outlived the session: %v", workerRoot, err)
+	// `mj destroy` answers once the daemon has accepted it, so the session
+	// and its worker root go away afterwards. The fixture's daemon must not
+	// stop before they do.
+	destroyDeadline := time.Now().Add(localSessionWait)
+	for {
+		listing := mj("sessions", "--all", "--json")
+		listed := !listing.Status.Success() || strings.Contains(string(listing.Stdout), session)
+		_, rootErr := os.Lstat(workerRoot)
+		if !listed && errors.Is(rootErr, fs.ErrNotExist) {
+			break
+		}
+		if !time.Now().Before(destroyDeadline) {
+			t.Fatalf("the destroy did not finish: session listed %v, worker root %s: %v", listed, workerRoot, rootErr)
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for processExists(pid) {
