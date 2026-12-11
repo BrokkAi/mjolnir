@@ -944,8 +944,24 @@ func TestStagingCommandRunsInARealShellAndReportsTheRemoteHome(t *testing.T) {
 		t.Fatalf("plan has %d commands", len(plan.Commands))
 	}
 	remote := lastArg(&plan.Commands[0])
-	command := exec.Command("sh", "-c", fmt.Sprintf("cd \"$HOME\" && %s", remote))
-	command.Env = append(os.Environ(), "HOME="+home, fmt.Sprintf("PATH=%s:/usr/bin:/bin", shims))
+	// The SSH host's login shell, played by a POSIX shell here (on Windows
+	// Git's MSYS shell), which is handed its home and the shims as it spells
+	// them. The remote line travels in the environment: the MSYS shell
+	// parses its own command line and would mangle the line's quoting.
+	shell, err := core.POSIXShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shellHome, err := core.POSIXShellPath(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shellShims, err := core.POSIXShellPath(shims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(shell, "-c", `export PATH="$MJ_SHIMS:/usr/bin:/bin" && cd "$HOME" && eval "$MJ_REMOTE_LINE"`)
+	command.Env = append(os.Environ(), "HOME="+shellHome, "MJ_SHIMS="+shellShims, "MJ_REMOTE_LINE="+remote)
 	output, err := core.Capture(context.Background(), command)
 	if err != nil {
 		t.Fatal(err)
@@ -953,7 +969,7 @@ func TestStagingCommandRunsInARealShellAndReportsTheRemoteHome(t *testing.T) {
 	if !output.Status.Success() {
 		t.Fatalf("staging command failed: %v: %s", output.Status, output.Stderr)
 	}
-	if got, want := string(output.Stdout), fmt.Sprintf("MJ_REMOTE_HOME=%s\n", home); got != want {
+	if got, want := string(output.Stdout), fmt.Sprintf("MJ_REMOTE_HOME=%s\n", shellHome); got != want {
 		t.Fatalf("stdout = %q, want %q", got, want)
 	}
 	info, err := os.Stat(filepath.Join(home, staging))

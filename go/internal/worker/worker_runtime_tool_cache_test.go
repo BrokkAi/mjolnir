@@ -1,6 +1,6 @@
 // Port of mj-worker/src/worker_runtime/tool_cache/tests.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

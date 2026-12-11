@@ -56,13 +56,13 @@ type kimiIndexStamp struct {
 	length      uint64
 	modified    [2]int64
 	hasModified bool
-	// identity is (device, inode, ctime seconds, ctime nanoseconds) where
-	// the platform has them, and zero elsewhere.
+	// identity is the file's identity and change time where the platform
+	// has them (kimiFileIdentity), and zero elsewhere.
 	identity [4]int64
 }
 
-func kimiIndexStampOf(info os.FileInfo) *kimiIndexStamp {
-	stamp := &kimiIndexStamp{length: uint64(info.Size()), identity: kimiFileIdentity(info)}
+func kimiIndexStampOf(path string, info os.FileInfo) *kimiIndexStamp {
+	stamp := &kimiIndexStamp{length: uint64(info.Size()), identity: kimiFileIdentity(path, info)}
 	if modified := info.ModTime(); !modified.IsZero() {
 		stamp.modified = [2]int64{modified.Unix(), int64(modified.Nanosecond())}
 		stamp.hasModified = true
@@ -150,7 +150,7 @@ func (a *KimiCode) indexSnapshot(home string) *kimiIndexSnapshot {
 	info, err := os.Stat(path)
 	switch {
 	case err == nil:
-		stamp = kimiIndexStampOf(info)
+		stamp = kimiIndexStampOf(path, info)
 	case errors.Is(err, fs.ErrNotExist):
 	default:
 		return &kimiIndexSnapshot{hadError: true}

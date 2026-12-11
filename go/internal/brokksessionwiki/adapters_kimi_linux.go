@@ -13,7 +13,7 @@ import (
 // kimiFileIdentity is (device, inode, ctime seconds, ctime nanoseconds): an
 // atomic replacement of the index changes it even when the length and mtime
 // are preserved.
-func kimiFileIdentity(info os.FileInfo) [4]int64 {
+func kimiFileIdentity(_ string, info os.FileInfo) [4]int64 {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return [4]int64{}
