@@ -9,12 +9,9 @@
 package worker
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -198,15 +195,14 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		}
 	}
 	launch := &PreparedHarnessLaunch{harness: harness}
-	// The image's harnesses bring their own Node.js; only a source that may
-	// install prepares Mjolnir's.
-	if policy.MayInstall() {
+	// Image launches select only their image's toolchain; other sources may install.
+	if policy.MayInstall() || policy == core.HarnessRuntimePolicyImage {
 		needed, err := needsNodeRuntime(ctx, harness, environment)
 		if err != nil {
 			return nil, err
 		}
 		if needed {
-			node, err := harnessinstall.EnsureNodeRuntimeFor(ctx, harness, environment)
+			node, err := harnessinstall.SelectNodeRuntimeFor(ctx, harness, environment, policy)
 			if err != nil {
 				return nil, fmt.Errorf("prepare Node.js for %s: %w", harness.DisplayName(), err)
 			}
@@ -235,7 +231,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			}
 		}
 	}
-	located, err := harnessinstall.Locate(ctx, policy, harness, executionPolicy, spec.Command, spec.Args, environment)
+	located, err := harnessinstall.LocateWithNode(ctx, policy, harness, executionPolicy, spec.Command, spec.Args, environment, launch.managedNode)
 	if err != nil {
 		launch.Release()
 		return nil, fmt.Errorf("prepare %s: %w", harness.DisplayName(), err)
@@ -353,7 +349,7 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	bridgeUsesNode, err := usesEnvNode(ctx, launch.Spec.Command)
+	bridgeUsesNode, err := harnessinstall.UsesEnvNode(launch.Spec.Command)
 	if err != nil {
 		return err
 	}
@@ -367,7 +363,7 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 		if !ok {
 			continue
 		}
-		uses, err := usesEnvNode(ctx, path)
+		uses, err := harnessinstall.UsesEnvNode(path)
 		if err != nil {
 			return err
 		}
@@ -378,21 +374,10 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	if !bridgeUsesNode && len(providers) == 0 {
 		return nil
 	}
-	// Rust's Command finds node on the launch's PATH, not the worker's.
-	probe := childCommand("node", []string{"-p", "process.execPath"}, launch.environment)
-	probe.Dir = "/"
-	output, err := core.Capture(ctx, probe)
-	if err != nil {
-		return fmt.Errorf("resolve bridge Node executable: %w", err)
+	if launch.managedNode == nil {
+		return errors.New("bridge needs a selected Node toolchain")
 	}
-	if !output.Status.Success() {
-		return fmt.Errorf("resolve bridge Node executable: %s", fromUTF8Lossy(output.Stderr))
-	}
-	if !utf8.Valid(output.Stdout) {
-		return errors.New("bridge Node executable path is not UTF-8")
-	}
-	// process.execPath resolves version-manager shims to the actual interpreter.
-	node := strings.TrimSpace(string(output.Stdout))
+	node := launch.managedNode.Node
 	if !filepath.IsAbs(node) {
 		return errors.New("bridge Node executable is not absolute")
 	}
@@ -445,24 +430,6 @@ func workerRuntimeEnvironmentList(environment map[string]string) []string {
 		list = append(list, name+"="+environment[name])
 	}
 	return list
-}
-
-func usesEnvNode(ctx context.Context, path string) (bool, error) {
-	file, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read runtime entrypoint %s: %w", path, err)
-	}
-	defer file.Close()
-	// Read just the interpreter prefix, not the JavaScript bundle or ELF body.
-	prefix, err := io.ReadAll(io.LimitReader(file, int64(len("#!/usr/bin/env node\r\n"))))
-	if err != nil {
-		return false, err
-	}
-	return bytes.HasPrefix(prefix, []byte("#!/usr/bin/env node\n")) ||
-		bytes.HasPrefix(prefix, []byte("#!/usr/bin/env node\r\n")), nil
 }
 
 // needsNodeRuntime: every Node-using harness needs the runtime even when
