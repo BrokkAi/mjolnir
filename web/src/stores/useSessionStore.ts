@@ -715,9 +715,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       } catch (error) {
         if (!authoritative()) return;
         if (get().details[id]?.epoch !== epoch) { scheduleDetailRetry(id); return; }
-        // A 404 outranks a live row the feed has not removed yet: ids are never reused.
         if (error instanceof ApiError && error.status === 404) {
-          set(state => ({ ...dropSessionDetail(state, id), missingSessions: { ...state.missingSessions, [id]: true } }));
+          set(state => {
+            const dropped = dropSessionDetail(state, id);
+            const missingSessions = { ...state.missingSessions, [id]: true as const };
+            if (!state.sessionsById[id]) return { ...dropped, missingSessions };
+            // A 404 outranks a live row the feed has not removed yet (ids are never reused),
+            // so the row leaves as a removal frame would take it, and every reader agrees.
+            const { [id]: _removed, ...sessionsById } = state.sessionsById;
+            const { [id]: _version, ...conversationVersions } = state.conversationVersions;
+            const details = { ...dropped.details };
+            putDetail(details, id, details[id], false);
+            return { ...dropped, details, missingSessions, sessionsById, conversationVersions, ...derived(state, sessionsById, [id], state.decisionCards, state.meta?.launch_failures) };
+          });
+          pruneElicitationSubmissionsForSessions(get().sessionsById);
           throw error;
         }
         set(state => ({ details: { ...state.details, [id]: { ...state.details[id], error: describe(error) } } }));
@@ -794,9 +805,8 @@ export function selectConnection(state: Pick<SessionState, 'upgrading' | 'stream
   return state.upgrading ? 'upgrading' : state.streamStatus;
 }
 
-/** The session's row, unless an authoritative lookup found it missing and nothing newer has shown it since. */
-export function selectSessionRow(state: Pick<SessionState, 'sessionsById' | 'details' | 'missingSessions'>, id: string): SessionRow | undefined {
-  return state.missingSessions[id] ? undefined : state.sessionsById[id] ?? state.details[id]?.row;
+export function selectSessionRow(state: Pick<SessionState, 'sessionsById' | 'details'>, id: string): SessionRow | undefined {
+  return state.sessionsById[id] ?? state.details[id]?.row;
 }
 export const selectDetailLoading = (state: SessionState, id: string): boolean => Boolean(state.details[id]?.request);
 export const selectDetailError = (state: SessionState, id: string): string | undefined => state.missingSessions[id] ? t('This session no longer exists.') : state.details[id]?.error;
