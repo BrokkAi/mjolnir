@@ -2001,7 +2001,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	if !normal && !a.lifecycle.IsLeased() && !a.reviewerTasks.IsEmpty() {
 		var refusal error = SessionNotIdle{}
 		if idleSuspend {
-			refusal = core.RefusalPrecondition("cannot suspend: session has a review in progress; retry later or pass --interrupt")
+			refusal = core.RefusalPreconditionf("cannot suspend: session has a review in progress; retry later or pass --interrupt")
 		}
 		if !reply.Send(async.Result[*ManagedSessionLease]{Err: refusal}) {
 			slog.Debug("idle lease requester disconnected", "session_id", id)
@@ -2048,7 +2048,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	}
 	if idleSuspend {
 		if a.connection.ProtocolVersion() < core.RelayAtomicSuspendProtocol {
-			reply.Send(async.Result[*ManagedSessionLease]{Err: core.RefusalPrecondition("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt")})
+			reply.Send(async.Result[*ManagedSessionLease]{Err: core.RefusalPreconditionf("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt")})
 			return
 		}
 		_, busy, err := a.connection.ReserveSuspendIdle(a.ctx, suspend.CommandID)
@@ -2058,7 +2058,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 			reply.Send(async.Result[*ManagedSessionLease]{Err: err})
 			return
 		case busy != nil:
-			reply.Send(async.Result[*ManagedSessionLease]{Err: core.RefusalPrecondition(fmt.Sprintf("cannot suspend: %s; retry later or pass --interrupt", busy))})
+			reply.Send(async.Result[*ManagedSessionLease]{Err: core.RefusalPreconditionf("cannot suspend: %s; retry later or pass --interrupt", busy)})
 			return
 		}
 		held, failure := a.holdIdleSuspend(reply, suspend.CommandID)
@@ -2403,7 +2403,7 @@ func (a *sessionActor) holdIdleSuspend(reply *async.OneshotSender[async.Result[*
 		case err != nil:
 			return false, err
 		case busy != nil:
-			return false, core.RefusalPrecondition(fmt.Sprintf("cannot suspend: %s; retry later or pass --interrupt", busy))
+			return false, core.RefusalPreconditionf("cannot suspend: %s; retry later or pass --interrupt", busy)
 		case ready:
 			return true, nil
 		}

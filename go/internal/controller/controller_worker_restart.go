@@ -84,21 +84,33 @@ func (w workerSwapPurpose) interruptCommandPrefix() string {
 	}
 }
 
-func (w workerSwapPurpose) busyRefusalMessage(sessionID string, state string) string {
-	switch w {
-	case workerSwapPurposeRestart:
-		return fmt.Sprintf("cannot restart session worker: %s; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry `mj restart --session %s`", state, sessionID, sessionID)
+// busyRefusal is the refusal for a worker the swap found working: noLongerIdle
+// is whether it was idle when the swap first looked.
+func (w workerSwapPurpose) busyRefusal(sessionID string, noLongerIdle bool) core.Refusal {
+	switch {
+	case w == workerSwapPurposeRestart && noLongerIdle:
+		return core.RefusalPreconditionf("cannot restart session worker: worker is no longer idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry `mj restart --session %s`", sessionID, sessionID)
+	case w == workerSwapPurposeRestart:
+		return core.RefusalPreconditionf("cannot restart session worker: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry `mj restart --session %s`", sessionID, sessionID)
+	case noLongerIdle:
+		return core.RefusalPreconditionf("cannot upgrade older worker before suspend: worker is no longer idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry", sessionID)
 	default:
-		return fmt.Sprintf("cannot upgrade older worker before suspend: %s; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry", state, sessionID)
+		return core.RefusalPreconditionf("cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry", sessionID)
 	}
 }
 
-func (w workerSwapPurpose) containerUpgradeRefusal() string {
-	return fmt.Sprintf("cannot %s: container upgrade owns target; wait for the container upgrade to finish and retry", w.actionPhrase())
+func (w workerSwapPurpose) containerUpgradeRefusal() core.Refusal {
+	if w == workerSwapPurposeRestart {
+		return core.RefusalPreconditionf("cannot restart session worker: container upgrade owns target; wait for the container upgrade to finish and retry")
+	}
+	return core.RefusalPreconditionf("cannot upgrade older worker before suspend: container upgrade owns target; wait for the container upgrade to finish and retry")
 }
 
-func (w workerSwapPurpose) restartInProgressRefusal() string {
-	return fmt.Sprintf("cannot %s: another worker restart is already in progress; wait for it to finish and retry", w.actionPhrase())
+func (w workerSwapPurpose) restartInProgressRefusal() core.Refusal {
+	if w == workerSwapPurposeRestart {
+		return core.RefusalPreconditionf("cannot restart session worker: another worker restart is already in progress; wait for it to finish and retry")
+	}
+	return core.RefusalPreconditionf("cannot upgrade older worker before suspend: another worker restart is already in progress; wait for it to finish and retry")
 }
 
 func (w workerSwapPurpose) drainingContext() string {
@@ -736,7 +748,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return err
 		}
 		if owned {
-			return core.RefusalPrecondition(purpose.containerUpgradeRefusal())
+			return purpose.containerUpgradeRefusal()
 		}
 		// Worker-upgrade preparation can download a managed harness and take
 		// minutes; release daemon handoff admission until the swap itself.
@@ -794,14 +806,14 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return err
 		}
 		if owned {
-			return core.RefusalPrecondition(purpose.containerUpgradeRefusal())
+			return purpose.containerUpgradeRefusal()
 		}
 		existing, err := store.LoadWorkerRestart(sessionID)
 		if err != nil {
 			return err
 		}
 		if core.WorkerRestartMachineAdmission(false, existing != nil) == core.WorkerRestartMachineEffectRefuse {
-			return core.RefusalPrecondition(purpose.restartInProgressRefusal())
+			return purpose.restartInProgressRefusal()
 		}
 
 		handle, err := manager.WaitForSession(ctx, sessionID, upgradeLeaseTimeout)
@@ -830,7 +842,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 				deferred := CheckpointDeferredHarnessBusy()
 				return &deferred
 			}
-			return core.RefusalPrecondition(purpose.busyRefusalMessage(sessionID, "worker is not idle"))
+			return purpose.busyRefusal(sessionID, false)
 		}
 		// The lease is dropped on every exit that has not handed it to its
 		// replacement connection.
@@ -844,7 +856,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 				deferred := CheckpointDeferredHarnessBusy()
 				return &deferred
 			}
-			return core.RefusalPrecondition(purpose.busyRefusalMessage(sessionID, "worker is no longer idle"))
+			return purpose.busyRefusal(sessionID, true)
 		}
 
 		operationID := owner.OperationID()

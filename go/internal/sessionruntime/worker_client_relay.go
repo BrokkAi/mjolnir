@@ -1530,7 +1530,7 @@ func (c *RelayClient) CacheAttachments(ctx context.Context, images []core.Attach
 
 func (c *RelayClient) requireFileAttachmentProtocol() error {
 	if c.protocolVersion < core.RelayFileAttachmentProtocol {
-		return core.RefusalPrecondition("this session's worker predates file attachments; restart the session to attach files")
+		return core.RefusalPreconditionf("this session's worker predates file attachments; restart the session to attach files")
 	}
 	return nil
 }

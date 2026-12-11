@@ -101,7 +101,7 @@ func (r *RuntimeState) dismissNotification(ctx context.Context, sessionID string
 		// Rust compares the derived PartialEq of the exact dismissal; the
 		// variants hold only plain values, so deep equality is the same.
 		if !found || !reflect.DeepEqual(current, target) {
-			return 0, core.RefusalPrecondition("notification is no longer current")
+			return 0, core.RefusalPreconditionf("notification is no longer current")
 		}
 	default:
 	}

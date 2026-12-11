@@ -266,10 +266,16 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 }
 
 func imageRefreshFailureNotice(report daemonfeed.ImageRefreshReportFailed) string {
+	return imageRefreshFailureWords(report).English()
+}
+
+// imageRefreshFailureWords is imageRefreshFailureNotice in pieces, for each
+// client's language to word.
+func imageRefreshFailureWords(report daemonfeed.ImageRefreshReportFailed) l10n.Message {
 	if report.Platform != "" {
-		return l10n.F("Could not pull image %s for %s on %s: %s", report.Image, report.Platform, report.Host, report.Error)
+		return l10n.Msg("Could not pull image %s for %s on %s: %s", report.Image, report.Platform, report.Host, report.Error)
 	}
-	return l10n.F("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
+	return l10n.Msg("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
 }
 
 // listenerAddress is `listener.local_addr()`.
@@ -909,25 +915,25 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			// A background download is the daemon's own work, not a session's,
 			// so these notices carry an empty session id and reach every
 			// workspace.
-			var text string
+			var words l10n.Message
 			switch report := report.(type) {
 			case daemonfeed.ImageRefreshReportStarted:
-				text = fmt.Sprintf("Downloading image %s for %s…", report.Image, report.Host)
+				words = l10n.Msg("Downloading image %s for %s…", report.Image, report.Host)
 			case daemonfeed.ImageRefreshReportPulled:
-				text = fmt.Sprintf("Image %s is ready on %s.", report.Image, report.Host)
+				words = l10n.Msg("Image %s is ready on %s.", report.Image, report.Host)
 			case daemonfeed.ImageRefreshReportFailed:
-				text = imageRefreshFailureNotice(report)
+				words = imageRefreshFailureWords(report)
 			case daemonfeed.ImageRefreshReportHostFailed:
 				switch report.Step {
 				case refreshStepPrepare:
-					text = l10n.F("Could not prepare the image refresh on %s: %s", report.Host, report.Error)
+					words = l10n.Msg("Could not prepare the image refresh on %s: %s", report.Host, report.Error)
 				case refreshStepEngineStatus:
-					text = l10n.F("Could not check the container engine on %s: %s", report.Host, report.Error)
+					words = l10n.Msg("Could not check the container engine on %s: %s", report.Host, report.Error)
 				case refreshStepReconcile:
-					text = l10n.F("Could not reconcile Nitro sandbox images on %s: %s", report.Host, report.Error)
+					words = l10n.Msg("Could not reconcile Nitro sandbox images on %s: %s", report.Host, report.Error)
 				}
 			}
-			state.pushNotice("", text)
+			state.pushNoticeMsg("", words)
 		},
 		appleContainerSettled,
 		cancellation,
@@ -1278,7 +1284,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 					cleanup, err := state.startDeferredCleanup(ctx, completed.SessionID)
 					if err != nil {
 						slog.Warn("could not continue cleanup after interrupted close", "session_id", completed.SessionID, "error", alternateText(err))
-						state.pushNotice(completed.SessionID, fmt.Sprintf("Could not continue container storage cleanup: %s", alternateText(err)))
+						state.pushNoticef(completed.SessionID, "Could not continue container storage cleanup: %s", alternateText(err))
 					} else {
 						cleanup.Close()
 					}

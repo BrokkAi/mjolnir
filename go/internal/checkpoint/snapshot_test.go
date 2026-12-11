@@ -1171,6 +1171,11 @@ func TestIntegrationReviewLegacyGitPreservesQuotedNestedWorktreePaths(t *testing
 	t.Parallel()
 	root := newSnapRepo(t)
 	relative := "lanes/tab\tquote\"slash\\café"
+	if runtime.GOOS == "windows" {
+		// A Windows file name holds no tab, `"` or `\`. It may hold DEL and
+		// non-ASCII bytes, which Git still quotes (as octal escapes).
+		relative = "lanes/del\x7fquote'café"
+	}
 	nested := filepath.Join(root.checkout, relative)
 	snapGit(root.checkout, "worktree", "add", "--detach", nested)
 	snapMustDo(os.WriteFile(filepath.Join(nested, "file"), []byte("unpublished nested commit\n"), 0o644))

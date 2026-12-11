@@ -1339,7 +1339,7 @@ func targetTemplateEnsureReady(t TargetTemplate, id string) error {
 		return nil
 	}
 	if err := container.Environment.EnsureResolved(); err != nil {
-		return RefusalPrecondition(fmt.Sprintf("target %s: %s", debugString(id), err))
+		return RefusalPreconditionf("target %s: %s", debugString(id), err)
 	}
 	return nil
 }
