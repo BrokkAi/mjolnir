@@ -153,6 +153,7 @@ export function useRetainedSessionDetail(
   const needsDetail = useSessionStore(state =>
     Boolean(id && (state.sessionsById[id]?.detail === false || state.staleDetailIds[id] === true)),
   );
+  const detailEpoch = useSessionStore(state => (id ? state.detailEpochs[id] ?? 0 : 0));
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const prior = useRef({ id, inLive });
@@ -202,7 +203,7 @@ export function useRetainedSessionDetail(
     return () => {
       cancelled = true;
     };
-  }, [id, needsDetail]);
+  }, [id, needsDetail, detailEpoch]);
 }
 /** Wait before reading a row again after the stream moved it mid-fetch; one timer per session. */
 export const DETAIL_RETRY_BACKOFF_MS = 1000;

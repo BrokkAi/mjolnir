@@ -153,10 +153,10 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
 
   const retryTranscript = useCallback(() => {
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
-    if (!session || isSummaryRow(session)) {
-      void useSessionStore
-        .getState()
-        .ensureSessionDetail(sessionId)
+    const store = useSessionStore.getState();
+    if (!session || isSummaryRow(session) || !store.sessionsById[sessionId] || store.staleDetailIds[sessionId]) {
+      void store
+        .ensureSessionDetail(sessionId, { force: true })
         .catch(error => console.warn('Could not load session detail', describeError(error)));
     }
   }, [session, sessionId]);

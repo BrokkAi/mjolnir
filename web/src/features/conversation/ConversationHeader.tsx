@@ -195,9 +195,10 @@ export function ConversationHeader({
 
   const refresh = useCallback(() => {
     const store = useSessionStore.getState();
-    if (selectSessionRow(store, sessionId)?.detail === false) {
+    const row = selectSessionRow(store, sessionId);
+    if (!row || !store.sessionsById[sessionId] || row.detail === false || store.staleDetailIds[sessionId]) {
       void store
-        .ensureSessionDetail(sessionId)
+        .ensureSessionDetail(sessionId, { force: true })
         .catch(error => useUiStore.getState().pushToast('error', tf('Could not refresh: %s', describeError(error))));
     }
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });

@@ -274,9 +274,10 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const width = useDesktop(state => state.sidebarWidth);
   const total = Object.keys(rows).length;
   const suspendedQuery = filter.trim() || undefined;
+  const suspendedEnabled = !isGroupFolded(collapsed, 'suspended') || Boolean(suspendedQuery) || total === 0;
   const suspended = useViewerSessionsPage(
     { scope: 'stopped', q: suspendedQuery },
-    { enabled: !isGroupFolded(collapsed, 'suspended') || Boolean(suspendedQuery) || total === 0 },
+    { enabled: suspendedEnabled },
   );
   useEffect(() => {
     mountedStoppedRows = suspended.rows;
@@ -357,6 +358,14 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
         {groups.map(group => {
           const forcedOpen = group.key === 'suspended' && Boolean(filter.trim());
           const folded = !forcedOpen && isGroupFolded(collapsed, group.key);
+          const countLabel =
+            group.key !== 'suspended'
+              ? String(group.rows.length)
+              : !suspendedEnabled || (suspended.rows.length === 0 && (suspended.loading || Boolean(suspended.error)))
+                ? null
+                : suspended.hasMore
+                  ? `${group.rows.length}+`
+                  : String(group.rows.length);
           return (
             <section key={group.key}>
               <button
@@ -370,7 +379,7 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
               >
                 {folded ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
                 <span className={`truncate ${group.key === 'you' && groupBy === 'attention' ? 'text-warn' : ''}`}>{group.label}</span>
-                <span className="font-normal">{group.rows.length}</span>
+                {countLabel !== null && <span className="font-normal">{countLabel}</span>}
                 {group.note && <span className="ml-auto font-normal normal-case tracking-normal">{group.note}</span>}
               </button>
               {!folded && group.rows.map(row => <Row key={row.id} row={row} tree={tree} depth={0} now={now} meta={meta} serverMatched={serverMatched} />)}

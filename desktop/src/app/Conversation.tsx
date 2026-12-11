@@ -130,8 +130,9 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const retry = useCallback(() => {
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
     const store = useSessionStore.getState();
-    if (!selectSessionRow(store, sessionId) || selectSessionRow(store, sessionId)?.detail === false) {
-      void store.ensureSessionDetail(sessionId).catch(error => console.warn('Could not load session detail', describeError(error)));
+    const row = selectSessionRow(store, sessionId);
+    if (!row || !store.sessionsById[sessionId] || row.detail === false || store.staleDetailIds[sessionId]) {
+      void store.ensureSessionDetail(sessionId, { force: true }).catch(error => console.warn('Could not load session detail', describeError(error)));
     }
   }, [sessionId]);
 
