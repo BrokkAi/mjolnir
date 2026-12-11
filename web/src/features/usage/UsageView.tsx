@@ -67,7 +67,8 @@ export default function UsageView() {
   const [profile, setProfile] = useState('');
   const [suspended, setSuspended] = useState(false);
   const [selected, setSelected] = useState<number[] | null>(null);
-  const [appliedSelection, setAppliedSelection] = useState<number[] | null>(null);
+  // The query the shown report answers; its hours drive the selection labels.
+  const [applied, setApplied] = useState<{ provider: string; profile: string; suspended: boolean; hours: number[] | null } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [paceExpanded, setPaceExpanded] = useState(true);
@@ -86,7 +87,7 @@ export default function UsageView() {
     setError('');
     setLoading(true);
     getUsageReport({ provider: provider || undefined, profile: profile || undefined, include_suspended: suspended, hour_starts_ms: selected ?? undefined }, controller.signal)
-      .then(value => { if (current === generation.current) { setReport(value); setAppliedSelection(selected); } })
+      .then(value => { if (current === generation.current) { setReport(value); setApplied({ provider, profile, suspended, hours: selected }); } })
       .catch(e => { if (!controller.signal.aborted && current === generation.current) setError(String(e)); })
       .finally(() => { if (!controller.signal.aborted && current === generation.current) setLoading(false); });
     return () => controller.abort();
@@ -109,6 +110,10 @@ export default function UsageView() {
     });
   }, [report, provider, profile]);
 
+  const appliedSelection = applied?.hours ?? null;
+  // A report for other filters is dimmed while the new one loads and hidden
+  // once that request fails; the dropdown choices still come from it.
+  const staleFilters = applied !== null && (applied.provider !== provider || applied.profile !== profile || applied.suspended !== suspended);
   const hours = report?.hours ?? [];
   const range = (a: number, b: number) => hours.map(h => h.start_ms)
     .filter(h => h >= Math.min(a, b) && h <= Math.max(a, b));
@@ -194,7 +199,7 @@ export default function UsageView() {
           </button>
         </div>
         {error && <p role="alert" className="text-danger">{error}</p>}
-        {report && <>
+        {report && !(staleFilters && error) && <div className={`space-y-6 ${staleFilters ? 'opacity-50' : ''}`}>
           <section className="rounded-lg border border-line bg-surface p-4">
             <h2 className="font-semibold">{t('Last 24 hours')}</h2>
             <div className="mt-4 flex gap-2">
@@ -363,7 +368,7 @@ export default function UsageView() {
                 {role.models.map((m, i) => <tr key={i} className="border-t border-line/40 text-muted"><th className="py-2 pl-6 text-left font-normal">{m.model ?? t('Unknown model')}</th><td className="px-2 py-2 text-right tabular-nums">{costText(m.cost_usd_ticks, (m.unreported_turns ?? 0) > 0)}</td><td className="px-2 py-2 text-right tabular-nums">{tokenText(tokenSum([m], ['total_tokens']), counterPartial([m], ['total_tokens'], false))}</td><td className="pl-3">{(m.unreported_turns ?? 0) > 0 && tn(m.unreported_turns ?? 0, '%d unreported', '%d unreported', m.unreported_turns ?? 0)}</td></tr>)}
               </Fragment>)}</tbody></table></div>
           </section>}
-        </>}
+        </div>}
       </div>
     </main>
   );

@@ -162,6 +162,24 @@ it('intersects provider and profile filters and clears removed choices', async (
   await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]).toMatchObject({ provider: undefined, profile: undefined }));
 });
 
+it('never shows another provider\'s figures after a failed filter change', async () => {
+  const data = { ...report, profiles: ['a', 'b'], profile_providers: { a: 'Alpha', b: 'Beta' } };
+  vi.mocked(getUsageReport).mockResolvedValue(data as never);
+  render(<UsageView />); await screen.findByText('Sessions');
+  let reject!: (reason: Error) => void;
+  vi.mocked(getUsageReport).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  const provider = screen.getByLabelText('Provider');
+  fireEvent.change(provider, { target: { value: 'Beta' } });
+  expect(await screen.findByRole('status')).toHaveTextContent('Loading…');
+  reject(new Error('offline'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('offline');
+  expect(screen.queryByText('Sessions')).not.toBeInTheDocument();
+  expect(provider).toHaveValue('Beta');
+  fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+  await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]).toMatchObject({ provider: 'Beta' }));
+  expect(await screen.findByText('Sessions')).toBeInTheDocument();
+});
+
 it('navigates and extends the hour selection with the keyboard', async () => {
   render(<UsageView />); await screen.findByText('Sessions');
   const bars = screen.getAllByRole('button', { name: /^Hour / });
@@ -182,5 +200,5 @@ it('renders filtered agent role and model totals with partial counters', async (
   const table = heading.parentElement!.querySelector('table')!;
   expect(within(table).getByText('Primary agents').parentElement).toHaveTextContent('$1.00+1,700+');
   expect(within(table).getByText('Model A').parentElement).toHaveTextContent('1 unreported');
-  expect(within(table).getByText('Model B').parentElement).toHaveTextContent('$0.00500+');
+  expect(within(table).getByText('Model B').parentElement!.querySelectorAll('td')[1]).toHaveTextContent(/^500\+$/);
 });
