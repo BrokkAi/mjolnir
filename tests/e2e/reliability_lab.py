@@ -1188,11 +1188,20 @@ pull_policy = "never"
             time.sleep(0.1)
         raise ScenarioFailure(f"timed out waiting for {description}: {json.dumps(last)[:4000]}")
 
-    @staticmethod
-    def session(snapshot: dict[str, object], session_id: str) -> dict[str, object] | None:
+    def session(self, snapshot: dict[str, object], session_id: str) -> dict[str, object] | None:
         sessions = snapshot.get("sessions", [])
         assert isinstance(sessions, list)
-        return next((item for item in sessions if item.get("id") == session_id), None)
+        row = next((item for item in sessions if item.get("id") == session_id), None)
+        if row is not None:
+            return row
+        # The viewer feed carries only the sessions a browser keeps live; a
+        # stopped session leaves it and is read on demand from its row.
+        status, value = self.request("GET", f"/api/v1/sessions/{session_id}/row")
+        if status == 404:
+            return None
+        if status != 200 or not isinstance(value, dict) or not isinstance(value.get("row"), dict):
+            raise ScenarioFailure(f"session row returned {status}: {value!r}")
+        return value["row"]
 
     def owned_processes(self) -> list[tuple[int, str]]:
         """This run's own Mjolnir processes, each with the command it runs.
