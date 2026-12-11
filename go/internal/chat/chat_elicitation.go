@@ -985,7 +985,6 @@ func (d *elicitationDialog) handleKeyInView(key tea.KeyMsg) *core.ElicitationRes
 			}
 			if focused, ok := d.view.form.Focused(); code == tea.KeyEnter && modifiers == 0 &&
 				ok && focused.kind == elicitationControlKindField {
-				d.pickCursorWhenEmpty()
 				return d.answerAndNext()
 			}
 		}
@@ -1035,7 +1034,6 @@ func (d *elicitationDialog) applyInteraction(interaction Interaction[elicitation
 		case elicitationControlKindCancel:
 			return cancel
 		case elicitationControlKindField:
-			d.pickCursorWhenEmpty()
 			return d.answerAndNext()
 		}
 	case InteractionCancel[elicitationControl]:
@@ -1524,30 +1522,6 @@ func (d *elicitationDialog) doubleClickOption(index, option int) *core.Elicitati
 func (d *elicitationDialog) picksOnPurpose(display displayField) bool {
 	_, single := d.values[display.field].(*fieldValueSingle)
 	return display.alongside && single
-}
-
-// pickCursorWhenEmpty: Enter on a single-select answers with the pick and
-// the text already there. Only when that answer would be empty, with
-// nothing picked and the text blank, does it take the option under the
-// cursor, as Enter does on any other list. A tool permission is never
-// answered this way: approving one takes a deliberate pick.
-func (d *elicitationDialog) pickCursorWhenEmpty() {
-	index := d.focusIndex()
-	if d.req.ToolPermission != nil || index >= len(d.displayFields) {
-		return
-	}
-	display := d.displayFields[index]
-	cursor := d.optionCursors[display.field]
-	optionCount, _ := selectOptionCount(&d.req.Fields[display.field])
-	textBlank := true
-	if display.custom != nil {
-		value, ok := d.values[*display.custom].(*fieldValueText)
-		textBlank = ok && strings.TrimSpace(value.Input.Value()) == ""
-	}
-	if single, ok := d.values[display.field].(*fieldValueSingle); ok && cursor < optionCount && textBlank && single.Selected == nil {
-		single.Selected = &cursor
-		d.confirmed.remove(d.currentQuestion)
-	}
 }
 
 func (d *elicitationDialog) toggleCurrent() {

@@ -732,8 +732,8 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	}
 	elAppendGoldenState(&output, "Claude double-click picks the option and answers", elRenderedInPane(double, 100, 20), steps)
 
-	// Enter answers with what is already there. It takes the option under
-	// the cursor only when the question would otherwise be empty.
+	// Enter submits what is already there; it never turns the cursor into a
+	// pick. A required question with no pick or Other text stays unanswered.
 	empty := newElicitationDialog(claude.req)
 	elKey(empty, tea.KeyDown, 0)
 	elKey(empty, tea.KeyEnter, 0)
@@ -744,7 +744,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	elKey(written, tea.KeyUp, 0)
 	buffer = elRenderedInPane(written, 100, 20)
 	elKey(written, tea.KeyEnter, 0)
-	elAppendGoldenState(&output, "Claude Enter on an option answers with what is there", buffer, []string{
+	elAppendGoldenState(&output, "Claude Enter does not pick the cursor option", buffer, []string{
 		"Enter on Memcached, nothing picked, Other blank: " + pageAnswer(empty),
 		"Enter on Memcached, nothing picked, Other holds Valkey: " + pageAnswer(written),
 	})
@@ -757,9 +757,18 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	ordinary.Fields[0].Description = elText("Choose one option.")
 	ordinaryDialog := newElicitationDialog(ordinary)
 	ordinaryBuffer := elRenderedInPane(ordinaryDialog, 100, 14)
+	elKey(ordinaryDialog, tea.KeyEnter, 0)
+	ordinaryError := "none"
+	if ordinaryDialog.error != nil {
+		ordinaryError = *ordinaryDialog.error
+	}
+	elKey(ordinaryDialog, ' ', 0)
 	ordinaryResponse := elKey(ordinaryDialog, tea.KeyEnter, 0)
-	elAppendGoldenState(&output, "ordinary required single-select Enter picks the cursor option", ordinaryBuffer,
-		[]string{"Enter on Alpha, nothing picked: " + elOptionResponseDebug(ordinaryResponse)})
+	elAppendGoldenState(&output, "ordinary required single-select Enter requires a deliberate pick", ordinaryBuffer,
+		[]string{
+			"Enter on Alpha, nothing picked: error=" + core.RustDebugString(ordinaryError),
+			"Space then Enter: " + elOptionResponseDebug(ordinaryResponse),
+		})
 
 	// Tool permissions share the three form actions; rejection is chosen
 	// from their permission options. Preserve the harness response
