@@ -671,3 +671,44 @@ func TestCancelledMoveValueKeepsItsErrorAtInfo(t *testing.T) {
 		t.Fatalf("missing INFO cancellation line with the error text:\n%s", logText)
 	}
 }
+
+func TestFailedMoveAndFailedReloadAreBothReported(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	session := runtimeTestSession("failed-move-and-reload", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	state.controllerLoader = func() (controller.Controller, error) {
+		return controller.Controller{}, errors.New("fixture reload failure")
+	}
+	message := "move destination failed"
+	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		return daemonLifecycleResultMove{value: core.MoveOutcome{SessionID: session.ID, Outcome: "failed", PublicError: &message}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The caller learns about the reload, as before this change.
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil || !strings.Contains(err.Error(), "fixture reload failure") {
+		t.Fatalf("want the reload failure returned, got %v", err)
+	}
+	moveLogged, reloadLogged := false, false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "msg=\"lifecycle operation failed\"") && strings.Contains(line, message) {
+			moveLogged = true
+		}
+		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "msg=\"could not reload the controller after a lifecycle operation\"") {
+			reloadLogged = true
+		}
+	}
+	if !moveLogged || !reloadLogged {
+		t.Fatalf("want both the Move failure and the reload failure at ERROR (move %v, reload %v):\n%s", moveLogged, reloadLogged, logs.String())
+	}
+}
