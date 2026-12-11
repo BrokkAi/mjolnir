@@ -18,7 +18,9 @@ func TestWindowsWorkerLinkDoesNotRunSeparateCollection(t *testing.T) {
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
-		case "verify shared Mjolnir worker", "link shared Mjolnir worker":
+		case "verify shared Mjolnir worker":
+			return core.CommandOutput{Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+		case "link shared Mjolnir worker":
 			return core.CommandOutput{}, nil
 		default:
 			return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)

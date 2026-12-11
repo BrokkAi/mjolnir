@@ -68,8 +68,20 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 			}
 		}
 
+		var stderr []byte
+		if strings.Contains(script, `"verify"`) || strings.Contains(script, `"ensure"`) {
+			if status == 0 || status == 77 || status == 2 {
+				stderr = []byte(fmt.Sprintf("hel-run-start\ncheck detail\nhel-run-exit: %d\n", status))
+			} else if status == 255 {
+				stderr = []byte("connection failed")
+			}
+		}
+		if strings.Contains(script, `"link"`) && len(h.linkStatuses) > 0 {
+			status = h.linkStatuses[0]
+			h.linkStatuses = h.linkStatuses[1:]
+		}
 		h.seen = append(h.seen, windowsSeen{script, bytes})
-		return core.CommandOutput{Status: status, Stdout: []byte{}, Stderr: []byte{}}, nil
+		return core.CommandOutput{Status: status, Stdout: []byte{}, Stderr: stderr}, nil
 	}
 	return &workerTestExecutor{
 		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -303,5 +315,55 @@ func TestWindowsHostPublicationDoesNotRequireSession(t *testing.T) {
 	}
 	if len(hit.seen) != 1 || !strings.Contains(hit.seen[0].script, `"ensure"`) {
 		t.Fatalf("host cache hit: %+v", hit.seen)
+	}
+}
+
+func TestWindowsStoreCheckUploadsOnlyRepairableResults(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := windowsTestLocator()
+	ssh := WindowsHost(&locator)
+	for _, tc := range []struct {
+		name       string
+		status     int
+		wantUpload bool
+		wantError  string
+	}{
+		{"not started", 1, true, ""}, {"unverifiable", 77, true, ""}, {"transport", 255, false, "255"}, {"ensure denied", 2, false, "check detail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newWindowsTestHost(nil, tc.status)
+			err := installWindowsWorkerBinary(host.executor(), ssh, &locator, "", source, "")
+			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+				t.Fatalf("err=%v", err)
+			}
+			if tc.status == 2 && !strings.Contains(err.Error(), "status 2") {
+				t.Fatalf("missing status: %v", err)
+			}
+			uploaded := false
+			for _, command := range host.seen {
+				if strings.Contains(command.script, "tar.exe") {
+					uploaded = true
+				}
+			}
+			if uploaded != tc.wantUpload {
+				t.Fatalf("upload=%v commands=%+v", uploaded, host.seen)
+			}
+		})
+	}
+}
+
+func TestWindowsStoreFailedLinkRecheckDoesNotHideFailure(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := windowsTestLocator()
+	host := newWindowsTestHost([]int{2}, 0, 255)
+	err := installWindowsWorkerBinary(host.executor(), WindowsHost(&locator), &locator, "", source, `root\hel.exe`)
+	if err == nil || len(host.seen) != 3 {
+		t.Fatalf("err=%v commands=%+v", err, host.seen)
 	}
 }

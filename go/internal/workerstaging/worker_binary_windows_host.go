@@ -74,6 +74,13 @@ func EnsureWindowsWorkerPublished(executor core.CommandExecutor, locator *core.T
 	return windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe"), nil
 }
 
+// WindowsStoreDigestMismatchExitCode is 77, the existing worker-store digest
+// mismatch status shared with the POSIX publisher.
+const WindowsStoreDigestMismatchExitCode = 77
+
+// ErrWindowsStoreDigestMismatch identifies a repairable store digest mismatch.
+var ErrWindowsStoreDigestMismatch = errors.New("Windows worker digest mismatch")
+
 // installWindowsWorkerBinary checks a published build before starting it, or
 // uploads and checks an executable before using it to publish and link itself.
 type windowsStagingSweep struct {
@@ -128,9 +135,29 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	if destination == "" {
 		checkArgs = []string{"windows-store", "--operation", "ensure", "--expected-digest", digest, "--store", store}
 	}
-	check := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, checkArgs).WithPurpose("verify shared Mjolnir worker")
-	output, checkErr := executor.Execute(&check)
-	if checkErr == nil && output.Status == 0 {
+	check := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, append([]string{"--hel-run"}, checkArgs...)).WithPurpose("verify shared Mjolnir worker")
+	checkStore := func() (bool, error) {
+		missing := errors.New("worker did not start")
+		output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) { return executor.Execute(&check) }, func() error { return missing })
+		if errors.Is(err, missing) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if output.Status == WindowsStoreDigestMismatchExitCode {
+			return true, nil
+		}
+		if output.Status != 0 {
+			return false, fmt.Errorf("verify shared Windows worker exited with status %d: %s", output.Status, output.Stderr)
+		}
+		return false, nil
+	}
+	miss, checkErr := checkStore()
+	if checkErr != nil {
+		return checkErr
+	}
+	if !miss {
 		if destination == "" {
 			return nil
 		}
@@ -143,8 +170,8 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 		if linkErr != nil {
 			// Only a failed fresh verification permits a new upload; otherwise report
 			// the actual link failure instead of hiding it.
-			output, checkErr = executor.Execute(&check)
-			if checkErr == nil && output.Status == 0 {
+			miss, checkErr = checkStore()
+			if checkErr != nil || !miss {
 				return linkErr
 			}
 		} else {
@@ -166,7 +193,7 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	}
 	defer input.Close()
 	untimed := core.NewWithoutDeadline(executor)
-	output, err = untimed.ExecuteWithStdin(&command, input)
+	output, err := untimed.ExecuteWithStdin(&command, input)
 	untimed.End()
 	if err != nil {
 		return err

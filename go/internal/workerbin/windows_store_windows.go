@@ -33,7 +33,7 @@ func windowsWorkerStore(c workerCommandWindowsStore) error {
 			return err
 		}
 		if !matches {
-			return errWindowsWorkerDigestMismatch
+			return workerstaging.ErrWindowsStoreDigestMismatch
 		}
 		if c.operation == "verify" {
 			return nil

@@ -12,6 +12,14 @@ import (
 var windowsStoreStart = []byte("hel-run-start\n")
 var windowsStoreExit = []byte("hel-run-exit: ")
 
+// A non-255 result without a start marker means Windows did not launch the
+// helper. An unlaunchable existing image is accepted as a miss: publication
+// retries once and reports any actual access error, leaving cleanup to collection.
+func windowsStoreDidNotStart(output core.CommandOutput) bool {
+	start := bytes.Index(output.Stderr, windowsStoreStart)
+	return output.Status != 255 && (start < 0 || (start > 0 && output.Stderr[start-1] != '\n'))
+}
+
 // runWindowsStoreOperation retries only commands which did not start. A
 // started command without a completion marker may have changed the target.
 func runWindowsStoreOperation(run func() (core.CommandOutput, error), ensure func() error) (core.CommandOutput, error) {
@@ -22,6 +30,9 @@ func runWindowsStoreOperation(run func() (core.CommandOutput, error), ensure fun
 		}
 		start := bytes.Index(output.Stderr, windowsStoreStart)
 		if start < 0 || (start > 0 && output.Stderr[start-1] != '\n') {
+			if !windowsStoreDidNotStart(output) {
+				return output, fmt.Errorf("Windows worker transport failed with status %d: %s", output.Status, output.Stderr)
+			}
 			if attempt != 0 {
 				return output, fmt.Errorf("Windows worker did not start: %s", output.Stderr)
 			}
@@ -121,7 +132,7 @@ func (r *WindowsStoreRunner) run(args []string, allowEnsure, recovery bool) (cor
 		if !allowEnsure {
 			// SSH itself uses 255 for transport failure. It proves nothing
 			// about the target executable and must not trigger preparation.
-			if recovery && last.Status != 255 {
+			if recovery && windowsStoreDidNotStart(last) {
 				return ErrWindowsWorkerNeedsPreparation
 			}
 			return fmt.Errorf("published Windows worker unavailable")

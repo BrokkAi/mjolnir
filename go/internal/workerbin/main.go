@@ -35,6 +35,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // cli is the worker's command line (Rust's clap-derived `Cli`; cli.go
@@ -613,8 +614,6 @@ func envMap() map[string]string {
 	return environment
 }
 
-var errWindowsWorkerDigestMismatch = errors.New("running worker digest mismatch")
-
 // Main is the worker program (Rust's main): it parses the command line,
 // takes the root's ownership for `worker run`, runs the command and returns
 // the process exit status. A refusal (exportRefused) leaves with
@@ -719,9 +718,9 @@ func workerMain(argv []string) int {
 		_ = os.Stdout.Sync()
 		return 1
 	}
-	if errors.Is(err, errWindowsWorkerDigestMismatch) {
+	if errors.Is(err, workerstaging.ErrWindowsStoreDigestMismatch) {
 		core.DiagnosticStderr("%v", err)
-		return 77
+		return workerstaging.WindowsStoreDigestMismatchExitCode
 	}
 	var refused exportRefused
 	if errors.As(err, &refused) {

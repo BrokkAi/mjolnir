@@ -249,7 +249,7 @@ func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.
 		if !e.published || e.missingAfterPublish {
 			return core.CommandOutput{Status: 1}, nil
 		}
-		return core.CommandOutput{}, nil
+		return core.CommandOutput{Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
 	case "publish and link Mjolnir worker":
 		e.published = true
 		return core.CommandOutput{}, nil

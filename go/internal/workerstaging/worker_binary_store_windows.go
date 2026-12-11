@@ -98,11 +98,14 @@ func EnsureWindowsStoreEntry(store, digest string) error {
 	return withWindowsStoreLock(store, func() error {
 		entry := filepath.Join(store, digest, "hel.exe")
 		actual, err := windowsFileDigest(entry)
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrWindowsStoreDigestMismatch
+		}
 		if err != nil {
 			return err
 		}
 		if actual != digest {
-			return errors.New("stored Mjolnir worker digest mismatch")
+			return ErrWindowsStoreDigestMismatch
 		}
 		return touchWindowsWorker(entry, time.Now())
 	})

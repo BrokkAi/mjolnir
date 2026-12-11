@@ -20,7 +20,13 @@ func TestWindowsRunnerDispatchHelper(t *testing.T) {
 	if os.Getenv("MJ_RUNNER_MODE") == "1" {
 		args = append(args, "--hel-run")
 	}
-	os.Args = append(args, "windows-store", "--operation", "remove-pin", "--store", os.Getenv("MJ_TEST_STORE"), "--root", os.Getenv("MJ_TEST_PIN"))
+	if os.Getenv("MJ_TEST_VERIFY") == "1" {
+		os.Args = append(args, "windows-store", "--operation", "verify", "--expected-digest", strings.Repeat("0", 64))
+	} else if digest := os.Getenv("MJ_TEST_ENSURE_DIGEST"); digest != "" {
+		os.Args = append(args, "windows-store", "--operation", "ensure", "--store", os.Getenv("MJ_TEST_STORE"), "--expected-digest", digest)
+	} else {
+		os.Args = append(args, "windows-store", "--operation", "remove-pin", "--store", os.Getenv("MJ_TEST_STORE"), "--root", os.Getenv("MJ_TEST_PIN"))
+	}
 	os.Exit(Main())
 }
 
@@ -57,5 +63,35 @@ func TestWindowsRunnerDispatchRemovesPin(t *testing.T) {
 				t.Fatalf("direct command emitted markers: %q", stderr)
 			}
 		})
+	}
+}
+
+func TestWindowsRunnerDispatchDigestMismatch(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(exe, "-test.run=^TestWindowsRunnerDispatchHelper$")
+	command.Env = append(os.Environ(), "MJ_RUNNER_DISPATCH_HELPER=1", "MJ_RUNNER_MODE=1", "MJ_TEST_VERIFY=1")
+	output, err := core.RunWithInput(command, nil)
+	if err != nil || output.Status.ExitCode() != 77 || !strings.HasPrefix(string(output.Stderr), "hel-run-start\n") || !strings.HasSuffix(string(output.Stderr), "hel-run-exit: 77\n") {
+		t.Fatalf("status=%v stderr=%s err=%v", output.Status, output.Stderr, err)
+	}
+}
+
+func TestWindowsRunnerDispatchEnsureMissingEntry(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := core.WorkerExecutableDigest(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(exe, "-test.run=^TestWindowsRunnerDispatchHelper$")
+	command.Env = append(os.Environ(), "MJ_RUNNER_DISPATCH_HELPER=1", "MJ_RUNNER_MODE=1", "MJ_TEST_ENSURE_DIGEST="+digest, "MJ_TEST_STORE="+filepath.Join(t.TempDir(), "store"))
+	output, err := core.RunWithInput(command, nil)
+	if err != nil || output.Status.ExitCode() != 77 || !strings.HasSuffix(string(output.Stderr), "hel-run-exit: 77\n") {
+		t.Fatalf("status=%v stderr=%s err=%v", output.Status, output.Stderr, err)
 	}
 }

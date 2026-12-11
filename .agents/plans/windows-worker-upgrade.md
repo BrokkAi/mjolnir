@@ -47,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: Windows store checks use the runner start marker; transport errors and started failures are reported, while an unlaunched helper or digest mismatch permits one upload. An existing helper refused by Windows may cause one unhelpful upload, whose publication reports the actual error and whose upload is later collected.
+  Date/Author: 2026-12-11, parent after round 22 review.
+
 - Decision: the daemon's startup pin is the sole build identity for locked recovery and failed-wake evidence. Remote pin digests and content-addressed local pin paths identify the host helper without a download; a missing pin is a configuration error, and missing host helpers remain unknown until preparation. Manual changes to builds after startup are unsupported.
   Date/Author: 2026-12-11, repository owner after round 21 review.
 
