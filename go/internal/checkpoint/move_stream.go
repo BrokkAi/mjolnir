@@ -635,7 +635,8 @@ func keepTarHeader(metadata fs.FileInfo, relative string, typeflag byte) (*tar.H
 // ExtractKeepTarStrict extracts a `.mj/keep/` tar archive strictly inside
 // dest, refusing any symlink (including dangling symlinks), hard link,
 // absolute path, or `..` traversal, and preserving file/directory
-// permission bits masked to `0o777`.
+// permission bits masked to `0o777` (on Windows, a file's read-only
+// attribute).
 func ExtractKeepTarStrict(tarPath string, dest string) error {
 	metadata, err := os.Lstat(dest)
 	switch {
@@ -772,11 +773,11 @@ func ExtractKeepTarStrict(tarPath string, dest string) error {
 			out.Close()
 			return fmt.Errorf("extract keep file %s: %w", target, err)
 		}
-		if runtime.GOOS != "windows" {
-			if err := out.Chmod(mode); err != nil {
-				out.Close()
-				return fmt.Errorf("chmod keep file %s: %w", target, err)
-			}
+		// On Windows a mode's only bit is the read-only attribute, which
+		// keepTarHeader records there as 0444.
+		if err := out.Chmod(mode); err != nil {
+			out.Close()
+			return fmt.Errorf("chmod keep file %s: %w", target, err)
 		}
 		if err := out.Close(); err != nil {
 			return fmt.Errorf("extract keep file %s: %w", target, err)
