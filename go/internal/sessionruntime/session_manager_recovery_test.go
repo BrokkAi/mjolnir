@@ -602,15 +602,99 @@ func TestWindowsRecoveryLiveWorkerDoesNotPublish(t *testing.T) {
 	}
 }
 
-type malformedRecoveryExitExecutor struct{ core.ProcessExecutor }
-
-func (malformedRecoveryExitExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
-	return core.CommandOutput{Stdout: []byte("broken JSON")}, nil
+type missingWindowsControlExecutor struct {
+	core.CancellableProcessExecutor
+	published, staged, fallback, restarted *bool
 }
-func TestMalformedRecoveryExitIsUnknown(t *testing.T) {
-	command := core.NewCommandSpec("unused", nil)
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), ExitRecord: &command}
-	if _, err := deadWorkerStartupFailure(&plan, nil, malformedRecoveryExitExecutor{}); err == nil {
-		t.Fatal("malformed exit evidence was treated as absent")
+
+func (e missingWindowsControlExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "probe Mjolnir worker daemon liveness":
+		return core.CommandOutput{Status: 1}, nil
+	case "detect target platform":
+		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+	case "verify shared Mjolnir worker":
+		return core.CommandOutput{Status: 1}, nil
+	case "publish and link Mjolnir worker":
+		*e.published = true
+		return core.CommandOutput{}, nil
+	case "remove completed worker upload", "collect unused worker builds":
+		return core.CommandOutput{}, nil
+	case "test restart":
+		*e.restarted = true
+		return core.CommandOutput{}, nil
+	case "":
+		if !*e.published {
+			return core.CommandOutput{Status: 1, Stderr: []byte("missing helper")}, nil
+		}
+		args := strings.Join(command.Args, " ")
+		if strings.Contains(args, "missing-control") {
+			*e.fallback = true
+			return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+		}
+		if strings.Contains(args, "exit") {
+			return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+		}
+	}
+	return core.CommandOutput{}, fmt.Errorf("unexpected command %q: %v", command.Purpose, command.Args)
+}
+
+func (e missingWindowsControlExecutor) ExecuteWithStdinWithoutDeadline(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	_, err := io.Copy(io.Discard, input)
+	*e.staged = err == nil
+	return core.CommandOutput{}, err
+}
+
+func TestWindowsRecoveryPublishesMissingControlFallback(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("test", nil).WithPurpose("test restart"))}
+	var published, staged, fallback, restarted bool
+	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		return missingWindowsControlExecutor{executor, &published, &staged, &fallback, &restarted}
+	})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !published || !staged || !fallback || !restarted {
+		t.Fatalf("outcome=%+v published=%v staged=%v fallback=%v restarted=%v err=%v", outcome, published, staged, fallback, restarted, err)
+	}
+}
+
+type truncatedRecoveryExecutor struct {
+	core.CancellableProcessExecutor
+	restarted *bool
+}
+
+func (e truncatedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "test liveness":
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	case "test exit record":
+		return core.CommandOutput{Stdout: []byte(`{"reason":"truncated`)}, nil
+	case "test restart":
+		*e.restarted = true
+		return core.CommandOutput{}, nil
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected recovery command %q", command.Purpose)
+	}
+}
+
+func TestRecoveryRestartsDeadWorkerWithTruncatedExit(t *testing.T) {
+	exit := recoverySpec("unused", "test exit record")
+	plan := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget:  smRecoverySourceTarget(),
+		LivenessProbe: smControlPlan(recoverySpec("unused", "test liveness")),
+		ExitRecord:    &exit,
+		Restart:       recoveryRestartPlan("test restart", recoverySpec("unused", "test restart")),
+	}
+	restarted := false
+	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil,
+		func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+			return truncatedRecoveryExecutor{executor, &restarted}
+		})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !restarted {
+		t.Fatalf("outcome=%+v restarted=%v err=%v", outcome, restarted, err)
 	}
 }

@@ -879,7 +879,13 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		if err != nil {
 			return nil, err
 		}
-		return workerstaging.ReadWorkerExitRecord(output.Stdout)
+		record, err := workerstaging.ReadWorkerExitRecord(output.Stdout)
+		if err != nil {
+			slog.Warn("failed wake left an unreadable exit record; continuing without its exit diagnostic",
+				"session_id", sessionID, "error", err.Error())
+			return nil, nil
+		}
+		return record, nil
 	}()
 	var missingDirectory *core.WorkerHarnessStartupFailure
 	switch {

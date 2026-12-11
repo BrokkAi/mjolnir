@@ -107,7 +107,9 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	}
 	record, err := workerstaging.ReadWorkerExitRecord(output.Stdout)
 	if err != nil {
-		return nil, fmt.Errorf("read the dead worker's exit record on %s: %w", host, err)
+		slog.Warn("dead worker left an unreadable exit record; continuing without its exit diagnostic",
+			"host", host, "root", paths.WorkerRoot, "error", err.Error())
+		return nil, nil
 	}
 	if record == nil {
 		return nil, nil
@@ -222,13 +224,17 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			// An already-running or starting worker needs no evidence build.
 			// Ask its frozen control before considering a potentially large upload.
 			output, err := workerstaging.ProbeWorkerLiveness(probeExecutor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot)
-			if err == nil && strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead" {
+			probeFailed := err != nil
+			if probeFailed || strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead" {
 				var source string
 				source, err = workerstaging.WorkerBinaryFor(plan.WindowsProbeLocator, executor)
 				if err == nil {
 					_, err = workerstaging.NewWindowsStoreRunner(executor, plan.WindowsProbeLocator, source)
 					if err == nil {
 						plan.WindowsProbeSource = source
+						if probeFailed {
+							_, err = workerstaging.ProbeWorkerLiveness(probeExecutor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot)
+						}
 					}
 				}
 			}
