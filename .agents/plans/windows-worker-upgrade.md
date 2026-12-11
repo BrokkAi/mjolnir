@@ -48,6 +48,7 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 ## Decision Log
 
 - Decision: one launch-config replacement writes local Windows roots atomically in-process for install, restart and recovery. Capture verifies warm URL pins alongside local pins before publishing the startup snapshot; cold downloads are verified on publication and successful checks are memoized by digest. The startup capture does not download remote artifacts.
+  A cold pin's first stamp check remains part of its existing download; downloads under a worker permit are tracked by #1991 and download cancellation by #2011. Warm cached artifacts are checked before the snapshot is published, outside lifecycle locks.
   Date/Author: 2026-12-11, repository owner and parent after #2012 round 6 check-in.
 
 
