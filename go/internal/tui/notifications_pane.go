@@ -1660,9 +1660,22 @@ func (d *DashboardState) WantedNotificationMessage() *NotificationReadRequest {
 	every := d.displayableNotificationEntries()
 	d.refreshNotificationItems(every)
 	d.pruneNotificationMessages(every)
-	for index := range entries {
-		if request := d.notificationReadRequest(&entries[index]); request != nil {
-			return request
+	// Load outward from the active card, a card above it before the one
+	// below at each distance: the cards nearest it are the ones the window
+	// shows, whichever end of the stream it opened at.
+	deck := d.priorityDeck()
+	active := d.priorityActiveIndex(deck)
+	for distance := range len(deck) {
+		for _, index := range [2]int{active - distance, active + distance} {
+			if index < 0 || index >= len(deck) || (distance == 0 && index != active) {
+				continue
+			}
+			if request := d.notificationReadRequest(&deck[index]); request != nil {
+				return request
+			}
+			if distance == 0 {
+				break
+			}
 		}
 	}
 	return nil

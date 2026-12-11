@@ -1353,15 +1353,25 @@ func TestEveryCardInTheStreamReadsItsOwnMessage(t *testing.T) {
 }
 
 // A prose question with no published card keeps the message it was read from,
-// so the read is not asked for again and the cards after it fill in.
+// so the read is not asked for again and the cards after it fill in, nearest
+// the active card first: the window shows those.
 func TestAReadFallbackQuestionDoesNotStarveTheCardsAfterIt(t *testing.T) {
 	dashboard := notificationsPaneDashboard()
+	// An older question at the far end of the stream, above i1.
+	oldest := runningSession()
+	oldest.ID, oldest.Title, oldest.ACPSessionTitle, oldest.UpdatedAt = "q3", "Oldest question", nil, ""
+	dashboard.state.Mut().Sessions.Insert("q3", oldest)
+	serveAttention(dashboard, []string{"q3"}, core.SessionAttentionNeedsInput)
+	recency, body := uint64(5), "Which approach should we take?"
+	(*dashboard.sessionDetails.Mut())["q3"] = &SessionDetail{lastActivityAtMs: &recency, lastAgentMessage: &body}
+	dashboard.notificationDismissals.Mut().Insert("q3", core.NotificationDismissalQuestion{Value: core.InferredQuestion{TurnID: "turn-0", CompletedOrdinal: 2}})
 	dashboard.ShowPriority()
-	first, second := "first question", "second question"
+	first, second, third := "first question", "second question", "third question"
 	dashboard.SetQuestionMessage("q1", &first, true)
 	dashboard.SetQuestionMessage("q2", &second, true)
+	dashboard.SetQuestionMessage("q3", &third, true)
 	var order []string
-	for range 4 {
+	for range 6 {
 		request := dashboard.WantedNotificationMessage()
 		if request == nil {
 			break
@@ -1373,8 +1383,8 @@ func TestAReadFallbackQuestionDoesNotStarveTheCardsAfterIt(t *testing.T) {
 			t.Fatalf("the read for %s did not finish", request.SessionID)
 		}
 	}
-	if !slices.Equal(order, []string{"q1", "q2"}) {
-		t.Fatalf("reads in order %q: the first question was asked for again, or the second never", order)
+	if !slices.Equal(order, []string{"q1", "q2", "q3"}) {
+		t.Fatalf("reads in order %q, want the active card, then outward from it", order)
 	}
 	text := strings.Join(drawn(dashboard, 120, 50), "\n")
 	for _, want := range []string{"q1 body", "q2 body"} {
