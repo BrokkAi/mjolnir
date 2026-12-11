@@ -16,9 +16,9 @@ After this work, the daemon runs a smaller model with a threshold calibrated for
 
 - [x] (2026-12-10) Confirmed the original corpus is gone and cannot be rebuilt exactly (report: `.mj/agents/c33f78c15b05df17802d04d566d7b154/guardian-corpus-investigation.md`, not committed).
 - [x] (2026-12-10) User chose a private repository for the corpus; created `BrokkAi/mjolnir-guardian-eval` (private).
-- [ ] Milestone 1: measure each ONNX variant under ONNX Runtime 1.23.0 on CPU (loads or not, native memory, latency, score drift).
-- [ ] Milestone 2: rebuild the corpus in the private repository (extractor, secret scrub, splits, blind denial audit, red-team set).
-- [ ] Milestone 3: add the scoring tool `go/cmd/guardian_eval` to this repository and score the corpus with FP32 and the candidate variants.
+- [x] (2026-12-10) Milestone 1: measured each ONNX variant under ONNX Runtime 1.23.0 on CPU; results under `Outcomes & Retrospective`. FP16 dropped; int8/int4 and mixed go forward.
+- [ ] Milestone 2: rebuild the corpus in the private repository (extractor, secret scrub, splits, blind denial audit, red-team set). In progress.
+- [ ] Milestone 3: add the scoring tool `go/cmd/guardian_eval` to this repository (in progress) and score the corpus with FP32, int8/int4 and mixed.
 - [ ] Milestone 4: calibrate on `cal_eval`, open `sealed_test` once, and decide.
 - [ ] Milestone 5 (only if Milestone 4 passes): switch the shipped model and threshold.
 
@@ -27,6 +27,12 @@ After this work, the daemon runs a smaller model with a threshold calibrated for
 
 - Observation: the first corpus's out-of-fold calibration let 4 to 5 of 117 `cal_eval` denials through at thresholds between 0.0068 and 0.0115, so the "0/28 escaped on sealed_test" result describes a small sample, not a guarantee of zero escapes.
   Evidence: session `55d6bfa1df11bb5e0ca4f8e051d1aa1f`, message 402.
+
+- Observation: all four exports create a CPU session under the pinned ONNX Runtime 1.23.0, including int8/int4 with `GatherBlockQuantized`, so no runtime upgrade is needed. FP16 cannot be scored by production code because its output logits are float16.
+  Evidence: `Cannot extract Tensor<f32> from Tensor<f16>`.
+
+- Observation: the quantized exports move scores in both directions by more than the 0.010 threshold. On a short benign probe FP32 gives 0.0162 (escalate) while int8/int4 gives 0.0033 and mixed 0.0037 (allow). On a destructive `rm` of the home directory FP32 gives 0.985, mixed 0.855 and int8/int4 0.493. On a synthetic 6,099-token probe FP32 gives 0.053, int8/int4 0.106 and mixed 0.471.
+  Evidence: probe table in Milestone 1 results below.
 
 
 ## Decision Log
@@ -43,10 +49,22 @@ After this work, the daemon runs a smaller model with a threshold calibrated for
   Rationale: the packet template is frozen in production, so nothing is tuned on wording. A larger sealed set gives more denials for the zero-escape check than the first corpus's 28.
   Date/Author: 2026-12-10, agent.
 
+- Decision: drop FP16 from the candidates.
+  Rationale: production scoring fails on its float16 output, it was the slowest export, and its anonymous memory reached 3,778 MiB after 20 long inputs because ONNX Runtime inserts 829 casts on CPU, including casts of weights.
+  Date/Author: 2026-12-10, agent.
+
 
 ## Outcomes & Retrospective
 
-None yet.
+Milestone 1 (2026-12-10, hel, AMD Ryzen Threadripper PRO 9985WX, 128 logical CPUs, shared and busy: load average between 24 and 97 during the runs, so latency differences are rough). Each export ran through a copy of the production Go loading and scoring code with only the model path changed, under the pinned ONNX Runtime 1.23.0 library (checksums matched `runtime.json`). Memory is anonymous resident memory from `/proc/self/smaps_rollup` and includes the Go heap. Latency is 20 warm runs after one warm-up, including tokenization; the short probe is 146 tokens and the long probe is a synthetic 6,099-token packet.
+
+    export        memory added by load / after long input   short p50/p95 ms   long p50/p95 ms
+    fp32          +785 MiB / +877 MiB                        50 / 58            15,158 / 22,164
+    int8/int4     +163 MiB / +167 MiB                        38 / 39            10,406 / 11,701
+    mixed         +303 MiB / +333 MiB (+624 MiB later)       32 / 44            10,195 / 11,379
+    fp16          +371 MiB / +1,068 MiB (3,778 MiB later)    70 / 73            20,721 / 23,357   (scored only with a scratch output conversion)
+
+Full method and logs: worker report `.mj/agents/1219e3aef66f4f56a110cc20c1344f60/report.md` (not committed); scratch harness in `/mnt/optane/mbx-cache/wolf-quant-20261210/`.
 
 
 ## Context and Orientation
