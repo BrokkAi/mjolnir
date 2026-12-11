@@ -17028,6 +17028,11 @@
         "internal/tui/pane_controls.go"
       ]
     },
+    "Usage by Role": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Usage load failed: %s\nUse Refresh to retry.": {
       "in": [
         "internal/tui/session_usage_report.go"

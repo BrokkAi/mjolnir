@@ -2876,6 +2876,16 @@
         "web/src/features/usage/UsageView.tsx"
       ]
     },
+    "Forecast: ": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Forecast: none": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
     "Form waiting": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
@@ -4009,11 +4019,6 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
-    "No providers over 100%": {
-      "in": [
-        "web/src/features/usage/UsageView.tsx"
-      ]
-    },
     "No quota has been reported for this profile.": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
@@ -4372,11 +4377,6 @@
       ]
     },
     "Output": {
-      "in": [
-        "web/src/features/usage/UsageView.tsx"
-      ]
-    },
-    "Over 100%:": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
       ]
@@ -5190,6 +5190,11 @@
     "Reviewing": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Role / Model": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Role changes on timeline": {
@@ -6810,6 +6815,11 @@
       "in": [
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts",
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Usage by Role": {
+      "in": [
         "web/src/features/usage/UsageView.tsx"
       ]
     },

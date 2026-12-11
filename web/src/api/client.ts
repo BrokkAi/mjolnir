@@ -603,6 +603,7 @@ export const getPushStatus = (endpoint: string, signal?: AbortSignal) =>
 
 export function getUsageReport(query: import('./types').UsageReportQuery = {}, signal?: AbortSignal): Promise<import('./types').SessionUsageReport> {
   const params = new URLSearchParams();
+  if (query.provider !== undefined) params.set('provider', query.provider);
   if (query.profile !== undefined) params.set('profile', query.profile);
   if (query.hour_start_ms !== undefined) params.set('hour_start_ms', String(query.hour_start_ms));
   if (query.hour_starts_ms !== undefined) params.set('hour_starts_ms', query.hour_starts_ms.join(','));

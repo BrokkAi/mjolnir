@@ -3742,6 +3742,7 @@
     "Usage Dashboard": "Tableau de bord d'utilisation",
     "Usage Dashboard: %s": "Tableau de bord d'utilisation : %s",
     "Usage Dashboard…": "Tableau de bord d'utilisation…",
+    "Usage by Role": "Utilisation par rôle",
     "Usage load failed: %s\nUse Refresh to retry.": "Le chargement de l'utilisation a échoué : %s\nUtilisez Actualiser pour réessayer.",
     "Usage:": "Utilisation :",
     "Usage…": "Utilisation…",
