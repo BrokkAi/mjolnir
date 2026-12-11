@@ -289,7 +289,8 @@ func (d *DashboardState) settlePriorityView(
 	context, stream := layout(active)
 
 	// A tab opens on its newest card, the last.
-	if !state.opened {
+	opening := !state.opened
+	if opening {
 		state.opened = true
 		state.reveal = true
 	}
@@ -314,8 +315,9 @@ func (d *DashboardState) settlePriorityView(
 			scroll = min(max(scroll, span.end-height), span.reveal)
 		default:
 			// A card taller than the viewport opens at its top, unless its
-			// top is already in view; typing keeps its Quick reply in view.
-			if !inWindow(span.reveal) {
+			// top is already in view and the person was reading there (a tab
+			// that is opening was not); typing keeps its Quick reply in view.
+			if opening || !inWindow(span.reveal) {
 				scroll = span.reveal
 			}
 			if state.revealInput && span.reply >= scroll+height {

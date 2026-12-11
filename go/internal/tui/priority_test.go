@@ -3206,3 +3206,33 @@ func TestPriorityOpensOnTheNewestCardAndStaysPut(t *testing.T) {
 		t.Fatalf("default card: scroll %d of %d, active %q", state.scroll, arrived.MaxScroll, active())
 	}
 }
+
+// A tab opening on a newest card taller than the window starts that card at
+// the top of the window, even when its header would already show below an
+// older card.
+func TestPriorityOpensATallNewestCardAtTheTopOfTheWindow(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.state.Mut().Sessions.Clear()
+	for index, message := range []string{"Short older question?", strings.Repeat("Tall newest line\n", 30) + "End of the newest question?"} {
+		session := runningSession()
+		session.ID = fmt.Sprintf("n%02d", index)
+		session.Title = fmt.Sprintf("Waiter %02d", index)
+		session.ACPSessionTitle = nil
+		session.UpdatedAt = ""
+		dashboard.state.Mut().Sessions.Insert(session.ID, session)
+		serveAttention(dashboard, []string{session.ID}, core.SessionAttentionNeedsInput)
+		recency := uint64(1000 + index)
+		details := dashboard.sessionDetails.Mut()
+		if *details == nil {
+			*details = map[string]*SessionDetail{}
+		}
+		text := message
+		(*details)[session.ID] = &SessionDetail{lastActivityAtMs: &recency, lastAgentMessage: &text}
+	}
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	lines := newRatatuiTestTerminal(100, 24).drawPriority(dashboard, map[string]*chat.ActiveChat{})
+	if anyLineContains(lines, "Short older question?") || !anyLineContains(lines, "Waiter 01") {
+		t.Fatalf("the newest card does not start at the top of the window:\n%s", strings.Join(lines, "\n"))
+	}
+}
