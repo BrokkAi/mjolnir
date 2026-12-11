@@ -1588,7 +1588,10 @@ func TestAResolvedDecisionLeavesTheWindowBesideWhereItSat(t *testing.T) {
 			state := dashboard.notifications.priority.current()
 			if check.anchor {
 				terminal.drawPriority(dashboard, chats)
+				// The person scrolled to dec_3, which made it the card the
+				// keyboard is on.
 				state.anchor = &priorityScrollAnchor{key: priorityCardKey{sessionID: "q1", decisionID: "dec_3"}}
+				state.active = &priorityCardKey{sessionID: "q1", decisionID: "dec_3"}
 			} else {
 				dashboard.focusPriorityCard(priorityCardKey{sessionID: "q1", decisionID: "dec_3"})
 				state.reveal = true
@@ -3321,5 +3324,26 @@ func TestPriorityKeepsItsPlaceWhenTheOnlyCardInViewResolves(t *testing.T) {
 	terminal.drawPriority(d, nil)
 	if state.scroll != before {
 		t.Fatalf("the window moved from %d to %d when the card in view resolved", before, state.scroll)
+	}
+}
+
+// A card above the active one that grows while the person stays put, as a
+// message that was still loading arrives, never takes the keyboard: the
+// window follows the active card back into view.
+func TestPriorityKeepsTheActiveCardInViewWhenACardAboveGrows(t *testing.T) {
+	dashboard := notificationsPaneDashboard()
+	lines := drawn(dashboard, 140, 30)
+	if got := entryIDs(dashboard)[0]; got != "q1" || !anyLineContains(lines, "Newest question") {
+		t.Fatalf("opened on %q:\n%s", got, strings.Join(lines, "\n"))
+	}
+	var long []string
+	for i := range 80 {
+		long = append(long, fmt.Sprintf("loaded line %d", i))
+	}
+	text := strings.Join(long, "\n")
+	(*dashboard.sessionDetails.Mut())["q2"].lastAgentMessage = &text
+	lines = drawn(dashboard, 140, 30)
+	if got := entryIDs(dashboard)[0]; got != "q1" || !anyLineContains(lines, "Newest question") {
+		t.Fatalf("after the card above grew the keyboard is on %q:\n%s", got, strings.Join(lines, "\n"))
 	}
 }
