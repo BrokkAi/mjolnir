@@ -1,3 +1,10 @@
+// Tests of a session's POSIX terminal. Linux and macOS only: they count the
+// foreground job through the terminal's process group and expect the
+// terminal's jobs to end with it. A Windows worker's terminal is PowerShell
+// on a ConPTY (session_terminal_windows_test.go), which reports no
+// foreground job and leaves the shell's jobs to the worker's job object
+// until the worker exits (#1797).
+
 //go:build linux || darwin
 
 package worker

@@ -637,6 +637,11 @@ func TestStalledPeerBoundsTheSubmitWriteAndReportsALostAck(t *testing.T) {
 	pair := newWorkerPair(t, peerTestInstance)
 	spawnStalledTestPeer(t, pair.childRoot, peerTestChildID)
 	text := strings.Repeat("x", 2*1024*1024)
+	if runtime.GOOS == "windows" {
+		// Loopback TCP buffers more than a Unix socket: the largest frame
+		// the protocol carries.
+		text = strings.Repeat("x", core.MaxFrameBytes-64*1024)
+	}
 	send, ok := testLocalPeer(t, pair.parentRoot).prepareSendMessage(peerTestChildID, "request-big", text, 7)
 	if !ok {
 		t.Fatal("the child resolves")
