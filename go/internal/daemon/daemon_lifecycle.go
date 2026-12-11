@@ -1069,13 +1069,16 @@ func (t *lifecycleTask) run() {
 		result = failedLifecycleResult(lifecycleFailureInternal(fmt.Sprintf("test lifecycle publication hook failed: %s", errorChainText(err))))
 		failure, failed = lifecycleFailureOfResult(result)
 	}
-	// A handoff yields the create to the replacement; it has no terminal
-	// launch outcome in this daemon.
-	if kind == lifecycleKindCreate && !handedOff {
-		if failed {
-			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", time.Since(t.startedAt).Milliseconds(), "outcome", "failed", "error", failure.detail)
-		} else {
-			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", time.Since(t.startedAt).Milliseconds(), "outcome", "succeeded")
+	if kind == lifecycleKindCreate {
+		elapsed := time.Since(t.startedAt).Milliseconds()
+		switch {
+		case handedOff:
+			// The replacement daemon continues the create.
+			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "interrupted")
+		case failed:
+			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "failed", "error", failure.detail)
+		default:
+			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "succeeded")
 		}
 	}
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
@@ -1092,7 +1095,21 @@ func (t *lifecycleTask) run() {
 			}
 			return struct{}{}
 		})
-		slog.Warn("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
+		switch {
+		case !lifecycleWasAccepted && failure.refusal != nil && kind == lifecycleKindSuspend:
+			// Every suspend refusal, whether the daemon's own checks or the
+			// worker's idle reservation refused it, so its reason can be read
+			// from the log afterward.
+			slog.Info("suspend refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", failure.detail)
+		case !lifecycleWasAccepted && failure.refusal != nil:
+			slog.Debug("lifecycle operation refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", failure.detail)
+		case kind == lifecycleKindArchiveStopped:
+			// The archive batch reports errors, including those
+			// raised before a lifecycle operation is started.
+			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
+		default:
+			slog.Warn("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
+		}
 	}
 	var failureNotice *string
 	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted {
