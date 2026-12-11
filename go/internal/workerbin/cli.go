@@ -598,6 +598,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var liveness workerCommandLiveness
 	var holder workerCommandHolder
 	var windowsProbe workerCommandWindowsProbe
+	var windowsGit workerCommandWindowsGit
+	var windowsMemorySeed workerCommandWindowsMemorySeed
 	var stop workerCommandStop
 	var quiesce workerCommandQuiesce
 	var identityAlive workerCommandIdentityAlive
@@ -657,6 +659,9 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("liveness", "Print `alive`, `starting` or `dead` for the worker that owns a root, decided by the lock on its `worker.lock`", true,
 			func(flags *pflag.FlagSet) { path(flags, &liveness.root, "root", "") },
 			func() workerCommand { return liveness }),
+		leaf("windows-git", "Run a Windows Git request", true,
+			func(flags *pflag.FlagSet) { text(flags, &windowsGit.request, "request", "") },
+			func() workerCommand { return windowsGit }),
 		leaf("windows-probe", "Read Windows worker records", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &windowsProbe.root, "root", "")
@@ -692,7 +697,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("discover-config", "Discover profile model choices without submitting a prompt", false,
 			func(flags *pflag.FlagSet) { path(flags, &discoverConfig.spec, "spec", "") },
 			func() workerCommand { return discoverConfig }),
-		workerLaunchLeaf(leaf, path, &launch),
+		workerLaunchLeaf(leaf, path, flag, &launch),
 		leaf("run", "Own an ACP bridge and durable session event log", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &run.root, "root", "")
@@ -719,6 +724,13 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				addClapArg(flags, clapStringValue{&windowsStore.sweepRoot}, clapArgSpec{id: "sweep-root", long: "sweep-root", action: clapSet, nonEmpty: true})
 				addClapArg(flags, clapStringValue{&windowsStore.operation}, clapArgSpec{id: "operation", long: "operation", action: clapSet, nonEmpty: true})
 			}, func() workerCommand { return windowsStore }),
+		leaf("windows-memory-seed", "Stage or publish a Windows project memory seed", true,
+			func(flags *pflag.FlagSet) {
+				text(flags, &windowsMemorySeed.operation, "operation", "")
+				path(flags, &windowsMemorySeed.destination, "destination", "")
+				text(flags, &windowsMemorySeed.boot, "boot", "")
+				text(flags, &windowsMemorySeed.sequence, "sequence", "")
+			}, func() workerCommand { return windowsMemorySeed }),
 		leaf("proxy", "Proxy JSON-lines between stdio and a detached worker", false,
 			func(flags *pflag.FlagSet) { path(flags, &proxy.root, "root", "") },
 			func() workerCommand { return proxy }),

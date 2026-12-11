@@ -194,8 +194,8 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 		var closeOnce sync.Once
 		closeReads := func() {
 			closeOnce.Do(func() {
-				stdout.Close()
-				stderr.Close()
+				stdout.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+				stderr.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 			})
 		}
 		defer closeReads()

@@ -314,8 +314,8 @@ drain:
 	}
 	// A descendant that outlives the drain keeps its pipes; stop reading
 	// them. The buffers already hold everything read so far.
-	stdoutPipe.Close()
-	stderrPipe.Close()
+	stdoutPipe.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+	stderrPipe.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	for ; running > 0; running-- {
 		<-readers
 	}

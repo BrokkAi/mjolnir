@@ -35,7 +35,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 // cli is the worker's command line (Rust's clap-derived `Cli`; cli.go
@@ -151,6 +151,10 @@ type workerCommandLiveness struct {
 // workerCommandHolder prints the pid of the worker holding a root's lock, or
 // nothing (hidden).
 type workerCommandWindowsProbe struct{ root, mode string }
+type workerCommandWindowsGit struct{ request string }
+
+// workerCommandWindowsMemorySeed installs one ordered project memory seed.
+type workerCommandWindowsMemorySeed struct{ operation, destination, boot, sequence string }
 
 type workerCommandHolder struct {
 	root string
@@ -229,6 +233,10 @@ type workerCommandWindowsStore struct {
 type workerCommandLaunch struct {
 	root   string //nolint:unused // read in main_windows.go
 	config string //nolint:unused // read in main_windows.go
+	// acceptEnclosingJob starts the worker inside the job that encloses the
+	// launcher when that job does not let a process leave it, instead of
+	// failing. A local launch passes it: the daemon that asked shares the job.
+	acceptEnclosingJob bool //nolint:unused // read in main_windows.go
 }
 
 // workerCommandProxy proxies JSON-lines between stdio and a detached worker.
@@ -463,6 +471,8 @@ func (workerCommandAuthorizedKeys) isWorkerCommand()         {}
 func (workerCommandExportMoveStream) isWorkerCommand()       {}
 func (workerCommandReceiveMoveStream) isWorkerCommand()      {}
 func (workerCommandLiveness) isWorkerCommand()               {}
+func (workerCommandWindowsGit) isWorkerCommand()             {}
+func (workerCommandWindowsMemorySeed) isWorkerCommand()      {}
 func (workerCommandWindowsProbe) isWorkerCommand()           {}
 func (workerCommandHolder) isWorkerCommand()                 {}
 func (workerCommandStop) isWorkerCommand()                   {}
@@ -621,12 +631,21 @@ func envMap() map[string]string {
 // standard error; any other error is logged, recorded in a worker run's exit
 // record, printed as Rust's main prints an error, and exits 1.
 func Main() int {
+	// A Windows session's `gh`, `git`, `git-ssh` and `slopcop` are links of
+	// this executable (worker.LauncherName); started under one of those names
+	// it is that launcher and nothing else.
+	if status, handled := windowsSessionLauncherEntry(os.Args); handled {
+		return status
+	}
+	if name, ok := worker.LauncherName(os.Args[0]); ok {
+		return worker.RunLauncher(name, os.Args[1:])
+	}
 	args := os.Args
 	if len(args) >= 3 && args[1] == "worker" && args[2] == "--hel-run" {
 		fmt.Fprintln(os.Stderr, "hel-run-start")
 		args = append(append([]string{}, args[:2]...), args[3:]...)
 		status := workerMain(args)
-		fmt.Fprintf(os.Stderr, "hel-run-exit: %d\n", status)
+		fmt.Fprintf(os.Stderr, "\nhel-run-exit: %d\n", status)
 		return status
 	}
 	return workerMain(args)
@@ -659,6 +678,9 @@ func workerMain(argv []string) int {
 		return reportMainError(err)
 	}
 	args := parsed.command.(commandWorker)
+	if git, ok := args.command.(workerCommandWindowsGit); ok {
+		return runGit(git.request)
+	}
 	if probe, ok := args.command.(workerCommandWindowsProbe); ok {
 		status := 0
 		if err := runWindowsProbe(probe); err != nil {
@@ -718,9 +740,9 @@ func workerMain(argv []string) int {
 		_ = os.Stdout.Sync()
 		return 1
 	}
-	if errors.Is(err, workerstaging.ErrWindowsStoreDigestMismatch) {
+	if errors.Is(err, workerstore.ErrWindowsStoreDigestMismatch) {
 		core.DiagnosticStderr("%v", err)
-		return workerstaging.WindowsStoreDigestMismatchExitCode
+		return workerstore.WindowsStoreDigestMismatchExitCode
 	}
 	var refused exportRefused
 	if errors.As(err, &refused) {
@@ -861,7 +883,7 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwner) error {
 	args := parsed.(commandWorker)
 	switch command := args.command.(type) {
-	case workerCommandInspectRoot, workerCommandWindowsProbe:
+	case workerCommandInspectRoot, workerCommandWindowsProbe, workerCommandWindowsGit:
 		panic("inspection is handled before runtime startup")
 	case workerCommandRun:
 		worker.LeadProcessGroup()
@@ -890,6 +912,12 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return writePrivateFile(command.path, command.size, os.Stdin)
 	case workerCommandWindowsStore:
 		return windowsWorkerStore(command)
+	case workerCommandWindowsMemorySeed:
+		sequence, err := strconv.ParseUint(command.sequence, 10, 64)
+		if err != nil {
+			return fmt.Errorf("parse project memory seed sequence: %w", err)
+		}
+		return core.WindowsMemorySeed(command.operation, command.destination, command.boot, sequence, os.Stdin)
 	case workerCommandLaunch:
 		return launchDetachedWorker(command)
 	case workerCommandProxy:
@@ -1102,7 +1130,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return exportError(err)
 		}
-		defer fetched.Close()
+		defer fetched.Close() //nolint:errcheck // anonymous spool already read back; closing discards it
 		if err := core.ReachTestHook("fetch_source_ready"); err != nil {
 			return err
 		}

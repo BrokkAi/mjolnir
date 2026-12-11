@@ -214,6 +214,57 @@ func TestLegacyReplicaWithoutBaselineSeedsOnlyTrackedDocuments(t *testing.T) {
 	}
 }
 
+// A seed can be replaced while startup copies it. Both published trees must
+// describe the same handout even when the live seed changes between copies.
+func TestProjectMemorySeedCopiesOneSnapshotForReplicaAndBaseline(t *testing.T) {
+	core.EnableTestHooks()
+	temp := memoryRecordTempDir(t)
+	memory := memoryRecordBareConfig(temp)
+	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
+	if err := os.MkdirAll(seed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(seed, "note.md"), "initial")
+	hooks := t.TempDir()
+	t.Setenv("MJ_TEST_HOOK", "memory_seed_replica_copied")
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK_DIR", hooks)
+	done := make(chan error, 1)
+	go func() { done <- ensureProjectMemoryReplica(&memory) }()
+	continued := filepath.Join(hooks, "memory_seed_replica_copied.continue")
+	t.Cleanup(func() { _ = os.WriteFile(continued, nil, 0o600) })
+	reached := filepath.Join(hooks, "memory_seed_replica_copied.reached")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(reached); err == nil {
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("replica copy returned before hook: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("replica copy did not reach its hook")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	memoryRecordWrite(t, filepath.Join(seed, "note.md"), "replacement")
+	if err := os.WriteFile(continued, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	replica := memoryRecordMust(snapshotMemoryDocuments(memory.Root))(t)
+	baseline := memoryRecordMust(snapshotMemoryDocuments(memory.BaselineRoot))(t)
+	if !maps.Equal(replica.Files, baseline.Files) || replica.Files["/note.md"] != "initial" {
+		t.Fatalf("seeded replica = %v, baseline = %v", replica.Files, baseline.Files)
+	}
+}
+
 // Hard-won: 56bbaa82d: a consumed seed prevented restart after the replica was removed.
 func TestRestartWithoutSeedRecreatesReplicaFromRecordBase(t *testing.T) {
 	temp := memoryRecordTempDir(t)

@@ -71,7 +71,7 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 		var stderr []byte
 		if strings.Contains(script, `"verify"`) || strings.Contains(script, `"ensure"`) {
 			if status == 0 || status == 77 || status == 2 {
-				stderr = []byte(fmt.Sprintf("hel-run-start\ncheck detail\nhel-run-exit: %d\n", status))
+				stderr = []byte(fmt.Sprintf("hel-run-start\ncheck detail\n\nhel-run-exit: %d\n", status))
 			} else if status == 255 {
 				stderr = []byte("connection failed")
 			}

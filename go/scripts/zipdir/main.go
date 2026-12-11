@@ -14,6 +14,7 @@ package main
 
 import (
 	"archive/zip"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -43,7 +44,9 @@ func run(archive, parent, name string) (err error) {
 			err = closeErr
 		}
 		if err != nil {
-			os.Remove(archive)
+			if removeErr := os.Remove(archive); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+				err = errors.Join(err, fmt.Errorf("a partial archive remains at %s: %w", archive, removeErr))
+			}
 		}
 	}()
 	writer := zip.NewWriter(output)
@@ -83,7 +86,7 @@ func run(archive, parent, name string) (err error) {
 		if err != nil {
 			return err
 		}
-		defer source.Close()
+		defer source.Close() //nolint:errcheck // read-only handle
 		_, err = io.Copy(target, source)
 		return err
 	})

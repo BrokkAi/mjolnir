@@ -646,7 +646,7 @@ func DefaultReadContextFile(ctx context.Context, backend SubagentBackend, sessio
 	if err != nil {
 		return nil, err
 	}
-	defer fetched.Close()
+	defer fetched.Close() //nolint:errcheck // anonymous fetch spool: discarded on close, nothing to keep
 	if fetched.Kind != checkpoint.FetchedKindFile {
 		return nil, ExportErrorRefused{Message: fmt.Sprintf("%s is a directory, not a file", fetched.Path)}
 	}

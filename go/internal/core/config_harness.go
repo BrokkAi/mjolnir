@@ -715,16 +715,23 @@ func HarnessAuthenticationMarker(kind HarnessKind, home string) string {
 // for it, on every target and every operating system, so this always sets the
 // variable.
 func (k HarnessKind) ConfigureHomeEnvironment(home string, environment map[string]string) {
+	targetOS := SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		targetOS = SshHostOsWindows
+	}
+	k.ConfigureHomeEnvironmentForTarget(home, targetOS, environment)
+}
+
+// ConfigureHomeEnvironmentForTarget interprets home using the target's OS.
+func (k HarnessKind) ConfigureHomeEnvironmentForTarget(home string, targetOS SshHostOs, environment map[string]string) {
 	configRoot := home
 	if k.NestedHome() {
-		environment["XDG_DATA_HOME"] = Text(Join(home, ".data"))
-		if parent, ok := pathParent(home); ok {
-			configRoot = parent
-		}
+		environment["XDG_DATA_HOME"] = TextForSSH(targetOS, JoinForSSH(targetOS, home, ".data"))
+		configRoot = ParentForSSH(targetOS, home)
 	}
-	environment[k.HomeEnv()] = Text(configRoot)
+	environment[k.HomeEnv()] = TextForSSH(targetOS, configRoot)
 	if k == HarnessKindDsh {
-		environment["DSH_ACP_DSH_HOME"] = Text(Join(home, DshHomeDirectory))
+		environment["DSH_ACP_DSH_HOME"] = TextForSSH(targetOS, JoinForSSH(targetOS, home, DshHomeDirectory))
 		environment["DSH_ACP_SYSTEM_PROMPT"] = ""
 	}
 	if k == HarnessKindAntigravity {
@@ -745,11 +752,20 @@ func (k HarnessKind) ConfigureHomeEnvironment(home string, environment map[strin
 // ConfigureStagedHomeEnvironment pins global instructions to a session-owned
 // staged copy.
 func (k HarnessKind) ConfigureStagedHomeEnvironment(home string, environment map[string]string) {
-	k.ConfigureHomeEnvironment(home, environment)
+	targetOS := SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		targetOS = SshHostOsWindows
+	}
+	k.ConfigureStagedHomeEnvironmentForTarget(home, targetOS, environment)
+}
+
+// ConfigureStagedHomeEnvironmentForTarget uses the worker target's path rules.
+func (k HarnessKind) ConfigureStagedHomeEnvironmentForTarget(home string, targetOS SshHostOs, environment map[string]string) {
+	k.ConfigureHomeEnvironmentForTarget(home, targetOS, environment)
 	if k == HarnessKindOpenCode {
 		// OpenCode replaces its XDG global config root with this override.
 		// Both variables must name the session-owned staged profile.
-		environment["OPENCODE_CONFIG_DIR"] = Text(home)
+		environment["OPENCODE_CONFIG_DIR"] = TextForSSH(targetOS, home)
 	}
 }
 

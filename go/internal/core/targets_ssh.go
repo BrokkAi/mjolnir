@@ -1931,11 +1931,11 @@ func lockMasterOpeningUnless(socket string, executor CommandExecutor) (*FileLock
 		}
 		locked, err := sshTryLockFile(file)
 		if err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			return nil, fmt.Errorf("lock SSH master lock %s: %w", path, err)
 		}
 		if !locked {
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			// The lock file is empty, so it cannot name its holder: that is
 			// another process, or another open of the file here.
 			if wait == nil {
@@ -2345,7 +2345,7 @@ func takeOpening(ssh *SshTarget, reservation *Reservation, executor CommandExecu
 func releaseMasterLock(lock *FileLock) {
 	file := lock.File()
 	lock.Drop()
-	file.Close()
+	file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 }
 
 // removeStaleMasterLock removes socket, when no master answers on it, and
@@ -2359,7 +2359,7 @@ func removeStaleMasterLock(socket string) {
 	}
 	// Held: another process is checking or opening this master now.
 	if locked, err := sshTryLockFile(file); err != nil || !locked {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return
 	}
 	lock := NewFileLock(file)

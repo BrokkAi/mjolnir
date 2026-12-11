@@ -1264,11 +1264,6 @@
       ],
       "other": " (%d started turns without a completion report)"
     },
-    " A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.": {
-      "in": [
-        "internal/cli/api_commands.go"
-      ]
-    },
     " AFK ": {
       "in": [
         "internal/tui/operator_away.go"
@@ -5097,6 +5092,11 @@
     "Code Review": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
       ]
     },
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": {
@@ -19988,12 +19988,12 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q.%s Pass --target with one of: %s": {
+    "mj new: there is no target named %q. Pass --target with one of: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).": {
+    "mj new: there is no target named %q. This instance has no targets (see `mj hosts`).": {
       "in": [
         "internal/cli/api_commands.go"
       ]

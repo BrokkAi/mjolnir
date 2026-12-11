@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -195,9 +196,27 @@ func bareRestartController() Controller {
 
 // restartError restarts the worker of a session that has no durable record
 // and reports why it failed; restarted is true when it unexpectedly did not.
+//
+// The restart asks the executor to stop the worker. A Windows controller runs
+// its own machine's worker control directly (a local root is not read through
+// the executor), so there the session sits on a POSIX SSH host, whose control
+// scripts go through it, as a local bare root's do elsewhere.
 func restartError(sessionID string, executor core.CommandExecutor) (failure error, restarted bool) {
 	workerRoot := core.LocalPathFixture("/tmp/mjolnir-restart-test/" + sessionID)
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
+	if runtime.GOOS == "windows" {
+		backend = core.TargetsTargetLocator{
+			Kind:      core.TargetsTargetLocatorSshBare,
+			SSH:       &core.SshTarget{Destination: "user@restart.example", SSHArgs: []string{}},
+			Workspace: "/w",
+			WorkerID:  &sessionID,
+		}
+		root, err := core.WorkerRoot(&backend, sessionID)
+		if err != nil {
+			return err, false
+		}
+		workerRoot = root
+	}
 	reconnect := core.NewCommandSpec("unused", nil)
 	controller := bareRestartController()
 	type outcome struct {

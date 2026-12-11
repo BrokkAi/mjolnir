@@ -1,9 +1,12 @@
 package workerstaging
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +16,32 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+func TestWindowsStoreRunnerPassesReopenableInput(t *testing.T) {
+	payload := bytes.Repeat([]byte("seed"), 32*1024)
+	path := filepath.Join(t.TempDir(), "seed.tar")
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	executor := &workerTestExecutor{executeWithStdin: func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		calls++
+		if !strings.Contains(strings.Join(command.Args, " "), "--hel-run") {
+			t.Fatalf("missing worker framing: %+v", command)
+		}
+		body, err := io.ReadAll(input)
+		if err != nil || !bytes.Equal(body, payload) {
+			t.Fatalf("input size=%d err=%v", len(body), err)
+		}
+		return core.CommandOutput{Stdout: []byte("result"), Stderr: []byte("hel-run-start\nnotice\nhel-run-exit: 0\n")}, nil
+	}}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	runner := &WindowsStoreRunner{executor: executor, locator: locator, executable: "worker.exe", readOnly: true}
+	output, err := runner.RunWithInput([]string{"seed"}, path)
+	if err != nil || calls != 1 || string(output.Stdout) != "result" || string(output.Stderr) != "notice" {
+		t.Fatalf("output=%+v calls=%d err=%v", output, calls, err)
+	}
+}
+
 func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -21,9 +50,9 @@ func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
 		wantStatus     int
 		wantErr        string
 	}{
-		{"missing", []core.CommandOutput{{Status: 1, Stderr: []byte("not found")}, {Stdout: []byte("ok"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}}, 1, 2, 0, ""},
+		{"missing", []core.CommandOutput{{Status: 1, Stderr: []byte("not found")}, {Stdout: []byte("ok"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}}, 1, 2, 0, ""},
 		{"failed cd", []core.CommandOutput{{Status: 1, Stderr: []byte("bad directory")}, {Status: 1, Stderr: []byte("bad directory")}}, 1, 2, 1, "did not start"},
-		{"git status one", []core.CommandOutput{{Status: 1, Stderr: []byte("hel-run-start\nhel-run-exit: 1\n")}}, 0, 1, 1, ""},
+		{"git status one", []core.CommandOutput{{Status: 1, Stderr: []byte("hel-run-start\n\nhel-run-exit: 1\n")}}, 0, 1, 1, ""},
 		{"killed after start", []core.CommandOutput{{Status: 1, Stderr: []byte("hel-run-start\nfailed")}}, 0, 1, 1, "did not report completion"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -46,11 +75,15 @@ func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
 }
 
 func TestWindowsStoreRunnerPreservesOutput(t *testing.T) {
-	output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
-		return core.CommandOutput{Status: 1, Stdout: []byte("raw\x00bytes"), Stderr: []byte("hel-run-start\ndetail\nhel-run-exit: 1\n")}, nil
-	}, func() error { t.Fatal("unexpected ensure"); return nil })
-	if err != nil || output.Status != 1 || string(output.Stdout) != "raw\x00bytes" || string(output.Stderr) != "detail\n" {
-		t.Fatalf("output=%+v err=%v", output, err)
+	for _, stderr := range []string{"detail", "detail\n", "fake hel-run-exit: 1\nmore", "hel-run-exit: 5\n"} {
+		t.Run(fmt.Sprintf("%q", stderr), func(t *testing.T) {
+			output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
+				return core.CommandOutput{Status: 1, Stdout: []byte("raw\x00bytes"), Stderr: []byte("hel-run-start\n" + stderr + "\nhel-run-exit: 1\n")}, nil
+			}, func() error { t.Fatal("unexpected ensure"); return nil })
+			if err != nil || output.Status != 1 || string(output.Stdout) != "raw\x00bytes" || string(output.Stderr) != stderr {
+				t.Fatalf("output=%+v err=%v", output, err)
+			}
+		})
 	}
 }
 
@@ -94,7 +127,7 @@ func TestWindowsRecoveryProbeDistinguishesMissingFromFailedHelper(t *testing.T) 
 		{name: "missing command", output: core.CommandOutput{Status: 1}, needsPreparation: true},
 		{name: "ssh failure", output: core.CommandOutput{Status: 255}},
 		{name: "lost reply", err: errors.New("connection lost")},
-		{name: "access denied", output: core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\naccess denied\nhel-run-exit: 1\n")}},
+		{name: "access denied", output: core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\naccess denied\n\nhel-run-exit: 1\n")}},
 		{name: "crashed after start", output: core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\ncrashed\n")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -200,7 +233,7 @@ func TestWindowsProbeUsesStartupPinDigest(t *testing.T) {
 		if !strings.Contains(strings.Join(command.Args, " "), expected) {
 			t.Fatalf("wrong helper: %v", command.Args)
 		}
-		return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+		return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	}}
 	output, err := RunWindowsWorkerProbeForRecovery(executor, locator, "root", "exit")
 	if err != nil || string(output.Stdout) != "null" {

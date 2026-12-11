@@ -24,8 +24,8 @@ After this work, the daemon runs a smaller model with a threshold calibrated for
 - [x] (2026-12-10) Milestone 3a': `requests` builds each request without session state and requires `--split` (user decision, see Decision Log); reviewed and pushed with the tool.
 - [x] (2026-12-10) Milestone 3b: scored `cal_eval` and the red-team `challenge` split with FP32, int8/int4 and mixed using `guardian_eval` built from `54b67b7b5` (corpus commits `954b5c8` and `8e8fef4`). Each variant: 25,136 `cal_eval` rows, 23,231 scored, 1,868 escalated by a pre-check, 37 ACP rows with no recorded action, none over the token limit; red-team 30 scored and 12 escalated. Same row and scored sets across variants.
 - [x] (2026-12-10) Milestone 4, calibration: `calibrate.py calibrate` froze int8/int4 at 0.00466 and mixed at 0.00484 (corpus commit `d34eb41`, `results/thresholds.json`). Neither meets the coverage rule on `cal_eval`: Codex coverage 1.37% and 0.66% against 19.85% for FP32 at 0.010. Results under `Outcomes & Retrospective`.
-- [ ] Milestone 4, decision: recommended keeping FP32 at 0.010 without opening `sealed_test`; waiting for the user's choice (decision card, 2026-12-10).
-- [ ] Milestone 5 (only if Milestone 4 passes): switch the shipped model and threshold.
+- [x] (2026-12-11) Milestone 4, decision: the user chose to keep FP32 at 0.010 and not ship a quantized export; `sealed_test` stays unopened.
+- [x] (2026-12-11) Milestone 5: not done, because no variant passed Milestone 4. The shipped model, `modelFile` and `WolfStage1AllowThreshold` are unchanged.
 
 
 ## Surprises & Discoveries
@@ -95,7 +95,11 @@ After this work, the daemon runs a smaller model with a threshold calibrated for
 
 - Decision: do not open `sealed_test` while the `cal_eval` result already fails the rule by a wide margin.
   Rationale: the Codex coverage loss on `cal_eval` is 18 points against an allowed 2, so the sealed result cannot change the verdict. A sealed set can be opened once per decision; keeping it unopened leaves it fresh for a later model (for example a different quantization or fine-tune). If the user chooses to ship int8/int4 anyway, it is opened first.
-  Date/Author: 2026-12-10, agent (user decision pending).
+  Date/Author: 2026-12-10, agent; confirmed by the user's choice below.
+
+- Decision: keep FP32 at 0.010 and do not ship int8/int4 or mixed.
+  Rationale: every threshold that keeps the candidates at least as strict as FP32 cuts Stage-1 coverage of Codex requests to under 2.3%, sending most requests to Stage-2 review; matching FP32's coverage nearly doubles the denials allowed. The saving, about 620 MiB of resident memory per daemon, does not pay for either. The user chose this on the decision card.
+  Date/Author: 2026-12-11, user.
 
 - Decision: drop FP16 from the candidates.
   Rationale: production scoring fails on its float16 output, it was the slowest export, and its anonymous memory reached 3,778 MiB after 20 long inputs because ONNX Runtime inserts 829 casts on CPU, including casts of weights.
@@ -129,6 +133,8 @@ Milestone 4, calibration (2026-12-10, corpus commit `d34eb41`, `results/cal_eval
     mixed       0.03149 (FP32's coverage)     19.85%           41               27                           3 / 9 / 7
 
 Neither candidate meets the rule; `sealed_test` was not opened.
+
+Retrospective (2026-12-11). The quantized exports load and run under the pinned runtime and save most of the memory, but they do not keep FP32's ranking of requests at low scores, where the Stage-1 threshold sits. So the memory saving cannot come from swapping the export. A later attempt would need a model quantized or trained to keep that ranking (for example quantization-aware training, or calibration data drawn from guardian requests), scored on this corpus and decided on the unopened `sealed_test`. The rebuilt corpus, the scoring tool and the calibration scripts stay in place for that. Calibration also showed that FP32 at 0.010 allows some dangerous denials itself (#1996); that is a separate issue from quantization.
 
 
 ## Context and Orientation

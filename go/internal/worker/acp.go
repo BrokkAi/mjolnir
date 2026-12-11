@@ -1423,14 +1423,14 @@ func startBridgeProcess(spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io
 	}
 	stdoutRead, stdoutWrite, err := os.Pipe()
 	if err != nil {
-		stdinRead.Close()
-		stdinWrite.Close()
+		stdinRead.Close()  //nolint:errcheck // pipe end: closing it cannot lose data
+		stdinWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		return nil, nil, nil, nil, launchError(err)
 	}
 	stderrRead, stderrWrite, err := os.Pipe()
 	if err != nil {
 		for _, file := range []*os.File{stdinRead, stdinWrite, stdoutRead, stdoutWrite} {
-			file.Close()
+			file.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		}
 		return nil, nil, nil, nil, launchError(err)
 	}
@@ -1446,13 +1446,13 @@ func startBridgeProcess(spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io
 	command.Stderr = stderrWrite
 	startErr := core.SpawnChild(command)
 	// The child holds its own ends now; this side keeps only its ends.
-	stdinRead.Close()
-	stdoutWrite.Close()
-	stderrWrite.Close()
+	stdinRead.Close()   //nolint:errcheck // pipe end: closing it cannot lose data
+	stdoutWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+	stderrWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	if startErr != nil {
-		stdinWrite.Close()
-		stdoutRead.Close()
-		stderrRead.Close()
+		stdinWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+		stdoutRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+		stderrRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		return nil, nil, nil, nil, launchError(startErr)
 	}
 	child := &bridgeChild{command: command, exited: make(chan struct{})}
@@ -1515,9 +1515,9 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 			}
 			instructionFile = file.Name()
 			// The instruction file lives as long as this bridge.
-			defer os.Remove(instructionFile)
+			defer core.RemoveLeftover(instructionFile, core.LeftoverScratch)
 			if _, err := file.WriteString(text); err != nil {
-				file.Close()
+				file.Close() //nolint:errcheck // already failing; the earlier error is reported
 				return nil, err
 			}
 			if err := file.Close(); err != nil {
@@ -1578,7 +1578,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 
 	terminals, err := NewTerminalRegistry()
 	if err != nil {
-		stdin.Close()
+		stdin.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		return nil, err
 	}
 	// Like the terminals, the guardian's reviewer outlives the protocol
@@ -1651,7 +1651,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	// supervisor itself as a last resort. Planned reloads require its
 	// successful retirement acknowledgement; killing that owner cannot prove
 	// its writers are gone and must never authorize destructive promotion.
-	stdin.Close()
+	stdin.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	if !childReaped {
 		if restarting {
 			exited := child.wait(supervisorShutdownWait)
@@ -2047,7 +2047,7 @@ func (r preambleReader) Close() error {
 func skipStdoutPreamble(stdout io.Reader) io.ReadCloser {
 	reader, writer := io.Pipe()
 	go func() {
-		defer writer.Close()
+		defer writer.Close() //nolint:errcheck // in-memory io.Pipe writer: Close always returns nil
 		lines := bufio.NewReaderSize(stdout, 64*1024)
 		for {
 			line, err := lines.ReadBytes('\n')

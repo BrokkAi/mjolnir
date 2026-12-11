@@ -537,7 +537,7 @@ func microvmObjectGet(object jsonvalue.Object, key string) any {
 
 // MicrovmWriteJSONAtomic writes value to path through a temporary file in
 // the same directory, as serde_json's pretty writer does, with a newline.
-func MicrovmWriteJSONAtomic(path string, value any) error {
+func MicrovmWriteJSONAtomic(path string, value any) (err error) {
 	if path == "" || path == "/" {
 		return fmt.Errorf("%s has no parent directory", path)
 	}
@@ -547,7 +547,11 @@ func MicrovmWriteJSONAtomic(path string, value any) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", temporary, microvmIOError(err))
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("write %s: %w", temporary, microvmIOError(closeErr))
+		}
+	}()
 	encoded, err := microvmPrettyJSON(value)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", temporary, err)

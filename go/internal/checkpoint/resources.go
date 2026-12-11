@@ -116,7 +116,7 @@ func writeResourceFile(path string, entry io.Reader) error {
 		return err
 	}
 	if _, err := io.Copy(file, entry); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	return file.Close()

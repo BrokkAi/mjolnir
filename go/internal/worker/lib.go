@@ -32,9 +32,9 @@ import (
 )
 
 // DefaultWorkerLogFilter is the default diagnostics filter: it includes the
-// local Jev and Mjolnir guardian decision trails. An explicit RUST_LOG
-// overrides it.
-const DefaultWorkerLogFilter = "warn,mj_jev=info,mj_guardian=info"
+// local Jev and Mjolnir guardian decision trails, and managed Windows launch
+// selection. An explicit RUST_LOG overrides it.
+const DefaultWorkerLogFilter = "warn,mj_jev=info,mj_guardian=info,mj_harness_install=info"
 
 // pathTryExists is Path::try_exists: false only for a path that is not
 // there (it follows symlinks, so a dangling one is not there), an error for
@@ -104,8 +104,8 @@ func startWithOutputPipesUsing(command *exec.Cmd, spawn func(*exec.Cmd) error) (
 	}
 	stderrRead, stderrWrite, err := os.Pipe()
 	if err != nil {
-		stdoutRead.Close()
-		stdoutWrite.Close()
+		stdoutRead.Close()  //nolint:errcheck // pipe end: closing it cannot lose data
+		stdoutWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		return nil, nil, err
 	}
 	command.Stdout = stdoutWrite
@@ -113,11 +113,11 @@ func startWithOutputPipesUsing(command *exec.Cmd, spawn func(*exec.Cmd) error) (
 	err = spawn(command)
 	// The child holds its own copies of the write ends; ours would keep the
 	// pipes open after it and its descendants exit.
-	stdoutWrite.Close()
-	stderrWrite.Close()
+	stdoutWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+	stderrWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	if err != nil {
-		stdoutRead.Close()
-		stderrRead.Close()
+		stdoutRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+		stderrRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		return nil, nil, err
 	}
 	return stdoutRead, stderrRead, nil

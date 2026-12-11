@@ -18,21 +18,15 @@ func TestWindowsCaseSensitiveSiblingCannotBorrowGitGrant(t *testing.T) {
 	parent := os.Getenv("MJ_TEST_CASE_SENSITIVE_DIR")
 	if parent == "" {
 		parent = t.TempDir()
-		extended, err := core.ExtendedLengthPath(parent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path, err := windows.UTF16PtrFromString(extended)
-		if err != nil {
-			t.Fatal(err)
-		}
-		handle, err := windows.CreateFile(path, windows.FILE_WRITE_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+		directory, err := core.OpenWindowsFile(parent, windows.FILE_WRITE_ATTRIBUTES, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 		if err != nil {
 			t.Fatal(err)
 		}
 		flags := uint32(windows.FILE_CS_FLAG_CASE_SENSITIVE_DIR)
-		err = windows.SetFileInformationByHandle(handle, windows.FileCaseSensitiveInfo, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
-		_ = windows.CloseHandle(handle)
+		err = windows.SetFileInformationByHandle(windows.Handle(directory.Fd()), windows.FileCaseSensitiveInfo, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
+		if closeErr := directory.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
 			t.Skipf("cannot enable Windows directory case sensitivity: %v", err)
 		}

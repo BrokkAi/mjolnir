@@ -70,7 +70,7 @@ func relayDBSourceDigest(root string, source relayDBSource) (string, error) {
 		if err != nil {
 			return err
 		}
-		defer file.Close()
+		defer file.Close() //nolint:errcheck // read-only handle
 		if includeLength {
 			info, err := file.Stat()
 			if err != nil {
@@ -918,7 +918,7 @@ func relayDBStageReplacement(root, sessionID, stagingPath string, source relayDB
 	if err != nil {
 		return core.RelaySnapshot{}, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // opened only to fsync, which is checked; nothing is written through it
 	if err := file.Sync(); err != nil {
 		return core.RelaySnapshot{}, err
 	}

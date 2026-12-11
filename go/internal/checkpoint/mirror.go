@@ -432,7 +432,7 @@ func (r *pageReader) Read(buffer []byte) (int, error) {
 		}
 		if r.current == nil || r.currentSource != page.source {
 			if r.current != nil {
-				r.current.Close()
+				r.current.Close() //nolint:errcheck // read-only handle
 				r.current = nil
 			}
 			opened, err := os.Open(r.sources[page.source])
@@ -619,7 +619,7 @@ func synthesizeMirrorArchiveInner(
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			os.RemoveAll(directory)
+			core.RemoveAllLeftover(directory, core.LeftoverScratch)
 		}
 	}()
 	native := []core.NativeArtifact{}
@@ -794,17 +794,17 @@ func copyPublishedFile(sessionMirrorDir string, file *ManifestFile, destination 
 	}
 	reader, err := OpenPublishedFile(sessionMirrorDir, file)
 	if err != nil {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	copied, err := io.Copy(output, reader)
 	reader.Close()
 	if err != nil {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if uint64(copied) != file.Len {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return fmt.Errorf("mirror file '%s' is truncated", file.Path)
 	}
 	return output.Close()

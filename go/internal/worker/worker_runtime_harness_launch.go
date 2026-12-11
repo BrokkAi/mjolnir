@@ -152,9 +152,6 @@ func prepareHarnessPrivateLaunch(ctx context.Context, harness core.HarnessKind, 
 }
 
 func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec, linkCache bool) (*PreparedHarnessLaunch, error) {
-	if runtime.GOOS == "windows" && policy == core.HarnessRuntimePolicyManaged {
-		return nil, errors.New("managed harness installation is not yet supported on Windows workers; install the harness on PATH and run with Ambient policy")
-	}
 	if spec.Environment == nil {
 		spec.Environment = map[string]string{}
 	}
@@ -186,9 +183,6 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		environment[name] = path
 		removeEnvKey(spec.Environment, name)
 		spec.Environment[name] = path
-	}
-	if runtime.GOOS == "windows" {
-		return prepareWindowsLaunch(spec, environment)
 	}
 	if linkCache && supportsToolCache() {
 		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
@@ -243,8 +237,8 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	}
 	spec.Command = located.Command
 	spec.Args = located.Args
-	maps.Copy(spec.Environment, located.Environment)
-	maps.Copy(environment, located.Environment)
+	applyEnvOverrides(spec.Environment, located.Environment)
+	applyEnvOverrides(environment, located.Environment)
 	launch.managed = located.Managed
 	if located.Managed != nil {
 		launch.usesBridgeProviders = true
@@ -271,8 +265,8 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			return nil, err
 		}
 		if ok {
-			spec.Environment["CODEX_PATH"] = found
-			environment["CODEX_PATH"] = found
+			applyEnvOverrides(spec.Environment, map[string]string{"CODEX_PATH": found})
+			applyEnvOverrides(environment, map[string]string{"CODEX_PATH": found})
 		}
 	}
 	launch.Spec = spec
@@ -339,11 +333,11 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 		return nil
 	}
 	for _, path := range paths {
-		uses, err := harnessinstall.UsesEnvNode(path)
+		entrypoint, err := harnessinstall.ReadNodeEntrypoint(path)
 		if err != nil {
 			return err
 		}
-		if !uses {
+		if !entrypoint.Uses {
 			continue
 		}
 		node, err := harnessinstall.SelectNodeRuntimeFor(ctx, launch.harness, launch.environment, policy, harnessinstall.NodeInterpreter, false)
@@ -370,38 +364,6 @@ func launchEnvironment(ctx context.Context, overrides map[string]string) (map[st
 		}
 	}
 	return environment, nil
-}
-
-// prepareWindowsLaunch is prepare_platform_launch on Windows: no managed
-// runtime and no build cache links; the harness command must already be on
-// the PATH.
-func prepareWindowsLaunch(spec AcpSupervisorSpec, environment map[string]string) (*PreparedHarnessLaunch, error) {
-	if supportsToolCache() {
-		if err := toolCachePrepare(spec.Cwd, environment); err != nil {
-			return nil, err
-		}
-	}
-	requested := spec.Command
-	if !filepath.IsAbs(requested) && len(workerRuntimePathComponents(requested)) > 1 {
-		requested = core.Join(spec.Cwd, requested)
-	}
-	found, ok := findWindowsCommand(requested, environment)
-	if !ok {
-		return nil, fmt.Errorf("harness command %s not found", requested)
-	}
-	spec.Command = found
-	return &PreparedHarnessLaunch{Spec: spec, environment: environment}, nil
-}
-
-// findWindowsCommand is mj-harness-install's Windows find_command: a command
-// with a directory part must itself be executable, a bare name is searched
-// on the environment's PATH (named in any case).
-func findWindowsCommand(command string, environment map[string]string) (string, bool) {
-	if filepath.IsAbs(command) || len(workerRuntimePathComponents(command)) > 1 {
-		return command, harnessinstall.IsExecutableFile(command)
-	}
-	path, pathOK := core.LookupEnvironment(environment, "PATH")
-	return harnessinstall.FindExecutableOnPath(command, path, pathOK)
 }
 
 // resolveRelativePathEntries joins every relative PATH entry onto cwd, as
@@ -431,13 +393,14 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	bridgeUsesNode, err := harnessinstall.UsesEnvNode(launch.Spec.Command)
+	bridgeEntrypoint, err := harnessinstall.ReadNodeEntrypoint(launch.Spec.Command)
 	if err != nil {
 		return err
 	}
 	type provider struct {
 		name       string
 		entrypoint string
+		node       harnessinstall.NodeEntrypoint
 	}
 	var providers []provider
 	for _, name := range harnessProviderVariables(launch) {
@@ -445,15 +408,15 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 		if !ok {
 			continue
 		}
-		uses, err := harnessinstall.UsesEnvNode(path)
+		entrypoint, err := harnessinstall.ReadNodeEntrypoint(path)
 		if err != nil {
 			return err
 		}
-		if uses {
-			providers = append(providers, provider{name: name, entrypoint: path})
+		if entrypoint.Uses {
+			providers = append(providers, provider{name: name, entrypoint: path, node: entrypoint})
 		}
 	}
-	if !bridgeUsesNode && len(providers) == 0 {
+	if !bridgeEntrypoint.Uses && len(providers) == 0 {
 		return nil
 	}
 	if launch.managedNode == nil {
@@ -463,8 +426,8 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	if !filepath.IsAbs(node) {
 		return errors.New("bridge Node executable is not absolute")
 	}
-	if bridgeUsesNode {
-		launch.Spec.Args = slices.Insert(launch.Spec.Args, 0, launch.Spec.Command)
+	if bridgeEntrypoint.Uses {
+		launch.Spec.Args = slices.Insert(launch.Spec.Args, 0, bridgeEntrypoint.Argv(launch.Spec.Command)...)
 		launch.Spec.Command = node
 	}
 	root := filepath.Join(setup, "node-entrypoints")
@@ -482,7 +445,11 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	}
 	for _, provider := range providers {
 		path := filepath.Join(root, provider.name)
-		script := fmt.Sprintf("#!/bin/sh\nexec %s %s \"$@\"\n", core.PosixQuote(node), core.PosixQuote(provider.entrypoint))
+		var words []string
+		for _, word := range provider.node.Argv(provider.entrypoint) {
+			words = append(words, core.PosixQuote(word))
+		}
+		script := fmt.Sprintf("#!/bin/sh\nexec %s %s \"$@\"\n", core.PosixQuote(node), strings.Join(words, " "))
 		// The shared writer never holds a writable descriptor in this
 		// multithreaded process, so a concurrent fork cannot make the
 		// published launcher fail with ETXTBSY.
@@ -567,7 +534,7 @@ func linkBuildCacheConfiguration(ctx context.Context, environment map[string]str
 	if err != nil {
 		return fmt.Errorf("stage mbx configuration link: %w", err)
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	link := filepath.Join(staging, "config.toml")
 	if err := os.Symlink(source, link); err != nil {
 		return fmt.Errorf("link shared mbx configuration: %w", err)
@@ -596,7 +563,7 @@ func resolveCommand(command string, environment map[string]string) (string, erro
 		return "", err
 	}
 	if !ok {
-		return "", errors.New("runtime command is not executable on the selected PATH")
+		return "", fmt.Errorf("runtime command %s is not executable on the selected PATH", command)
 	}
 	return found, nil
 }

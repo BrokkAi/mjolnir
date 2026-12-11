@@ -129,7 +129,7 @@ func (t *mailboxHookTiming) finish() {
 	if err != nil {
 		return
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // best-effort timing record; the hook must not print, as the write error is dropped too
 	line, err := core.SerdeJSON(t)
 	if err != nil {
 		return

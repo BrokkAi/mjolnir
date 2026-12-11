@@ -92,7 +92,7 @@ func runACPSupervisorWithStreamsInner(ctx context.Context, spec AcpSupervisorSpe
 	}
 	defer bridge.release()
 	command, childStdin, childStdout := bridge.command, bridge.stdin, bridge.stdout
-	defer childStdout.Close()
+	defer childStdout.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	exited := make(chan supervisorWaitOutcome, 1)
 	go func() {
 		err := command.Wait()

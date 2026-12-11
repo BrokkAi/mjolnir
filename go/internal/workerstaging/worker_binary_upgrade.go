@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -413,7 +414,7 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	if err != nil {
 		return fmt.Errorf("create managed harness upgrade staging: %w", rustIOError(err))
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	localConfig := pathJoin(staging, "launch.json")
 	if err := launch.Write(localConfig); err != nil {
 		return err
@@ -492,7 +493,7 @@ func prepareContainerHarnessForUpgrade(executor core.CommandExecutor, locator *c
 	if err != nil {
 		return rustIOError(err)
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	name, ok := pathFileName(staging)
 	if !ok {
 		return errors.New("harness staging directory has no name")
@@ -557,19 +558,23 @@ func upgradeSerdeJSONPretty(value any) ([]byte, error) {
 }
 
 func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, launch *core.WorkerLaunchConfig) error {
-	// A Windows host runs the harness as it provides it (`Ambient`): there is
-	// no managed install to prepare.
-	if !launch.RequiresHarnessPreparation() || locator.HostOS().IsWindows() {
+	if !launch.RequiresHarnessPreparation() {
 		return nil
 	}
-	if err := targets.EnsureRoomFor(locator,
-		[]string{targets.HarnessCachePath(locator), launch.HarnessHome},
-		func() (uint64, error) { return 0, nil }, "install the managed harness"); err != nil {
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		// The storage board does not yet measure Windows SSH hosts (#1967).
+		config := targets.WindowsWorkerFile(workerRoot, "launch.json")
+		if windows.Local() {
+			config = filepath.Join(workerRoot, "launch.json")
+		}
+		command := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"prepare-harness", "--config", config})
+		_, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
 		return err
 	}
-	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{
-		workerRoot + "/hel", "worker", "prepare-harness", "--config", workerRoot + "/launch.json",
-	})
+	if err := targets.EnsureRoomFor(locator, []string{targets.HarnessCachePath(locator), launch.HarnessHome}, func() (uint64, error) { return 0, nil }, "install the managed harness"); err != nil {
+		return err
+	}
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{workerRoot + "/hel", "worker", "prepare-harness", "--config", workerRoot + "/launch.json"})
 	_, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
 	return err
 }

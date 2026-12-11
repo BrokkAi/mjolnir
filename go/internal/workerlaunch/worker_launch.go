@@ -29,6 +29,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -270,7 +271,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err != nil {
 		return fail(fmt.Errorf("create worker staging directory: %w", rustIOError(err)))
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	seedStage := filepath.Join(staging, "project-memory-seed")
 	if launch.ProjectMemory != nil {
 		if err := workerstaging.StageMemorySeed(launch.ProjectMemory, seedStage); err != nil {
@@ -278,6 +279,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 	}
 	projectMemory := launch.ProjectMemory
+	targetOS := core.SshHostOsPosix
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		targetOS = core.SshHostOsWindows
+	}
 	launchPath := filepath.Join(staging, "launch.json")
 	if err := launch.Write(launchPath); err != nil {
 		return fail(err)
@@ -341,6 +346,17 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	stagingTiming.End()
 	if err != nil {
 		return fail(err)
+	}
+	_, windowsTarget := targets.WindowsTargetOf(backend)
+	if windowsTarget && profile.Kind == core.HarnessKindCodex {
+		removed, err := workerstaging.FilterWindowsCodexFilesystemGrants(profileStage)
+		if err != nil {
+			return fail(err)
+		}
+		if len(removed) > 0 {
+			slog.Info("omitted Linux filesystem grants from Windows Codex session", "session_id", sessionID, "paths", removed)
+			executor.NotifyNotice(l10n.F("Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s", len(removed), strings.Join(removed, ", ")))
+		}
 	}
 	var stagedProfile StagedWorkerProfile
 	if awsSource != nil {
@@ -422,13 +438,13 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	// it on every start, because an upgrade or recovery replaces the
 	// launch configuration without restaging this profile.
 	if mjolnirTools && profile.Kind == core.HarnessKindClaude {
-		if err := workerstaging.ConfigureClaudeMailboxHook(profileStage, workerRoot); err != nil {
+		if err := workerstaging.ConfigureClaudeMailboxHook(profileStage, workerRoot, targetOS); err != nil {
 			return fail(err)
 		}
 	}
 	sharedPaths := slices.Clone(workerstaging.SharedProfilePaths(profile.Kind))
 	if projectMemory != nil && candidate && preparation.WorkerProtocol < core.RelayProjectMemorySeedProtocol {
-		legacy, err := stageLegacyCandidateMemory(projectMemory, targetProfileHome, profileStage, seedStage)
+		legacy, err := stageLegacyCandidateMemory(projectMemory, targetProfileHome, profileStage, seedStage, targetOS)
 		if err != nil {
 			return fail(err)
 		}
@@ -519,7 +535,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 				backend,
 				sessionID,
 				seedStage,
-				core.ProjectMemorySeedRoot(projectMemory.BaselineRoot),
+				core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS),
 			); err != nil {
 				return fail(err)
 			}
@@ -582,7 +598,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 				backend,
 				sessionID,
 				seedStage,
-				core.ProjectMemorySeedRoot(projectMemory.BaselineRoot),
+				core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS),
 			); err != nil {
 				return fail(err)
 			}
@@ -619,13 +635,15 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		return fail(err)
 	}
 	if projectMemory != nil {
-		if err := workerstaging.InstallMemorySeed(
-			executor,
-			backend,
-			sessionID,
-			seedStage,
-			core.ProjectMemorySeedRoot(projectMemory.BaselineRoot),
-		); err != nil {
+		destination := core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS)
+		var err error
+		if _, windows := targets.WindowsTargetOf(backend); windows {
+			source, _ := worker.HostBinary()
+			err = workerstaging.InstallWindowsMemorySeed(executor, backend, sessionID, source, seedStage, destination)
+		} else {
+			err = workerstaging.InstallMemorySeed(executor, backend, sessionID, seedStage, destination)
+		}
+		if err != nil {
 			return fail(err)
 		}
 	}
@@ -641,19 +659,19 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 // a reload candidate's profile overlay, for a worker older than seed
 // installation. Remove this compatibility path once workers older than seed
 // installation are gone.
-func stageLegacyCandidateMemory(memory *core.ProjectMemoryLaunchConfig, targetProfileHome, profileStage, seed string) ([2]string, error) {
-	replica, ok := core.PathStripPrefix(memory.Root, targetProfileHome)
+func stageLegacyCandidateMemory(memory *core.ProjectMemoryLaunchConfig, targetProfileHome, profileStage, seed string, targetOS core.SshHostOs) ([2]string, error) {
+	replica, ok := core.StripPrefixForSSH(targetOS, memory.Root, targetProfileHome)
 	if !ok {
 		return [2]string{}, errors.New("prefix not found")
 	}
-	baseline, ok := core.PathStripPrefix(memory.BaselineRoot, targetProfileHome)
+	baseline, ok := core.StripPrefixForSSH(targetOS, memory.BaselineRoot, targetProfileHome)
 	if !ok {
 		return [2]string{}, errors.New("prefix not found")
 	}
-	if err := workerstaging.CopyProfileEntry(seed, core.PathPush(profileStage, replica)); err != nil {
+	if err := workerstaging.CopyProfileEntry(seed, filepath.Join(profileStage, filepath.FromSlash(replica))); err != nil {
 		return [2]string{}, err
 	}
-	if err := workerstaging.CopyProfileEntry(seed, core.PathPush(profileStage, baseline)); err != nil {
+	if err := workerstaging.CopyProfileEntry(seed, filepath.Join(profileStage, filepath.FromSlash(baseline))); err != nil {
 		return [2]string{}, err
 	}
 	return [2]string{replica, baseline}, nil
@@ -1335,7 +1353,7 @@ func ProjectMemorySyncTarget(config *core.Config, state *core.StateState, sessio
 	if err != nil {
 		return nil, err
 	}
-	launch, err := workerstaging.ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetHome, owner.ManagedWorktree, pinnedMemoryKey)
+	launch, err := workerstaging.ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetHome, &backend, owner.ManagedWorktree, pinnedMemoryKey)
 	if err != nil {
 		return nil, err
 	}

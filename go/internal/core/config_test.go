@@ -3964,3 +3964,18 @@ func TestOpenCodeQuotaProviderUnreadableConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsTargetNestedHarnessEnvironmentUsesTargetPaths(t *testing.T) {
+	for _, kind := range []HarnessKind{HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode} {
+		for _, tc := range []struct{ home, config, data string }{
+			{`.local\share\hel\profiles\s1\muse`, `.local\share\hel\profiles\s1`, `.local\share\hel\profiles\s1\muse\.data`},
+			{`C:\Users\dev\profile\muse`, `C:\Users\dev\profile`, `C:\Users\dev\profile\muse\.data`},
+		} {
+			environment := map[string]string{}
+			kind.ConfigureStagedHomeEnvironmentForTarget(tc.home, SshHostOsWindows, environment)
+			if environment["XDG_CONFIG_HOME"] != tc.config || environment["XDG_DATA_HOME"] != tc.data {
+				t.Fatalf("%s %q: got %#v, want config %q and data %q", kind, tc.home, environment, tc.config, tc.data)
+			}
+		}
+	}
+}
