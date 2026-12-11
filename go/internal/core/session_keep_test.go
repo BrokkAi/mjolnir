@@ -3,7 +3,6 @@
 package core
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,7 +45,7 @@ func sessionKeepIsSymlink(t *testing.T, path string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return info.Mode()&fs.ModeSymlink != 0
+	return ModeIsLink(info.Mode())
 }
 
 func sessionKeepIsDir(path string) bool {
@@ -132,7 +131,7 @@ func TestSessionKeepDirRefusesSymlinkEscapeAndExportsItsPath(t *testing.T) {
 
 	linkedMj := filepath.Join(temp, "linked-mj")
 	sessionKeepInitRepo(t, linkedMj)
-	if err := os.Symlink(outside, filepath.Join(linkedMj, ".mj")); err != nil {
+	if err := InstallDirectoryLink(outside, filepath.Join(linkedMj, ".mj")); err != nil {
 		t.Fatal(err)
 	}
 	environment = map[string]string{}
@@ -155,7 +154,7 @@ func TestSessionKeepDirRefusesSymlinkEscapeAndExportsItsPath(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(linkedKeep, ".mj"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(linkedKeep, ".mj/keep")); err != nil {
+	if err := InstallDirectoryLink(outside, filepath.Join(linkedKeep, ".mj/keep")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := InstallSessionKeepDir(linkedKeep, session, map[string]string{}); err == nil {
@@ -177,7 +176,7 @@ func TestSessionKeepDirRefusesSymlinkEscapeAndExportsItsPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(otherDir, "secret"), []byte("other session"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(otherDir, filepath.Join(linkedSession, ".mj/keep", session)); err != nil {
+	if err := InstallDirectoryLink(otherDir, filepath.Join(linkedSession, ".mj/keep", session)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := InstallSessionKeepDir(linkedSession, session, map[string]string{}); err == nil {
@@ -208,7 +207,7 @@ func TestSessionKeepDirRefusesSymlinkEscapeAndExportsItsPath(t *testing.T) {
 	real := filepath.Join(temp, "real")
 	sessionKeepInitRepo(t, real)
 	alias := filepath.Join(temp, "alias")
-	if err := os.Symlink(real, alias); err != nil {
+	if err := InstallDirectoryLink(real, alias); err != nil {
 		t.Fatal(err)
 	}
 	aliased, _ := sessionKeepInstall(t, alias, session)

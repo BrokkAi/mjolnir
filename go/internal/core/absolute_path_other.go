@@ -7,3 +7,7 @@ package core
 func absolutePathWindows(string) (string, error) {
 	panic("absolutePathWindows runs only on Windows")
 }
+
+// resolveJunctions has nothing to do off Windows, where every link is a
+// symbolic link and filepath.EvalSymlinks has resolved it.
+func resolveJunctions(path string) (string, error) { return path, nil }

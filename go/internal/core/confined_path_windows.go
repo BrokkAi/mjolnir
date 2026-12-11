@@ -33,7 +33,7 @@ func openDirNoFollow(parent *os.File, name string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 || info.Mode()&fs.ModeIrregular != 0 {
+	if ModeIsLink(info.Mode()) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: errConfinedLink}
 	}
 	if !info.IsDir() {
@@ -50,7 +50,7 @@ func openFileNoFollow(parent *os.File, name string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
+	if ModeIsLink(info.Mode()) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: errConfinedLink}
 	}
 	return os.Open(path)

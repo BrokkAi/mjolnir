@@ -60,8 +60,8 @@ func AbsolutePath(path string) (string, error) {
 }
 
 // Canonicalize is Rust's std::fs::canonicalize (realpath): the absolute
-// path with every symbolic link resolved, failing when a part of it does not
-// exist. The path is made absolute with AbsolutePath, which keeps `..` and
+// path with every symbolic link, and on Windows every junction, resolved,
+// failing when a part of it does not exist. The path is made absolute with AbsolutePath, which keeps `..` and
 // takes getcwd(3)'s directory, so filepath.EvalSymlinks steps `..` out of the
 // directory a link resolved to rather than undoing the link's name, as
 // filepath.Abs's cleaning would, and a symbolic link in $PWD is resolved.
@@ -74,5 +74,9 @@ func Canonicalize(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(absolute)
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return "", err
+	}
+	return resolveJunctions(resolved)
 }
