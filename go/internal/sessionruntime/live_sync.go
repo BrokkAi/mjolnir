@@ -157,7 +157,7 @@ func logIntegrity(ctx context.Context, path string, length uint64, previousLen u
 	if err != nil {
 		return nil, "", err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	if _, err := file.Seek(int64(fullChunks*chunk), io.SeekStart); err != nil {
 		return nil, "", err
 	}
@@ -329,7 +329,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 	// goes with the error, as Rust's dropped TempDir does.
 	defer func() {
 		if err != nil {
-			os.RemoveAll(buildDir)
+			core.RemoveAllLeftover(buildDir, core.LeftoverScratch)
 		}
 	}()
 	buildName := filepath.Base(buildDir)
@@ -562,7 +562,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 				if err != nil {
 					return err
 				}
-				defer output.Close()
+				defer output.Close() //nolint:errcheck // closed and checked on the success path
 				sum, err := transfer(ctx, source, item.Path, item.SyncType, 0, delta.Len, output)
 				if err != nil {
 					return err
@@ -570,7 +570,10 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 				if sum != delta.Sha256 {
 					return fmt.Errorf("hash mismatch for %s", item.Path)
 				}
-				return output.Sync()
+				if err := output.Sync(); err != nil {
+					return err
+				}
+				return output.Close()
 			}(); err != nil {
 				return BuiltGeneration{}, err
 			}
@@ -611,7 +614,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 				if err != nil {
 					return err
 				}
-				defer tmp.Close()
+				defer tmp.Close() //nolint:errcheck // closed and checked on the success path
 				sum, err := transfer(ctx, source, item.Path, item.SyncType, delta.From, delta.To-delta.From, tmp)
 				if err != nil {
 					return err
@@ -619,7 +622,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 				if sum != delta.RangeSha256 {
 					return fmt.Errorf("hash mismatch for %s", item.Path)
 				}
-				return nil
+				return tmp.Close()
 			}(); err != nil {
 				return BuiltGeneration{}, err
 			}
@@ -792,12 +795,16 @@ func cloneManifestFile(file *checkpoint.ManifestFile) checkpoint.ManifestFile {
 }
 
 // truncateUnpublishedTail cuts a live log back to its published length.
-func truncateUnpublishedTail(path string, published uint64) error {
+func truncateUnpublishedTail(path string, published uint64) (err error) {
 	file, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
 	info, err := file.Stat()
 	if err != nil {
 		return err
@@ -822,16 +829,19 @@ func copyPublishedFile(ctx context.Context, from string, to string, syncType cor
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	output, err := createPrivateOSFile(to)
 	if err != nil {
 		return err
 	}
-	defer output.Close()
+	defer output.Close() //nolint:errcheck // closed and checked on the success path
 	if err := copyChunks(ctx, input, output, syncType); err != nil {
 		return err
 	}
-	return output.Sync()
+	if err := output.Sync(); err != nil {
+		return err
+	}
+	return output.Close()
 }
 
 // appendStaged appends the staged range to the live log and syncs it.
@@ -840,16 +850,19 @@ func appendStaged(ctx context.Context, staging string, path string, syncType cor
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	output, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		return err
 	}
-	defer output.Close()
+	defer output.Close() //nolint:errcheck // closed and checked on the success path
 	if err := copyChunks(ctx, input, output, syncType); err != nil {
 		return err
 	}
-	return output.Sync()
+	if err := output.Sync(); err != nil {
+		return err
+	}
+	return output.Close()
 }
 
 func writePrivateFileSynced(path string, content []byte) error {
@@ -857,11 +870,14 @@ func writePrivateFileSynced(path string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // closed and checked on the success path
 	if _, err := file.Write(content); err != nil {
 		return err
 	}
-	return file.Sync()
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 // materializeSqlitePages applies one SQLite page delta, returning the
@@ -897,7 +913,7 @@ func materializeSqlitePages(ctx context.Context, sessionDir string, buildName st
 		if err != nil {
 			return f, err
 		}
-		defer out.Close()
+		defer out.Close() //nolint:errcheck // closed and checked on the success path
 		hashes := make([]string, pageCount)
 		for _, page := range changed {
 			offset := uint64(page) * uint64(pageSize)
@@ -910,6 +926,9 @@ func materializeSqlitePages(ctx context.Context, sessionDir string, buildName st
 			}
 		}
 		if err := out.Sync(); err != nil {
+			return f, err
+		}
+		if err := out.Close(); err != nil {
 			return f, err
 		}
 		f.Storage = base
@@ -933,9 +952,12 @@ func materializeSqlitePages(ctx context.Context, sessionDir string, buildName st
 			return f, err
 		}
 		syncErr := empty.Sync()
-		empty.Close()
+		closeErr := empty.Close()
 		if syncErr != nil {
 			return f, syncErr
+		}
+		if closeErr != nil {
+			return f, closeErr
 		}
 	}
 	var hashes []string
@@ -954,7 +976,7 @@ func materializeSqlitePages(ctx context.Context, sessionDir string, buildName st
 		if err != nil {
 			return err
 		}
-		defer out.Close()
+		defer out.Close() //nolint:errcheck // closed and checked on the success path
 		// serde_json writes the keys of this object in sorted order.
 		var header bytes.Buffer
 		header.WriteString(`{"page_count":`)
@@ -987,6 +1009,9 @@ func materializeSqlitePages(ctx context.Context, sessionDir string, buildName st
 			return errors.New("missing appended SQLite page")
 		}
 		if err := out.Sync(); err != nil {
+			return err
+		}
+		if err := out.Close(); err != nil {
 			return err
 		}
 		patches = append(patches, checkpoint.SqlitePatch{
@@ -1026,11 +1051,14 @@ func materializeSqlitePages(ctx context.Context, sessionDir string, buildName st
 			if err != nil {
 				return err
 			}
-			defer output.Close()
+			defer output.Close() //nolint:errcheck // closed and checked on the success path
 			if err := copyChunks(ctx, input, output, item.SyncType); err != nil {
 				return err
 			}
-			return output.Sync()
+			if err := output.Sync(); err != nil {
+				return err
+			}
+			return output.Close()
 		}(); err != nil {
 			return f, err
 		}

@@ -192,7 +192,7 @@ func forEachMirrorEntry(path string, visit func(os.DirEntry) (bool, error), miss
 		}
 		return false, err
 	}
-	defer directory.Close()
+	defer directory.Close() //nolint:errcheck // read-only handle
 	for {
 		entries, err := directory.ReadDir(mirrorEntryBatch)
 		for _, entry := range entries {

@@ -132,7 +132,7 @@ func InIsolatedStoreAt(modulePath string, test string) bool {
 	}
 	directory, err := os.MkdirTemp("", "mj-lifecycle-isolated-store-")
 	fixturePanic(err)
-	defer os.RemoveAll(directory)
+	defer os.RemoveAll(directory) //nolint:errcheck // a test fixture: the isolated child has exited, and the directory is under the system temporary directory
 	targets.NewIsolatedTest(targets.TestName(modulePath, test)).
 		Env(IsolatedStoreChild, "1").
 		IsolatedStore(directory).

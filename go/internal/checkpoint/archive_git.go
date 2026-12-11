@@ -322,8 +322,11 @@ func (directory filePayloads) git(runner GitCommandRunner, repository string, co
 			}
 			return output, nil
 		}
-		defer file.Close()
-		return runToFile(runner, repository, &command, file)
+		output, err := runToFile(runner, repository, &command, file)
+		if closeErr := file.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close staged Git payload %s: %w", path, closeErr)
+		}
+		return output, err
 	}()
 	if err == nil && output.Status != 0 {
 		err = gitFailure(action, &output)
@@ -2843,7 +2846,7 @@ func importCommittedBundle(runner GitCommandRunner, repository string, data []by
 		return fmt.Errorf("create temporary Git bundle in %s: %w", repository, err)
 	}
 	path := bundle.Name()
-	defer os.Remove(path)
+	defer core.RemoveLeftover(path, core.LeftoverScratch)
 	if _, err := bundle.Write(data); err != nil {
 		_ = bundle.Close()
 		return fmt.Errorf("write temporary Git bundle: %w", err)
@@ -3778,7 +3781,7 @@ func appendWorktreeEntry(builder *tar.Writer, repository string, relative string
 		if err != nil {
 			return fmt.Errorf("open %s file %s: %w", kind.label(), source, err)
 		}
-		defer file.Close()
+		defer file.Close() //nolint:errcheck // read-only handle
 		if err := builder.WriteHeader(header); err != nil {
 			return err
 		}

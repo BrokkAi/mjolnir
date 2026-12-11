@@ -37,7 +37,7 @@ func ConfiguredSessionGithubToken(github *core.GithubConfig) (string, bool, erro
 		if err != nil {
 			return "", rustIOError(err)
 		}
-		defer file.Close()
+		defer file.Close() //nolint:errcheck // read-only handle
 		bytes, err := io.ReadAll(io.LimitReader(file, core.MaxGithubTokenBytes+1))
 		if err != nil {
 			return "", rustIOError(err)

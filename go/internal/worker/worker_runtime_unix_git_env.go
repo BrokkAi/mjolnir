@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -76,7 +77,8 @@ const (
 // and launchers: a new directory under the worker root (Rust: a
 // tempfile::TempDir). Its holder removes it, unless publishGitSetup keeps it.
 type gitSetup struct {
-	path string
+	path    string
+	cleanup func()
 }
 
 func newGitSetup(root string) (*gitSetup, error) {
@@ -89,6 +91,9 @@ func newGitSetup(root string) (*gitSetup, error) {
 
 // remove deletes a setup no launch accepted, as dropping a TempDir does.
 func (s *gitSetup) remove() {
+	if s.cleanup != nil {
+		s.cleanup()
+	}
 	if err := os.RemoveAll(s.path); err != nil {
 		slog.Warn("could not remove an unused harness Git setup", "path", s.path, "error", err)
 	}
@@ -256,6 +261,10 @@ export PATH
 // (personConfigHome, or none), so a session that reads the host's login
 // finds it (#1401, #1402).
 func ConfigureSlopcopCLI(root, login string, restoreConfigHome bool, personConfigHome *string) error {
+	return configureSlopcopCLI(root, login, restoreConfigHome, personConfigHome, installLaunchers)
+}
+
+func configureSlopcopCLI(root, login string, restoreConfigHome bool, personConfigHome *string, install launcherInstaller) error {
 	bin := newGithubCliPaths(root).bin
 	wrapper := launcherPath(bin, launcherSlopcop)
 	if gitEnvIsSymlink(wrapper) {
@@ -266,7 +275,7 @@ func ConfigureSlopcopCLI(root, login string, restoreConfigHome bool, personConfi
 		if err := writeLauncherSettings(root, slopcopLauncherSettingsFile, settings); err != nil {
 			return err
 		}
-		return installLaunchers(bin, launcherSlopcop)
+		return install(bin, launcherSlopcop)
 	}
 	configHome := ""
 	switch {
@@ -342,7 +351,13 @@ func ConfigureGithubCLI(root string, environment map[string]string, savedHome, e
 
 // configureGitSetup writes a launch's Git setup at root without mutating
 // the separate session token at tokenPath.
+type launcherInstaller func(bin string, names ...string) error
+
 func configureGitSetup(root, tokenPath string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool) error {
+	return configureGitSetupWithInstaller(context.Background(), root, tokenPath, environment, savedHome, extraGlobalInclude, noGithubCredentials, installLaunchers)
+}
+
+func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool, install launcherInstaller) error {
 	paths := newGithubCliPaths(root)
 	bin := paths.bin
 	if gitEnvIsSymlink(bin) {
@@ -385,7 +400,7 @@ func configureGitSetup(root, tokenPath string, environment map[string]string, sa
 		if err := writeLauncherSettings(root, ghLauncherSettingsFile, settings); err != nil {
 			return err
 		}
-		if err := installLaunchers(bin, launcherGh); err != nil {
+		if err := install(bin, launcherGh); err != nil {
 			return err
 		}
 	} else if err := writeExecutable(wrapper, wrapperPreamble+body); err != nil {
@@ -400,14 +415,14 @@ func configureGitSetup(root, tokenPath string, environment map[string]string, sa
 		return err
 	}
 	if noGithubCredentials {
-		return configureGitWithoutCredentials(root, environment, &paths, savedHome, extraGlobalInclude)
+		return configureGitWithoutCredentials(ctx, root, environment, &paths, savedHome, extraGlobalInclude, install)
 	}
 	return configureGitConfigFile(root, environment, &paths, savedHome, extraGlobalInclude)
 }
 
 // gitAuthorIdentity retains identity without including any source
 // authentication settings.
-func gitAuthorIdentity(root string, environment map[string]string, savedHome, extraGlobalInclude *string) ([]gitConfigEntry, error) {
+func gitAuthorIdentity(ctx context.Context, root string, environment map[string]string, savedHome, extraGlobalInclude *string) ([]gitConfigEntry, error) {
 	var arguments []string
 	if extraGlobalInclude != nil {
 		arguments = append(arguments, "-c", "include.path="+*extraGlobalInclude)
@@ -424,7 +439,7 @@ func gitAuthorIdentity(root string, environment map[string]string, savedHome, ex
 	if savedHome != nil {
 		command.Env = append(command.Env, "HOME="+*savedHome)
 	}
-	output, err := core.RunWithInput(command, nil)
+	output, err := core.CaptureWithInput(ctx, command, nil)
 	if err != nil {
 		return nil, fmt.Errorf("read Git author identity for a credential-free session: %w", err)
 	}
@@ -515,15 +530,15 @@ PATH=$script_dir:$PATH
 export PATH
 `
 
-func configureGitWithoutCredentials(root string, environment map[string]string, paths *GithubCliPaths, savedHome, extraGlobalInclude *string) error {
-	entries, err := gitAuthorIdentity(root, environment, savedHome, extraGlobalInclude)
+func configureGitWithoutCredentials(ctx context.Context, root string, environment map[string]string, paths *GithubCliPaths, savedHome, extraGlobalInclude *string, install launcherInstaller) error {
+	entries, err := gitAuthorIdentity(ctx, root, environment, savedHome, extraGlobalInclude)
 	if err != nil {
 		return err
 	}
 	takeEnvironmentGitConfig(environment)
 	delete(environment, originalGitConfigGlobal)
 	if sessionLaunchersArePrograms {
-		if err := installLaunchers(paths.bin, launcherGitSSH, launcherGit); err != nil {
+		if err := install(paths.bin, launcherGitSSH, launcherGit); err != nil {
 			return err
 		}
 	} else if err := writeExecutable(filepath.Join(paths.bin, launcherGitSSH), wrapperPreamble+gitSSHWrapper); err != nil {

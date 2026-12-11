@@ -262,7 +262,7 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 	case <-ctx.Done():
 		// The runtime is shutting down: Rust drops the driver. Closing the
 		// connection fails every request it waits for.
-		go connection.Close()
+		go connection.Close() //nolint:errcheck // acp Connection.Close always returns nil
 		releaseSessionRestart((<-done).restart)
 		return nil, ctx.Err()
 	}
@@ -281,11 +281,11 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 		select {
 		case <-boundary.outputClosed:
 		case <-ctx.Done():
-			go connection.Close()
+			go connection.Close() //nolint:errcheck // acp Connection.Close always returns nil
 		}
 		return outcome.restart, nil
 	}
-	go connection.Close()
+	go connection.Close() //nolint:errcheck // acp Connection.Close always returns nil
 	// Rust's Err carries no restart; a failed drive applies none.
 	releaseSessionRestart(outcome.restart)
 	// Set when the session itself failed (an agent error answer, for

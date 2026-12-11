@@ -433,7 +433,7 @@ func microvmTarAppendFile(builder *tar.Writer, name string, path string) error {
 	if err != nil {
 		return microvmIOError(err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	var stat unix.Stat_t
 	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
 		return microvmIOError(err)
@@ -516,7 +516,7 @@ func MicrovmTarcopyUnpack(reader io.Reader, destination string, owner *MicrovmOw
 		}
 		rename = newName
 	}
-	defer root.Close()
+	defer root.Close() //nolint:errcheck // read-only handle
 	archive := tar.NewReader(reader)
 	for {
 		header, err := archive.Next()
@@ -566,7 +566,7 @@ func microvmTarcopyUnpackEntry(archive *tar.Reader, header *tar.Header, root *os
 	if err != nil {
 		return err
 	}
-	defer parent.Close()
+	defer parent.Close() //nolint:errcheck // read-only handle
 	mode := uint32(header.Mode) & 0o1777
 	var created *os.File
 	switch header.Typeflag {
@@ -646,8 +646,11 @@ func microvmTarcopyUnpackEntry(archive *tar.Reader, header *tar.Header, root *os
 	default:
 		return fmt.Errorf("unsupported tar entry type %s for %s", microvmTarEntryTypeName(header.Typeflag), relative)
 	}
-	defer created.Close()
-	return microvmTarcopyApplyMetadata(created, mode, owner, &mtime, relative)
+	metadataErr := microvmTarcopyApplyMetadata(created, mode, owner, &mtime, relative)
+	if closeErr := created.Close(); metadataErr == nil && closeErr != nil {
+		return fmt.Errorf("write %s: %w", relative, microvmIOError(closeErr))
+	}
+	return metadataErr
 }
 
 // microvmTarcopyApplyMetadata gives an entry exactly the mode, owner and
@@ -728,7 +731,7 @@ func microvmTarcopyContentsDestination(destination string) (*os.File, bool, erro
 		if err != nil {
 			return nil, false, fmt.Errorf("open %s: %w", parentPath, microvmIOError(err))
 		}
-		defer parent.Close()
+		defer parent.Close() //nolint:errcheck // read-only handle
 		if err := microvmTarcopyMakeDirAt(parent, name); err != nil {
 			return nil, false, err
 		}

@@ -514,7 +514,15 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		copied.RepositoryRoots = maps.Clone(memory.RepositoryRoots)
 		launchMemory = &copied
 	}
+	var windowsWorkerStore string
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		windowsWorkerStore, err = StoreRoot(backend, sessionID)
+		if err != nil {
+			return fail(err)
+		}
+	}
 	launch := core.WorkerLaunchConfig{
+		WindowsWorkerStore:    windowsWorkerStore,
 		CPUAccounting:         backend.CPUAccounting(),
 		NoGithubCredentials:   session.NoGithubCredentials,
 		Oracle:                false,

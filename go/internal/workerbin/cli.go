@@ -697,7 +697,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("discover-config", "Discover profile model choices without submitting a prompt", false,
 			func(flags *pflag.FlagSet) { path(flags, &discoverConfig.spec, "spec", "") },
 			func() workerCommand { return discoverConfig }),
-		workerLaunchLeaf(leaf, path, &launch),
+		workerLaunchLeaf(leaf, path, flag, &launch),
 		leaf("run", "Own an ACP bridge and durable session event log", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &run.root, "root", "")

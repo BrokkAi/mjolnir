@@ -461,7 +461,7 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 		s.monitorsMu.Lock()
 		s.monitorsMu.Unlock() //nolint:staticcheck // SA2001: waits for monitors still starting
 		s.supervisors.Wait()
-		g.listener.Close()
+		g.listener.Close() //nolint:errcheck // listener: closing it cannot lose data
 		g.socket.Drop()
 	})
 }

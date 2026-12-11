@@ -51,6 +51,48 @@ is_non_relative_remote_url() {
     *) return 1 ;;
   esac
 }
+# The master parser remains authoritative. Only Git for Windows may widen
+# equality for unambiguous local drive/UNC paths, never for URLs or devices.
+windows_remote_paths=false
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*) windows_remote_paths=true ;; esac
+windows_local_destination() {
+  [ "$windows_remote_paths" = true ] || return 1
+  cr=$(printf '\r')
+  case "$1" in ''|*'
+'*|*"$cr"*) return 1 ;; esac
+  case "$1" in
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]://*) return 1 ;;
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:\\*) kind=drive ;;
+    //*) kind=unc ;;
+    \\\\*|\\/*|/\\*) kind=unc ;;
+    *) return 1 ;;
+  esac
+  normalized=$(printf '%s' "$1" | sed 's@\\@/@g; s@//*@/@g') || return 1
+  case "/$normalized/" in */./*|*/../*) return 1 ;; esac
+  checked=$normalized
+  if [ "$kind" = drive ]; then checked=${normalized#??}; fi
+  case "$checked" in *:*|*'?'*|*'*'*) return 1 ;; esac
+  if [ "$kind" = unc ]; then
+    unc_rest=${normalized#/}
+    unc_server=${unc_rest%%/*}
+    case "$unc_rest" in */*) unc_share=${unc_rest#*/}; unc_share=${unc_share%%/*} ;; *) return 1 ;; esac
+    case "$unc_server" in ''|'?'|'.') return 1 ;; esac
+    [ -n "$unc_share" ] || return 1
+    printf 'unc:/%s' "$normalized"
+  else
+    printf 'drive:%s' "$normalized"
+  fi
+}
+same_remote_destination() {
+  [ "$1" = "$2" ] && return 0
+  first=$(windows_local_destination "$1") || return 1
+  second=$(windows_local_destination "$2") || return 1
+  [ "$first" = "$second" ]
+}
+non_relative_remote_destination() {
+  is_non_relative_remote_url "$1" && return 0
+  windows_local_destination "$1" >/dev/null
+}
 # Let Git match paths, including names containing whitespace or newlines.
 # Disable renames so moving code to a documentation name still exposes its deletion.
 documentation_only() {
@@ -111,13 +153,13 @@ documentation_only_push() {
       git for-each-ref --merged="$1" --format='%(objectname)' \
         ${doc_refs} > "$tmp.bases" || return 1
       # Fetch history describes the push destination only when their URLs agree.
-      if fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) && [ "$fetch_url" = "$4" ]; then
+      if fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) && same_remote_destination "$fetch_url" "$4"; then
         if [ "$5" = true ]; then
           doc_default=$(remote_default_branch "$3") || doc_default=
           if [ -n "$doc_default" ] && git merge-base --is-ancestor "$doc_default" "$1"; then
             printf '%s\n' "$doc_default" >> "$tmp.bases"
           fi
-        elif is_non_relative_remote_url "$4"; then
+        elif non_relative_remote_destination "$4"; then
           git for-each-ref --merged="$1" --format='%(objectname)' \
             "refs/remotes/$3/" >> "$tmp.bases" || return 1
         fi
@@ -181,9 +223,9 @@ has_commit_review_receipt() {
 }
 is_published_upstream() {
   [ -n "$2" ] && [ "$1" = "$2" ] && return 0
-  if [ "$5" = false ]; then is_non_relative_remote_url "$4" || return 1; fi
+  if [ "$5" = false ]; then non_relative_remote_destination "$4" || return 1; fi
   pu_fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) || return 1
-  [ "$pu_fetch_url" = "$4" ] || return 1
+  same_remote_destination "$pu_fetch_url" "$4" || return 1
   if [ "$5" = true ]; then
     pu_default=$(remote_default_branch "$3") || return 1
     git merge-base --is-ancestor "$1" "$pu_default" 2>/dev/null
@@ -268,8 +310,8 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
     is_default=false
     if is_default_remote_ref "$1" "$remote_ref"; then is_default=true; fi
     push_url_id=
-    if [ "$is_default" = false ] && is_non_relative_remote_url "$2" && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && [ "$fetch_url" = "$2" ]; then
-      push_url_id=$(printf '%s' "$2" | git hash-object --stdin 2>/dev/null) || exit 1
+    if [ "$is_default" = false ] && non_relative_remote_destination "$2" && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && same_remote_destination "$fetch_url" "$2"; then
+      push_url_id=$(printf '%s' "$fetch_url" | git hash-object --stdin 2>/dev/null) || exit 1
       case "$push_url_id" in ''|*[!0-9a-f]*) exit 1 ;; esac
     fi
     if ! has_review_receipt "$tree" "$push_url_id"; then

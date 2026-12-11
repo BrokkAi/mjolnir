@@ -325,7 +325,7 @@ func copyFileCreateNew(src string, dst string, source os.FileInfo) error {
 		if err != nil {
 			return err
 		}
-		defer input.Close()
+		defer input.Close() //nolint:errcheck // read-only handle
 		if _, err := io.Copy(output, input); err != nil {
 			return err
 		}
@@ -427,7 +427,7 @@ func copyFileWithPermissions(src string, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	metadata, err := input.Stat()
 	if err != nil {
 		return err

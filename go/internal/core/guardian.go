@@ -430,7 +430,7 @@ func guardianReadProjectDocument(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	data, err := io.ReadAll(io.LimitReader(file, readBytes))
 	if err != nil {
 		return "", false

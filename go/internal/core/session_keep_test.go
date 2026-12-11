@@ -1,6 +1,4 @@
-// Port of the tests in mj-core/src/session_keep.rs (Unix only, as in Rust).
-
-//go:build unix
+// Port of the tests in mj-core/src/session_keep.rs.
 
 package core
 

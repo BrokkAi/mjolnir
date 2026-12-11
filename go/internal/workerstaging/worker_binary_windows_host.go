@@ -186,7 +186,7 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	if err != nil {
 		return fmt.Errorf("archive worker binary %s: %w", source, err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // unnamed scratch file, already read back
 	untimed := core.NewWithoutDeadline(executor)
 	output, err := untimed.ExecuteWithStdin(&command, input)
 	untimed.End()
@@ -243,7 +243,7 @@ func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTar
 		}
 		info, err := input.Stat()
 		if err != nil {
-			input.Close()
+			input.Close() //nolint:errcheck // read-only handle
 			return err
 		}
 		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, targets.WindowsWorkerBinary(controlRoot), []string{"write-private-file", "--path", windowsJoin(workerRoot, file.name), "--size", strconv.FormatInt(info.Size(), 10)}).WithPurpose("upload private worker file")
@@ -265,7 +265,7 @@ func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTar
 	if err != nil {
 		return err
 	}
-	defer archive.Close()
+	defer archive.Close() //nolint:errcheck // unnamed scratch file, already read back
 	command := core.SSHWindowsSystemTarCommandInHome(core.SshTrafficClassBulk, ssh, []string{"-xzf", "-", "-C", windowsText(profileHome)}).WithPurpose("install SSH harness profile allowlist").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	// The byte stream takes as long as the link needs; an operation deadline
@@ -294,7 +294,7 @@ func windowsFilesArchive(files []windowsArchiveFile, gzipped bool) (*os.File, er
 		return nil, fmt.Errorf("create private archive: %w", rustIOError(err))
 	}
 	fail := func(err error) (*os.File, error) {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}
 	var sink io.Writer = file
@@ -346,7 +346,7 @@ func windowsAppendFile(archive *tar.Writer, source, name string) error {
 	if err != nil {
 		return rustIOError(err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	if _, err := io.Copy(archive, input); err != nil {
 		return rustIOError(err)
 	}
@@ -362,7 +362,7 @@ func windowsProfileArchive(stage string) (*os.File, error) {
 		return nil, fmt.Errorf("create private profile archive: %w", rustIOError(err))
 	}
 	fail := func(err error) (*os.File, error) {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}
 	encoder, _ := gzip.NewWriterLevel(file, gzip.BestSpeed)

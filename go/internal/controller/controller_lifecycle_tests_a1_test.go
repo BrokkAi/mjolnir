@@ -130,6 +130,31 @@ func TestRetainedNonPodmanCleanupRecordsABlockUntilPlacementChanges(t *testing.T
 	}
 }
 
+// Hard-won: #1986: a cleanup that kept the checkout for want of a recovery copy was retried at every daemon start.
+func TestKeptCheckoutCleanupRecordsABlockUntilARecoveryCopyExists(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	id := "0123456789abcdef0123456789abcdef"
+	controller := StoppedPodmanCleanupController(id)
+	PersistControllerFixture(&controller)
+	_, err := lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil })
+	})
+	if err == nil || !strings.Contains(alternateErrorText(err), "kept the checkout") {
+		t.Fatalf("cleanup without a recovery copy: %v", err)
+	}
+	if !controller.DeferredCleanupFailureUnchanged(id) {
+		t.Fatal("the recorded cleanup failure is not unchanged while no recovery copy exists")
+	}
+	checkpointMetadata := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
+	controller.State.Sessions.IndexMut(id).Checkpoint = &checkpointMetadata
+	if controller.DeferredCleanupFailureUnchanged(id) {
+		t.Fatal("the recorded cleanup failure is unchanged after a verified recovery copy appeared")
+	}
+}
+
 // Hard-won: b9c3a052: failed worker restart left close without the target needed for destroy
 func TestACloseWhoseRestartLeftNoWorkerRecordsErrorAndKeepsTheTarget(t *testing.T) {
 	session := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")

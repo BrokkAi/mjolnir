@@ -22,11 +22,27 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 - [ ] (2026-12-11) Review fix preserves the previous seed beside the destination during publication, restores it on a failed rename, and recovers an interrupted swap on the next operation. Native handle-contention and recovery tests pass. The earlier runner fixture now checks its stdout write error, as Windows-target lint requires.
 - [ ] (2026-12-11) Prepared one native Windows seed operation for creation on local and SSH targets, with streaming, attempt ordering, truncation, cleanup and target-side locking tests. The SSH input is a private temporary file removed after the runner finishes; existing Windows memory opt-outs and integration gates remain in place. Live memory sync remains pending.
+- [ ] (2026-12-11) Ported the existing utility HTTP fetch, redirect, decoding and cache tests to native Windows and fixed least-recently-used ordering when clock readings tie; live tool checks remain pending.
+
+- [ ] (2026-12-11) Speculative launcher check-in option keeps Git configuration and identity under the login budget, then performs only recorded launcher store work in the cancellable deadline-free step. Awaiting the user’s decision.
+
+- [ ] (2026-12-11) Launcher preparation reports its own step; Windows store-lock waits have no deadline and cancel with preparation. The live harness and enforcement checks remain pending.
+
+- [ ] (2026-12-11) Review fixes pass staging’s selected Windows store to the worker for local and SSH targets, and reserve launcher delegation for hel.exe so Git aliases keep their arguments.
+
+- [ ] (2026-12-11) Preparing store-pinned Windows launchers that delegate to the current root executable; native tests exercise bootstrap argv, promotion and pin cleanup. Live harness enforcement remains pending.
+- [ ] (2026-12-11) Ported utility service lifecycle, local RPC, cron and subscription validation tests to Windows; live tool checks remain pending.
+
+- [ ] (2026-12-11) Ported utility MCP advertisement and local-transport tests to native Windows using the shared local listener, and removed the stale Unix-only request guard; live utility-tool proof remains pending.
+
+- [ ] (2026-12-11) Fixed the shared seed consumer (#2019) to build the baseline from the private replica copy, so replacing the live seed cannot make the initial trees differ. Live memory proof remains pending.
+
 - [ ] (2026-12-11) Review fixes keep an empty Codex hook list as an array through repeated cleanup and update shared assertions for the Windows hook and worker forms. All 1,397 native worker tests were exercised in isolated groups after the full run hit existing Windows-lane failures; the changed mailbox and registration tests passed. Live harness proofs remain pending.
 - [ ] (2026-12-11) Prepared target-aware Claude hooks and Claude, Codex and Kimi worker-root registrations, with native Windows tests. Codex removes a retained Mjolnir shell hook and keeps mailbox delivery at turn boundaries; relay tests cover a child report and a session message queued mid-turn. Windows integration gates stay closed; the unique-message proofs against pinned harnesses and live tool checks remain pending.
 - [ ] (2026-12-11) Added local-file streaming input to the shared Windows store runner for the memory-seed subcommand; each confirmed-miss retry reopens the file. The Windows seed implementation and live memory proof remain pending.
 - [x] (2026-12-11) Switched the Windows case-sensitive authorization fixture to the shared long-path, share-delete opener after it landed on master.
 - [ ] (2026-12-11) Memory replica and baseline paths use target OS syntax; direct seeding and live memory checks remain pending.
+- [ ] (2026-12-11) Ported review capture and hook tests to Windows and enabled the platform-neutral capture implementation; the live review gate and harness enforcement checks remain pending.
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/9f349803de056c639c9da6c792711633/recon.md`, not checked in); plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/dba2eb3b72e9353b7820ed909f8a6de9/windows-tools-review.md` of that session's clone).
@@ -38,6 +54,9 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Surprises & Discoveries
+
+- Observation: Windows can give consecutive utility cache accesses equal clock readings, so timestamp-only eviction can remove the entry just used. One lock-owned sequence now orders cache accesses; wall time still determines expiry.
+- Observation: Git for Windows passes a local drive-path push destination to a hook with doubled backslashes. The hook normalizes drive and UNC separators on Windows before comparing destinations, and hashes the configured fetch URL for existing stacked-review identity; different destinations remain distinct.
 
 - Observation: Windows private profiles now pass ownership checks, so the whole harness integration profile phase and staged `gh` rules stay behind the same readiness predicate. Audit: `.mj/agents/79cc29417dfe786cd8d042d9b279e3b5/profile-gate-audit.md`.
 
@@ -67,6 +86,14 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 - Decision: session creation and borrowed-child creation may take the seed lock under their new session's worker permit, matching POSIX creation (#1991). The independently scheduled create does not prolong registration admission if the seed waits. Move and resume seed wiring wait for the milestones that lift their Windows refusals.
   Date/Author: 2026-12-11, parent.
+- Decision (speculative parent recommendation, 2026-12-11): retain the login budget and private setup inputs for the Git identity probe and configuration. Record native launcher destinations during setup and link them in a separate cancellable, deadline-free store step, retaining ownership across cancellation. Subject to the open user check-in.
+
+- Decision (parent, 2026-12-11): launcher preparation has its own visible step. Windows store-lock queues have no deadline; cancelling preparation stops the store and Git identity subprocesses. POSIX launcher preparation retains its bounded step.
+
+- Decision (parent, 2026-12-11): the daemon staging path is the owner of the worker store selection. Persist that target path in an optional Windows-only launch field; the worker resolves only a home-relative SSH path against its home. Released POSIX workers see no new field, and no Windows worker has shipped (#1799). If the field is absent, fail clearly; recovery refreshes the launch before restart. Local Windows recovery of a pre-field launch config depends on #2012. The launch config, staging and new test files are otherwise unassigned and included under the standing ownership rule.
+
+- Decision (parent, 2026-12-11): use the existing native launcher policy with store-owned generation pins and a stable bootstrap to the current root worker. Worker-side preparation invokes the existing Windows store subcommands directly; rejected generations use lock-free remove-pin, while removal of an accepted worker root removes its links. The launcher, launcher tests and narrow workerbin dispatch additions are otherwise unassigned and are included under the standing ownership rule.
+- Decision (parent, 2026-12-11): fix the shared POSIX and Windows seed consumer under #2019. The worker runtime memory files were otherwise unassigned and are changed under the standing ownership rule.
 
 - Decision: on Windows, Claude uses a direct worker command and argument list. Codex does not install a per-thread mailbox hook; its messages arrive at the turn boundary until the codex-acp fork launches the worker directly. Codex-acp 1.15.1 forwards hooks as TOML; Codex 0.170.0 invokes command hooks through its selected Windows shell, PowerShell, while Claude 2.1.326's SDK accepts a command and args. The notice must explain the Codex timing.
   The shared worker_runtime_subagents_test.go assertions were otherwise unassigned and now verify both platform forms under the standing ownership rule.
@@ -86,6 +113,11 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 - Decision: form memory replica and baseline paths with target OS path helpers, passing the OS through launch and synchronization. The relevant call sites in worker_binary_launch.go and worker_launch.go were otherwise unassigned and are included under the standing ownership rule.
   Date/Author: 2026-12-11, tools implementer.
+- Proposed (pending user check-in): retain master's remote classifier, raw fetch/push equality and receipt hash. On Windows only, an additional comparison accepts unambiguous equivalent drive or UNC paths, while URL, device and verbatim paths stay exact. The receipt continues to hash the configured fetch spelling.
+  Date/Author: 2026-12-11, parent recommendation; speculative scratch only.
+
+- Decision: retain the independent Go capture and self-contained shell hook, with one documented destination-identity rule and a cross-implementation test. Normalize separators only in Windows drive and UNC paths; Unix paths keep their exact bytes. Exact destination strings match even when relative, while stacked receipt identities require non-relative destinations.
+  Date/Author: 2026-12-11, parent after review.
 
 - Decision: fail closed on Windows path authorization by folding only the drive or volume prefix; compare all ordinary components by exact spelling and retain case-distinct additional directories. This supersedes the case-insensitive comparison choice. Two spellings of the same path on ordinary NTFS can consequently be denied; #1969 tracks comparison by filesystem identity.
   Date/Author: 2026-12-10, parent session as the safe default while the user is away.

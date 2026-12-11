@@ -107,6 +107,7 @@ environment = { PATH = `+quoted(path)+` }
 	t.Cleanup(func() {
 		if t.Failed() {
 			logWorkerRoot(t, workerRoot)
+			logLaunchDiagnostics(t, filepath.Join(data, "diagnostics"))
 		}
 	})
 
@@ -233,6 +234,21 @@ func workerPID(t *testing.T, workerRoot string) uint32 {
 		t.Fatalf("read the worker's startup record: %v: %s", err, body)
 	}
 	return *record.Pid
+}
+
+// logLaunchDiagnostics logs the diagnostics the daemon saved for a failed
+// launch. They outlive the worker root, which a failed launch removes.
+func logLaunchDiagnostics(t *testing.T, directory string) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Logf("diagnostics %s: %v", directory, err)
+		return
+	}
+	for _, entry := range entries {
+		if tail, err := fileTail(filepath.Join(directory, entry.Name()), 16384); err == nil {
+			t.Logf("diagnostic %s:\n%s", entry.Name(), tail)
+		}
+	}
 }
 
 // logWorkerRoot logs what a failed test's worker root holds, and its logs.

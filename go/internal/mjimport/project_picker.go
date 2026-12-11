@@ -192,7 +192,7 @@ func discoverDirectory(path, filter string, executor core.CommandExecutor) (core
 	if err != nil {
 		return core.ProjectDiscovery{}, directoryError(err)
 	}
-	defer handle.Close()
+	defer handle.Close() //nolint:errcheck // read-only handle
 	children, readErr := handle.ReadDir(pickerReadBatch)
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
 		return core.ProjectDiscovery{}, directoryError(readErr)

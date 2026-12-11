@@ -888,7 +888,7 @@ func putFile(ctx context.Context, args putFileArgs) error {
 		if err != nil {
 			return l10n.Errorf("open %s: %w", args.source, err)
 		}
-		defer file.Close()
+		defer file.Close() //nolint:errcheck // read-only handle
 		info, err := file.Stat()
 		if err != nil {
 			return l10n.Errorf("inspect %s: %w", args.source, err)
@@ -2747,7 +2747,7 @@ func fetch(ctx context.Context, args fetchArgs) error {
 	if err != nil {
 		return err
 	}
-	defer fetched.Close()
+	defer fetched.Close() //nolint:errcheck // anonymous fetch spool: discarded on close, nothing to keep
 	if args.ls {
 		var listing checkpoint.SessionListing
 		if err := json.NewDecoder(fetched.Reader()).Decode(&listing); err != nil {

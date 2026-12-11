@@ -516,12 +516,12 @@ func microvmImageExtract(crane string, reference string, platform string, scratc
 	if err != nil {
 		return microvmIOError(err)
 	}
-	defer craneLogFile.Close()
+	defer craneLogFile.Close() //nolint:errcheck // parent's copy of the child's log; the child writes through its own
 	tarLogFile, err := os.Create(tarLog)
 	if err != nil {
 		return microvmIOError(err)
 	}
-	defer tarLogFile.Close()
+	defer tarLogFile.Close() //nolint:errcheck // parent's copy of the child's log; the child writes through its own
 	pipeRead, pipeWrite, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("start crane export: %w", microvmIOError(err))
