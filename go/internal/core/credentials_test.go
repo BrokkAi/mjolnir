@@ -381,7 +381,7 @@ func credentialsSyncReason(event RelayEvent) (CredentialSyncReason, bool) {
 func TestACodexRefreshFailureIsAnAuthFailure(t *testing.T) {
 	const sentence = "Your access token could not be refreshed. Please log out and sign in again."
 	failedTurn := func(data string) RelayEvent {
-		diagnostic := TurnDiagnosticFromACP(&acp.RPCError{Code: -32603, Message: "Internal error", Data: []byte(data)})
+		diagnostic := TurnDiagnosticFromACP(HarnessKindCodex, &acp.RPCError{Code: -32603, Message: "Internal error", Data: []byte(data)})
 		return credentialsRelayEvent(RelayObservationCommandCompleted{
 			CommandID: "prompt-1",
 			Outcome:   RelayCommandOutcomePrompt{StopReason: "error", Diagnostic: &diagnostic},

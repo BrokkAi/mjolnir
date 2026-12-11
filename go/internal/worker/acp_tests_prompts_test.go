@@ -233,7 +233,7 @@ func TestACodexUsageLimitEndsAsAQuotaStopWithAReadableWarning(t *testing.T) {
 		"message":        "You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits\nor try again at Sep 29th, 2026 10:20 PM.",
 		"codexErrorInfo": "usageLimitExceeded",
 	})
-	diagnostic := core.TurnDiagnosticFromACP(limit)
+	diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindCodex, limit)
 	stopReason, warning := promptErrorOutcome(core.HarnessKindCodex, limit, &diagnostic, "")
 	if stopReason != core.QuotaStopReason {
 		t.Fatalf("stop reason %q", stopReason)
@@ -246,7 +246,7 @@ func TestACodexUsageLimitEndsAsAQuotaStopWithAReadableWarning(t *testing.T) {
 	claude := acpTestsRPCError(rpcCodeInternalError, "Internal error", map[string]any{
 		"message": "Your usage limit has been reached", "code": "usage_limit",
 	})
-	claudeDiagnostic := core.TurnDiagnosticFromACP(claude)
+	claudeDiagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, claude)
 	stopReason, _ = promptErrorOutcome(core.HarnessKindClaude, claude, &claudeDiagnostic, "")
 	if stopReason != core.QuotaStopReason {
 		t.Fatalf("stop reason %q", stopReason)
@@ -254,7 +254,7 @@ func TestACodexUsageLimitEndsAsAQuotaStopWithAReadableWarning(t *testing.T) {
 
 	// Another Codex error names its kind when it has no sentence of its own.
 	bare := acpTestsRPCError(rpcCodeInternalError, "Internal error", map[string]any{"codexErrorInfo": "responseStreamDisconnected"})
-	bareDiagnostic := core.TurnDiagnosticFromACP(bare)
+	bareDiagnostic := core.TurnDiagnosticFromACP(core.HarnessKindCodex, bare)
 	stopReason, warning = promptErrorOutcome(core.HarnessKindCodex, bare, &bareDiagnostic, "")
 	if stopReason != promptErrorStopReason {
 		t.Fatalf("stop reason %q", stopReason)
@@ -268,7 +268,7 @@ func TestACodexUsageLimitEndsAsAQuotaStopWithAReadableWarning(t *testing.T) {
 	auth := acpTestsRPCError(rpcCodeInternalError, "Internal error", map[string]any{
 		"message": "Request failed", "type": "authentication_error",
 	})
-	authDiagnostic := core.TurnDiagnosticFromACP(auth)
+	authDiagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, auth)
 	_, warning = promptErrorOutcome(core.HarnessKindClaude, auth, &authDiagnostic, "Request failed")
 	if warning == nil {
 		t.Fatal("a warning that carries an auth code is never left out")
@@ -293,6 +293,77 @@ func TestAnAuthRequiredPromptFailureCarriesTheCredentialMarker(t *testing.T) {
 	}
 	if core.AuthFailureSignature(core.HarnessKindClaude, other) {
 		t.Fatal(other)
+	}
+}
+
+func TestCodexQuotaErrorsThroughPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		harness     core.HarnessKind
+		failure     map[string]any
+		stop, reset string
+	}{
+		{"spend", core.HarnessKindCodex, map[string]any{"code": -32003, "message": "Project spending cap reached"}, core.QuotaStopReason, ""},
+		{"reset", core.HarnessKindCodex, map[string]any{"code": -32003, "message": "Allowance exhausted", "data": map[string]any{"poolId": "codex", "meterId": "primary", "resetsAt": "2026-10-06T18:00:00Z", "_meta": map[string]any{"jetbrains": map[string]any{"air": map[string]any{"sessionFailure": map[string]any{"category": "limit", "title": "Allowance exhausted", "actions": []any{}}}}}}}, core.QuotaStopReason, "2026-10-06T18:00:00Z"},
+		{"auth", core.HarnessKindCodex, map[string]any{"code": -32000, "message": "Authentication required"}, promptErrorStopReason, ""},
+		{"other bridge", core.HarnessKindClaude, map[string]any{"code": -32003, "message": "Forbidden"}, promptErrorStopReason, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, stream := acpTestsDuplex(64 * 1024)
+			go func() {
+				bridge := acpTestsBridge(stream)
+				for {
+					request, ok := bridge.next(t)
+					if !ok {
+						return
+					}
+					id := request["id"]
+					var response any
+					switch request["method"] {
+					case "initialize":
+						response = acpTestsResult(id, map[string]any{"protocolVersion": 1})
+					case "session/new":
+						response = acpTestsResult(id, map[string]any{"sessionId": "quota", "modes": map[string]any{"currentModeId": "agent", "availableModes": []any{map[string]any{"id": "agent", "name": "Agent"}, map[string]any{"id": "auto", "name": "Auto"}, map[string]any{"id": "default", "name": "Default"}}}})
+					case "session/prompt":
+						response = map[string]any{"jsonrpc": "2.0", "id": id, "error": tc.failure}
+					default:
+						if id == nil {
+							continue
+						}
+						response = acpTestsResult(id, map[string]any{})
+					}
+					if !bridge.send(response) {
+						return
+					}
+				}
+			}()
+			requests := newCommandChannel(4)
+			queue := newRuntimeEventQueue(64)
+			spec := reloadFallbackSpec(tc.harness)
+			spec.ResumeSession = nil
+			driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, queue, NewShared[*OpenedSession](nil), false)
+			sendTestCommand(requests, acpTestsPromptRequest("task", "Do the task"))
+			for {
+				event := acpTestsExpectEvent(t, queue.rx, driver, 5*time.Second, "prompt finishes", "driver stays open")
+				if finished, ok := event.(core.RuntimeEventPromptFinished); ok {
+					if finished.StopReason != tc.stop || finished.Diagnostic == nil || finished.Diagnostic.IsUsageLimit() != (tc.stop == core.QuotaStopReason) {
+						t.Fatalf("finished: %#v", finished)
+					}
+					reset := ""
+					if finished.Diagnostic.ResetAt != nil {
+						reset = *finished.Diagnostic.ResetAt
+					}
+					if reset != tc.reset {
+						t.Fatalf("reset %q, want %q", reset, tc.reset)
+					}
+					break
+				}
+			}
+			requests.rx.Close()
+			driver.waitBriefly(5 * time.Second)
+			driver.abort()
+			client.Close()
+		})
 	}
 }
 

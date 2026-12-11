@@ -2015,7 +2015,7 @@ func promptFailureWarning(harness core.HarnessKind, err *acp.RPCError) string {
 	// weekly limit as ACP `auth_required` with a 403 message (R4-7), and the
 	// credential marker would both mislabel it and ask for a credential sync.
 	if err.Code == acp.ErrorCodeAuthRequired {
-		diagnostic := core.TurnDiagnosticFromACP(err)
+		diagnostic := core.TurnDiagnosticFromACP(harness, err)
 		if diagnostic.IsUsageLimit() {
 			return "prompt failed (usage limit reached): " + acpErrorText(err)
 		}

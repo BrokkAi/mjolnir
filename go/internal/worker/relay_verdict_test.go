@@ -1840,7 +1840,7 @@ func TestMcodeStaleTurnRetryRequiresCurrentTypedEvidenceAndNoQuestion(t *testing
 		if row.confirmed {
 			relay.recordMcodeStaleTurn("turn-0001")
 		}
-		diagnostic := core.TurnDiagnosticFromACP(acpTestsRPCError(rpcCodeInternalError, "Internal error", map[string]any{
+		diagnostic := core.TurnDiagnosticFromACP(row.harness, acpTestsRPCError(rpcCodeInternalError, "Internal error", map[string]any{
 			"code": "local_session_busy", "retryable": row.confirmed, "reason": "turn-wait-timeout",
 		}))
 		journalTestComplete(t, relay, "turn-0001", core.RelayCommandOutcomePrompt{
