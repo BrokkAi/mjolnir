@@ -130,6 +130,10 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
   Rationale: the daemon keeps the session for its lifetime, so memory held while idle costs the user's other GPU work. `bucket` keeps peak and idle memory near 1.4 GiB at every length real requests reach, and drops back to about 2.3 GiB after a maximum-length request. `simple` keeps whatever the largest request needed (9.8 GiB), and `disabled` spikes higher even at 1,024 tokens. A small GPU that runs out of memory on a rare long request escalates only that request, under the previous decision. The initializer setting gave no measured saving.
   Date/Author: 2026-12-11, agent, from Milestone 1 and 1b measurements.
 
+- Decision: host memory has no hard acceptance threshold. Instead, find where the memory goes and take reasonable steps to shrink it. This replaces the "at most 450 MiB" gate.
+  Rationale: the 450 MiB target came from one spike sample at the low end of a measured 425-499 MiB spread; the production median is about 491 MiB, against about 785 MiB for the CPU path. A scratch smaps diff attributes about +316 MiB to unnamed native mappings and +140 MiB to Go heap, and restricting Vulkan to the NVIDIA driver changes nothing. The user asked to "figure out what's going on and take reasonable steps to shrink the memory footprint without a hard gate that you obsess over at any cost". The investigation covers Go heap retention (likely shared with the CPU path), host copies of initializers used by CPU-placed nodes (the WebGPU EP's `enableInt64` option may move int64 Gather and shape operations to the GPU), the CPU arena, prepacking and the model proto. Each change is judged by its saving, its risk and score parity.
+  Date/Author: 2026-12-11, user (review of the Milestone 2 gates).
+
 ## Outcomes & Retrospective
 
 Nothing yet beyond the spike. Record results at the end of each milestone.
@@ -402,7 +406,7 @@ Milestone 2 is accepted when all of the following hold on the development host:
 
 - The focused tests, the opt-in artifact test and the opt-in WebGPU model test pass. The WebGPU model test fails, not skips, when it was requested and no WebGPU session loaded.
 - The smoke recipe in `Concrete Steps` passes in an isolated instance. The daemon logs a fresh, scored Stage-1 result with provider `WebGPU` for the second session's request, after the classifier's session-loaded line, from the same PID, and `nvidia-smi` shows that daemon process holding GPU memory. A session-loaded line alone does not pass.
-- `guardian_eval measure --gpu` reports host anonymous memory added at load of at most 450 MiB (spike: 423) and a long-input p50 of at most 2.5 s (spike: 1.8 s).
+- Host memory added at load is investigated and reduced where reasonable, and the measured medians and spread are recorded for WebGPU and for the CPU path. There is no hard threshold (see the `Decision Log`). Long-input p50 is at most 2.5 s (spike: 1.8 s), measured when the host is not heavily loaded.
 - The full `cal_eval` and `challenge` comparisons, for both WebGPU and the bundle's CPU session, show identical row sets and zero new denial escapes.
 - Under `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` and under `VK_ICD_FILENAMES=/nonexistent.json`, the daemon logs one INFO line saying no eligible GPU was found, never downloads the `-webgpu` target, and scores on the 1.23 CPU bundle.
 - With `gpu_device = 0` set, the daemon logs the WARN and scores on the CPU.
@@ -527,3 +531,5 @@ Revision note (2026-12-11, review round 5): the smoke test's measured request no
 Revision note (2026-12-11, deferred review round 6 findings): Milestone 2 acceptance now requires the scored second-session smoke request, not just a session-loaded line. Milestones 3 and 4 now compare WebGPU side by side with the provider it replaces (1.23 CPU on the Mac, DirectML on Windows), on the same machine and inputs, before the default changes. The user chose to push the plan first and fix these in this revision, which rides with Milestone 2.
 
 Revision note (2026-12-11, Milestone 2 review check-in): `guardian_eval measure` no longer reads GPU telemetry; the user chose this after four review rounds of findings in that sampling. GPU memory is observed by an external `nvidia-smi` sampler matched to `measure`'s PID and timestamped phase boundaries, with 5-second idle windows. The Windows DirectML baseline uses `measure --provider directml`.
+
+Revision note (2026-12-11, Milestone 2 gate decision): the 450 MiB host-memory gate is replaced by an investigation and reasonable reductions, with the measured figures recorded. The latency gate is kept, measured on a lightly loaded host.
