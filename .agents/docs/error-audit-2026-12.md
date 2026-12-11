@@ -4,6 +4,14 @@ Work list for `.agents/plans/sentry-error-reporting.md` Milestone 2. Line number
 
 Static audit of current checkout. Four calls in `controller_move_session_test_fixtures.go` are test support, excluded from production counts and listed separately. Server is code in the daemon process, split out as requested; shared libraries show their likely process and ambiguity. P is a conservative potential exposure flag, not proof that every occurrence contains private data. L means a same-object loop/retry or reconnect path is plausible, with the basis shown; other request-driven calls can of course recur across requests. C records what must be traced before assigning a definitive level.
 
+## Milestone 1 decisions: daemon and server
+
+| Site (file and message) | Decision | Reason |
+|---|---|---|
+| `daemon_pprof.go`: MJ_DAEMON_PPROF_ADDR must be a loopback IP address and port such as 127.0.0.1:6061; pprof is off | WARN | Invalid optional profiler configuration disables profiling; the daemon continues. |
+| `daemon_pprof.go`: MJ_DAEMON_PPROF_ADDR must be a loopback address; pprof is off | WARN | Non-loopback optional profiler configuration disables profiling; the daemon continues. |
+
+
 | Site | Message | Attributes (key=value expression) | Process | Class and reason | Flags |
 |---|---|---|---|---|---|
 | go/internal/chat/chat_active.go:345 | chat transcript projection failed | detail=detail | CLI/TUI | C — need to trace error origin, cancellation/retry and whether failure reaches the requesting user | P: error/panic/free text may include paths, command output or user data |

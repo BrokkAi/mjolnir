@@ -24,12 +24,12 @@ func startPprofListener(ctx context.Context) func() {
 	}
 	parsed, err := netip.ParseAddrPort(address)
 	if err != nil {
-		slog.Error("MJ_DAEMON_PPROF_ADDR must be a loopback IP address and port such as 127.0.0.1:6061; pprof is off",
+		slog.Warn("MJ_DAEMON_PPROF_ADDR must be a loopback IP address and port such as 127.0.0.1:6061; pprof is off",
 			"address", address, "error", err)
 		return func() {}
 	}
 	if !parsed.Addr().IsLoopback() {
-		slog.Error("MJ_DAEMON_PPROF_ADDR must be a loopback address; pprof is off", "address", address)
+		slog.Warn("MJ_DAEMON_PPROF_ADDR must be a loopback address; pprof is off", "address", address)
 		return func() {}
 	}
 	listener, err := net.Listen("tcp", parsed.String())
