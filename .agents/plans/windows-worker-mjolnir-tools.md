@@ -12,6 +12,9 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Review fixes keep an empty Codex hook list as an array through repeated cleanup and update shared assertions for the Windows hook and worker forms. All 1,397 native worker tests were exercised in isolated groups after the full run hit existing Windows-lane failures; the changed mailbox and registration tests passed. Live harness proofs remain pending.
+- [ ] (2026-12-11) Prepared target-aware Claude hooks and Claude, Codex and Kimi worker-root registrations, with native Windows tests. Codex removes a retained Mjolnir shell hook and keeps mailbox delivery at turn boundaries; relay tests cover a child report and a session message queued mid-turn. Windows integration gates stay closed; the unique-message proofs against pinned harnesses and live tool checks remain pending.
+- [ ] (2026-12-11) Added local-file streaming input to the shared Windows store runner for the memory-seed subcommand; each confirmed-miss retry reopens the file. The Windows seed implementation and live memory proof remain pending.
 - [x] (2026-12-11) Switched the Windows case-sensitive authorization fixture to the shared long-path, share-delete opener after it landed on master.
 - [ ] (2026-12-11) Memory replica and baseline paths use target OS syntax; direct seeding and live memory checks remain pending.
 
@@ -44,6 +47,19 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision: on Windows, Claude uses a direct worker command and argument list. Codex does not install a per-thread mailbox hook; its messages arrive at the turn boundary until the codex-acp fork launches the worker directly. Codex-acp 1.15.1 forwards hooks as TOML; Codex 0.170.0 invokes command hooks through its selected Windows shell, PowerShell, while Claude 2.1.326's SDK accepts a command and args. The notice must explain the Codex timing.
+  The shared worker_runtime_subagents_test.go assertions were otherwise unassigned and now verify both platform forms under the standing ownership rule.
+  Date/Author: 2026-12-10, parent.
+
+- Decision: defer mj-memory staging and its live tool check to Milestone 5. Milestone 2 checks mj-agents, mj-review and mj-util and proves unique Claude and Codex mailbox messages reach the pinned harnesses.
+  Date/Author: 2026-12-10, parent.
+
+- Decision: the Windows memory-seed subcommand uses the shared host-store runner over SSH, with a local file reopened for its confirmed-miss retry and the existing stderr framing. This excludes a stalled pipe producer from the runner. On local Windows, call the same seed operation in-process. The parent authorized this add-only input method in the upgrade track's windows_store_runner.go.
+  Date/Author: 2026-12-11, parent.
+
+- Decision: session creation and borrowed-child creation may take the memory-seed lock while owning their new session's worker permit, matching the existing POSIX path and tracked by #1991. The asynchronously scheduled create does not extend the registration admission scope when the seed blocks. Move and resume seed wiring wait for the milestones that lift their Windows refusals.
+  Date/Author: 2026-12-11, parent.
 
 - Decision: compute seed siblings and legacy profile-relative memory paths with the target OS; worker-local paths use the same target helpers with the native OS. Added target path helpers and their call sites in otherwise unassigned core/target_path.go and core/worker_launch.go, plus worker_launch_memory_paths_test.go, under the standing ownership rule.
   Date/Author: 2026-12-11, tools implementer after review.
@@ -128,7 +144,7 @@ The managed-harness track owns the harness preparation path in `worker_runtime_h
 
 Milestone 1 makes the helper connections platform-neutral. Change `go/internal/workermcp/mcp_stdio.go`, `go/internal/workermcp/memory_mcp_history.go`, `go/internal/worker/mailbox_hook.go` and `go/internal/worker/worker_runtime_root_owner.go` to connect through `core.ConnectLocalStream` and use `net.Conn` (or the existing `Local*` stream types) instead of Unix socket types, keeping deadlines and half-close behavior. Check that every server accept loop finishes the authentication handshake before reading a request, drops a connection whose handshake fails, and removes its descriptor on shutdown. Decide whether the root-owner startup probe skipped at `worker_runtime_unix.go:1862` should run on Windows (read what it protects; the root lock may already cover it) and record the answer. Remove `supportsWorkerIntegrations()` and its guards. Port the endpoint and mailbox tests named in Surprises & Discoveries so they use the Local API and run on Windows (remove each Unix build constraint that exists only because of a fixture; keep it where the behavior is genuinely Unix-only), and drive the mailbox stream with more than 64 KiB (`AGENTS.md` "Subprocess Rules").
 
-Milestone 2 makes staging target-aware and removes the launch gates. Everything the daemon stages for a Windows target must use Windows paths (the helpers in `go/internal/core/target_path.go`), the root executable `<worker-root>\hel.exe`, and no POSIX shell syntax. Rework the Claude mailbox hook and the Kimi MCP registration in `worker_binary_staging.go` (around 117-173) accordingly, using the hook form chosen per the Decision Log; read the pinned Claude Code (version in `go/internal/core/harness_runtime.go`; its package is in the managed install the managed-harness track builds, or download the pinned tarball from the npm registry to read it) to decide. For Codex, read the pinned `@brokkai/codex-acp` bridge source to see how it runs the per-thread hook and give it what it accepts. Then remove the gates in `worker_launch.go` (413-440, 1024-1037, 1071-1075, 1091), the history strip (`worker_runtime_unix.go:1820`, `acp_launch.go:390`) and the MCP launch definitions' Unix-only guard (`acp_launch_unix.go`). Replace assertions in `go/internal/workerlaunch/worker_launch_unix_test.go` around line 869 that expect "no integration on Windows" with positive checks of the Windows launch file for Claude, Codex and Kimi. Change the Windows notice so it no longer says MCP tools are missing. Prove it live once the managed harness is on `master`: a Windows session's agent lists the Mjolnir tools.
+Milestone 2 makes staging target-aware and removes the launch gates. Everything the daemon stages for a Windows target must use Windows paths (the helpers in `go/internal/core/target_path.go`), the root executable `<worker-root>\hel.exe`, and no POSIX shell syntax. Rework the Claude mailbox hook and Kimi tool registrations to use the direct worker path and arguments chosen in the Decision Log. On Windows, Codex uses turn-boundary mailbox delivery rather than a per-thread shell hook. The Kimi memory registration and history support belong to Milestone 5. Then remove the gates in `worker_launch.go` (413-440, 1024-1037, 1071-1075, 1091), the MCP launch definitions' Unix-only guard (`acp_launch_unix.go`). Replace assertions in `go/internal/workerlaunch/worker_launch_unix_test.go` around line 869 that expect "no integration on Windows" with positive checks of the Windows launch file for Claude, Codex and Kimi. Change the Windows notice so it no longer says MCP tools are missing. Prove it live once the managed harness is on `master`: a Windows session's agent lists the Mjolnir tools.
 
 Milestone 3 proves children, messages and utilities end to end on `minastirith`. Give `targets_cleanup.go:259` and the park and wake paths Windows forms (Windows paths, `hel.exe`, the Windows command builders in `go/internal/core/targets_windows_ssh.go`; never a composed POSIX script). Run the `mj-util` monitor through Git for Windows bash in a Job Object; resolve bash like `sessionruntime.POSIXShell` and report a missing binary. Then show live: the agent spawns a child (which runs on the same Windows target), the child finishes, and its report arrives through the mailbox hook; the child is parked, a message wakes it and it answers; closing the child cleans up its directories; a message sent to the session from another session arrives; `gh_subscribe` is accepted and a monitor command runs; the tools still work after the daemon restarts while the worker keeps running.
 
@@ -191,13 +207,13 @@ Interface text: refusal and notice strings the daemon writes, including the Wind
 
 Milestone 1 is accepted when the ported endpoint and mailbox tests pass on Linux and natively on `minastirith`, including the more-than-64-KiB mailbox case, and `rg -n 'net.Dial\("unix"|DialUnix|UnixConn' go/internal/workermcp go/internal/worker` shows no direct Unix dialing left outside `_unix` files.
 
-Milestone 2 is accepted when, in a live Windows session in `win-tools` running the managed harness, the agent asked "List the names of your MCP tools" names tools from `mj-agents`, `mj-review`, `mj-util` and `mj-memory`, and the staged files name `<worker-root>\hel.exe`, not a store path.
+Milestone 2 is accepted when, in a live Windows session in `win-tools` running the managed harness, the agent asked "List the names of your MCP tools" names tools from `mj-agents`, `mj-review` and `mj-util`, and the staged files name `<worker-root>\hel.exe`, not a store path. A unique message must reach Claude at a tool boundary and Codex at turn end. The `mj-memory` check is in Milestone 5.
 
 Milestone 3 is accepted when the live Windows session spawns a child that answers "CHILD-OK"; the parent session receives that report between tool calls without being prompted again; a message to the parked child wakes it and it answers "WOKEN-OK"; closing the child removes its worker and profile directories; a message sent from another session in the same instance arrives; a monitor command runs; and the same calls work after `mj --instance win-tools daemon restart`.
 
 Milestone 4 is accepted when, in a live Windows session, `git push` of an unreviewed commit to the scratch remote is refused with the gate's message; `request_review` followed by a clean verdict lets the same push through; an earlier `pre-push` hook still runs; the ported hook tests and the new path-matching test pass natively; and the enforcement results for each pinned harness are recorded in this plan, with issues filed for any harness that does not enforce.
 
-Milestone 5 is accepted when a new Windows session reads a project memory written on the host and a memory the session writes reaches the host.
+Milestone 5 is accepted when `mj-memory` appears in the live Windows tool check, a new Windows session reads a project memory written on the host, and a memory the session writes reaches the host.
 
 
 ## Idempotence and Recovery
