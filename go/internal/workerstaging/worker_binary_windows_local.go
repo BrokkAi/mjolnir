@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -37,8 +38,14 @@ func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer st
 	if err := os.MkdirAll(workerRoot, 0o700); err != nil {
 		return fmt.Errorf("create local worker directory %s: %w", workerRoot, rustIOError(err))
 	}
+	launchBody, err := os.ReadFile(launchConfig)
+	if err != nil {
+		return fmt.Errorf("read local worker launch configuration: %w", err)
+	}
+	if err := ApplyWorkerLaunchReplacement(nil, &sessiontypes.WorkerLaunchRefreshPlan{LocalPath: filepath.Join(workerRoot, "launch.json"), LocalBody: launchBody}); err != nil {
+		return fmt.Errorf("install local worker launch configuration: %w", err)
+	}
 	for _, file := range []struct{ source, name, what string }{
-		{launchConfig, "launch.json", "launch configuration"},
 		{ownership, "ownership.json", "ownership marker"},
 		{peer, "peer.json", "peer metadata"},
 	} {

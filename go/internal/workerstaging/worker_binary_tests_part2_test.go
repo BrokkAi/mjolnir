@@ -304,7 +304,7 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 			Run()
 		return
 	}
-	body := []byte(strings.Repeat("x", 150_000))
+	body := []byte(strings.Repeat("x", 150_000) + strings.Replace(core.WorkerBuildStamp(), core.PackageVersion, "3.3.0", 1))
 	sum := sha256.Sum256(body)
 	digest := core.LowerHex(sum[:])
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -342,14 +342,17 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 	if serveErr := <-served; serveErr != nil {
 		t.Fatal(serveErr)
 	}
-	requireErrorContains(t, err, "missing worker build stamp")
+	requireErrorContains(t, err, "has build 3.3.0")
 	cached := filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), digest, "hel")
 	if fixtureExists(cached) {
 		t.Fatal("a stale download was cached")
 	}
 	writeFixture(t, cached, body)
-	_, err = DownloadWorker(url, digest, "x86_64-unknown-linux-musl")
-	requireErrorContains(t, err, "missing worker build stamp")
+	snapshot := WorkerBinarySourceSnapshotCapture(core.CurrentDataLayout().PinnedWorkersDir(), func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return WorkerBinaryAvailabilityRemote{URL: url, SHA256: digest, Triple: "x86_64-unknown-linux-musl"}, nil
+	})
+	_, err = snapshot.Resolve("x86_64", WorkerBinaryRequirementWindows)
+	requireErrorContains(t, err, "has build 3.3.0")
 }
 
 // digestExecutor answers every command with installedLine, as a target's

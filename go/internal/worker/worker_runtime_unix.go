@@ -3046,6 +3046,7 @@ func applyProfileConfiguration(
 	status *async.WatchCell[preparationSnapshot],
 ) (profileRegistration bool, boundaryMailboxHookAvailable bool, mailboxDeliveryMode *core.MailboxDeliveryMode, err error) {
 	credentialsEndpoint, credentialsErr := credentialEndpoint(config)
+
 	credentialHome := func() (string, error) {
 		if credentialsErr != nil {
 			return "", errors.New(credentialsErr.Error())
@@ -3104,6 +3105,22 @@ func applyProfileConfiguration(
 	// Do not advertise profile integrations while their endpoints and
 	// platform registrations are unavailable.
 	if !workerIntegrationRegistrationsReady() {
+		if config.Harness == core.HarnessKindClaude && credentialsErr == nil {
+			environment := maps.Clone(baseEnvironment)
+			if environment == nil {
+				environment = map[string]string{}
+			}
+			maps.Copy(environment, config.Environment)
+			home, ok := homeFromEnvironment(environment)
+			if ok {
+				if err := excludeDefaultClaudeInstructions(root, config.SessionID, credentialsEndpoint.Home, &home); err != nil {
+					return false, false, nil, err
+				}
+			}
+		}
+		if !supportsToolCache() {
+			return false, false, nil, nil
+		}
 		return false, false, nil, linkCache()
 	}
 
@@ -3383,8 +3400,8 @@ func applyProfileEnvironmentDelta(config *core.WorkerLaunchConfig, before map[st
 		}
 	}
 	for _, name := range append(slices.Clone(config.ExcludedEnvironment), core.FastinoKeyEnvironment) {
-		delete(environment, name)
-		delete(spec.Environment, name)
+		removeEnvKey(environment, name)
+		removeEnvKey(spec.Environment, name)
 	}
 }
 
@@ -3516,10 +3533,15 @@ func prepareHarnessPrivateWithLoginTimeout(
 	for _, name := range []string{core.SessionGitConfigIncludePath, core.SessionManagedSubagentEnv, core.SessionRawLaunchRecordEnv, core.SessionMessageMCPEnv, core.SessionProjectToolsRoots} {
 		delete(sessionEnvironment, name)
 	}
-	if err := restoreMbxLauncher(root, workerHome, sessionEnvironment); err != nil {
-		return nil, err
+	if supportsToolCache() {
+		if err := restoreMbxLauncher(root, workerHome, sessionEnvironment); err != nil {
+			return nil, err
+		}
 	}
 	noGithubCredentials := config.NoGithubCredentials
+	if noGithubCredentials {
+		config.ExcludedEnvironment = credentialFreeExclusions(config.ExcludedEnvironment, sessionEnvironment)
+	}
 	var gitConfigInclude *string
 	if include, ok := config.TargetEnvironment[core.SessionGitConfigIncludePath]; ok {
 		gitConfigInclude = &include

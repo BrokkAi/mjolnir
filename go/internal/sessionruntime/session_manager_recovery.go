@@ -207,13 +207,11 @@ func RefreshWorkerLaunchIfStale(executor core.CommandExecutor, plan *sessiontype
 				return nil
 			}
 		}
-		return core.AtomicWriteExisting(plan.LocalPath, plan.LocalBody)
-	}
-	if targets.InstalledDigestMatches(executor, &plan.InstalledDigest, plan.ExpectedSHA256) {
+	} else if targets.InstalledDigestMatches(executor, &plan.InstalledDigest, plan.ExpectedSHA256) {
 		return nil
 	}
-	if _, err := plan.Replace.Execute(executor); err != nil {
-		return fmt.Errorf("replace stale relay worker launch config: %w", workerstaging.WindowsPrivateWriteError(err))
+	if err := workerstaging.ApplyWorkerLaunchReplacement(executor, plan); err != nil {
+		return fmt.Errorf("replace stale relay worker launch config: %w", err)
 	}
 	return nil
 }

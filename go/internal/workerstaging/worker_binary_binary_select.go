@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -258,6 +259,9 @@ func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor co
 		return RecoveryWorkerSource{Path: path, Digest: digest}, err
 	}
 	result := snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: requirement}]
+	if result.Error != "" {
+		return RecoveryWorkerSource{}, errors.New(result.Error)
+	}
 	digest, err := pinnedWorkerDigest(snapshot, result.Availability)
 	if err != nil {
 		return RecoveryWorkerSource{}, err
@@ -267,7 +271,7 @@ func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor co
 		return RecoveryWorkerSource{Path: source.Path, Digest: digest}, nil
 	case WorkerBinaryAvailabilityRemote:
 		path := filepath.Join(snapshot.cacheRoot, digest, "hel")
-		if !isFile(path) {
+		if !remoteWorkerVerified(snapshot.cacheRoot, digest) {
 			path, err = DownloadWorker(source.URL, digest, source.Triple)
 			if err != nil {
 				return RecoveryWorkerSource{}, err
@@ -301,11 +305,7 @@ func materializeWorkerSource(source WorkerBinaryAvailability) (string, error) {
 	case WorkerBinaryAvailabilityLocal:
 		path = source.Path
 	case WorkerBinaryAvailabilityRemote:
-		downloaded, err := DownloadWorker(source.URL, source.SHA256, source.Triple)
-		if err != nil {
-			return "", err
-		}
-		path = downloaded
+		return DownloadWorker(source.URL, source.SHA256, source.Triple)
 	default:
 		return "", errors.New("no worker source")
 	}
@@ -382,7 +382,44 @@ func binarySelectFromUTF8(text []byte) (string, error) {
 	return string(text), nil
 }
 
+var verifiedRemoteWorkers sync.Map
+var remoteWorkerChecks sync.Map
+
+func remoteWorkerKey(root, digest string) string {
+	return filepath.Join(root, strings.ToLower(digest), "hel")
+}
+
+func remoteWorkerVerified(root, digest string) bool {
+	_, ok := verifiedRemoteWorkers.Load(remoteWorkerKey(root, digest))
+	return ok
+}
+
+func rememberVerifiedRemoteWorker(root, digest string) {
+	verifiedRemoteWorkers.Store(remoteWorkerKey(root, digest), struct{}{})
+}
+
 func DownloadWorker(url, expectedSHA256, triple string) (string, error) {
+	if err := ValidateWorkerSHA256(expectedSHA256); err != nil {
+		return "", err
+	}
+	root := core.CurrentDataLayout().PinnedWorkersDir()
+	if remoteWorkerVerified(root, expectedSHA256) {
+		return remoteWorkerKey(root, expectedSHA256), nil
+	}
+	gate, _ := remoteWorkerChecks.LoadOrStore(remoteWorkerKey(root, expectedSHA256), &sync.Mutex{})
+	gate.(*sync.Mutex).Lock()
+	defer gate.(*sync.Mutex).Unlock()
+	if remoteWorkerVerified(root, expectedSHA256) {
+		return remoteWorkerKey(root, expectedSHA256), nil
+	}
+	path, err := downloadWorker(url, expectedSHA256, triple)
+	if err == nil {
+		rememberVerifiedRemoteWorker(root, expectedSHA256)
+	}
+	return path, err
+}
+
+func downloadWorker(url, expectedSHA256, triple string) (string, error) {
 	if err := ValidateWorkerSHA256(expectedSHA256); err != nil {
 		return "", err
 	}

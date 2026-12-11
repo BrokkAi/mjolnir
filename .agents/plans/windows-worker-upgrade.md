@@ -16,7 +16,7 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1e8ff0be769e597877cdebe4179a8156/findings.md` of that session's clone).
 - [x] (2026-12-10) Milestone 1: Go store, promotion, verified repair and collection pushed as ca7edfc2d; native tests and Windows CI lane 48670271420 passed.
 - [x] (2026-12-11) Milestone 2 landed on master as 678e21e7b, including the host-store runner, Windows control contract and ownership probe. The worker-store filesystem boundary was extracted after the Windows CI import-closure failure; native store tests and the import guard passed.
-- [ ] Follow-up #2012: local Windows recovery prepares its store pin outside admission, promotes without the store lock, and applies the SSH missing-executable ownership rule; an identified owner can be stopped before destroy removes its root. Round 5 fixes remove the local preflight probe and the Windows worker-test import cycle; validation passed and review continues.
+- [ ] Follow-up #2012: local Windows recovery prepares its store pin outside admission, promotes without the store lock, and applies the SSH missing-executable ownership rule; an identified owner can be stopped before destroy removes its root. Round 7 unifies launch replacement and validates cached URL pins during startup capture; validation and review continue.
 - [ ] Milestone 3: remove the daemon's Windows skip, after the managed-harness track's Milestone 4 is on `master`; live proof on `minastirith`, including deferral while busy or with a live shell, recovery after interruption, and the store race on a separate Windows host.
 
 
@@ -46,6 +46,10 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 
 ## Decision Log
+
+- Decision: one launch-config replacement writes local Windows roots atomically in-process for install, restart and recovery. Capture verifies warm URL pins alongside local pins before publishing the startup snapshot; cold downloads are verified on publication and successful checks are memoized by digest. The startup capture does not download remote artifacts.
+  Date/Author: 2026-12-11, repository owner and parent after #2012 round 6 check-in.
+
 
 - Decision: skip the local Windows preflight liveness probe; the admitted observation alone decides whether preparation is needed. Move the Windows launcher recovery integration assertion to sessionruntime so worker tests do not import daemon staging or runtime packages.
   Date/Author: 2026-12-11, parent after #2012 round 5 review.

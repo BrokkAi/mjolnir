@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -569,17 +571,54 @@ func configureGitWithoutCredentials(ctx context.Context, root string, environmen
 	return writeExecutable(filepath.Join(paths.bin, launcherGit), wrapper)
 }
 
+// credentialFreeExclusions names every inherited variable removed by the
+// credential-free Git setup so launch composition cannot restore it.
+func credentialFreeExclusions(excluded []string, environments ...map[string]string) []string {
+	add := func(name string) {
+		if !slices.ContainsFunc(excluded, func(existing string) bool { return envKeyMatches(existing, name) }) {
+			excluded = append(excluded, name)
+		}
+	}
+	for _, name := range core.GithubAuthenticationEnvironment {
+		add(name)
+	}
+	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_SSH", "GIT_SSH_COMMAND", originalGitConfigGlobal} {
+		add(name)
+	}
+	for _, environment := range environments {
+		for name := range environment {
+			key := name
+			if runtime.GOOS == "windows" {
+				key = strings.ToUpper(key)
+			}
+			if isIndexedGitConfigName(key, "KEY") || isIndexedGitConfigName(key, "VALUE") {
+				add(name)
+			}
+		}
+	}
+	return excluded
+}
+
 func credentialFreeEnvironment(root string, environment map[string]string) {
 	core.RemoveGithubAuthenticationEnvironment(environment)
 	for _, name := range []string{"GIT_CONFIG_PARAMETERS", "GIT_SSH", "GIT_SSH_COMMAND"} {
-		delete(environment, name)
+		removeEnvKey(environment, name)
 	}
-	environment["GH_CONFIG_DIR"] = filepath.Join(root, "gh-without-credentials")
-	environment["GIT_CONFIG_GLOBAL"] = filepath.Join(root, "gitconfig")
-	environment["MJ_GITHUB_CREDENTIALS"] = "disabled"
-	environment["GIT_CONFIG_NOSYSTEM"] = "1"
-	environment["GIT_TERMINAL_PROMPT"] = "0"
-	environment["GIT_ASKPASS"] = "/bin/false"
+	askpass := ""
+	if !sessionLaunchersArePrograms {
+		askpass = "/bin/false"
+	}
+	for name, value := range map[string]string{
+		"GH_CONFIG_DIR":         filepath.Join(root, "gh-without-credentials"),
+		"GIT_CONFIG_GLOBAL":     filepath.Join(root, "gitconfig"),
+		"MJ_GITHUB_CREDENTIALS": "disabled",
+		"GIT_CONFIG_NOSYSTEM":   "1",
+		"GIT_TERMINAL_PROMPT":   "0",
+		"GIT_ASKPASS":           askpass,
+	} {
+		removeEnvKey(environment, name)
+		environment[name] = value
+	}
 }
 
 // SeedContainerGithubToken keeps the GitHub token that the controller put in

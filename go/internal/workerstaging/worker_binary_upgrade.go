@@ -445,10 +445,16 @@ func ReplaceInstalledWorkerLaunchConfig(ctx context.Context, executor core.Comma
 	if err != nil {
 		return err
 	}
-	for _, command := range plan.Replace.Commands {
-		if _, err := targets.ExecuteChecked(executor, command); err != nil {
-			return WindowsPrivateWriteError(err)
-		}
+	return ApplyWorkerLaunchReplacement(executor, &plan)
+}
+
+// ApplyWorkerLaunchReplacement writes a launch configuration to an existing root.
+func ApplyWorkerLaunchReplacement(executor core.CommandExecutor, plan *sessiontypes.WorkerLaunchRefreshPlan) error {
+	if plan.LocalPath != "" {
+		return core.AtomicWriteExisting(plan.LocalPath, plan.LocalBody)
+	}
+	if _, err := plan.Replace.Execute(executor); err != nil {
+		return WindowsPrivateWriteError(err)
 	}
 	return nil
 }
@@ -635,19 +641,23 @@ func upgradeSerdeJSONPretty(value any) ([]byte, error) {
 }
 
 func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, launch *core.WorkerLaunchConfig) error {
-	// A Windows host runs the harness as it provides it (`Ambient`): there is
-	// no managed install to prepare.
-	if !launch.RequiresHarnessPreparation() || locator.HostOS().IsWindows() {
+	if !launch.RequiresHarnessPreparation() {
 		return nil
 	}
-	if err := targets.EnsureRoomFor(locator,
-		[]string{targets.HarnessCachePath(locator), launch.HarnessHome},
-		func() (uint64, error) { return 0, nil }, "install the managed harness"); err != nil {
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		// The storage board does not yet measure Windows SSH hosts (#1967).
+		config := targets.WindowsWorkerFile(workerRoot, "launch.json")
+		if windows.Local() {
+			config = filepath.Join(workerRoot, "launch.json")
+		}
+		command := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"prepare-harness", "--config", config})
+		_, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
 		return err
 	}
-	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{
-		workerRoot + "/hel", "worker", "prepare-harness", "--config", workerRoot + "/launch.json",
-	})
+	if err := targets.EnsureRoomFor(locator, []string{targets.HarnessCachePath(locator), launch.HarnessHome}, func() (uint64, error) { return 0, nil }, "install the managed harness"); err != nil {
+		return err
+	}
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{workerRoot + "/hel", "worker", "prepare-harness", "--config", workerRoot + "/launch.json"})
 	_, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
 	return err
 }

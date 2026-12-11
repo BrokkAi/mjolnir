@@ -1,7 +1,5 @@
 // Port of the tests in mj-worker-review/src/capture.rs (push_tests).
 
-//go:build unix
-
 package workerreview
 
 import (
@@ -14,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // versionGit reports a fixed `git version` and runs every other command
@@ -34,7 +33,7 @@ func (g versionGit) Run(root string, command *checkpoint.GitCommand) (checkpoint
 // on main and origin's HEAD set.
 func pushTestRepository(t *testing.T) string {
 	t.Helper()
-	temp := t.TempDir()
+	temp := core.ShortTempDir(t)
 	origin := filepath.Join(temp, "origin.git")
 	root := filepath.Join(temp, "checkout")
 	if err := os.Mkdir(origin, 0o777); err != nil {
@@ -565,8 +564,8 @@ func TestPushCaptureShowsNonTextConflictsResolvedToTheMergeTreeSide(t *testing.T
 
 // Hard-won: 9be41400f: macOS rejects the non-UTF-8 filesystem fixture.
 func TestPushCaptureShowsConflictedPathsThatAreNotUtf8(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("macOS rejects file names that are not UTF-8")
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		t.Skip("macOS and Windows cannot create arbitrary non-UTF-8 file names")
 	}
 	name := "image-\xff.bin"
 	temp := pushTestRepository(t)
@@ -1088,8 +1087,8 @@ func TestInvalidRemoteHeadDisablesStackedCaptureEvenWithMainRef(t *testing.T) {
 }
 
 func TestNonUtf8BranchAndRemoteRefsDoNotBlockCapture(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("Git on macOS rejects non-UTF-8 ref names; Linux covers the byte-preserving paths")
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		t.Skip("macOS and Windows cannot pass arbitrary non-UTF-8 ref names; Linux covers these paths")
 	}
 	temp := pushTestRepository(t)
 	root := filepath.Join(temp, "checkout")

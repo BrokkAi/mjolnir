@@ -333,11 +333,13 @@ func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	excluded := slices.Clone(config.ExcludedEnvironment)
 	excluded = append(excluded, core.FastinoKeyEnvironment)
 	if config.NoGithubCredentials {
-		for _, name := range core.GithubAuthenticationEnvironment {
-			if !slices.ContainsFunc(excluded, func(existing string) bool { return envKeyMatches(existing, name) }) {
-				excluded = append(excluded, name)
+		inherited := map[string]string{}
+		for _, entry := range os.Environ() {
+			if name, value, ok := strings.Cut(entry, "="); ok {
+				inherited[name] = value
 			}
 		}
+		excluded = credentialFreeExclusions(excluded, inherited, config.Environment, config.TargetEnvironment)
 	}
 	environment := make(map[string]string, len(config.Environment))
 	maps.Copy(environment, config.Environment)
