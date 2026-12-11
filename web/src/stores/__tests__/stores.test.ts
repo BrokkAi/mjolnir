@@ -258,13 +258,30 @@ describe('session store: snapshot and stream frames', () => {
     expect(selectSessionRow(sessions(), 's1')).toBeDefined();
     expect(sessions().missingSessions.s1).toBeUndefined();
     // A 404 from the replacement daemon cannot be ordered against the previous daemon's
-    // stream, so a row from that run (even at a higher sequence) leaves it missing.
-    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone', cursor: { ...cursor(2), incarnation: 'replacement' } }, { status: 404 }) });
+    // stream: a row from that run (even at a higher sequence) is not applied, and the current
+    // daemon is asked instead. Its second 404 keeps the session missing.
+    let lookups = 0;
+    let exists = false;
+    mockFetch({ '/api/v1/sessions/s1/row': () => {
+      lookups += 1;
+      return exists
+        ? jsonResponse({ row: liveRow('s1', { title: 'Imported' }) })
+        : jsonResponse({ error: 'gone', cursor: { ...cursor(2), incarnation: 'replacement' } }, { status: 404 });
+    } });
     await expect(sessions().ensureSessionDetail('s1', { force: true })).rejects.toThrow();
     sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 9 }));
     expect(selectSessionRow(sessions(), 's1')).toBeUndefined();
+    await vi.waitFor(() => expect(lookups).toBe(2));
+    await vi.waitFor(() => expect(sessions().details['s1']?.request).toBeUndefined());
     expect(sessions().missingSessions.s1).toBeTruthy();
-    // A later frame of the replacement daemon's own run, or a successful read, shows it again.
+    // If the current daemon does hold it (published again under another run), its answer shows it.
+    exists = true;
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 10 }));
+    await vi.waitFor(() => expect(selectSessionRow(sessions(), 's1')?.title).toBe('Imported'));
+    expect(sessions().missingSessions.s1).toBeUndefined();
+    // A later frame of the replacement daemon's own run also counts as newer.
+    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone', cursor: { ...cursor(2), incarnation: 'replacement' } }, { status: 404 }) });
+    await expect(sessions().ensureSessionDetail('s1', { force: true })).rejects.toThrow();
     const replacement = snapshot([liveRow('s1')], { sequence: 3 });
     replacement.cursor.incarnation = 'replacement';
     sessions().applySnapshot(replacement);

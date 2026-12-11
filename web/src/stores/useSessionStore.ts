@@ -431,9 +431,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     const { sessions: _sessions, cursor, interned: _interned, ...meta } = snapshot;
     decisionCardBatch = null;
+    const unordered: string[] = [];
     set(state => {
       for (const id of Object.keys(rows)) {
-        if (!streamRowIsNewer(state.missingSessions[id], cursor)) delete rows[id];
+        const order = streamRowOrder(state.missingSessions[id], cursor);
+        if (order === 'unordered') unordered.push(id);
+        if (order !== 'newer') delete rows[id];
       }
       const membershipChanges = [
         ...Object.values(state.sessionsById).filter(row => !rows[row.id]),
@@ -466,6 +469,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       conversationVersions: versions ? { ...versions } : state.conversationVersions,
     }; });
     pruneElicitationSubmissionsForSessions(get().sessionsById);
+    revalidateMissing(unordered);
   },
 
   applyFrame: frame => {
@@ -559,8 +563,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return [id, row ? resolveSessionInterned(row, interned) : null] as const;
     });
     if (frame.metadata.decision_cards !== undefined) decisionCardBatch = null;
+    const unordered: string[] = [];
     set(current => {
-      const changes = resolvedChanges.filter(([id, row]) => !row || streamRowIsNewer(current.missingSessions[id], frame.cursor));
+      const changes = resolvedChanges.filter(([id, row]) => {
+        if (!row) return true;
+        const order = streamRowOrder(current.missingSessions[id], frame.cursor);
+        if (order === 'unordered') unordered.push(id);
+        return order === 'newer';
+      });
       const sessionsChanged = changes.length > 0;
       const detailChangedIds = frame.detail_changed ?? [];
       const sessionsById = sessionsChanged ? { ...current.sessionsById } : current.sessionsById;
@@ -658,6 +668,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
     });
     pruneElicitationSubmissionsForSessions(get().sessionsById);
+    revalidateMissing(unordered);
     return true;
   },
 
@@ -873,14 +884,26 @@ function catalogEpochs(state: SessionState, membershipChanges: SessionRow[], sus
 }
 
 /**
- * Whether a stream row for a session is newer than the 404 that marked it missing. Only a later
- * sequence of the same daemon run proves that; a frame from another run (the previous daemon's
- * stream still draining during a handoff, say) cannot be ordered against the lookup, so it does
- * not count, and a successful /row read remains the way back. A 404 without a cursor (an older
- * daemon) is cleared by any row.
+ * How a stream row for a session orders against the 404 that marked it missing. A later sequence
+ * of the same daemon run is newer and clears the marker; an earlier one is stale. A row from
+ * another run (the previous daemon's stream still draining during a handoff, or a session
+ * published again by a replacement daemon) cannot be ordered against the lookup, so it is not
+ * applied and the current daemon is asked instead (`revalidateMissing`). A 404 without a cursor
+ * (an older daemon) is cleared by any row.
  */
-function streamRowIsNewer(missing: true | RuntimeCursor | undefined, cursor: RuntimeCursor): boolean {
-  return !missing || missing === true || (cursor.incarnation === missing.incarnation && cursor.sequence > missing.sequence);
+function streamRowOrder(missing: true | RuntimeCursor | undefined, cursor: RuntimeCursor): 'newer' | 'stale' | 'unordered' {
+  if (!missing || missing === true) return 'newer';
+  if (cursor.incarnation !== missing.incarnation) return 'unordered';
+  return cursor.sequence > missing.sequence ? 'newer' : 'stale';
+}
+
+/** Let the current daemon settle sessions the stream could not order against their 404. */
+function revalidateMissing(ids: readonly string[]): void {
+  for (const id of ids) {
+    void useSessionStore.getState().ensureSessionDetail(id, { force: true }).catch(() => {
+      // A second 404 stamps the marker with the current run; other failures stay on the record.
+    });
+  }
 }
 
 function clearMissing(missing: Record<string, true | RuntimeCursor>, ids: string[]): Record<string, true | RuntimeCursor> {
