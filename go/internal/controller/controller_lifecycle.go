@@ -3755,7 +3755,6 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	if session.State.IsActive() {
 		return "", false, fmt.Errorf("refusing to destroy active session %s", sessionID)
 	}
-	placementGone := loss != nil && loss.StillMatches(&session, &c.Config)
 	operation, err := store.LoadMoveOperation(sessionID)
 	if err != nil {
 		return "", false, err
@@ -3764,7 +3763,6 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 		if err := c.CleanupPreparedMoveDestination(ctx, operation, executor); err != nil {
 			return "", false, err
 		}
-		CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 	}
 	owns, known := c.State.OwnsEnvironment(sessionID)
 	if !known {
@@ -3783,18 +3781,18 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 		}
 	}
 	if err := c.removeRawLaunchRecord(&session, executor); err != nil {
-		lost, checkErr := rawLaunchFailureOnLostPlacement(&session, loss, placementGone, err)
-		if checkErr != nil {
-			return "", false, checkErr
-		}
-		var windowsErr windowsDestroyCleanupError
-		if !lost && (errors.As(err, &windowsErr) || errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation)) {
-			var outcome DestroyOutcome
-			_, failure := outcome.cleanup(err, &session, "raw launch record", destroyCleanupRequired, executor, false)
-			return "", false, failure
+		var lookup rawLaunchLookupError
+		if errors.As(err, &lookup) {
+			return "", false, err
 		}
 		slog.Warn("Failed to remove raw launch record during stopped session destroy; continuing",
 			"session_id", session.ID, "target_id", session.TargetTemplateID, "error", alternateErrorText(err))
+	}
+	if executor.CancellationRequested() {
+		return "", false, errors.New("destroy cancelled before removing session data")
+	}
+	if operation != nil {
+		CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 	}
 	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint); err != nil {
 		return "", false, err
@@ -4212,21 +4210,15 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		}
 		if operation != nil {
 			moveCleanup := c.CleanupPreparedMoveDestination(ctx, operation, executor)
-			movePolicy := cleanup
-			if loss != nil {
-				movePolicy = destroyCleanupRequired
-			}
 			if _, err := outcome.cleanup(
 				moveCleanup,
 				&session,
 				"prepared Move destination",
-				movePolicy,
+				cleanup,
 				executor,
-				false,
 			); err != nil {
 				return DestroyOutcome{}, err
 			}
-			CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 		}
 		owns, known := c.State.OwnsEnvironment(sessionID)
 		if !known {
@@ -4248,7 +4240,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 					if !matched {
 						return false
 					}
-					_, err := outcome.cleanup(remoteErr, &session, "session environment", cleanup, executor, true)
+					_, err := outcome.cleanup(remoteErr, &session, "session environment", cleanup, executor)
 					return err == nil
 				}
 			}
@@ -4258,24 +4250,22 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		default:
 			environmentCleanup = destroySessionEnvironments(ctx, &session, &c.Config, executor, branch)
 		}
-		environmentPolicy := cleanup
-		if loss != nil {
-			environmentPolicy = destroyCleanupRequired
-		}
-		if _, err := outcome.cleanup(environmentCleanup, &session, "session environment", environmentPolicy, executor, false); err != nil {
+		if _, err := outcome.cleanup(environmentCleanup, &session, "session environment", cleanup, executor); err != nil {
 			return DestroyOutcome{}, err
 		}
 		rawErr := c.removeRawLaunchRecord(&session, executor)
-		lostRaw, err := rawLaunchFailureOnLostPlacement(&session, loss, placementGone, rawErr)
-		if err != nil {
+		var lookup rawLaunchLookupError
+		if errors.As(rawErr, &lookup) {
+			return DestroyOutcome{}, rawErr
+		}
+		if _, err := outcome.cleanup(rawErr, &session, "raw launch record", cleanup, executor); err != nil {
 			return DestroyOutcome{}, err
 		}
-		rawPolicy := cleanup
-		if loss != nil && !lostRaw {
-			rawPolicy = destroyCleanupRequired
+		if executor.CancellationRequested() {
+			return DestroyOutcome{}, errors.New("destroy cancelled before removing session data")
 		}
-		if _, err := outcome.cleanup(rawErr, &session, "raw launch record", rawPolicy, executor, lostRaw); err != nil {
-			return DestroyOutcome{}, err
+		if operation != nil {
+			CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 		}
 		if err := retireWorkerRestartIntent(ctx, sessionID); err != nil {
 			return DestroyOutcome{}, err
@@ -4323,47 +4313,17 @@ const removeLaunchRecordScript = "dir=$1; id=$2; " +
 	"rm -f \"$common/mj/sessions/$id/launch\" || exit 1; " +
 	"rmdir \"$common/mj/sessions/$id\" 2>/dev/null || true"
 
-type rawLaunchRemoteError struct{ cause error }
+type rawLaunchLookupError struct{ cause error }
 
-func (e rawLaunchRemoteError) Error() string { return e.cause.Error() }
-func (e rawLaunchRemoteError) Unwrap() error { return e.cause }
-
-func rawLaunchFailureOnLostPlacement(session *core.SessionRecord, loss *ConfirmedTargetLoss, placementGone bool, err error) (bool, error) {
-	var remoteErr rawLaunchRemoteError
-	if !placementGone || !errors.As(err, &remoteErr) {
-		return false, nil
-	}
-	environment, lookupErr := store.SessionEnvironment(session.ID)
-	if lookupErr != nil {
-		return false, lookupErr
-	}
-	return environment == nil || environment.Placement.Target == nil ||
-		(reflect.DeepEqual(environment.Placement.Target, loss.target) &&
-			optionalMachineIDEqual(environment.Placement.MachineID, loss.machineID) &&
-			environment.Placement.TargetTemplateID == loss.targetTemplateID), nil
-}
-
-type windowsDestroyCleanupError struct{ cause error }
-
-func (e windowsDestroyCleanupError) Error() string { return e.cause.Error() }
-func (e windowsDestroyCleanupError) Unwrap() error { return e.cause }
-
-func windowsDestroyCleanupFailure(locator *core.TargetsTargetLocator, err error) error {
-	if err == nil {
-		return nil
-	}
-	if _, windows := targets.WindowsTargetOf(locator); windows {
-		return windowsDestroyCleanupError{cause: err}
-	}
-	return err
-}
+func (e rawLaunchLookupError) Error() string { return e.cause.Error() }
+func (e rawLaunchLookupError) Unwrap() error { return e.cause }
 
 // RawLaunchRecordBackend resolves the same durable placement used by
 // environment retirement, even after the environment has been reclaimed.
 func RawLaunchRecordBackend(session *core.SessionRecord, config *core.Config) (core.TargetsTargetLocator, error) {
 	environment, err := store.SessionEnvironment(session.ID)
 	if err != nil {
-		return core.TargetsTargetLocator{}, err
+		return core.TargetsTargetLocator{}, rawLaunchLookupError{cause: err}
 	}
 	if environment != nil && environment.Placement.Target != nil {
 		placement := environment.Placement
@@ -4409,10 +4369,10 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		if _, windows := targets.WindowsTargetOf(&locator); windows {
 			output, err := workerstaging.RunWindowsWorkerOperationForRecovery(executor, &locator, []string{"remove-raw-launch-record", "--checkout", projectDirectory, "--session-id", session.ID})
 			if err != nil {
-				return rawLaunchRemoteError{cause: windowsDestroyCleanupFailure(&locator, workerstaging.WindowsCleanupPreparationFailure(fmt.Errorf("remove remote raw launch record; retry destroy: %w", err)))}
+				return fmt.Errorf("remove remote raw launch record: %w", err)
 			}
 			if output.Status != 0 {
-				return rawLaunchRemoteError{cause: windowsDestroyCleanupFailure(&locator, fmt.Errorf("remote raw launch record removal failed: %s", strings.TrimSpace(core.LossyUTF8(output.Stderr))))}
+				return fmt.Errorf("remote raw launch record removal failed: %s", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
 			}
 			return nil
 		}
@@ -4426,10 +4386,10 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		})
 		output, err := executor.Execute(&spec)
 		if err != nil {
-			return rawLaunchRemoteError{cause: fmt.Errorf("remove remote raw launch record: %w", err)}
+			return fmt.Errorf("remove remote raw launch record: %w", err)
 		}
 		if output.Status != 0 {
-			return rawLaunchRemoteError{cause: fmt.Errorf("remote raw launch record removal failed: %s", strings.TrimSpace(core.LossyUTF8(output.Stderr)))}
+			return fmt.Errorf("remote raw launch record removal failed: %s", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
 		}
 		return nil
 	default:
@@ -4555,19 +4515,9 @@ const (
 	destroyCleanupBestEffort
 )
 
-func (d *DestroyOutcome) cleanup(result error, session *core.SessionRecord, resource string, policy destroyCleanup, executor core.CommandExecutor, lostPlacement bool) (bool, error) {
+func (d *DestroyOutcome) cleanup(result error, session *core.SessionRecord, resource string, policy destroyCleanup, executor core.CommandExecutor) (bool, error) {
 	if result == nil {
 		return true, nil
-	}
-	if executor.CancellationRequested() {
-		return false, result
-	}
-	if errors.Is(result, workerstaging.ErrWindowsWorkerNeedsPreparation) && !lostPlacement {
-		return false, workerstaging.WindowsCleanupPreparationFailure(result)
-	}
-	var windowsErr windowsDestroyCleanupError
-	if !lostPlacement && errors.As(result, &windowsErr) {
-		return false, core.RefusalPreconditionf("Windows cleanup on this machine failed; the session was kept. Retry Destroy. If the machine is gone for good, open Settings > Machines, remove it and any other SSH entry for that host, save, then run Destroy again.").Wrap(result)
 	}
 	if policy == destroyCleanupRequired || executor.CancellationRequested() {
 		return false, result

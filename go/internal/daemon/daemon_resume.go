@@ -1135,48 +1135,7 @@ func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string
 // The phone already accepted its destroy under a hold. It cannot wait for
 // preparation; a missing helper is reported and prepared after that hold ends.
 func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest, prepare bool) (startedLifecycle, error) {
-	var loss *controller.ConfirmedTargetLoss
 	if prepare {
-		candidate, err := blocking(ctx, func() (*controller.ConfirmedTargetLoss, error) {
-			loaded, err := controller.ControllerLoad()
-			if err != nil {
-				return nil, err
-			}
-			session := loaded.State.Sessions.GetShared(sessionID)
-			if session == nil {
-				return nil, nil
-			}
-			runtime := session.TargetRuntime
-			if runtime == nil {
-				environment, err := store.SessionEnvironment(sessionID)
-				if err != nil {
-					return nil, err
-				}
-				if environment != nil {
-					runtime = environment.Placement.Runtime
-				}
-			}
-			if runtime == nil || !runtime.HostOS().IsWindows() {
-				return nil, nil
-			}
-			removed, found, err := controller.RemovedPlacementLossWithError(session, &loaded.Config)
-			if err != nil || !found {
-				return nil, err
-			}
-			return &removed, nil
-		})
-		if err != nil {
-			return startedLifecycle{}, err
-		}
-		if candidate != nil {
-			attached, err := r.lossAffectedWorkerIsAttached(ctx, sessionID)
-			if err != nil {
-				return startedLifecycle{}, err
-			}
-			if !attached {
-				loss = candidate
-			}
-		}
 		if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
 			return startedLifecycle{}, err
 		}
@@ -1185,7 +1144,7 @@ func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, s
 	return r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID, struct {
 		V0 bool
 		V1 destroyRequest
-	}{V0: index, V1: request}, loss)
+	}{V0: index, V1: request}, nil)
 }
 
 // Destroys one finished reviewer child the way a parent's suspend stops

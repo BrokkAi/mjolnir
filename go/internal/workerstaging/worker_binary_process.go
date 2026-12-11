@@ -64,7 +64,7 @@ func runOwnedWorkerStop(owner *store.WorkerPermit, executor core.CommandExecutor
 			if fallbackErr == nil && missing {
 				return nil
 			}
-			return WindowsCleanupPreparationFailure(fmt.Errorf("worker stop unknown (status %d): %w", output.Status, fallbackErr))
+			return fmt.Errorf("worker stop unknown (status %d): %w", output.Status, fallbackErr)
 		}
 		if err != nil {
 			return err
@@ -118,7 +118,7 @@ func (ControlWorker) ResolveWindowsControlFailure(executor core.CommandExecutor,
 
 func (ControlWorker) RunWindowsStoreOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
 	output, err := RunWindowsWorkerOperationForRecovery(executor, locator, args)
-	return output, WindowsCleanupPreparationFailure(err)
+	return output, err
 }
 
 func (ControlWorker) StageControlWorker(caller core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, root string) error {

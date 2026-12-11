@@ -16205,11 +16205,6 @@
         "internal/chat/chat.go"
       ]
     },
-    "This Windows host needs the current worker build. Destroy the session from the desktop app or the command line, which prepare the host first.": {
-      "in": [
-        "internal/workerstaging/windows_cleanup_prepare.go"
-      ]
-    },
     "This action is available in the web viewer.": {
       "in": [
         "internal/client/settings_view.go"
@@ -17256,11 +17251,6 @@
     "Windows PowerShell is unavailable; cannot write the WSL clipboard": {
       "in": [
         "internal/chat/clipboard.go"
-      ]
-    },
-    "Windows cleanup on this machine failed; the session was kept. Retry Destroy. If the machine is gone for good, open Settings > Machines, remove it and any other SSH entry for that host, save, then run Destroy again.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
       ]
     },
     "Windows clipboard helper returned an unsupported format": {
