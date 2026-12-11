@@ -119,6 +119,7 @@ func runCaptured(t testing.TB, command *exec.Cmd) core.ProcessOutput {
 
 // Hard-won: a06334f2e2: redirected bare mj started the daemon and consumed first-launch placement.
 func TestRedirectedBareMjLeavesFirstLaunchPlacementUnset(t *testing.T) {
+	t.Parallel()
 	root := newTempRoot(t, "mj-bare-")
 	config := filepath.Join(root, "config")
 	data := filepath.Join(root, "data")
@@ -154,6 +155,7 @@ func TestRedirectedBareMjLeavesFirstLaunchPlacementUnset(t *testing.T) {
 // successful management request, proving that the daemon does not wait for
 // the external service before it begins serving.
 func TestDaemonStartsAStoppedAppleContainerRuntimeWithoutDelayingServing(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("Rust compiles this test for macOS only")
 	}
@@ -300,6 +302,7 @@ exit 64
 // carries `mj` as its program name.
 // Hard-won: 3374ef7ddf: Launch finding R13-9 found `/proc/self/exe daemon-run` made the daemon impossible to find as `mj`; the test checks its published process argv.
 func TestTheDaemonIsListedAsMjDaemonRun(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("Rust compiles this test for Linux only")
 	}
@@ -396,6 +399,7 @@ func readDaemonLaunch(t testing.TB, path string) core.DaemonLaunch {
 }
 
 func TestTheDaemonLaunchMovesFromTheCallerToItsOwnUserScope(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("Rust compiles this test for Linux only")
 	}

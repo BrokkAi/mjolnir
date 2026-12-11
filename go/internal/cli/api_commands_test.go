@@ -77,9 +77,6 @@ func TestNewSessionFastPathUsesSSHDaemonPathSemantics(t *testing.T) {
 }
 
 func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is #[cfg(unix)]")
-	}
 	root := t.TempDir()
 	probes := filepath.Join(root, "rust-veto-cf")
 	if err := os.MkdirAll(filepath.Join(probes, "nested"), 0o777); err != nil {

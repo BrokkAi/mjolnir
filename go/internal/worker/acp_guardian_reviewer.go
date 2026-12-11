@@ -149,7 +149,7 @@ func (g *Guardian) lockHost(ctx context.Context) (*HostSlot, error) {
 
 // review reviews one permission request. A nil input is no input.
 func (g *Guardian) review(ctx context.Context, request *schema.RequestPermissionRequest, input any, nativeChild bool, bridgeID string) GuardianDecision {
-	deadline := time.Now().Add(core.GuardianReviewTimeout)
+	deadline := time.Now().Add(durationOr(g.spec.guardianReviewTimeout, core.GuardianReviewTimeout))
 	toolCallID := string(request.ToolCall.ToolCallID)
 	if g.spec.TurnContext.GuardianTripped() {
 		slog.Info("several flagged actions were declined this turn; asking the person",

@@ -5,12 +5,11 @@ package cli
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"github.com/spf13/cobra"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -47,7 +46,7 @@ func simplePrepare(ctx context.Context, args simpleArgs) (tui.GoMode, error) {
 		return tui.GoMode{}, err
 	}
 	if !stdinAndStdoutAreTerminals() {
-		return tui.GoMode{}, errors.New("mj simple needs an interactive terminal")
+		return tui.GoMode{}, l10n.Errorf("mj simple needs an interactive terminal")
 	}
 	connected, err := ConnectOrStart(ctx)
 	if err != nil {
@@ -76,15 +75,15 @@ func simplePrepare(ctx context.Context, args simpleArgs) (tui.GoMode, error) {
 			break
 		}
 		if !found {
-			return tui.GoMode{}, errors.New("mj simple needs an enabled agent profile; add one in Settings → Agent Profiles and enable it first")
+			return tui.GoMode{}, l10n.Errorf("mj simple needs an enabled agent profile; add one in Settings → Agent Profiles and enable it first")
 		}
 	}
 	target, ok := config.Targets[simpleTargetID]
 	if !ok {
-		return tui.GoMode{}, fmt.Errorf("mj simple requires the built-in `%s` target; it is unavailable in this configuration", simpleTargetID)
+		return tui.GoMode{}, l10n.Errorf("mj simple requires the built-in `%s` target; it is unavailable in this configuration", simpleTargetID)
 	}
 	if _, local := target.(core.TargetTemplateLocalBare); !local {
-		return tui.GoMode{}, fmt.Errorf("mj simple requires `%s` to be a local bare target", simpleTargetID)
+		return tui.GoMode{}, l10n.Errorf("mj simple requires `%s` to be a local bare target", simpleTargetID)
 	}
 
 	projectDirectory := directory

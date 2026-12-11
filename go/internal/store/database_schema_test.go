@@ -30,7 +30,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = reviewCheckinCardsRevision
+const minimumCompatibleVersion int64 = finishedPinRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2815,6 +2815,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < finishedPinRevision {
+		schemaTestExecWhenColumn(t, connection, "mailbox_delivery_state", "pin_id", "ALTER TABLE mailbox_delivery_state DROP COLUMN pin_id")
+	}
 	if version < agentTextWatermarkRevision {
 		restorePre192AgentTextWatermark(t, connection)
 	}
@@ -5378,5 +5381,33 @@ func TestReusedStrictReaderRejectsCompatibilityEdit(t *testing.T) {
 	var mismatch core.StoreSchemaMismatch
 	if !errors.As(err, &mismatch) {
 		t.Fatalf("expected schema mismatch, got %v", err)
+	}
+}
+
+func TestFinishedPinForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	record := session("legacy-finish-pin", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	schemaTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ('legacy-finish-pin','subagent-finished-old',4,0)")
+	schemaTestExec(t, connection, "INSERT INTO materialized_sessions(session_id,last_agent_text_at_ms) VALUES ('legacy-finish-pin',42) ON CONFLICT(session_id) DO UPDATE SET last_agent_text_at_ms=42")
+	stampSchemaVersion(t, path, finishedPinRevision-1)
+	connection.Close()
+	migrated := schemaTestWriter(t, path)
+	defer migrated.Close()
+	var count int
+	schemaTestRow(t, migrated, "SELECT count(*) FROM pragma_table_info('mailbox_delivery_state') WHERE name='pin_id'", nil, &count)
+	if count != 1 {
+		t.Fatalf("pin_id columns = %d", count)
+	}
+	schemaTestExpectState(t, schemaTestState(t, migrated), schemaVersion, minimumCompatibleVersion)
+	var accepted int64
+	var pin sql.NullString
+	schemaTestRow(t, migrated, "SELECT accepted_ordinal,pin_id FROM mailbox_delivery_state WHERE session_id='legacy-finish-pin'", nil, &accepted, &pin)
+	if accepted != 4 || pin.Valid {
+		t.Fatalf("legacy receipt = %d, %v", accepted, pin)
+	}
+	if got := schemaTestInt(t, migrated, "SELECT last_agent_text_at_ms FROM materialized_sessions WHERE session_id='legacy-finish-pin'"); got != 42 {
+		t.Fatalf("watermark = %d", got)
 	}
 }

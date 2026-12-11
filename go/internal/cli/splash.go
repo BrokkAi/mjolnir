@@ -12,8 +12,6 @@ package cli
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"time"
 
@@ -22,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -148,7 +147,7 @@ func playUntilLoaded[T any](screen *dashboardScreen, loading *core.JoinHandle[sp
 	playback := startSplashPlayback()
 	draw := func() error {
 		if err := screen.terminal.draw(playback.render); err != nil {
-			return fmt.Errorf("draw the startup splash: %w", err)
+			return l10n.Errorf("draw the startup splash: %w", err)
 		}
 		return nil
 	}
@@ -175,7 +174,7 @@ func playUntilLoaded[T any](screen *dashboardScreen, loading *core.JoinHandle[sp
 		case <-loading.Done():
 			loaded, err := loading.Join(context.Background())
 			if err != nil {
-				return splashOutcome[T]{kind: splashFailed, err: fmt.Errorf("dashboard startup task failed: %w", err)}, nil
+				return splashOutcome[T]{kind: splashFailed, err: l10n.Errorf("dashboard startup task failed: %w", err)}, nil
 			}
 			if loaded.err != nil {
 				return splashOutcome[T]{kind: splashFailed, err: loaded.err}, nil
@@ -194,9 +193,9 @@ func playUntilLoaded[T any](screen *dashboardScreen, loading *core.JoinHandle[sp
 		case event, ok := <-screen.events:
 			switch {
 			case !ok:
-				return splashOutcome[T]{}, errors.New("terminal input closed during the startup splash")
+				return splashOutcome[T]{}, l10n.Errorf("terminal input closed during the startup splash")
 			case event.err != nil:
-				return splashOutcome[T]{}, fmt.Errorf("read terminal input during the startup splash: %w", event.err)
+				return splashOutcome[T]{}, l10n.Errorf("read terminal input during the startup splash: %w", event.err)
 			case isInterrupt(event.msg):
 				return splashOutcome[T]{kind: splashCancelled}, nil
 			}

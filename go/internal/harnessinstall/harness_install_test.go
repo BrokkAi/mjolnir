@@ -346,7 +346,7 @@ func harnessTestNoStaging(t *testing.T, root string) bool {
 func skipHarnessInstallOnWindows(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("managed harness installation is Unix only")
+		t.Skip("#1792: the pinned harness runtimes have no Windows artifact, so managed harness installation is Unix only")
 	}
 }
 

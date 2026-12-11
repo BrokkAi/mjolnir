@@ -24,14 +24,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// ec2RequireUnix is the `#[cfg(all(test, unix))]` of the Rust module.
-func ec2RequireUnix(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust tests of mj ec2 are #[cfg(unix)]")
-	}
-}
-
 // ec2TestCommand is a command that runs with the environment of this process
 // and these variables added.
 func ec2TestCommand(program string, arguments, environment []string) *exec.Cmd {
@@ -174,7 +166,6 @@ func ec2TestExpectInstanceState(t *testing.T, bin, state string) {
 }
 
 func TestSpotLaunchInventoryAndDestroyCancelRequest(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -222,7 +213,6 @@ func TestSpotLaunchInventoryAndDestroyCancelRequest(t *testing.T) {
 }
 
 func TestSpotLostLaunchResponseIsCleanableByOperation(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -250,7 +240,6 @@ func TestSpotLostLaunchResponseIsCleanableByOperation(t *testing.T) {
 }
 
 func TestDefinitiveLaunchRejectionsRemainCleanable(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -279,7 +268,6 @@ func TestDefinitiveLaunchRejectionsRemainCleanable(t *testing.T) {
 }
 
 func TestUncertainLaunchRetainsRecordUntilDiscoveryOrExplicitForget(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -366,7 +354,6 @@ func TestUncertainLaunchRetainsRecordUntilDiscoveryOrExplicitForget(t *testing.T
 }
 
 func TestDestroyRetainsAnAcknowledgedInstanceEc2DoesNotList(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -414,7 +401,6 @@ func TestDestroyRetainsAnAcknowledgedInstanceEc2DoesNotList(t *testing.T) {
 }
 
 func TestConfirmedTerminationSurvivesEc2DroppingTheInstanceFromInventory(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -448,7 +434,6 @@ func TestConfirmedTerminationSurvivesEc2DroppingTheInstanceFromInventory(t *test
 }
 
 func TestForgetUncertainAcceptsAnInstanceEc2DidNotList(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -476,7 +461,6 @@ func TestForgetUncertainAcceptsAnInstanceEc2DidNotList(t *testing.T) {
 }
 
 func TestForgetUncertainRefusesAnInstanceEc2ListsWithoutOperationTags(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -519,7 +503,6 @@ func TestForgetUncertainRefusesAnInstanceEc2ListsWithoutOperationTags(t *testing
 }
 
 func TestForgetUncertainRechecksAMissingInstanceEc2ListsAgain(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -557,7 +540,6 @@ func TestForgetUncertainRechecksAMissingInstanceEc2ListsAgain(t *testing.T) {
 }
 
 func TestRecordsWrittenBeforeAbsentInstanceRetentionFinishCleanup(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -597,7 +579,6 @@ func TestRecordsWrittenBeforeAbsentInstanceRetentionFinishCleanup(t *testing.T) 
 }
 
 func TestSpotCapacityRefusalsTryNextZone(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -650,7 +631,6 @@ func TestSpotCapacityRefusalsTryNextZone(t *testing.T) {
 }
 
 func TestSpotQuotaRefusalsSkipZonesButTryNextType(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -686,7 +666,6 @@ func TestSpotQuotaRefusalsSkipZonesButTryNextType(t *testing.T) {
 }
 
 func TestEc2CreateRequiresPositiveContainerDefaults(t *testing.T) {
-	ec2RequireUnix(t)
 	for _, test := range []struct {
 		sizes []string
 		kind  ErrorKind
@@ -709,7 +688,6 @@ func TestEc2CreateRequiresPositiveContainerDefaults(t *testing.T) {
 }
 
 func TestTuneAppliesTheKernelLimitsToAnExistingHost(t *testing.T) {
-	ec2RequireUnix(t)
 	if output := ec2FixtureOutput(t, ""); output != nil {
 		if !output.Status.Success() {
 			t.Fatalf("%s", output.Stderr)
@@ -767,7 +745,6 @@ func TestTuneAppliesTheKernelLimitsToAnExistingHost(t *testing.T) {
 }
 
 func TestCapacityPreferencesCleanRefusalsSkipRegionsAndPreserveInventoryHistory(t *testing.T) {
-	ec2RequireUnix(t)
 	if output := ec2FixtureOutput(t, ""); output != nil {
 		stdout := string(output.Stdout)
 		start := strings.Index(stdout, "{")
@@ -954,7 +931,6 @@ func TestCapacityPreferencesCleanRefusalsSkipRegionsAndPreserveInventoryHistory(
 
 // Hard-won: #1523: destroy kept a superseded candidate record across its lock wait.
 func TestDestroyResolvesAReplacedTargetRecordAfterTakingOwnership(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -1009,7 +985,6 @@ func TestDestroyResolvesAReplacedTargetRecordAfterTakingOwnership(t *testing.T) 
 }
 
 func TestCleanupFailureStopsCapacityFallbackAndRetainsRecoveryKeys(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -1052,7 +1027,6 @@ func TestCleanupFailureStopsCapacityFallbackAndRetainsRecoveryKeys(t *testing.T)
 }
 
 func TestUncertainLaunchAndErrorsAfterAcceptanceNeverLaunchAnotherCandidate(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -1101,7 +1075,6 @@ func TestUncertainLaunchAndErrorsAfterAcceptanceNeverLaunchAnotherCandidate(t *t
 }
 
 func TestAwsCliContractPreservesConfigurationAndKeysUntilTerminationSucceeds(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -1246,7 +1219,6 @@ func TestAwsCliContractPreservesConfigurationAndKeysUntilTerminationSucceeds(t *
 }
 
 func TestNitroCreateUsesEnclaveAmiAndVerifiedBootstrapBeforeRegistration(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -1412,7 +1384,6 @@ func TestNitroCreateUsesEnclaveAmiAndVerifiedBootstrapBeforeRegistration(t *test
 }
 
 func TestPodmanPreloadAndWorkerPrestageOverlap(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -1439,7 +1410,6 @@ func TestPodmanPreloadAndWorkerPrestageOverlap(t *testing.T) {
 }
 
 func TestMbxUploadFailureRemovesUnpublishedStaging(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -1464,12 +1434,11 @@ func TestMbxUploadFailureRemovesUnpublishedStaging(t *testing.T) {
 }
 
 func TestBootstrapFailureWaitsForRunningAndDefersEipUntilCloudInitFinishes(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
 	fixture := ec2FixtureDirectory(t)
-	ec2WriteExecutable(t, filepath.Join(fixture, "bin", "cloud-init"), "#!/bin/sh\nexit 1\n")
+	core.InstallScriptOnlyFake(filepath.Join(fixture, "bin"), "cloud-init", "exit 1\n")
 	root := core.Ec2RecordsDir()
 	err := ec2TestMustFail(t, ec2Create(ec2TestCreateArgs(), root))
 	if !strings.Contains(err.Error(), "retained for inspection") {
@@ -1507,7 +1476,6 @@ func TestBootstrapFailureWaitsForRunningAndDefersEipUntilCloudInitFinishes(t *te
 }
 
 func TestRefusedLaunchIsCleanedAndHistoryDoesNotBlockAnotherCreate(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -1560,8 +1528,10 @@ func TestRefusedLaunchIsCleanedAndHistoryDoesNotBlockAnotherCreate(t *testing.T)
 
 // Hard-won: 0703826: an optional image-pull failure stranded a ready, billable VM.
 func TestSshSetupSelectsExistingServiceUnit(t *testing.T) {
-	ec2RequireUnix(t)
 	setup, _, _ := strings.Cut(ec2SSHDScript, "# OpenSSH defaults (MaxSessions")
+	// The script runs on the EC2 host; here a POSIX shell stands in for it.
+	shell, err := core.POSIXShell()
+	check(t, err)
 	for _, test := range []struct {
 		available string
 		succeeds  bool
@@ -1569,7 +1539,7 @@ func TestSshSetupSelectsExistingServiceUnit(t *testing.T) {
 		directory := t.TempDir()
 		ec2WriteExecutable(t, filepath.Join(directory, "systemctl"),
 			"#!/bin/sh\nif [ \"$1\" = cat ]; then [ \"$2\" = \"$MJ_SSH_UNIT\" ]; else echo \"$*\" >> \"$MJ_SYSTEMCTL_LOG\"; fi\n")
-		command := ec2TestCommand("/bin/sh", []string{"-c", setup}, []string{
+		command := ec2TestCommand(shell, []string{"-c", setup}, []string{
 			"PATH=" + directory,
 			"MJ_SSH_UNIT=" + test.available,
 			"MJ_SYSTEMCTL_LOG=" + filepath.Join(directory, "calls"),
@@ -1776,7 +1746,6 @@ esac
 }
 
 func TestImageDownloadFailureWarnsAndRegistersTheUsableHost(t *testing.T) {
-	ec2RequireUnix(t)
 	if ec2FixtureChild(t, "Warning: dev image predownload failed") {
 		return
 	}
