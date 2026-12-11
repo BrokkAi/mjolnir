@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // quickReplyLabel is the label in front of a card's Quick reply input, and the
@@ -203,7 +204,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 // notificationCardText is everything a notification card says above its
 // buttons: unsent replies and errors, then the message, then why a form is not
 // drawn here.
-func (c *streamContext) notificationCardText(entry *NotificationEntry, active, inlineForm, formOpen bool) string {
+func (c *streamContext) notificationCardText(entry *NotificationEntry, active, inlineForm, formOpen, replyNotes bool) string {
 	dashboard := c.dashboard
 	pane := &dashboard.notifications
 	text := dashboard.selectedNotificationText(entry)
@@ -213,7 +214,7 @@ func (c *streamContext) notificationCardText(entry *NotificationEntry, active, i
 	}
 	replyError := ""
 	// Unsent-reply notes are for a card that can be replied to.
-	if reply, ok := pane.replies[sessionID]; ok && entry.allowsQuickReply() {
+	if reply, ok := pane.replies[sessionID]; ok && replyNotes && entry.allowsQuickReply() {
 		var messages []string
 		if reply.error != nil {
 			messages = append(messages, *reply.error)
@@ -333,7 +334,7 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	if inlineForm {
 		c.addFormBlock(stream, index, entry, dashboard.notificationFormDestination(entry), formHeight)
 	} else {
-		c.addWrappedText(stream, index, entry.sessionID, c.notificationCardText(entry, active, false, formOpen))
+		c.addWrappedText(stream, index, entry.sessionID, c.notificationCardText(entry, active, false, formOpen, true))
 	}
 
 	replyRow := -1
@@ -358,6 +359,95 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	return replyRow
 }
 
+// addElicitationCard renders a question in the Decisions stream.
+func (c *streamContext) addElicitationCard(stream *priorityStream, index int, entry *NotificationEntry, active bool) int {
+	dashboard := c.dashboard
+	sessionID := dashboard.notificationFormDestination(entry)
+	requestID := ""
+	if entry.published != nil && entry.published.Form != nil {
+		requestID = entry.published.Form.RequestID
+	}
+	formOpen := false
+	height := 0
+	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.SelectElicitationRequest(requestID) {
+		natural, ok := c.activeChat.ElicitationCardHeight(c.width)
+		formOpen = ok
+		if ok && c.height >= priorityFormChrome+priorityFormMinimum {
+			height = min(max(natural, priorityFormMinimum), max(c.height-priorityFormChrome-2, priorityFormMinimum))
+		}
+	}
+	permission := formOpen && c.activeChat.ElicitationIsToolPermission()
+	headline := ""
+	role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
+	found := false
+	if detail := (*dashboard.sessionDetails.Get())[sessionID]; detail != nil {
+		for _, request := range detail.pendingElicitations {
+			if request.ID == requestID || reviewer && request.ID == inner {
+				permission = request.ToolPermission != nil
+				if request.Title != nil {
+					headline = *request.Title
+				}
+				found = true
+				break
+			}
+		}
+	}
+	if !found && reviewer {
+		if request := dashboard.sessionReviewerQuestion(sessionID, role, inner); request != nil {
+			permission = request.ToolPermission != nil
+			if request.Title != nil {
+				headline = *request.Title
+			}
+		}
+	}
+	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		badge := " " + l10n.T("QUESTION") + " "
+		badgeStyle := chat.FocusControl()
+		if permission {
+			badge = " " + l10n.T("PERMISSION") + " "
+			badgeStyle = chat.Style{}.Foreground(chat.ThemePalette().Warning).Add(chat.ModifierBold)
+		}
+		status := ""
+		style := chat.Style{}.Foreground(chat.ThemePalette().SessionActivity)
+		if dashboard.PaneSessionIsSuspended(sessionID) {
+			status = l10n.T(decisionSuspendedTag)
+			style = chat.Style{}.Foreground(chat.ThemePalette().Warning)
+		} else if dashboard.sessionIsWorking(sessionID) {
+			status = chat.ThemeGlyphs().Bullet + " " + l10n.T("working")
+		}
+		statusWidth := 0
+		if status != "" {
+			statusWidth = min(cellWidth(status)+1, row.Dx())
+		}
+		leftWidth := max(row.Dx()-statusWidth, 0)
+		age := decisionAge(c.now.UnixMilli(), int64(entry.recency))
+		left := chat.LineFrom(chat.StyledSpan(badge, badgeStyle), chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", entry.project, entry.title, age), chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold)))
+		area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
+		dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
+		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, leftWidth))), area)
+		if statusWidth > 0 {
+			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(status, statusWidth-1, TruncatePlain), style))), uv.Rect(row.Max.X-statusWidth+1, row.Min.Y, statusWidth-1, 1))
+		}
+	})
+	if height > 0 {
+		c.addCardFormBlock(stream, index, entry, sessionID, height, true)
+	} else {
+		if headline != "" {
+			stream.addLine(index, chat.StyledLine(headline, chat.Style{}.Add(chat.ModifierBold)))
+		}
+		c.addWrappedText(stream, index, entry.sessionID, c.notificationCardText(entry, active, false, formOpen, false))
+	}
+	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		var buttons []streamButton
+		if dashboard.PaneSessionIsSuspended(sessionID) {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationResume), l10n.T("Resume"), true})
+		}
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true}, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
+		c.drawButtons(frame, row, entry, buttons)
+	})
+	return -1
+}
+
 // addWrappedText adds text as wrapped rows that can be selected, reusing
 // the session's cached layout when its text and the width are unchanged.
 func (c *streamContext) addWrappedText(stream *priorityStream, card int, sessionID, text string) {
@@ -379,6 +469,10 @@ func (c *streamContext) addWrappedText(stream *priorityStream, card int, session
 // live when the whole block is in view; otherwise its rows say so, since a form
 // cut by the window cannot be answered.
 func (c *streamContext) addFormBlock(stream *priorityStream, index int, entry *NotificationEntry, sessionID string, height int) {
+	c.addCardFormBlock(stream, index, entry, sessionID, height, false)
+}
+
+func (c *streamContext) addCardFormBlock(stream *priorityStream, index int, entry *NotificationEntry, sessionID string, height int, borderless bool) {
 	dashboard := c.dashboard
 	pane := &dashboard.notifications
 	start := len(stream.rows)
@@ -403,7 +497,12 @@ func (c *streamContext) addFormBlock(stream *priorityStream, index int, entry *N
 		if !dashboard.ChatInputAvailable(sessionID) {
 			activeChat.CancelComponentPointer()
 		}
-		surfaces := activeChat.DrawElicitationIn(frame, body, c.focused && !dashboard.ModalOpen())
+		var surfaces chat.FrameSurfaces
+		if borderless {
+			surfaces = activeChat.DrawElicitationCardIn(frame, body, c.focused && !dashboard.ModalOpen())
+		} else {
+			surfaces = activeChat.DrawElicitationIn(frame, body, c.focused && !dashboard.ModalOpen())
+		}
 		var formText *notificationFormText
 		if message, ok := activeChat.ElicitationMessageText(); ok {
 			width := 0

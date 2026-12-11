@@ -432,7 +432,7 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		lines = terminal.drawCombined(dashboard, chats)
 		// Hard-won: 1f62bc101: a hidden presentation could regain an old pressed button when it returned.
 		card = *dashboard.notificationsArea
-		at := point(lines[card.Min.Y:card.Max.Y], "Answer & Next")
+		at := point(lines[card.Min.Y:card.Max.Y], "Confirm")
 		press := mouseAtCell(leftButtonDown, at.X, card.Min.Y+at.Y)
 		requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, press))
 		tiny.drawPriority(dashboard, chats)
@@ -744,7 +744,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	terminal := newRatatuiTestTerminal(120, 44)
 	lines := terminal.drawCombined(dashboard, chats)
 	card := *dashboard.notificationsArea
-	at := point(lines[card.Min.Y:card.Max.Y], "Answer & Next")
+	at := point(lines[card.Min.Y:card.Max.Y], "Confirm")
 	press := mouseAtCell(leftButtonDown, at.X, card.Min.Y+at.Y)
 	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, press))
 	if surface, ok := chats["q2"].ElicitationPointerSurface(); !ok || surface != chat.ElicitationSurfaceNotification {

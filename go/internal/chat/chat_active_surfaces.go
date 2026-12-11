@@ -186,6 +186,34 @@ func (c *ActiveChat) DrawElicitationIn(frame *Frame, area uv.Rectangle, focused 
 	return surfaces
 }
 
+// ElicitationCardHeight is the borderless form's natural height.
+func (c *ActiveChat) ElicitationCardHeight(width int) (int, bool) {
+	if c.elicitation == nil {
+		return 0, false
+	}
+	return max(c.elicitation.naturalHeight(width+2)-2, 0), true
+}
+
+// ElicitationIsToolPermission reports the selected request's type.
+func (c *ActiveChat) ElicitationIsToolPermission() bool {
+	return c.elicitation != nil && c.elicitation.req.ToolPermission != nil
+}
+
+// DrawElicitationCardIn draws the same form body without a nested border.
+func (c *ActiveChat) DrawElicitationCardIn(frame *Frame, area uv.Rectangle, focused bool) FrameSurfaces {
+	c.selectElicitationSurface(ElicitationSurfaceNotification)
+	surfaces := NewFrameSurfaces()
+	if d := c.elicitation; d != nil {
+		frame.RenderWidget(Clear{}, area)
+		rendered := area
+		d.view.renderedArea = &rendered
+		d.view.form.BeginFrame()
+		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion)
+		d.finishSurface()
+	}
+	return surfaces
+}
+
 // ElicitationMessageText is the logical text whose row space this form
 // exposes for selection.
 func (c *ActiveChat) ElicitationMessageText() (string, bool) {

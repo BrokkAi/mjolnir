@@ -914,6 +914,31 @@ func TestPriorityNavigationKeysPassAroundAnInlineForm(t *testing.T) {
 	}
 }
 
+func TestPriorityDecisionsDrawsAnInlinePermissionWithoutAnInnerFrame(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := booleanQuestion("q1", false)
+	request.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "q1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, _ := formChat("q1", request)
+	lines := newRatatuiTestTerminal(120, 44).drawCombined(dashboard, map[string]*chat.ActiveChat{"q1": active})
+	text := strings.Join(lines, "\n")
+	for _, want := range []string{"PERMISSION", "Decline", "Cancel turn", "Go to Session", "Skip"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in permission card:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "╭ ×") {
+		t.Fatalf("permission form has an inner frame:\n%s", text)
+	}
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("the permission form is not interactive")
+	}
+}
+
 // A failure has nothing to reply to. Neither Enter nor Ctrl+Enter submits a
 // draft left on its session by an earlier card, a paste does not fill the
 // reply behind it, and Enter opens the session instead.
@@ -1696,7 +1721,7 @@ func TestAFormTakesNoInputUntilAFrameSettlesAScroll(t *testing.T) {
 func TestTheWheelPassesAFormThatCannotScrollAndStopsAtTheEndOfOneThatCan(t *testing.T) {
 	wheel := func(dashboard *DashboardState, kind tea.MouseButton) (tea.MouseMsg, uv.Position) {
 		area := *dashboard.notifications.formArea
-		at := uv.Pos(area.Min.X+area.Dx()/2, area.Min.Y+1)
+		at := uv.Pos(area.Min.X+area.Dx()/2, area.Min.Y+2)
 		return mouseAt(tea.MouseWheelMsg{Button: kind}, at), at
 	}
 
@@ -2562,6 +2587,9 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 	decLines := strings.Join(drawn(dashboard, 120, 60), "\n")
 	if strings.Contains(decLines, "1 of 2") || strings.Contains(decLines, "2 of 2") {
 		t.Fatalf("Decisions elicitation card must not render stack navigation:\n%s", decLines)
+	}
+	if !strings.Contains(decLines, "QUESTION") {
+		t.Fatalf("Decisions card has no question badge:\n%s", decLines)
 	}
 	if !strings.Contains(decLines, "Choose deployment target") {
 		t.Fatalf("Decisions elicitation card must show elicitation message:\n%s", decLines)

@@ -1186,6 +1186,11 @@ func (d *DashboardState) sessionHasReviewerQuestion(sessionID, requestID, role, 
 	if d.sessionHasPendingElicitationID(sessionID, requestID, "") {
 		return true
 	}
+	return d.sessionReviewerQuestion(sessionID, role, inner) != nil
+}
+
+// sessionReviewerQuestion resolves a review projection by its owner and id.
+func (d *DashboardState) sessionReviewerQuestion(sessionID, role, inner string) *core.ElicitationRequest {
 	for _, review := range d.sessionReviews(sessionID) {
 		switch review.Phase.(type) {
 		case core.TurnReviewPhaseWritingBrief, core.TurnReviewPhaseRunning:
@@ -1193,12 +1198,12 @@ func (d *DashboardState) sessionHasReviewerQuestion(sessionID, requestID, role, 
 			continue
 		}
 		for _, question := range review.Questions {
-			if review.OwnsReviewer(question.Role) && question.Role == role && question.Request.ID == inner && !core.IsPlanReviewID(question.Request.ID) {
-				return true
+			if review.OwnsReviewer(question.Role) && question.Role == role && question.Request.ID == inner && !core.IsPlanReviewID(inner) {
+				return &question.Request
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 // notificationFormDestination is the session whose chat holds the entry's
@@ -1880,6 +1885,8 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		}
 	}
 	switch {
+	case command == CommandIdNotificationResume:
+		return d.BeginResumeFor(sessionID)
 	case command == CommandIdNotificationOpen || (command == CommandIdNotificationDefault && blank):
 		action := d.focusSessionFromCPUReport(sessionID)
 		if !d.ViewingPriority() {

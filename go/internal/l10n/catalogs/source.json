@@ -163,6 +163,7 @@
     "decision option": {
       "recommended": {
         "in": [
+          "internal/chat/chat_elicitation.go",
           "internal/tui/decision_cards.go"
         ]
       }
@@ -3915,9 +3916,19 @@
         "internal/tui/decision_cards.go"
       ]
     },
+    "Alt+1-9 or Space choose option · Enter confirms": {
+      "in": [
+        "internal/chat/chat_elicitation.go"
+      ]
+    },
     "Alt+q 1-9 context": {
       "in": [
         "internal/tui/decision_cards.go"
+      ]
+    },
+    "Alt+←/→ steps": {
+      "in": [
+        "internal/chat/chat_elicitation.go"
       ]
     },
     "Amazon Bedrock usage billing": {
@@ -3969,16 +3980,6 @@
     "An image upload was interrupted. Re-paste the failed attachment to retry.": {
       "in": [
         "internal/chat/chat_input_state.go"
-      ]
-    },
-    "Answer & Next": {
-      "in": [
-        "internal/chat/chat_elicitation.go"
-      ]
-    },
-    "Answer & Next submits; Previous returns to unanswered questions": {
-      "in": [
-        "internal/chat/chat_elicitation.go"
       ]
     },
     "Answer failed: %s": {
@@ -4570,6 +4571,7 @@
     },
     "Cancel turn": {
       "in": [
+        "internal/chat/chat_elicitation.go",
         "internal/chat/chat_turn_control.go"
       ]
     },
@@ -5330,6 +5332,7 @@
     },
     "Confirm": {
       "in": [
+        "internal/chat/chat_elicitation.go",
         "internal/tui/dialogs_render.go"
       ]
     },
@@ -5360,6 +5363,7 @@
     },
     "Confirm option %d": {
       "in": [
+        "internal/chat/chat_elicitation.go",
         "internal/tui/priority_cards.go"
       ]
     },
@@ -6545,6 +6549,11 @@
     "Decisions": {
       "in": [
         "internal/tui/priority.go"
+      ]
+    },
+    "Decline": {
+      "in": [
+        "internal/chat/chat_elicitation.go"
       ]
     },
     "DeepSeek API key": {
@@ -10200,6 +10209,7 @@
     },
     "Next": {
       "in": [
+        "internal/chat/chat_elicitation.go",
         "internal/tui/wizards_dashboard.go",
         "internal/tui/wizards_picker.go",
         "internal/tui/wizards_render.go"
@@ -11096,7 +11106,13 @@
     },
     "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": {
       "in": [
+        "internal/chat/chat_elicitation.go",
         "internal/tui/decision_cards.go"
+      ]
+    },
+    "Option %d chosen — Enter or Next continues.": {
+      "in": [
+        "internal/chat/chat_elicitation.go"
       ]
     },
     "Optional positive byte limit for transcript compaction. Leave blank for the default.": {
@@ -11240,6 +11256,12 @@
         "internal/cli/main.go"
       ]
     },
+    "PERMISSION": {
+      "in": [
+        "internal/chat/chat_elicitation.go",
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "PLAN MODE": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -11360,6 +11382,11 @@
     "Permanently remove the selected session, its target, and its recovery archive.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "PgUp/PgDn scroll": {
+      "in": [
+        "internal/chat/chat_elicitation.go"
       ]
     },
     "PgUp/PgDn scroll the full details. Esc dismisses.": {
@@ -12098,8 +12125,15 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "QUESTION": {
+      "in": [
+        "internal/chat/chat_elicitation.go",
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Question": {
       "in": [
+        "internal/chat/chat_elicitation.go",
         "internal/chat/chat_transcript_render.go",
         "internal/tui/render_sessions.go",
         "internal/wiretypes/review.go"
@@ -15439,11 +15473,6 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
-    "Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions": {
-      "in": [
-        "internal/chat/chat_elicitation.go"
-      ]
-    },
     "Tab moves": {
       "in": [
         "internal/chat/components_dialog.go"
@@ -16660,6 +16689,11 @@
     "Tool output lines": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Tool permission": {
+      "in": [
+        "internal/chat/chat_elicitation.go"
       ]
     },
     "Total %s · %s · estimated API USD": {

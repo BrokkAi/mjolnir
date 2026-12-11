@@ -252,6 +252,8 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		var reply int
 		if entry.decision != nil {
 			reply = c.addDecisionCard(stream, index, entry, index == active, chained)
+		} else if grouped {
+			reply = c.addElicitationCard(stream, index, entry, index == active)
 		} else {
 			reply = c.addNotificationCard(stream, index, entry, index == active, chained)
 		}

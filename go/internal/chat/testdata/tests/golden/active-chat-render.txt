@@ -307,17 +307,17 @@ transcript before prompt=true prompt hit=Some(PromptInput)
 │                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│
-│                                                                                                 ▐│
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ × Overlaid dialog ───────────────────────────────────────────────────────────────────────────────╮
+│ QUESTION  Overlaid dialog                                                                        │
 │Visible dialog message                                                                            │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
+│  Confirm     Decline     Cancel                                                                  │
 │                                                                                                  │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Tab pane · Ctrl-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
-Transcript rect=(2, 1, 96, 14)
+Transcript rect=(2, 1, 96, 13)
 ModalBody rect=(1, 19, 98, 0)
 ElicitationMessage rect=(1, 17, 98, 2)
 transcript above message=true prompt hidden=true message hit=Some(ElicitationMessage)
@@ -338,19 +338,19 @@ footer=Tab pane · Ctrl-V paste · Enter send · Ctrl-R history │ ctrl+b then 
 │                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
-│                                                                             ▐│
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ × Custom title ──────────────────────────────────────────────────────────────╮
+│ QUESTION  Custom title                                                       │
 │One short question                                                            │
 │                                                                              │
-│  Answer & Next     Previous     Cancel                                       │
+│  Confirm     Decline     Cancel                                              │
 │                                                                              │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions   │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 Tab pane · Ctrl-V paste · Enter send │ ctrl+b then q detach · : / ? palette
-Transcript rect=(2, 1, 76, 14)
+Transcript rect=(2, 1, 76, 13)
 ElicitationMessage rect=(1, 17, 78, 2)
-natural question height=7 actual=7 transcript taller than message=true
+natural question height=8 actual=8 transcript taller than message=true
 
 === tall elicitation is capped without overlap (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
@@ -366,20 +366,20 @@ natural question height=7 actual=7 transcript taller than message=true
 │                                                                             ▐│
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────╮
+│ QUESTION  Tall question                                                      │
 │Answer                                                                        │
 │The focused answer description also consumes wrapped rows. The focused answer │
 │description also consumes wrapped rows. The focused answer description also   │
-│consumes wrapped rows. The focused answer description also consumes wrapped   │
 │                                                                              │
 │>                                                                             │
-│  Answer & Next     Previous     Cancel                                       │
+│  Confirm     Decline     Cancel                                              │
 │                                                                              │
-│Text 1–4/19 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Alt+←/│
+│Text 1–3/19 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Alt+←/│
 ╰──────────────────────────────────────────────────────────────────────────────╯
 Tab pane · Ctrl-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 Transcript rect=(2, 1, 76, 10)
-ElicitationMessage rect=(1, 13, 78, 4)
-natural question height=26 actual=11 transcript before message=true prompt hidden=true
+ElicitationMessage rect=(1, 14, 78, 3)
+natural question height=27 actual=11 transcript before message=true prompt hidden=true
 
 === shared warning notice in the composer footer (120x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────────────────────────────────────────────╮

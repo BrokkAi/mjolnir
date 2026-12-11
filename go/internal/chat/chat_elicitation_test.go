@@ -469,7 +469,7 @@ func TestSixRowPlanPaneKeepsTextAndPageDownActionable(t *testing.T) {
 		return strings.Join(rows, "\n")
 	}
 	beforeText := screen(elRenderedInPane(dialog, 60, 6))
-	for _, want := range []string{"plan-000", "Answer & Next", "PgUp/PgDn"} {
+	for _, want := range []string{"plan-000", "Confirm option 1", "PgUp/PgDn"} {
 		if !strings.Contains(beforeText, want) {
 			t.Fatalf("%q is hidden: %s", want, beforeText)
 		}
@@ -572,6 +572,7 @@ func TestLeavingReviseKeepsItsDraftOutOfTheAnswer(t *testing.T) {
 	elKey(dialog, tea.KeyDown, 0)
 	dialog.paste("stale revision")
 	elKey(dialog, tea.KeyUp, 0)
+	elKey(dialog, '1', tea.ModAlt)
 	elAssertResponse(t, elKey(dialog, tea.KeyEnter, 0),
 		elAccept(map[string]core.ElicitationValue{"question_0": core.ElicitationValueString("implement")}))
 }
@@ -602,6 +603,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	elAppendGoldenState(&output, "Codex async question with a custom answer", elRenderedInPane(billing, 100, 20), nil)
 	elKey(billing, tea.KeyEnter, 0)
 	elKey(billing, tea.KeyDown, 0)
+	elKey(billing, '2', tea.ModAlt)
 	elKey(billing, tea.KeyEnter, 0)
 	billing.paste("BedrockCI")
 	answer := elKey(billing, tea.KeyEnter, 0)
@@ -656,8 +658,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	if !own.confirmingUnanswered {
 		t.Fatal("the targets question is unanswered")
 	}
-	elKey(own, tea.KeyTab, 0)
-	answer = elKey(own, ' ', 0)
+	answer = elClickQuestionButton(t, own, "Confirm")
 	if answer == nil {
 		t.Fatal("submitting with an unanswered question still answers")
 	}
@@ -770,6 +771,29 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			"Space then Enter: " + elOptionResponseDebug(ordinaryResponse),
 		})
 
+	shortcuts := newElicitationDialog(ordinary)
+	elKey(shortcuts, tea.KeyDown, 0)
+	states := []string{"Down only moves: " + pageAnswer(shortcuts)}
+	elKey(shortcuts, '2', tea.ModAlt)
+	states = append(states, "Alt+2 picks: "+pageAnswer(shortcuts))
+	elKey(shortcuts, '2', tea.ModAlt)
+	states = append(states, "Alt+2 clears: "+pageAnswer(shortcuts))
+	elKey(shortcuts, '1', tea.ModAlt)
+	elAppendGoldenState(&output, "number shortcuts select and clear", elRenderedInPane(shortcuts, 100, 14), states)
+	custom := newElicitationDialog(elPairedRequest(1, false))
+	elKey(custom, '3', tea.ModAlt)
+	custom.paste("draft")
+	elKey(custom, tea.KeyUp, 0)
+	states = []string{"move away keeps Other: " + pageAnswer(custom)}
+	elKey(custom, '2', tea.ModAlt)
+	states = append(states, "Alt+2 replaces Other: "+pageAnswer(custom))
+	elAppendGoldenState(&output, "custom choice follows deliberate selection", elRenderedInPane(custom, 100, 14), states)
+	multiShortcut := newElicitationDialog(elPairedRequest(1, true))
+	elKey(multiShortcut, '1', tea.ModAlt)
+	elKey(multiShortcut, '3', tea.ModAlt)
+	multiShortcut.paste("other")
+	elAppendGoldenState(&output, "multi-select shortcuts and Other", elRenderedInPane(multiShortcut, 100, 14), []string{"answer: " + pageAnswer(multiShortcut)})
+
 	// Tool permissions share the three form actions; rejection is chosen
 	// from their permission options. Preserve the harness response
 	// semantics for one-time rejection and persistent network rules.
@@ -808,6 +832,23 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			}},
 		})
 		request.ToolPermission = &core.ToolPermissionForm{Skip: c.skip}
+		if c.skip {
+			declining := newElicitationDialog(request)
+			saved := declining.draft()
+			for _, offset := range []int{1, 2, 3} {
+				saved.focus = len(declining.displayFields) + offset
+				restored := elicitationDialogFromDraft(request, saved)
+				want := elicitationControlKindCancel
+				if offset == 3 {
+					want = elicitationControlKindDecline
+				}
+				if restored.focus == nil || restored.focus.kind != want {
+					t.Fatalf("restored focus offset %d: %+v", offset, restored.focus)
+				}
+			}
+			response := elClickQuestionButton(t, declining, "Decline")
+			elAppendGoldenState(&output, "permission decline", elRenderedInPane(declining, 100, 14), []string{"action: " + elOptionResponseDebug(response)})
+		}
 		dialog := newElicitationDialog(request)
 		skip, skipErr := dialog.req.HarnessResponse(core.ElicitationResponse{Action: core.ElicitationResponseDecline})
 		elAppendGoldenState(&output, c.label, elRenderedInPane(dialog, 100, 14),
@@ -850,8 +891,10 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			clickedSubmit := elKey(clicked, tea.KeyEnter, 0)
 			start := time.Unix(1_700_000_000, 0)
 			doubled := newElicitationDialog(request)
-			elClickQuestionButtonAt(t, doubled, "Yes", start)
-			doubledSubmit := elClickQuestionButtonAt(t, doubled, "Yes", start.Add(100*time.Millisecond))
+			doubleColumn, doubleRow := elLabelCell(t, doubled, "Yes")
+			elClickCellAt(doubled, doubleColumn, doubleRow, start)
+			elRendered(doubled)
+			doubledSubmit := elClickCellAt(doubled, doubleColumn, doubleRow, start.Add(100*time.Millisecond))
 			dragged := newElicitationDialog(request)
 			yesColumn, yesRow := elLabelCell(t, dragged, "Yes")
 			noColumn, noRow := elLabelCell(t, dragged, "No")
@@ -1007,6 +1050,7 @@ func TestChoosingAnOptionAfterTypingOtherOmitsTheCustomDraft(t *testing.T) {
 	elKey(dialog, tea.KeyEnd, 0)
 	dialog.paste("custom draft")
 	elKey(dialog, tea.KeyUp, 0)
+	elKey(dialog, '2', tea.ModAlt)
 	elAssertResponse(t, elKey(dialog, tea.KeyEnter, 0),
 		elAccept(map[string]core.ElicitationValue{"question_0": core.ElicitationValueString("beta")}))
 }
@@ -1067,7 +1111,7 @@ func TestCompactQuestionPaneShowsTheFocusedFieldTitleWithItsControl(t *testing.T
 		if !strings.Contains(text, "☐ No") {
 			t.Fatalf("boolean control missing at height %d:\n%s", height, text)
 		}
-		if !strings.Contains(text, "Answer & Next") {
+		if !strings.Contains(text, "Next") {
 			t.Fatalf("actions missing:\n%s", text)
 		}
 	}
@@ -1084,7 +1128,7 @@ func TestCompactQuestionKeepsValidationErrorsAndTheLabeledControlVisible(t *test
 	if !strings.Contains(text, "Architecture is required") {
 		t.Fatalf("error missing:\n%s", text)
 	}
-	if !strings.Contains(text, "Answer & Next") {
+	if !strings.Contains(text, "Confirm") {
 		t.Fatalf("actions missing:\n%s", text)
 	}
 }
@@ -1230,7 +1274,7 @@ func TestEmptyFormsStillSubmitAndButtonFocusKeepsTheQuestionVisible(t *testing.T
 		buffer := elRenderedInPane(dialog, 100, height)
 		column, row, found := 0, 0, false
 		for y := 0; y < height && !found; y++ {
-			column, found = elFind(elBufferRow(buffer, y, 0, 100), "Answer & Next")
+			column, found = elFind(elBufferRow(buffer, y, 0, 100), "Confirm")
 			row = y
 		}
 		if !found {
@@ -1345,8 +1389,8 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 	dialog.paste(" ")
 	column, row := elLabelCell(t, dialog, "Alpha")
 	elClickCellAt(dialog, column, row, time.Now())
-	elAssertResponse(t, elClickQuestionButton(t, dialog, "Answer & Next"), nil)
-	elAssertResponse(t, elClickQuestionButton(t, dialog, "Answer & Next"), nil)
+	elAssertResponse(t, elClickQuestionButton(t, dialog, "Next"), nil)
+	elAssertResponse(t, elClickQuestionButton(t, dialog, "Confirm"), nil)
 	if !dialog.confirmingUnanswered {
 		t.Fatal("the warning is not shown")
 	}
@@ -1354,7 +1398,7 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 	buffer := elRenderedInPane(dialog, 100, 4)
 	column, row, found := 0, 0, false
 	for y := 0; y < 4 && !found; y++ {
-		column, found = elFind(elBufferRow(buffer, y, 0, 100), "Answer & Next")
+		column, found = elFind(elBufferRow(buffer, y, 0, 100), "Confirm")
 		row = y
 	}
 	if !found {
@@ -1374,7 +1418,7 @@ func TestMultilineQuestionTextWrapsScrollsAndSurvivesResize(t *testing.T) {
 		strings.Join(details, " ") + "\nFinal authored line"
 	dialog := newElicitationDialog(request)
 	first := elBufferText(elRenderedInPane(dialog, 48, 16))
-	for _, want := range []string{"How should we handle JPEG", "existing linearization", "Answer & Next"} {
+	for _, want := range []string{"How should we handle JPEG", "existing linearization", "Confirm"} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("%q missing:\n%s", want, first)
 		}
@@ -1391,7 +1435,7 @@ func TestMultilineQuestionTextWrapsScrollsAndSurvivesResize(t *testing.T) {
 	}
 	dialog.scrollMessage(int(^uint(0) >> 1))
 	last := elBufferText(elRenderedInPane(dialog, 48, 16))
-	if !strings.Contains(last, "Final authored line") || !strings.Contains(last, "Answer & Next") {
+	if !strings.Contains(last, "Final authored line") || !strings.Contains(last, "Confirm") {
 		t.Fatalf("the end of the question is hidden:\n%s", last)
 	}
 }

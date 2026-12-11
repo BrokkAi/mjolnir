@@ -23,6 +23,9 @@ Concretely, a user sees:
 - [x] (2026-12-10 20:41 CST) Milestone 1 implementation & Web validation complete (`web l10n`, `typecheck`, `build`, 33/33 files / 350/350 Web tests passing); ready for review and push.
 - [x] (2026-12-10) Milestone 1 Round 4 fix: the Go elicitation parser no longer synthesizes select defaults (see Decision Log).
 - [x] (2026-12-11) Milestone 1 Round 9: removed the full-screen elicitation view (phone dock, auto-open sheet, `Expand`, `Peek transcript`); every viewport shows the inline card. Go chat never starts a permission with an option picked (see Decision Log).
+- [x] (2026-12-11) Pushed to origin/master through 9d6b8781c (Milestone 1 and its review rounds). Separately pushed (user request): terminal Priority Activity and Decisions list the newest card at the bottom (through af76c2ffa).
+- [ ] (2026-12-11, refreshed) Milestone 2 status before it starts: already landed in go/internal/chat during Milestone 1 review: permissions start unpicked (02b8eb3e8), the parser no longer synthesizes defaults, Enter never picks (3bf38929c), permissions pick on purpose with ↑/↓ and the wheel moving only the cursor (15dad5af9), and a double-click confirms only after a completed second click (5c1949193). The remaining Milestone 2 steps are below.
+- [x] (2026-12-11) Milestone 2 implemented (Alt+1–9, pick-on-purpose for every single-select, Decline / Next / Confirm option N / Cancel turn, numbered rows with the recommended marker, PERMISSION/QUESTION badges, borderless addElicitationCard on Priority → Decisions, translations); in review.
 - [ ] Milestone 2: Implement, validate, review, and push the **Go TUI & `go/internal/chat` Unified Card UI** slice (`go/internal/chat`, `go/internal/tui`, Go l10n catalogs, and goldens).
 - [ ] Milestone 3: Install all 7 optimized local binaries into `/home/jonathan/.local/bin/` and verify `go version -m` across all 7 binaries.
 
@@ -187,7 +190,7 @@ To be updated at the completion of each milestone and at task completion.
 ### Milestone 2: Go TUI & `go/internal/chat` Unified Card UI
 
 1. **Unify `elicitationDialog` interaction & state in `go/internal/chat/chat_elicitation.go`:**
-   - **Initial selection (`defaultValue`):** For `ElicitationFieldKindSingleSelect`, start `fieldValueSingle{Selected: nil}` whenever `request.ToolPermission != nil` (no pre-selection on permissions!) or `alongside` / no `Default` is set, while preserving explicit `field.Default` on non-permission non-`alongside` single-select forms. Keep `optionCursors[i]` initialized to the selected/default option index (or `0`) so arrow navigation starts at a sensible row. Retain existing defaults for `multi_select`, `boolean`, `text`, `integer`, and `number`.
+   - **Initial selection (`defaultValue`):** (Done: permissions start unpicked and the parser keeps only a schema's own default.) For `ElicitationFieldKindSingleSelect`, start `fieldValueSingle{Selected: nil}` whenever `request.ToolPermission != nil` (no pre-selection on permissions!) or `alongside` / no `Default` is set, while preserving explicit `field.Default` on non-permission non-`alongside` single-select forms. Keep `optionCursors[i]` initialized to the selected/default option index (or `0`) so arrow navigation starts at a sensible row. Retain existing defaults for `multi_select`, `boolean`, `text`, `integer`, and `number`.
    - **Add `Decline` control (`elicitationControlDecline`):**
      - Add `elicitationControlKindDecline` to `elicitationControlKind` (exhaustive switches updated cleanly for `sumcheck` and `golangci-lint`).
      - In `actions()`, emit:
@@ -205,10 +208,10 @@ To be updated at the completion of each milestone and at task completion.
      - `Alt+1–9` (on `single_select` or `multi_select`, when not editing text in a focused text input — wait: `Alt+digit` never types printable text in `SingleLineInput`, so handle `Alt+1–9` cleanly on `single_select`/`multi_select` pages!):
        - On `single_select`: selects option `digit-1` (toggling off to `nil` if already selected, matching `decision_cards.go:317-321`, and clearing/activating any attached `detail`/`alternative` custom field!). If `digit == len(options)+1` and an `alternative` custom field exists, activates that custom field!
        - On `multi_select`: toggles option `digit-1`!
-     - `↑/↓` moves `optionCursors` without changing `Selected` (deliberate pick everywhere, removing the inconsistent auto-pick on cursor movement).
+     - `↑/↓` moves `optionCursors` without changing `Selected` (deliberate pick everywhere, removing the inconsistent auto-pick on cursor movement). Today `picksOnPurpose` covers permissions and choices beside their own text field; extend it to every single-select.
      - `Space` or single left click on a `single_select` option selects/toggles that option (and never auto-submits!).
-     - Remove double-click auto-submit (`doubleClickOption`) on `single_select` so a rapid double-click on a permission card can never accidentally approve a tool call!
-     - Remove `pickCursorWhenEmpty()` auto-selection on `Enter`: pressing `Enter` on a `single_select` page with nothing chosen and no custom text entered does NOT silently pick option 0; instead, if required it sets a clear inline error (`l10n.F("%s is required", field.Title)` or `l10n.T("Choose an option (Alt+1-9 or Space) before confirming.")`), and if optional it leaves the field omitted and proceeds!
+     - Keep double-click as pick-and-confirm (superseded 2026-12-11: the user asked that the mouse keep working; 5c1949193 already requires the second click to be a completed click on the option).
+     - (Done, 3bf38929c) Enter never picks: a required single-select with nothing chosen reports that it is required; an optional one is omitted.
      - `Esc`: on `confirmingUnanswered`, goes back; otherwise cancels (`ElicitationResponseCancel`), preserving existing modal dismiss semantics.
 
 2. **Unify Card rendering in `go/internal/chat/chat_elicitation.go` and `go/internal/chat/chat_active_surfaces.go`:**
@@ -234,10 +237,10 @@ To be updated at the completion of each milestone and at task completion.
      - Keep `DrawElicitationIn` / `ElicitationHeight` working cleanly for `PriorityTabActivity`'s untouched `addNotificationCard` path (so Activity continues working with zero breakage!).
 
 3. **Add `addElicitationCard` for TUI Priority → Decisions in `go/internal/tui/priority_cards.go` & `go/internal/tui/priority_view.go`:**
-   - In `layoutPriorityStream` (`go/internal/tui/priority_view.go:253-257`):
+   - In `layoutPriorityStream` (`go/internal/tui/priority_view.go`; line numbers have moved, and Decisions now lists the newest card at the bottom):
      - When `entry.decision != nil`: `c.addDecisionCard(...)` (unchanged).
      - When `grouped` (`PriorityTabDecisions`) and `entry.decision == nil`: `c.addElicitationCard(stream, index, entry, index == active)` (NEW!).
-     - When `!grouped` (`PriorityTabActivity`) and `entry.decision == nil`: `c.addNotificationCard(...)` (**100% unchanged — Activity stays untouched!**).
+     - When `!grouped` (`PriorityTabActivity`) and `entry.decision == nil`: `c.addNotificationCard(...)` (**Activity's card design stays untouched**; only its order changed, at the user's request).
    - `addElicitationCard` lays out an elicitation/permission entry on **Priority → Decisions** visually identically to `addDecisionCard`:
      - **Header row:** badge (` PERMISSION ` in warning badge style if `dashboard.entryIsToolPermission(entry, c.activeChat)` else ` QUESTION ` in `chat.FocusControl()`) + ` workspace · title · age` + right-aligned live status (`● working` / `Suspended — resume to answer`), matching `addDecisionCard` pixel-for-pixel!
      - **Body:**

@@ -128,6 +128,7 @@ const (
 	CommandIdPriorityFilter
 	CommandIdPriorityPreviousCard
 	CommandIdPriorityNextCard
+	CommandIdNotificationResume
 )
 
 var commandIdNames = [...]string{
@@ -226,6 +227,7 @@ var commandIdNames = [...]string{
 	"PriorityFilter",
 	"PriorityPreviousCard",
 	"PriorityNextCard",
+	"NotificationResume",
 }
 
 // String is the variant name, as Rust's derived Debug prints it.
@@ -2365,7 +2367,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			}
 		}
 		return DashboardActionNone{}
-	case CommandIdNotificationOpen, CommandIdNotificationSend, CommandIdNotificationRestore,
+	case CommandIdNotificationOpen, CommandIdNotificationResume, CommandIdNotificationSend, CommandIdNotificationRestore,
 		CommandIdNotificationDefault, CommandIdNotificationPreviousMessage, CommandIdNotificationNextMessage:
 		return d.notificationAction(id)
 	case CommandIdNotificationClear:
