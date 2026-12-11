@@ -93,17 +93,12 @@ jobs:
     # does not stop this one, so one run reports every failure. -timeout only
     # makes a hung test print its stack before the job's own limit kills the
     # runner without one; it is not a speed budget.
-    #
-    # NOT_ON_WINDOWS_TESTS names the known failures this lane's tracking issue
-    # (#1310) lists, so that they do not hold a release: the three worker
-    # tests end their launch on Windows before the ACP supervisor spec they
-    # read is written. Drop a name when its test passes here.
+
     - name: go test
       if: ${{ !cancelled() && inputs.isolate == '' }}
       env:
         CGO_ENABLED: "0"
-        NOT_ON_WINDOWS_TESTS: TestACodexResumeLaunchesItsBridgeOnTheAcceptedModel|TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel|TestAWorkerPassesTheExcludedVariablesToItsBridge
-      run: go test -count=1 -timeout 45m -skip "^($env:NOT_ON_WINDOWS_TESTS)$" ./...
+      run: go test -count=1 -timeout 45m ./...
 
     # Manual dispatch only. A panic or a timeout ends a package's test process
     # and hides every test after it; this names every failing test of the
