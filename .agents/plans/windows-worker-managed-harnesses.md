@@ -28,6 +28,7 @@ This plan is the critical path for three other plans running in parallel: their 
 - [x] (2026-12-11) Round 16: Node shims resolve once to the real interpreter for installation and bridge launch, native JavaScript entrypoints acquire an interpreter during preparation, and cached hits collect obsolete installs once their lease is released. Focused Linux and native Windows regressions pass.
 - [x] (2026-12-11) Round 17: npm and npx probes use the same real-interpreter-first installation PATH as npm itself, including shell launchers that invoke `node` by name. Project tools are restored for the final harness launch.
 - [x] (2026-12-11) Round 18: login and container fixtures answer the combined Node probe, image toolchain selection rejects symlinks into managed caches, and cache hits sweep abandoned staging under the install lock.
+- [x] (2026-12-11) Round 19: image Node demand follows the resolved program, with bundled harness version bounds and no npm requirement; custom native and JavaScript launches retain their distinct requirements.
 - [ ] Milestone 2 (including Windows session-creation preparation; Windows storage tracking is #1967): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
 - [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
 - [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
@@ -62,6 +63,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: determine image Node demand from the resolved program. Bundled JavaScript harnesses require their declared Node version but no npm or npx; custom JavaScript needs an interpreter without an inferred harness floor; custom native programs need no Node. Select before bridge validation and carry the same selection through discovery and launch. Repository owner via review check-in, 2026-12-10.
 
 - Decision: retain the existing project-tool PATH restoration before harness launch; #1985 tracks the unchanged `env -S` shebang limitation. Round 17 review override, parent, 2026-12-11.
 

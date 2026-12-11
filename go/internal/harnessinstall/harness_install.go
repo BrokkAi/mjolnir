@@ -338,12 +338,34 @@ func isBuiltInHarnessLaunch(harness core.HarnessKind, executionPolicy core.Execu
 func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string, environment map[string]string) (Located, error) {
 	builtIn := isBuiltInHarnessLaunch(harness, executionPolicy, command, args)
 	if !builtIn && (policy != core.HarnessRuntimePolicyManaged || harness == core.HarnessKindDsh) {
-		return locatedUnchosen(command, args), nil
+		located := locatedUnchosen(command, args)
+		if policy == core.HarnessRuntimePolicyImage {
+			path, found, err := FindCommand(command, environment)
+			if err != nil {
+				return Located{}, err
+			}
+			if found {
+				uses, err := UsesEnvNode(path)
+				if err != nil {
+					return Located{}, err
+				}
+				if uses {
+					located.Node, err = SelectNodeRuntimeFor(ctx, harness, environment, policy, NodeInterpreter, false)
+					if err != nil {
+						return Located{}, err
+					}
+					if key, value, ok := core.LookupEnvironmentKey(environment, "PATH"); ok {
+						located.Environment[key] = value
+					}
+				}
+			}
+		}
+		return located, nil
 	}
 	var node *ManagedNodeRuntime
-	if core.HarnessUsesNodeRuntime(harness) {
+	if policy.MayInstall() && core.HarnessUsesNodeRuntime(harness) {
 		var err error
-		node, err = SelectNodeRuntimeFor(ctx, harness, environment, policy, NodeToolchain)
+		node, err = SelectNodeRuntimeFor(ctx, harness, environment, policy, NodeToolchain, true)
 		if err != nil {
 			return Located{}, err
 		}
@@ -357,8 +379,11 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 	}
 	if located.Managed != nil {
 		located.Managed.managedNode = node
-	} else {
+	} else if node != nil {
 		located.Node = node
+	}
+	if located.Node != nil {
+		node = located.Node
 	}
 	if node != nil {
 		if key, path, ok := core.LookupEnvironmentKey(environment, "PATH"); ok {
@@ -590,6 +615,31 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		}
 	}
 	bridge, entrypoint, cli := result.paths[0], result.paths[1], result.paths[2]
+	ownedNode := false
+	if node == nil {
+		needed := core.HarnessUsesNodeRuntime(harness)
+		if !needed {
+			for _, path := range result.paths {
+				uses, err := UsesEnvNode(path)
+				if err != nil {
+					return Located{}, err
+				}
+				needed = needed || uses
+			}
+		}
+		if needed {
+			node, err = SelectNodeRuntimeFor(ctx, harness, environment, core.HarnessRuntimePolicyImage, NodeInterpreter, core.HarnessUsesNodeRuntime(harness))
+			if err != nil {
+				return Located{}, err
+			}
+			ownedNode = true
+		}
+	}
+	defer func() {
+		if ownedNode && node != nil {
+			node.Release()
+		}
+	}()
 	if npm, ok := core.NpmBridgeFor(harness); ok {
 		compatible, err := compatibleBridge(ctx, harness, npm, bridge, environment, core.HarnessRuntimePolicyImage, node)
 		if err != nil {
@@ -636,12 +686,21 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 	} else if harness == core.HarnessKindAntigravity {
 		launchEnvironment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
 	}
+	var selectedNode *ManagedNodeRuntime
+	if ownedNode {
+		selectedNode = node
+		if key, path, ok := core.LookupEnvironmentKey(environment, "PATH"); ok {
+			launchEnvironment[key] = path
+		}
+		ownedNode = false
+	}
 	return Located{
 		Command:       command,
 		Args:          args,
 		Environment:   launchEnvironment,
 		Entrypoint:    &entrypoint,
 		CLIEntrypoint: &cli,
+		Node:          selectedNode,
 	}, nil
 }
 
@@ -2050,7 +2109,7 @@ func EnsureNodeRuntime(ctx context.Context, environment map[string]string) (*Man
 // EnsureNodeRuntimeFor is EnsureNodeRuntime for a harness whose Node.js floor
 // may be higher than the default.
 func EnsureNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string) (*ManagedNodeRuntime, error) {
-	return SelectNodeRuntimeFor(ctx, harness, environment, core.HarnessRuntimePolicyManaged, NodeToolchain)
+	return SelectNodeRuntimeFor(ctx, harness, environment, core.HarnessRuntimePolicyManaged, NodeToolchain, true)
 }
 
 // NodeRequirement says whether a launch needs npm and npx as well as Node.
@@ -2062,14 +2121,14 @@ const (
 )
 
 // SelectNodeRuntimeFor chooses one runtime, respecting image-only launches.
-func SelectNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string, policy core.HarnessRuntimePolicy, requirement NodeRequirement) (*ManagedNodeRuntime, error) {
+func SelectNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string, policy core.HarnessRuntimePolicy, requirement NodeRequirement, enforceRange bool) (*ManagedNodeRuntime, error) {
 	var maximumMajorExclusive, excludedMajor *uint64
 	if harness == core.HarnessKindMcode {
 		maximum, excluded := uint64(27), uint64(23)
 		maximumMajorExclusive, excludedMajor = &maximum, &excluded
 	}
 	minimum := core.HarnessNodeMinimumVersion(harness)
-	if requirement == NodeInterpreter {
+	if !enforceRange {
 		minimum, maximumMajorExclusive, excludedMajor = "0.0.0", nil, nil
 	}
 	return selectNodeRuntime(ctx, environment, minimum, maximumMajorExclusive, excludedMajor, policy == core.HarnessRuntimePolicyImage, requirement)
@@ -2182,7 +2241,7 @@ func selectNodeRuntime(ctx context.Context, environment map[string]string, minim
 			if err == nil && !insideCache(shim) {
 				interpreter, version, ok := probeNodeInterpreter(ctx, environment, shim)
 				if ok && !insideCache(interpreter) && EntrypointIsExecutable(interpreter) {
-					compatible := requirement == NodeInterpreter || nodeVersionCompatible(version, minimumVersion, maximumMajorExclusive, excludedMajor)
+					compatible := nodeVersionCompatible(version, minimumVersion, maximumMajorExclusive, excludedMajor)
 					npm, npx := "", ""
 					if compatible && requirement == NodeToolchain {
 						var npmOK, npxOK bool
@@ -2205,6 +2264,9 @@ func selectNodeRuntime(ctx context.Context, environment map[string]string, minim
 		}
 	}
 	if image {
+		if requirement == NodeInterpreter {
+			return nil, errors.New("the image does not provide a compatible Node.js interpreter")
+		}
 		return nil, errors.New("the image does not provide a compatible Node.js, npm and npx toolchain")
 	}
 	if requirement == NodeInterpreter {
