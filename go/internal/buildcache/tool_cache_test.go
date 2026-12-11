@@ -80,7 +80,6 @@ func configWithLocalMachine(settings core.TargetBuildCache) core.Config {
 
 // Hard-won: #1330: bare sessions on a Mac got no native build caches or mbx launchers.
 func TestAMacPreparesNativeCachesForBareSessionsButNotContainers(t *testing.T) {
-	requireUnix(t)
 	config := configWithLocalMachine(core.TargetBuildCache{ToolsDirectory: stringPointer("/cache/native")})
 
 	bare := &macHost{}

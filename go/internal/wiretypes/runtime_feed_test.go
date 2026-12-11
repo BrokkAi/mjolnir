@@ -5,7 +5,6 @@ package wiretypes
 import (
 	"encoding/json"
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -144,9 +143,6 @@ func TestOwnershipOnlyDeltaReachesScopedReplicaAndIgnoresHiddenRows(t *testing.T
 }
 
 func TestNativeBrowserProjectPathsDoNotBreakControlFrames(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only, as in Rust")
-	}
 	var before RuntimeProjection
 	after := before
 	directory := "/project-\xff"

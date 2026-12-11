@@ -10,11 +10,11 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -410,9 +410,9 @@ func sessionAttachmentSpawn[T any](
 			// The attachment moved on and wants no answer.
 			return
 		case outcome.status == taskTimedOut:
-			err = fmt.Errorf("Session opening did not respond within %d seconds", int64(timeout/time.Second))
+			err = l10n.Errorf("Session opening did not respond within %d seconds", int64(timeout/time.Second))
 		case outcome.joinErr != nil:
-			err = fmt.Errorf("session opening task failed: %w", outcome.joinErr)
+			err = l10n.Errorf("session opening task failed: %w", outcome.joinErr)
 		default:
 			value, err = outcome.value, outcome.err
 		}

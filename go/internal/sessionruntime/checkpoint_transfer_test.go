@@ -915,9 +915,6 @@ func TestRetainedHostStagingIsOneStagingCommandAndSurvivesOnlyUntilFailure(t *te
 }
 
 func TestStagingCommandRunsInARealShellAndReportsTheRemoteHome(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is cfg(unix)")
-	}
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home")
 	shims := filepath.Join(temp, "shims")

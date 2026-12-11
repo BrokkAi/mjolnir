@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -46,7 +47,7 @@ func postSystemNotification(notification tui.Notification) error {
 	}
 	if !output.Status.Success() {
 		// The program as it was named, as Command::get_program reports it.
-		return fmt.Errorf("%s exited with %s: %s", command.Args[0], output.Status, strings.TrimSpace(string(output.Stderr)))
+		return fmt.Errorf("%s exited with %s: %s", command.Args[0], output.Status, strings.TrimSpace(string(output.Stderr))) //l10n:ignore only logged
 	}
 	return nil
 }
@@ -115,7 +116,7 @@ func copySelectedText(text string, overSSH bool, scheduleSystemCopy func(string)
 // failure arrives later, as a clipboard-written dashboard I/O update.
 func copyAndReport(dashboard *tui.DashboardState, text, notice string, overSSH bool, scheduleSystemCopy func(string), terminalCopy func(string) error) {
 	if err := copySelectedText(text, overSSH, scheduleSystemCopy, terminalCopy); err != nil {
-		dashboard.SetFailureNotice(fmt.Sprintf("Copy to the terminal clipboard failed: %s", err))
+		dashboard.SetFailureNotice(l10n.F("Copy to the terminal clipboard failed: %s", err))
 		return
 	}
 	dashboard.SetNotice(notice)
@@ -413,11 +414,7 @@ func (c *dashboardContext) copySelection(surface chat.SurfaceId, selectionRange 
 		lines++
 	}
 	lines = max(lines, 1)
-	plural := "s"
-	if lines == 1 {
-		plural = ""
-	}
-	return c.copyText(text, fmt.Sprintf("Copied %d line%s", lines, plural))
+	return c.copyText(text, l10n.Count(lines, "Copied %d line", "Copied %d lines", lines))
 }
 
 func (c *dashboardContext) copyText(text, notice string) error {
