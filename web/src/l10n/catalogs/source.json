@@ -2154,6 +2154,11 @@
         "desktop/src/app/PhoneDialog.tsx"
       ]
     },
+    "Could not create a workspace: %s": {
+      "in": [
+        "desktop/src/app/newSession.ts"
+      ]
+    },
     "Could not dismiss the notification: %s": {
       "in": [
         "desktop/src/app/SessionMenu.tsx"
@@ -2339,12 +2344,6 @@
     "Coverage": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
-      ]
-    },
-    "Create a workspace first: run `mj workspaces create <name>`.": {
-      "in": [
-        "desktop/src/app/App.tsx",
-        "desktop/src/app/Sidebar.tsx"
       ]
     },
     "Create an isolated managed checkout": {
