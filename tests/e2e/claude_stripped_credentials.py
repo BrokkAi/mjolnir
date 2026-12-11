@@ -362,6 +362,10 @@ def windows_job_active(job):
 
 def stop_windows_process_tree(child):
     if child.job is None:
+        # No job: the child was never resumed, so it has no children yet, or
+        # close() already reaped it and its job (kill is then a no-op).
+        child.process.kill()
+        child.process.wait()
         return
     kernel, job = child.job
     if not kernel.TerminateJobObject(job, 1):
@@ -402,18 +406,17 @@ class Jsonl:
                                         **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 0x4} if os.name == "nt" else
                                            {"start_new_session": True}))
         self.job = None
+        # Track the child before it can run: on Windows it stays suspended
+        # until resume_windows_process, so an untracked child does nothing.
+        CHILDREN.append(self)
         if os.name == "nt":
             try:
                 self.job = windows_job_for(self.process)
                 resume_windows_process(self.process)
             except OSError:
-                if self.job is None:
-                    self.process.kill()
-                    self.process.wait()
-                else:
-                    stop_windows_process_tree(self)
+                stop_windows_process_tree(self)
+                CHILDREN.remove(self)
                 raise
-        CHILDREN.append(self)
         self.lines = queue.Queue()
         self.stderr = []
         threading.Thread(target=self.read_stdout, daemon=True).start()
