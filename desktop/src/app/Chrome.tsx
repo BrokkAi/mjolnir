@@ -230,7 +230,6 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
         row.project_label ?? '',
         row.display_location,
         row.target_id,
-        row.subagent_task_name ?? '',
         label + ' ' + hint,
       ].some(text => text.toLowerCase().includes(needle));
     });

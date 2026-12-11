@@ -51,6 +51,7 @@ function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: Snapsho
   const matches = (row: SessionRow): boolean => {
     if (!needle) return true;
     if (isStoppedCatalogRow(row)) return serverMatched.has(row.id) || tree.childrenOf(row.id).some(matches);
+    if (serverMatched.has(row.id)) return true;
     return (
       [row.title, projectOf(row), snippet(row), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
       tree.childrenOf(row.id).some(matches)

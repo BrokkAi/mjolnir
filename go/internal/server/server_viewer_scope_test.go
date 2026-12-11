@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -648,16 +649,21 @@ func TestViewerSessionsSearchScopeMatchesStoppedAndParkedChildren(t *testing.T) 
 	susp.UpdatedAt = "2026-12-10T02:00:00Z"
 
 	parentID := live.ID
-	taskName := "unique-task-needle"
 	parked := feedRow(t, "parked-child", "suspended")
 	parked.State = core.SessionStateParked.AsStr()
 	parked.SubagentParentID = &parentID
-	parked.SubagentTaskName = &taskName
 	parked.Title = "Needle Beta parked"
 	parked.UpdatedAt = "2026-12-10T03:00:00Z"
 
+	stoppedParentID := susp.ID
+	parkedUnderStopped := feedRow(t, "parked-under-stopped", "suspended")
+	parkedUnderStopped.State = core.SessionStateParked.AsStr()
+	parkedUnderStopped.SubagentParentID = &stoppedParentID
+	parkedUnderStopped.Title = "Orchid child under stopped"
+	parkedUnderStopped.UpdatedAt = "2026-12-10T01:00:00Z"
+
 	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
-		s.Sessions = ViewerSessionsFromRows([]ViewerSession{live, susp, parked})
+		s.Sessions = ViewerSessionsFromRows([]ViewerSession{live, susp, parked, parkedUnderStopped})
 	}, nil)
 	cookie := loginCookie(t, app.handler)
 
@@ -667,14 +673,48 @@ func TestViewerSessionsSearchScopeMatchesStoppedAndParkedChildren(t *testing.T) 
 		t.Fatalf("expected 400 for empty search q, got %d", bad.Code)
 	}
 
-	// Search by unique parked child task name returns the parked child.
-	byTask := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=search&q=unique-task-needle", cookieHeader(cookie), "")
-	if byTask.Code != http.StatusOK {
-		t.Fatalf("search by task: %d %s", byTask.Code, byTask.Body.String())
+	// Search by unique parked child title returns the parked child (and excludes live rows).
+	byTitle := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=search&q=beta+parked", cookieHeader(cookie), "")
+	if byTitle.Code != http.StatusOK {
+		t.Fatalf("search by title: %d %s", byTitle.Code, byTitle.Body.String())
 	}
-	taskRows := jsonBody(t, byTask)["sessions"].([]any)
-	if len(taskRows) != 1 || taskRows[0].(map[string]any)["id"] != "parked-child" {
-		t.Fatalf("search by task rows: %v", taskRows)
+	titleRows := jsonBody(t, byTitle)["sessions"].([]any)
+	if len(titleRows) != 1 || titleRows[0].(map[string]any)["id"] != "parked-child" {
+		t.Fatalf("search by title rows: %v", titleRows)
+	}
+
+	// Unfiltered scope=stopped remains strictly root-only (never loads parked children).
+	unfilteredStopped := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped", cookieHeader(cookie), "")
+	if unfilteredStopped.Code != http.StatusOK {
+		t.Fatalf("unfiltered stopped: %d %s", unfilteredStopped.Code, unfilteredStopped.Body.String())
+	}
+	unfilteredRows := jsonBody(t, unfilteredStopped)["sessions"].([]any)
+	if len(unfilteredRows) != 1 || unfilteredRows[0].(map[string]any)["id"] != "susp-root" {
+		t.Fatalf("unfiltered stopped rows: %v", unfilteredRows)
+	}
+
+	// Filtered scope=stopped returns matching parked descendants under live parents so the sidebar keeps the branch visible.
+	stoppedByLiveChild := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&q=beta+parked", cookieHeader(cookie), "")
+	if stoppedByLiveChild.Code != http.StatusOK {
+		t.Fatalf("stopped by live child: %d %s", stoppedByLiveChild.Code, stoppedByLiveChild.Body.String())
+	}
+	liveChildRows := jsonBody(t, stoppedByLiveChild)["sessions"].([]any)
+	if len(liveChildRows) != 1 || liveChildRows[0].(map[string]any)["id"] != "parked-child" {
+		t.Fatalf("stopped by live child rows: %v", liveChildRows)
+	}
+
+	// Filtered scope=stopped also returns a stopped parent alongside its matching parked child.
+	stoppedByStoppedChild := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&q=orchid", cookieHeader(cookie), "")
+	if stoppedByStoppedChild.Code != http.StatusOK {
+		t.Fatalf("stopped by stopped child: %d %s", stoppedByStoppedChild.Code, stoppedByStoppedChild.Body.String())
+	}
+	var orchidIDs []string
+	for _, raw := range jsonBody(t, stoppedByStoppedChild)["sessions"].([]any) {
+		orchidIDs = append(orchidIDs, raw.(map[string]any)["id"].(string))
+	}
+	slices.Sort(orchidIDs)
+	if !reflect.DeepEqual(orchidIDs, []string{"parked-under-stopped", "susp-root"}) {
+		t.Fatalf("stopped by stopped child ids: %v", orchidIDs)
 	}
 
 	// Paginated search across both parked children and quiet suspended roots uses its own cursor scope.

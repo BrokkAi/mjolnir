@@ -189,3 +189,30 @@ it('discards superseded scope=search responses on query change and refreshes on 
   await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['parked-2']));
   expect(parkedCalls).toBe(2);
 });
+
+it('refreshes filtered scope=stopped pages on parked-child catalog changes', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  let calls = 0;
+  mockFetch({
+    '/api/v1/viewer/sessions': () => {
+      calls++;
+      return jsonResponse({ sessions: [liveRow(`child-${calls}`)], total: 1, has_more: false });
+    },
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'stopped', q: 'orchid' }));
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['child-1']));
+  act(() =>
+    useSessionStore.getState().applyFrame({
+      kind: 'delta',
+      from: cursor(1),
+      cursor: cursor(2),
+      metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' },
+      sessions: [],
+      detail_changed: [],
+      interned: {},
+      children_changed_parents: ['parent-1'],
+    }),
+  );
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['child-2']));
+  expect(calls).toBe(2);
+});

@@ -231,7 +231,7 @@ func viewerSuspendedMatchesSearch(row *ViewerSession, needle string) bool {
 			return true
 		}
 	}
-	for _, value := range []*string{row.QuestionMessage, row.LaunchError, row.StorageProblem, row.SubagentTaskName} {
+	for _, value := range []*string{row.QuestionMessage, row.LaunchError, row.StorageProblem} {
 		if value != nil && matches(*value) {
 			return true
 		}
@@ -279,7 +279,7 @@ func viewerSearchMatches(row *ViewerSession, needle string) bool {
 			return true
 		}
 	}
-	return row.SubagentTaskName != nil && matches(*row.SubagentTaskName)
+	return false
 }
 
 // viewerSessions returns a page from the complete browser view.
@@ -339,18 +339,53 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	rows := []*ViewerSession{}
 	if isRootCatalog {
 		search := strings.ToLower(q.Get("q"))
+		seen := map[string]struct{}{}
+		addRow := func(row *ViewerSession) {
+			if _, ok := seen[row.ID]; ok {
+				return
+			}
+			seen[row.ID] = struct{}{}
+			rows = append(rows, row)
+		}
+		var feedScope browserFeedScope
+		includeExcludedChildren := scope == "stopped" && search != ""
+		if includeExcludedChildren {
+			feedScope = browserFeedScopeOf(snapshot)
+		}
 		for row := range snapshot.Sessions.Iter() {
+			if workspaceID != "" && row.WorkspaceID != workspaceID {
+				continue
+			}
 			include := viewerSuspendedRow(row)
 			if scope == "stopped" {
 				include = viewerStoppedRoot(row)
 			}
-			if !include || (workspaceID != "" && row.WorkspaceID != workspaceID) {
+			if include {
+				if search == "" || viewerSuspendedMatchesSearch(row, search) {
+					addRow(row)
+				}
 				continue
 			}
-			if search != "" && !viewerSuspendedMatchesSearch(row, search) {
-				continue
+			if includeExcludedChildren && row.SubagentParentID != nil && !feedScope.includes(row.ID) && viewerSuspendedMatchesSearch(row, search) {
+				addRow(row)
+				// Include any excluded stopped ancestors so the sidebar tree can attach the matching child under its root.
+				visited := map[string]struct{}{row.ID: {}}
+				parentID := row.SubagentParentID
+				for parentID != nil {
+					if _, cycle := visited[*parentID]; cycle {
+						break
+					}
+					visited[*parentID] = struct{}{}
+					parent, ok := snapshot.Sessions.Get(*parentID)
+					if !ok {
+						break
+					}
+					if !feedScope.includes(parent.ID) && (workspaceID == "" || parent.WorkspaceID == workspaceID) {
+						addRow(parent)
+					}
+					parentID = parent.SubagentParentID
+				}
 			}
-			rows = append(rows, row)
 		}
 		slices.SortFunc(rows, func(a, b *ViewerSession) int {
 			return compareSuspendedKey(suspendedKey(scope, a), suspendedKey(scope, b))
