@@ -233,7 +233,7 @@ func (l *activeLogin) send(input client.TerminalInput) {
 	if err := l.input.Send(input); err != nil {
 		// Completion belongs to the connection owner. Its terminal result
 		// may already be queued; input cannot invent a competing result.
-		slog.Debug("login input closed; awaiting connection result", "profile", l.profile)
+		slog.Debug("login input closed; awaiting connection result", "profile_id", l.profile)
 	}
 }
 

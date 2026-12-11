@@ -758,7 +758,11 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	if result != nil {
 		var exit *exitStatus
 		if !errors.As(result, &exit) {
-			slog.Error("Mjolnir exited with an error", "error", result.Error())
+			if daemonRun {
+				slog.Error("Mjolnir exited with an error", "error", result.Error())
+			} else {
+				slog.Info("Mjolnir exited with an error", "error", result.Error())
+			}
 		}
 	} else {
 		slog.Info("Mjolnir stopped")

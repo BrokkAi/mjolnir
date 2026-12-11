@@ -359,7 +359,7 @@ func ActorCommandOperationName(command ActorCommand) string {
 func ActorCommandReject(command ActorCommand, sessionID string, message string) {
 	rejected := func(delivered bool, operation string, what string) {
 		if !delivered {
-			slog.Debug(what+" rejection receiver was already closed", "session_id", sessionID, "operation", operation)
+			slog.Debug("rejection receiver was already closed", "detail", what, "session_id", sessionID, "operation", operation)
 		}
 	}
 	switch command := command.(type) {
