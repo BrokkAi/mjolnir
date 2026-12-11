@@ -147,7 +147,7 @@ func BeginContainerUpgrade(sessionID, operationID string, cancelled *atomic.Bool
 func beginSessionRestartWith(sessionID, operationID string, cancelled *atomic.Bool, containerUpgrade *targets.RetainedContainer, settings *core.ContainerSettingsChange) (SessionRestartIntent, error) {
 	return submitDatabaseWrite("begin_session_restart", func(connection *Connection) (SessionRestartIntent, error) {
 		if cancelled.Load() {
-			return SessionRestartIntent{}, errors.New("Restart was cancelled before its durable intent was recorded")
+			return SessionRestartIntent{}, core.OperationCancelled("Restart was cancelled before its durable intent was recorded")
 		}
 		tx, err := connection.Begin()
 		if err != nil {
@@ -178,7 +178,7 @@ func beginSessionRestartWith(sessionID, operationID string, cancelled *atomic.Bo
 		// settings mismatch, including an acknowledgment sent by an old
 		// client.
 		if cancelled.Load() {
-			return SessionRestartIntent{}, errors.New("Restart was cancelled before its durable intent was recorded")
+			return SessionRestartIntent{}, core.OperationCancelled("Restart was cancelled before its durable intent was recorded")
 		}
 		if settings != nil {
 			if err := writeContainerSettings(tx, sessionID, settings.ResourceAllocation, settings.Mounts, sessionRestartNow()); err != nil {

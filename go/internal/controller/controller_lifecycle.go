@@ -2138,7 +2138,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		if !owningSuspend && originDelta.alreadyQuiescent() && userCancelled() {
 			return false, c.restartAfterRefusedOriginDelta(
 				ctx, admission, sessionID, executor, manager, originDelta, &previous,
-				errors.New("operation cancelled before parked capture"),
+				core.OperationCancelled("operation cancelled before parked capture"),
 			)
 		}
 		legacyClosingIntent := previous.State == core.SessionStateClosing && !originDelta.accepted()

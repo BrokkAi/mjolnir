@@ -272,7 +272,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		recoveryWords := failedMoveRecovery(operation, &c.State, generation != nil)
 		recoveryText := recoveryWords.English()
 		errorMessage := alternateErrorText(resultErr)
-		slog.Warn("session move did not finish",
+		slog.Debug("session move did not finish",
 			"session_id", sessionID,
 			"reference", operation.OperationID,
 			"phase", phase.English(),

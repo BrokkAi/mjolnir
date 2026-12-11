@@ -595,7 +595,7 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 			c.State.Sessions.Insert(sessionID, previous)
 			return struct{}{}, fmt.Errorf("record startup cleanup outcome: %w", err)
 		}
-		return struct{}{}, outcome
+		return struct{}{}, core.RetryScheduled(outcome)
 	})
 	return err
 }
@@ -1393,7 +1393,7 @@ func noteNewSessionLaunchFailure(sessionID string, errorArg error) string {
 
 func noteNewSessionLaunchFailureIn(directory string, sessionID string, errorArg error) string {
 	original := alternateErrorText(errorArg)
-	slog.Warn("session launch failed", "session_id", sessionID, "error", original)
+	slog.Debug("session launch failed", "session_id", sessionID, "error", original)
 	path, err := persistLaunchFailureTo(directory, sessionID, original)
 	if err != nil {
 		return fmt.Sprintf("%s; saving the local diagnostic failed: %s", original, alternateErrorText(err))

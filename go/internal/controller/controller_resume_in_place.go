@@ -271,7 +271,7 @@ func (c *Controller) restoreSessionInPlaceWithMode(ctx context.Context, sessionI
 		}
 
 		if executor.CancellationRequested() {
-			return outcome{restartErr: InPlaceRestartErrorCancelled{Value: errors.New("restart cancelled before the worker reset")}}, nil
+			return outcome{restartErr: InPlaceRestartErrorCancelled{Value: core.OperationCancelled("restart cancelled before the worker reset")}}, nil
 		}
 
 		// One record transition, and the crash boundary of the whole swap:

@@ -105,7 +105,7 @@ func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core
 	reconnect := reconnectPlan.Commands[0]
 	for {
 		if executor.CancellationRequested() {
-			return errors.New("pending container upgrade cancelled; environment retained")
+			return core.OperationCancelled("pending container upgrade cancelled; environment retained")
 		}
 		attempt, err := c.upgradeContainerWorkerAttempt(ctx, admission, record, target, &backend, root, &reconnect, plan, recovering, executor, manager, commit)
 		if err != nil {
