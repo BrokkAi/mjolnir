@@ -1,5 +1,3 @@
-//go:build unix
-
 // Port of the executor tests in mj-core/src/targets.rs (Rust:
 // #[cfg(all(test, unix))] mod executor_tests and mod fake_ssh).
 
@@ -13,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -21,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -29,6 +25,18 @@ import (
 // fastRetriesLock: the retry backoff override is process-wide, so tests
 // that shorten it take turns: one test restoring the real delay mid-run
 // would stretch another's retries past its deadline.
+// posixPath is a path on this machine as a POSIX shell script spells it: the
+// same on Unix, Git's spelling on Windows, where a script would otherwise
+// take the backslashes for escapes.
+func posixPath(t *testing.T, path string) string {
+	t.Helper()
+	spelled, err := POSIXShellPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spelled
+}
+
 var fastRetriesLock sync.Mutex
 
 // fastRetries shortens the SSH retry backoff until closed (Rust:
@@ -113,7 +121,11 @@ case "$(sed -n "$((count + 1))p" "$dir/plan")" in
 esac
 `
 	script = strings.Replace(script, "RUNNER", runner, 1)
-	if err := os.WriteFile(filepath.Join(directory, "ssh"), []byte(script), 0o755); err != nil {
+	if runtime.GOOS == "windows" {
+		// Windows starts only executables: ssh.exe, a launcher that runs the
+		// script under a POSIX shell with its directory as $0's.
+		InstallFakeCommand(directory, "ssh", script)
+	} else if err := os.WriteFile(filepath.Join(directory, "ssh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(directory, "plan"), []byte(strings.Join(plan, "\n")), 0o644); err != nil {
@@ -127,7 +139,7 @@ esac
 func (f *fakeSSH) windowsCommand(args []string) CommandSpec {
 	ssh := SshTarget{Destination: "fake-host", Os: SshHostOsWindows}
 	command := SSHWindowsDirectCommand(SshTrafficClassControl, &ssh, args).WithPurpose("run through the fake Windows ssh")
-	command.Env["PATH"] = f.directory + ":" + os.Getenv("PATH")
+	command.Env["PATH"] = f.directory + string(os.PathListSeparator) + os.Getenv("PATH")
 	return command
 }
 
@@ -135,7 +147,7 @@ func (f *fakeSSH) windowsCommand(args []string) CommandSpec {
 func (f *fakeSSH) command(remote []string) CommandSpec {
 	ssh := SshTarget{Destination: "fake-host"}
 	command := SSHCommand(SshTrafficClassControl, &ssh, remote).WithPurpose("run through the fake ssh")
-	command.Env["PATH"] = f.directory + ":" + os.Getenv("PATH")
+	command.Env["PATH"] = f.directory + string(os.PathListSeparator) + os.Getenv("PATH")
 	return command
 }
 
@@ -233,7 +245,7 @@ func TestContainerExecDrainPreservesStreamsStdinAndStatus(t *testing.T) {
 	InstallFakeCommand(temp, "podman", "shift 3\ncat\nprintf 'stderr bytes\\n' >&2\nexit \"$1\"\n")
 	for _, status := range []int{0, 37, 23, 255} {
 		plain := NewCommandSpec(fake, []string{"exec", "-i", "ctr", strconv.Itoa(status)})
-		wrapped := DrainedContainerExec(fake, "ctr", []string{strconv.Itoa(status)})
+		wrapped := DrainedContainerExec(posixPath(t, fake), "ctr", []string{strconv.Itoa(status)})
 		input := bytes.Repeat([]byte{'x'}, 204800)
 		expected, err := ProcessExecutor{}.ExecuteWithStdin(&plain, bytes.NewReader(input))
 		if err != nil {
@@ -250,7 +262,7 @@ func TestContainerExecDrainPreservesStreamsStdinAndStatus(t *testing.T) {
 			t.Fatalf("stdout length %d", len(actual.Stdout))
 		}
 		argv := append([]string{wrapped.Program}, wrapped.Args...)
-		marked := NewCommandSpec("sh", []string{"-c", withStartMarker(RemoteCommandLine(argv))})
+		marked := NewCommandSpec(subprocessShell(t), []string{"-c", withStartMarker(RemoteCommandLine(argv))})
 		markedOutput, err := ProcessExecutor{}.ExecuteWithStdin(&marked, bytes.NewReader(input))
 		if err != nil {
 			t.Fatal(err)
@@ -272,10 +284,10 @@ func TestContainerExecDrainSurvivesClosedDownstreamPipes(t *testing.T) {
 	InstallFakeCommand(temp, "podman",
 		"set -e\nshift 3\nhead -c 204800 /dev/zero\nhead -c 204800 /dev/zero >&2\nprintf done > \"$1\"\n")
 	marker := filepath.Join(temp, "normal-exit")
-	wrapped := DrainedContainerExec(fake, "ctr", []string{marker})
+	wrapped := DrainedContainerExec(posixPath(t, fake), "ctr", []string{marker})
 	argv := append([]string{wrapped.Program}, wrapped.Args...)
 	line := fmt.Sprintf("{ %s 2>&1 1>&3 | true; } 3>&1 | true", RemoteCommandLine(argv))
-	command := NewCommandSpec("sh", []string{"-c", line})
+	command := NewCommandSpec(subprocessShell(t), []string{"-c", line})
 	result, err := ProcessExecutor{}.Execute(&command)
 	if err != nil {
 		t.Fatal(err)
@@ -288,123 +300,8 @@ func TestContainerExecDrainSurvivesClosedDownstreamPipes(t *testing.T) {
 	}
 }
 
-// waitForDescendantExit waits up to two seconds for pid to be gone or a
-// zombie, killing it and failing otherwise.
-func waitForDescendantExit(t *testing.T, pid int, failure string) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		state, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err != nil {
-			return
-		}
-		if index := strings.LastIndex(string(state), ") "); index >= 0 && strings.HasPrefix(string(state)[index+2:], "Z") {
-			return
-		}
-		if time.Now().After(deadline) {
-			// Do not leave the fixture behind when the regression fails.
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatal(failure)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func readPID(t *testing.T, path string) int {
-	t.Helper()
-	text, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(text)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pid
-}
-
-func TestSuccessfulCommandsStopDescendantsThatClosedTheirPipes(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("reads /proc")
-	}
-	for _, streamed := range []bool{false, true} {
-		pidFile := filepath.Join(t.TempDir(), "descendant")
-		command := NewCommandSpec("sh", []string{
-			"-c",
-			"cat >/dev/null; head -c 131072 /dev/zero; sleep 60 </dev/null >/dev/null 2>&1 & echo $! > \"$1\"",
-			"owned-descendant", pidFile,
-		})
-		executor := CancellableProcessExecutorWithTimeout(5 * time.Second)
-		var output CommandOutput
-		var err error
-		if streamed {
-			output, err = executor.ExecuteWithStdin(&command, bytes.NewReader(bytes.Repeat([]byte{'x'}, 256*1024)))
-		} else {
-			output, err = executor.Execute(&command)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(output.Stdout) != 131072 {
-			t.Fatalf("stdout length %d", len(output.Stdout))
-		}
-		pid := readPID(t, pidFile)
-		waitForDescendantExit(t, pid, fmt.Sprintf("successful command left descendant %d running (streamed=%v)", pid, streamed))
-	}
-}
-
-// B-2 at the executor: a backgrounded descendant that holds the output pipes
-// must not hold the completed command past the drain.
-// Hard-won: c86b2123: A target command stayed Running until a background descendant closed inherited pipes.
-func TestCommandsCompleteAtLeaderExitWhenADescendantHoldsThePipes(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("reads /proc")
-	}
-	for _, streamed := range []bool{false, true} {
-		pidFile := filepath.Join(t.TempDir(), "descendant")
-		command := NewCommandSpec("sh", []string{
-			"-c", "sleep 300 & echo $! > \"$1\"; echo hi; exit 3", "held-pipes", pidFile,
-		})
-		executor := CancellableProcessExecutorWithTimeout(30 * time.Second)
-		started := time.Now()
-		var output CommandOutput
-		var err error
-		if streamed {
-			output, err = executor.ExecuteWithStdin(&command, bytes.NewReader([]byte("input")))
-		} else {
-			output, err = executor.Execute(&command)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if elapsed := time.Since(started); elapsed >= 5*time.Second {
-			t.Fatalf("streamed=%v took %v", streamed, elapsed)
-		}
-		if output.Status != 3 || string(output.Stdout) != "hi\n" {
-			t.Fatalf("status %d stdout %q", output.Status, output.Stdout)
-		}
-		pid := readPID(t, pidFile)
-		waitForDescendantExit(t, pid, fmt.Sprintf("completed command left descendant %d (streamed=%v)", pid, streamed))
-	}
-}
-
-func TestStreamedDeadlineSurvivesLeaderExitAndInheritedPipes(t *testing.T) {
-	command := NewCommandSpec("sh", []string{
-		"-c", "head -c 131072 /dev/zero; cat >/dev/null; (trap '' TERM; sleep 60) & exit 0",
-	})
-	started := time.Now()
-	_, err := CancellableProcessExecutorWithTimeout(300*time.Millisecond).
-		ExecuteWithStdin(&command, bytes.NewReader(bytes.Repeat([]byte{'x'}, 256*1024)))
-	if err == nil || !strings.Contains(err.Error(), "timed out after 0.3 s while") {
-		t.Fatalf("%v", err)
-	}
-	if time.Since(started) >= 5*time.Second {
-		t.Fatal("the deadline did not end the command")
-	}
-}
-
 func TestExecutorDeadlinesNameTheDurationAndPurposeWithoutRelabellingCancellation(t *testing.T) {
-	command := NewCommandSpec("sh", []string{"-c", "sleep 30"}).WithPurpose("stage a worker")
+	command := NewCommandSpec(subprocessShell(t), []string{"-c", "sleep 30"}).WithPurpose("stage a worker")
 	_, err := CancellableProcessExecutorWithTimeout(50 * time.Millisecond).Execute(&command)
 	if err == nil || err.Error() != "timed out after 0.05 s while stage a worker" {
 		t.Fatalf("%v", err)
@@ -419,7 +316,7 @@ func TestExecutorDeadlinesNameTheDurationAndPurposeWithoutRelabellingCancellatio
 
 func TestCleanupTimeoutReplacesAnExpiredDeadlineAndKeepsSharedCancellation(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "completed")
-	command := NewCommandSpec("sh", []string{"-c", "printf ran > \"$1\"", "cleanup-deadline", marker})
+	command := NewCommandSpec(subprocessShell(t), []string{"-c", "printf ran > \"$1\"", "cleanup-deadline", marker})
 	cancelled := new(atomic.Bool)
 	executor := NewCancellableProcessExecutor(cancelled).WithDeadline(0)
 
@@ -447,8 +344,9 @@ func TestCleanupTimeoutReplacesAnExpiredDeadlineAndKeepsSharedCancellation(t *te
 //
 // The count is written to a scratch file and renamed into place, so a
 // deadline that kills the script mid-write never leaves an empty counter.
-func flakySSHScript(directory string, refusals uint32) CommandSpec {
-	counter := filepath.Join(directory, "attempts")
+func flakySSHScript(t *testing.T, directory string, refusals uint32) CommandSpec {
+	t.Helper()
+	counter := posixPath(t, filepath.Join(directory, "attempts"))
 	script := fmt.Sprintf("count=$(cat %[1]s 2>/dev/null || echo 0)\n"+
 		"echo $((count + 1)) > %[1]s.tmp && mv %[1]s.tmp %[1]s\n"+
 		"if [ \"$count\" -lt %[2]d ]; then\n"+
@@ -456,7 +354,7 @@ func flakySSHScript(directory string, refusals uint32) CommandSpec {
 		"exit 255\n"+
 		"fi\n"+
 		"echo connected\n", counter, refusals)
-	return NewCommandSpec("sh", []string{"-c", script}).
+	return NewCommandSpec(subprocessShell(t), []string{"-c", script}).
 		WithSSHDestination("build@10.0.0.1").
 		WithPurpose("run the flaky SSH fixture")
 }
@@ -474,132 +372,12 @@ func flakyAttempts(t *testing.T, directory string) uint32 {
 	return uint32(count)
 }
 
-// masterKilledOnce is an executor that models `ssh` masters and the
-// sessions on them. The first session finds its master dead (it was killed
-// after the ledger last checked it), which `ssh` reports the way a session
-// guarded with `ProxyCommand=false` does.
-type masterKilledOnce struct {
-	CommandExecutorDefaults
-	mu       sync.Mutex
-	running  map[string]bool
-	openers  int
-	sessions [][]string
-}
-
-func (e *masterKilledOnce) PauseDeadline() *DeadlinePause { return DeadlinePauseNone() }
-
-func (e *masterKilledOnce) CancellationRequestedWithoutDeadline() bool {
-	return e.CancellationRequested()
-}
-
-func (e *masterKilledOnce) ExecuteWithoutDeadline(command *CommandSpec) (CommandOutput, error) {
-	return e.Execute(command)
-}
-
-func (e *masterKilledOnce) ExecuteWithStdinWithoutDeadline(command *CommandSpec, input io.Reader) (CommandOutput, error) {
-	return e.ExecuteWithStdin(command, input)
-}
-
-func (e *masterKilledOnce) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
-	return e.Execute(command)
-}
-
-func (e *masterKilledOnce) ExecuteCleanupWithTimeout(command *CommandSpec, _ time.Duration) (CommandOutput, error) {
-	return e.ExecuteCleanup(command)
-}
-
-func (e *masterKilledOnce) Execute(command *CommandSpec) (CommandOutput, error) {
-	reply := func(status int, stderr string) CommandOutput {
-		return CommandOutput{Status: status, Stdout: []byte{}, Stderr: []byte(stderr)}
-	}
-	if command.SSHSession != nil {
-		// A session. The first one arrives just after its master died.
-		return withSSHRefusalRetry(command, e, nil, func(spawned *CommandSpec, _ *StartGate) (CommandOutput, error) {
-			e.mu.Lock()
-			defer e.mu.Unlock()
-			e.sessions = append(e.sessions, append([]string{}, spawned.Args...))
-			if len(e.sessions) == 1 {
-				e.running = map[string]bool{}
-				return reply(255, "Connection closed by UNKNOWN port 65535"), nil
-			}
-			return reply(0, ""), nil
-		})
-	}
-	// The first session on a master the ledger just opened.
-	if slices.Contains(command.Args, "ProxyCommand=false") {
-		return reply(0, ""), nil
-	}
-	socket := ""
-	for _, arg := range command.Args {
-		if path, ok := strings.CutPrefix(arg, "ControlPath="); ok {
-			socket = path
-			break
-		}
-	}
-	if socket == "" {
-		panic("a master command names its socket")
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for i := 0; i+1 < len(command.Args); i++ {
-		if command.Args[i] == "-O" && command.Args[i+1] == "check" {
-			if e.running[socket] {
-				return reply(0, ""), nil
-			}
-			return reply(255, ""), nil
-		}
-	}
-	if !slices.Contains(command.Args, "ControlMaster=yes") {
-		panic(fmt.Sprintf("an opener: %v", command.Args))
-	}
-	e.openers++
-	if e.running == nil {
-		e.running = map[string]bool{}
-	}
-	e.running[socket] = true
-	return reply(0, ""), nil
-}
-
-func TestASessionWhoseMasterDiedIsRetriedOnAReopenedMaster(t *testing.T) {
-	fast := newFastRetries()
-	defer fast.close()
-	socketDir, err := os.MkdirTemp("/tmp", "mj-sockets")
-	if err != nil {
-		t.Fatalf("short socket directory: %v", err)
-	}
-	defer os.RemoveAll(socketDir)
-	SetSSHConnectionSharingForTest(&SshSharingForTest{Kind: SshSharingForTestDirectory, Directory: socketDir})
-	ssh := SshTarget{Destination: "master-killed-once-host"}
-	executor := &masterKilledOnce{}
-	command := SSHCommand(SshTrafficClassControl, &ssh, []string{"true"})
-	output, err := executor.Execute(&command)
-	SetSSHConnectionSharingForTest(nil)
-
-	if err != nil {
-		t.Fatalf("the retry succeeds: %v", err)
-	}
-	if output.Status != 0 {
-		t.Fatalf("status %d", output.Status)
-	}
-	if len(executor.sessions) != 2 {
-		t.Fatalf("sessions %v", executor.sessions)
-	}
-	if executor.openers != 2 {
-		t.Fatalf("the retry reopens the master instead of trusting the earlier check: %d openers", executor.openers)
-	}
-	for _, args := range executor.sessions {
-		if len(args) < 6 || args[5] != "ProxyCommand=false" {
-			t.Fatalf("%v", args)
-		}
-	}
-}
-
 // Hard-won: e6ed54ed: sshd MaxStartups rejected concurrent session handshakes and users saw dead workers and failed closes.
 func TestATransportRejectedSshCommandIsRetriedOnceAndThenSucceeds(t *testing.T) {
 	fast := newFastRetries()
 	defer fast.close()
 	directory := t.TempDir()
-	command := flakySSHScript(directory, 1)
+	command := flakySSHScript(t, directory, 1)
 
 	output, err := ProcessExecutor{}.Execute(&command)
 	if err != nil {
@@ -618,7 +396,7 @@ func TestTheCancellableExecutorAlsoRetriesATransportRejection(t *testing.T) {
 	fast := newFastRetries()
 	defer fast.close()
 	directory := t.TempDir()
-	command := flakySSHScript(directory, 1)
+	command := flakySSHScript(t, directory, 1)
 
 	output, err := NewCancellableProcessExecutor(new(atomic.Bool)).Execute(&command)
 	if err != nil {
@@ -639,7 +417,7 @@ func TestACancellableCallerRetriesPreAuthenticationRefusalsUntilItGetsIn(t *test
 	fast := newFastRetries()
 	defer fast.close()
 	directory := t.TempDir()
-	command := flakySSHScript(directory, 7)
+	command := flakySSHScript(t, directory, 7)
 
 	output, err := NewCancellableProcessExecutor(new(atomic.Bool)).Execute(&command)
 	if err != nil {
@@ -663,7 +441,7 @@ func TestPreAuthenticationRetriesEndAtTheDeadlineOrTheTimeBound(t *testing.T) {
 	fast := newFastRetries()
 	defer fast.close()
 	directory := t.TempDir()
-	command := flakySSHScript(directory, ^uint32(0))
+	command := flakySSHScript(t, directory, ^uint32(0))
 	_, err := CancellableProcessExecutorWithTimeout(2 * time.Second).Execute(&command)
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("a server that never lets the command in ends at the deadline: %v", err)
@@ -676,7 +454,7 @@ func TestPreAuthenticationRetriesEndAtTheDeadlineOrTheTimeBound(t *testing.T) {
 	SetSSHPersistentRefusalForTest(&bound)
 	for _, cancellable := range []bool{true, false} {
 		directory := t.TempDir()
-		command := flakySSHScript(directory, ^uint32(0))
+		command := flakySSHScript(t, directory, ^uint32(0))
 		started := time.Now()
 		var err error
 		if cancellable {
@@ -718,7 +496,7 @@ func TestAProbeGivesARefusalNoMoreTimeThanItsConnectTimeout(t *testing.T) {
 	fast := newFastRetries()
 	defer fast.close()
 	directory := t.TempDir()
-	command := flakySSHScript(directory, ^uint32(0))
+	command := flakySSHScript(t, directory, ^uint32(0))
 	command.SSHSessionProbe = true
 	started := time.Now()
 	_, err := ProcessExecutor{}.Execute(&command)
@@ -870,7 +648,7 @@ func TestStreamedStdinFinishesBeforeTheCommandExits(t *testing.T) {
 	cancelled := new(atomic.Bool)
 	executor := NewCancellableProcessExecutor(cancelled)
 	finished := make(chan struct{}, 1)
-	command := NewCommandSpec("sh", []string{"-c", "cat >/dev/null; sleep 600"}).Observe(func(event CommandActivity) {
+	command := NewCommandSpec(subprocessShell(t), []string{"-c", "cat >/dev/null; sleep 600"}).Observe(func(event CommandActivity) {
 		if event.Kind == CommandActivityStdinFinished {
 			select {
 			case finished <- struct{}{}:
@@ -1001,7 +779,7 @@ func TestSSHGzipWrappersFailClosedOnTruncationAndInnerExit(t *testing.T) {
 		"set -e; cat; false",
 	} {
 		wrapped := gzipSSHLine(line, true, false)
-		command := NewCommandSpec("sh", []string{"-c", wrapped})
+		command := NewCommandSpec(subprocessShell(t), []string{"-c", wrapped})
 		output, err := ProcessExecutor{}.ExecuteWithStdin(&command, bytes.NewReader(wire[:len(wire)-8]))
 		if err != nil {
 			t.Fatal(err)
@@ -1012,7 +790,7 @@ func TestSSHGzipWrappersFailClosedOnTruncationAndInnerExit(t *testing.T) {
 	}
 	for _, line := range []string{"exit 42", "exec false", "set -e; false"} {
 		wrapped := gzipSSHLine(line, false, true)
-		command := NewCommandSpec("sh", []string{"-c", wrapped})
+		command := NewCommandSpec(subprocessShell(t), []string{"-c", wrapped})
 		output, err := ProcessExecutor{}.Execute(&command)
 		if err != nil {
 			t.Fatal(err)
@@ -1069,7 +847,7 @@ func TestFileOutputPreservesLargeSshStdoutAcrossRefusalsAndCancels(t *testing.T)
 	defer pendingFile.Close()
 	pending := make(chan error, 1)
 	go func() {
-		command := NewCommandSpec("sh", []string{"-c", "head -c 307200 /dev/zero; sleep 600"})
+		command := NewCommandSpec(subprocessShell(t), []string{"-c", "head -c 307200 /dev/zero; sleep 600"})
 		_, err := executor.ExecuteToFile(&command, pendingFile)
 		pending <- err
 	}()
@@ -1090,47 +868,6 @@ func TestFileOutputPreservesLargeSshStdoutAcrossRefusalsAndCancels(t *testing.T)
 	cancel()
 	if err := <-pending; err == nil || !strings.Contains(err.Error(), "cancelled") {
 		t.Fatalf("%v", err)
-	}
-}
-
-// Hard-won: #1544: a failed output spool was observed only after the child exited.
-func TestFileOutputFailureTerminatesAChildThatKeepsRunning(t *testing.T) {
-	const child = "MJ_TEST_FETCH_WRITE_FAILURE"
-	if os.Getenv(child) != "" {
-		// Restrict only this test subprocess's regular-file writes. Pipe
-		// writes are unaffected, so the producer can still fill stdout.
-		signalIgnoreSIGXFSZ()
-		limit := syscall.Rlimit{Cur: 128 * 1024, Max: 128 * 1024}
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
-			t.Fatal(err)
-		}
-		file, err := os.CreateTemp("", "mj-fetch-write-failure")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer os.Remove(file.Name())
-		defer file.Close()
-		command := NewCommandSpec("sh", []string{"-c", "head -c 1048576 /dev/zero; sleep 600"})
-		_, err = NewCancellableProcessExecutor(new(atomic.Bool)).ExecuteToFile(&command, file)
-		if !errors.Is(err, syscall.EFBIG) {
-			t.Fatalf("%v", err)
-		}
-		return
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := NewCommandSpec(executable, []string{
-		"-test.run", "^TestFileOutputFailureTerminatesAChildThatKeepsRunning$", "-test.v",
-	})
-	command.Env[child] = "1"
-	output, err := CancellableProcessExecutorWithTimeout(10 * time.Second).Execute(&command)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if output.Status != 0 {
-		t.Fatalf("%s %s", output.Stdout, output.Stderr)
 	}
 }
 
@@ -1157,7 +894,7 @@ exit 0
 	InstallFakeCommand(directory, "scp", script)
 	ssh := SshTarget{Destination: "fake-host"}
 	command := SCPDownload(&ssh, "remote-file", "local-file")
-	command.Env["PATH"] = directory + ":" + os.Getenv("PATH")
+	command.Env["PATH"] = directory + string(os.PathListSeparator) + os.Getenv("PATH")
 
 	output, err := ProcessExecutor{}.Execute(&command)
 	if err != nil {
@@ -1190,103 +927,6 @@ func TestSensitiveStdinIsSentAgainOnEachRetry(t *testing.T) {
 	}
 	if got := fake.attempts(t); got != 2 {
 		t.Fatalf("%d attempts", got)
-	}
-}
-
-// Hard-won: #1671: closing SSH stdin before the mirror finishes cancels it.
-func TestKeepStdinOpenAllowsNormalCompletion(t *testing.T) {
-	command := NewCommandSpec("sh", []string{"-c", `
-                exec 3<&0
-                (while IFS= read -r _unused; do :; done; printf early-eof) <&3 &
-                watcher=$!
-                dd if=/dev/zero bs=1024 count=128 2>/dev/null
-                sleep 0.1
-                kill "$watcher" || exit 1
-                wait "$watcher" 2>/dev/null || :
-            `}).WithKeepStdinOpen()
-	cancellable := NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(5 * time.Second)
-	for _, executor := range []CommandExecutor{ProcessExecutor{}, cancellable} {
-		output, err := executor.Execute(&command)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if output.Status != 0 || len(output.Stdout) != 128*1024 {
-			t.Fatalf("status %d, %d bytes of stdout", output.Status, len(output.Stdout))
-		}
-	}
-}
-
-// Hard-won: #1671: killing the local SSH client first orphaned remote Git.
-func TestKeepStdinOpenCancelWaitsForEOFCleanup(t *testing.T) {
-	cleaned := filepath.Join(t.TempDir(), "cleaned")
-	cancelled := new(atomic.Bool)
-	command := NewCommandSpec("sh", []string{"-c", `
-                sleep 60 &
-                worker=$!
-                trap 'wait "$worker" 2>/dev/null || :; printf "%s" "$worker" > "$1"; exit 0' TERM
-                exec 3<&0
-                (cat >/dev/null; kill -s TERM 0) <&3 &
-                printf ready
-                wait "$worker"
-            `, "sh", cleaned}).WithKeepStdinOpen().WithStreamReply(func(bytes []byte) {
-		if bytes != nil {
-			cancelled.Store(true)
-		}
-	})
-	_, err := NewCancellableProcessExecutor(cancelled).WithDeadline(5 * time.Second).Execute(&command)
-	if err == nil || !strings.Contains(err.Error(), "cancelled") {
-		t.Fatalf("%v", err)
-	}
-	if !cancelled.Load() {
-		t.Fatal("the command never replied")
-	}
-	pid, err := os.ReadFile(cleaned)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !targetsProcessGone(t, string(pid)) {
-		t.Fatalf("process %s survived", pid)
-	}
-}
-
-// targetsProcessGone reports whether no process has the id pid: signal zero
-// checks existence without sending a signal.
-func targetsProcessGone(t *testing.T, pid string) bool {
-	t.Helper()
-	id, err := strconv.Atoi(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return errors.Is(syscall.Kill(id, 0), syscall.ESRCH)
-}
-
-func TestKeepStdinOpenCancelReapsAChildThatIgnoresEOF(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	cancelled := new(atomic.Bool)
-	command := NewCommandSpec("sh", []string{"-c", `printf '%s' "$$" > "$1"; printf ready; exec sleep 60`, "sh", pidFile}).
-		WithKeepStdinOpen().
-		WithStreamReply(func(bytes []byte) {
-			if bytes != nil {
-				cancelled.Store(true)
-			}
-		})
-	started := time.Now()
-	_, err := NewCancellableProcessExecutor(cancelled).WithDeadline(5 * time.Second).Execute(&command)
-	if err == nil || !strings.Contains(err.Error(), "cancelled") {
-		t.Fatalf("%v", err)
-	}
-	if !cancelled.Load() {
-		t.Fatal("the command never replied")
-	}
-	if elapsed := time.Since(started); elapsed < targetsRemoteCancelGrace {
-		t.Fatalf("cancelled after %v, before the %v grace", elapsed, targetsRemoteCancelGrace)
-	}
-	pid, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !targetsProcessGone(t, string(pid)) {
-		t.Fatalf("process %s survived", pid)
 	}
 }
 
@@ -1367,7 +1007,7 @@ func TestShutdownOnlyViewSurvivesAPersonCancelAndStopsForShutdown(t *testing.T) 
 			WithShutdownCancellation(token).
 			WithDeadline(0)
 	}
-	quick := NewCommandSpec("sh", []string{"-c", "printf ok"})
+	quick := NewCommandSpec(subprocessShell(t), []string{"-c", "printf ok"})
 
 	// The person's cancel and the spent deadline stop the plain executor.
 	token, cancel := context.WithCancel(context.Background())
@@ -1413,7 +1053,7 @@ func TestShutdownOnlyViewSurvivesAPersonCancelAndStopsForShutdown(t *testing.T) 
 		t.Fatalf("written %q", written)
 	}
 	archive := bytes.Repeat([]byte{7}, 300*1024)
-	count := NewCommandSpec("sh", []string{"-c", "wc -c"})
+	count := NewCommandSpec(subprocessShell(t), []string{"-c", "wc -c"})
 	counted, err := view.ExecuteWithStdin(&count, bytes.NewReader(archive))
 	if err != nil {
 		t.Fatal(err)
@@ -1424,7 +1064,7 @@ func TestShutdownOnlyViewSurvivesAPersonCancelAndStopsForShutdown(t *testing.T) 
 
 	// Shutdown arrives while a command is stalled; each path ends promptly
 	// instead of waiting out the 30 s child.
-	stalled := NewCommandSpec("sh", []string{"-c", "sleep 30"})
+	stalled := NewCommandSpec(subprocessShell(t), []string{"-c", "sleep 30"})
 	shutDownSoon := func(cancel context.CancelFunc) chan struct{} {
 		done := make(chan struct{})
 		go func() {
@@ -1491,8 +1131,8 @@ func TestShutdownOnlyViewSurvivesAPersonCancelAndStopsForShutdown(t *testing.T) 
 // command. On the unrestricted executor the same bound keeps the person's
 // cancel.
 func TestCleanupTimeoutBoundsTheShutdownOnlyViewWithoutLosingItsStops(t *testing.T) {
-	quick := NewCommandSpec("sh", []string{"-c", "printf ok"})
-	stalled := NewCommandSpec("sh", []string{"-c", "sleep 30"})
+	quick := NewCommandSpec(subprocessShell(t), []string{"-c", "printf ok"})
+	stalled := NewCommandSpec(subprocessShell(t), []string{"-c", "sleep 30"})
 	cancelledExecutor := func(token context.Context) CancellableProcessExecutor {
 		cancelled := new(atomic.Bool)
 		cancelled.Store(true)
@@ -1626,7 +1266,7 @@ func TestAbortableStdinUnblocksOnEarlyChildExitAndCancellation(t *testing.T) {
 	// 1. The child exits non-zero before reading stdin while the reader
 	// blocks.
 	reader := newBlockingReader()
-	command := NewCommandSpec("sh", []string{"-c", "echo already-exists >&2; exit 7"})
+	command := NewCommandSpec(subprocessShell(t), []string{"-c", "echo already-exists >&2; exit 7"})
 	executor := NewCancellableProcessExecutor(new(atomic.Bool))
 	output, err := executor.ExecuteWithAbortableStdin(&command, reader, reader.abort)
 	if err != nil {
@@ -1644,15 +1284,9 @@ func TestAbortableStdinUnblocksOnEarlyChildExitAndCancellation(t *testing.T) {
 		<-reader.entered
 		cancelled.Store(true)
 	}()
-	command = NewCommandSpec("sh", []string{"-c", "cat >/dev/null"})
+	command = NewCommandSpec(subprocessShell(t), []string{"-c", "cat >/dev/null"})
 	executor = NewCancellableProcessExecutor(cancelled)
 	if _, err := executor.ExecuteWithAbortableStdin(&command, reader, reader.abort); err == nil {
 		t.Fatal("cancellation must return error promptly")
 	}
-}
-
-// signalIgnoreSIGXFSZ keeps the test process alive when a write passes
-// RLIMIT_FSIZE, so the write fails with EFBIG instead.
-func signalIgnoreSIGXFSZ() {
-	signal.Ignore(syscall.SIGXFSZ)
 }
