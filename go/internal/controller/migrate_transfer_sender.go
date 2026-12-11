@@ -921,7 +921,7 @@ const (
 )
 
 // String is the variant name Rust's derived Debug prints.
-func (p putOutcome) String() string {
+func (p putOutcome) String() string { //l10n:ignore debug form for logs and test failures
 	switch p {
 	case putOutcomeSentExact:
 		return "SentExact"

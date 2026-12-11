@@ -1038,6 +1038,28 @@
         ]
       }
     },
+    "transfer route": {
+      "daemon stream": {
+        "in": [
+          "internal/core/state_session_move.go"
+        ]
+      },
+      "direct pull": {
+        "in": [
+          "internal/core/state_session_move.go"
+        ]
+      },
+      "direct push": {
+        "in": [
+          "internal/core/state_session_move.go"
+        ]
+      },
+      "same-host pipe": {
+        "in": [
+          "internal/core/state_session_move.go"
+        ]
+      }
+    },
     "usage filter": {
       "All": {
         "in": [
@@ -14315,7 +14337,8 @@
     },
     "Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.": {
       "in": [
-        "internal/daemon/daemon_create.go"
+        "internal/daemon/daemon_create.go",
+        "internal/server/server_handlers.go"
       ]
     },
     "Session environment": {
@@ -22448,6 +22471,11 @@
     "starting": {
       "in": [
         "internal/client/daemon.go"
+      ]
+    },
+    "startup delivery gave up after %d attempts: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "startup request queue is unavailable: channel closed": {

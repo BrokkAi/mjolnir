@@ -428,7 +428,7 @@ type DiscoveryBlocker struct {
 // Pending is whether discovery has not finished, as opposed to having failed.
 func (b DiscoveryBlocker) Pending() bool { return b.Kind != DiscoveryBlockerFailed }
 
-func (b DiscoveryBlocker) String() string {
+func (b DiscoveryBlocker) String() string { //l10n:ignore English reason for logs and the API's unavailable list; a surface words a pending discovery from Kind
 	switch b.Kind {
 	case DiscoveryBlockerPending:
 		return b.Profile + ": discovery pending"

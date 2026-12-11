@@ -303,6 +303,12 @@
       "Thinking": "Raciocínio",
       "Tool": "Ferramenta"
     },
+    "transfer route": {
+      "daemon stream": "fluxo pelo daemon",
+      "direct pull": "pull direto",
+      "direct push": "push direto",
+      "same-host pipe": "pipe no mesmo host"
+    },
     "usage filter": {
       "All": "Todos"
     },
@@ -4845,6 +4851,7 @@
     "start Mjolnir daemon; details are in %s: %w": "iniciar o daemon do Mjolnir; os detalhes estão em %s: %w",
     "start a new conversation and clear pending mail, keeping workspace and history": "iniciar uma nova conversa e limpar as mensagens pendentes, mantendo o espaço de trabalho e o histórico",
     "starting": "iniciando",
+    "startup delivery gave up after %d attempts: %s": "a entrega de inicialização desistiu após %d tentativas: %s",
     "startup request queue is unavailable: channel closed": "a fila de solicitações de inicialização está indisponível: canal fechado",
     "startup request queue is unavailable: no available capacity": "a fila de solicitações de inicialização está indisponível: sem capacidade disponível",
     "steers next": "redirecionar com o próximo",

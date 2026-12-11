@@ -444,7 +444,7 @@ func goalDetailI64(details map[string]any, key string) (int64, bool) {
 type GoalJournal func(acp.SessionUpdate) error
 
 // String is the Debug impl: the journal prints only its name.
-func (GoalJournal) String() string { return "GoalJournal" }
+func (GoalJournal) String() string { return "GoalJournal" } //l10n:ignore debug form for logs and test failures
 
 type GoalRecoveryContext struct {
 	State   GoalState

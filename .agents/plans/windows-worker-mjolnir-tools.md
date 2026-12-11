@@ -14,6 +14,16 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 - [ ] (2026-12-11) Prepared Windows MCP registration, Claude tool-boundary mailbox, Codex turn-end mailbox, monitor and project-memory gates after isolated live proofs. Review gate remains closed until Windows child cleanup lands and a clean review permits a push; Kimi history registration remains closed. Native endpoint and profile tests and cross-target staging tests pass.
 
+- [ ] (2026-12-11) The target-aware join now applies only to borrowed-child folders; all existing exported path helpers retain their prior behavior. Review pending.
+
+- [ ] (2026-12-11) Restored existing SSH project-path validation and used native absoluteness for child-folder validation; review pending.
+
+- [ ] (2026-12-11) Windows child-path resolution shares the existing component walker and PathBuf rules across hosts. Native comparison, rooted and drive-relative fixtures, Linux tests, Windows vet and lint pass; existing project helpers retain their prior POSIX and drive-path behavior. Review and live child cleanup remain pending.
+
+- [ ] (2026-12-11) Target-path validation and joining recognize Windows UNC and verbatim absolute paths; parent and prefix operations are covered alongside reviewer cwd staging.
+
+- [ ] (2026-12-11) Borrowed-child working directories are joined with target OS rules; the live reviewer exposed a doubled Windows absolute path. Review and live child cleanup remain pending.
+
 - [ ] (2026-12-11) Windows harness launch uses the account environment rather than the SSH process environment (#2043). Native and isolated Codex/Claude checks confirm Git Bash loads its hook, Git runs, and review-enabled launches retain MJ_REVIEW_GATE. The native fixture locates Git through the test process PATH but runs Bash with the account block; remaining integration gates await their live checks and review.
 
 - [ ] (2026-12-11) The target-aware setter writes the overriding spelling, so the Windows launch environment has canonical BASH_ENV names. Native coverage checks those values; Git Bash sourcing with inherited SSH variables remains a separate issue, and live integration acceptance is pending.
@@ -105,6 +115,16 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 ## Decision Log
 
 - Decision (tools implementer, 2026-12-11): keep Windows Git sandbox and gh approvals gated while opening verified tool, mailbox and memory integrations. Keep the independent Windows tool-cache gate, use the existing account-home choice for Claude instruction exclusion, and leave Kimi history staging closed pending its own proof.
+
+- Decision (user, 2026-12-11): change only the sub-agent folder join, keeping JoinForSSH and all other exported path helper behavior on master.
+
+- Decision (user, 2026-12-11): retain the existing Windows SSH project-path acceptance rules; the child-folder fold uses the target-aware component join and the worker checks its own path with filepath.IsAbs. Windows network-path project support is tracked in #2046.
+
+- Decision (user, 2026-12-11): reuse the existing Windows component walker and PathBuf push for target-aware joins, with one cross-host Windows volume parser based on Go. Preserve textual `.` and `..`; spawn validation and staging share the resolver. Native Windows comparison protects the existing Windows-controller behavior, including drive-relative paths.
+
+- Decision (parent, 2026-12-11): recognize UNC and verbatim Windows absolute paths in the shared target-path owner, so validation, joining and staging agree on every controller.
+
+- Decision (tools implementer, 2026-12-11): apply the existing target-path join to borrowed-child cwd folding in worker_binary_launch.go. This line and its new staging test are not assigned to another plan; the parent was notified under the standing ownership rule.
 
 - Decision (parent, 2026-12-11): align Windows harness launch with the Unix account environment, using the existing non-inheriting Windows account environment rather than filtering SSH variables individually (#2043).
 

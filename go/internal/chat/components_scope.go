@@ -2311,7 +2311,7 @@ func (f *formCore) Equal(other *formCore) bool {
 // String renders the form's Debug summary.
 //
 //go:noinline
-func (f *formCore) String() string {
+func (f *formCore) String() string { //l10n:ignore debug form for logs and test failures
 	_, hasFocus := f.Focused()
 	return fmt.Sprintf(
 		"Form { control_count: %d, active_count: %d, has_focus: %t, captures_pointer: %t }",

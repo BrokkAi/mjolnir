@@ -63,7 +63,7 @@ const (
 )
 
 // String is the variant's name as Rust's Debug prints it.
-func (k ErrorKind) String() string {
+func (k ErrorKind) String() string { //l10n:ignore debug form for logs and test failures
 	switch k {
 	case errorKindUnset:
 		return "unset"
