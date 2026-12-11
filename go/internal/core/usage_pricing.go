@@ -10,6 +10,8 @@
 // https://docs.x.ai/developers/pricing
 // https://platform.kimi.ai/docs/pricing/chat
 // https://ai.google.dev/gemini-api/docs/pricing
+// https://dev.meta.ai/docs/pricing-rate-limits
+// https://platform.minimax.io/docs/pricing/overview.md
 // Default 5-minute writes; excludes tools, speed/region/context premiums.
 
 package core
@@ -69,6 +71,9 @@ func Rates(model string) ([4]uint64, bool) {
 		return [4]uint64{100, 500, 10, 125}, true
 	case "gpt-5.6-sol":
 		return [4]uint64{4000, 20000, 400, 5000}, true
+	// Checked 2026-12-11: https://developers.openai.com/api/docs/models/gpt-5.6-luna
+	case "gpt-5.6-luna":
+		return [4]uint64{200, 1200, 20, 250}, true
 	// Checked 2026-11-23: https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2
 	case "claude-fable-5-2", "claude-mythos-5-2":
 		return [4]uint64{8000, 40000, 200, 10000}, true
@@ -137,6 +142,11 @@ func Rates(model string) ([4]uint64, bool) {
 		return [4]uint64{1250, 2500, 200, 1250}, true
 	case "grok-build-0.1":
 		return [4]uint64{1000, 2000, 200, 1000}, true
+	// Checked 2026-12-11: https://platform.kimi.ai/
+	case "kimi-code/k3.1-pro":
+		return [4]uint64{2000, 10000, 200, 2000}, true
+	case "kimi-code/k3.1-pro-highspeed":
+		return [4]uint64{4000, 20000, 200, 4000}, true
 	case "kimi-k3", "kimi-code/k3":
 		return [4]uint64{3000, 15000, 300, 3000}, true
 	case "kimi-k2.7-code":
@@ -145,6 +155,26 @@ func Rates(model string) ([4]uint64, bool) {
 		return [4]uint64{1900, 8000, 380, 1900}, true
 	case "kimi-k2.6":
 		return [4]uint64{950, 4000, 160, 950}, true
+	// Checked 2026-12-11: https://dev.meta.ai/docs/pricing-rate-limits
+	case "muse-ember-1.0":
+		return [4]uint64{100, 500, 4, 0}, true
+	case "muse-ember-1.1":
+		return [4]uint64{70, 350, 2, 0}, true
+	case "muse-spark-1.2", "muse-spark-1.3":
+		return [4]uint64{1250, 4250, 150, 0}, true
+	case "muse-spark-1.2-contributor", "muse-spark-1.3-contributor":
+		return [4]uint64{100, 200, 2, 0}, true
+	case "muse-wonder-1.0":
+		return [4]uint64{4000, 20000, 200, 0}, true
+	// Checked 2026-12-11: https://platform.minimax.io/docs/pricing/overview.md
+	// MiniMax Code names a model `m:<provider>:<model>:v:<variant>`; the
+	// thinking variant is priced as the model. MiniMax lists no cache write.
+	case "m:minimax:minimax-m4:v:", "m:minimax:minimax-m4:v:thinking":
+		return [4]uint64{800, 3100, 50, 0}, true
+	case "m:minimax:minimax-m3.1-flash:v:", "m:minimax:minimax-m3.1-flash:v:thinking":
+		return [4]uint64{150, 600, 15, 0}, true
+	case "m:minimax:minimax-m3:v:", "m:minimax:minimax-m3:v:thinking":
+		return [4]uint64{300, 1200, 60, 0}, true
 	}
 	return [4]uint64{}, false
 }
