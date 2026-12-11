@@ -147,34 +147,14 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			return nil, errors.New("monitor test gate closed")
 		}
 	}
-	child := exec.Command("sh", "-c", command)
+	child, err := utilMCPMonitorCommand(s.environmentSnapshot(), command)
+	if err != nil {
+		abandon()
+		return nil, err
+	}
 	child.Dir = s.cwd
-	child.Env = []string{}
-	for key, value := range s.environmentSnapshot() {
-		child.Env = append(child.Env, key+"="+value)
-	}
-	child.SysProcAttr = utilMCPMonitorProcAttr()
-	// Pipes the worker owns: exec's own pipes close when the shell is
-	// reaped, which would drop what its descendants still write.
-	stdout, stdoutWriter, err := os.Pipe()
+	stdout, stderr, group, err := startUserShell(child)
 	if err != nil {
-		abandon()
-		return nil, err
-	}
-	stderr, stderrWriter, err := os.Pipe()
-	if err != nil {
-		stdout.Close()
-		stdoutWriter.Close()
-		abandon()
-		return nil, err
-	}
-	child.Stdout, child.Stderr = stdoutWriter, stderrWriter
-	err = core.SpawnChild(child)
-	stdoutWriter.Close()
-	stderrWriter.Close()
-	if err != nil {
-		stdout.Close()
-		stderr.Close()
 		abandon()
 		return nil, err
 	}
@@ -183,7 +163,6 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			slog.Warn("could not invalidate checkpoint cut after starting monitor", "error", err)
 		}
 	})
-	group := core.NewProcessGroupGuard(child.Process.Pid)
 	ctx, cancel := context.WithCancel(s.ctx)
 	events := &atomic.Uint64{}
 	done := make(chan struct{})

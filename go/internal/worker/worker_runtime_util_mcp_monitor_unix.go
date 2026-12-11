@@ -11,9 +11,14 @@ import (
 	"syscall"
 )
 
-// utilMCPMonitorProcAttr puts the monitor's shell in its own process group.
-func utilMCPMonitorProcAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{Setpgid: true}
+// utilMCPMonitorCommand retains the Unix monitor shell.
+func utilMCPMonitorCommand(environment map[string]string, text string) (*exec.Cmd, error) {
+	child := exec.Command("sh", "-c", text)
+	child.Env = []string{}
+	for key, value := range environment {
+		child.Env = append(child.Env, key+"="+value)
+	}
+	return child, nil
 }
 
 // utilMCPSuccessStatusDebug is Rust's Debug of a successful ExitStatus.
