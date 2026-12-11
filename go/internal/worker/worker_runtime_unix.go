@@ -2957,7 +2957,7 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	if environment == nil {
 		environment = map[string]string{}
 	}
-	maps.Copy(environment, config.Environment)
+	applyEnvOverrides(environment, config.Environment)
 	for _, directive := range []string{core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath, core.FastinoKeyEnvironment} {
 		delete(environment, directive)
 	}
@@ -3110,7 +3110,7 @@ func applyProfileConfiguration(
 			if environment == nil {
 				environment = map[string]string{}
 			}
-			maps.Copy(environment, config.Environment)
+			applyEnvOverrides(environment, config.Environment)
 			home, ok := homeFromEnvironment(environment)
 			if ok {
 				if err := excludeDefaultClaudeInstructions(root, config.SessionID, credentialsEndpoint.Home, &home); err != nil {
@@ -3189,23 +3189,23 @@ func applyProfileConfiguration(
 			// person's profile, which keeps refreshing them. The same switch
 			// stops Claude Code's own updater, which the pinned managed
 			// install does not use.
-			if _, ok := config.Environment["DISABLE_AUTOUPDATER"]; !ok {
+			if _, ok := core.LookupEnvironment(config.Environment, "DISABLE_AUTOUPDATER"); !ok {
 				config.Environment["DISABLE_AUTOUPDATER"] = "1"
 			}
 			// Claude Code otherwise reminds a child that has gone several
 			// steps without text that "the user hasn't heard from you",
 			// prompting status messages nobody reads; the parent sees only
 			// the child's report.
-			if _, ok := config.Environment["CLAUDE_CODE_SILENT_TURN_REMINDER"]; !ok {
+			if _, ok := core.LookupEnvironment(config.Environment, "CLAUDE_CODE_SILENT_TURN_REMINDER"); !ok {
 				config.Environment["CLAUDE_CODE_SILENT_TURN_REMINDER"] = "false"
 			}
 		}
 		// config.Environment keeps only overrides; the login shell's HOME,
 		// which the harness inherits, is in the base environment.
 		var userHome *string
-		if home, ok := config.Environment["HOME"]; ok {
+		if home, ok := core.LookupEnvironment(config.Environment, "HOME"); ok {
 			userHome = &home
-		} else if home, ok := baseEnvironment["HOME"]; ok {
+		} else if home, ok := core.LookupEnvironment(baseEnvironment, "HOME"); ok {
 			userHome = &home
 		}
 		githubSubscribe := config.GithubSubscribe
@@ -3529,7 +3529,7 @@ func prepareHarnessPrivateWithLoginTimeout(
 		sessionEnvironment = map[string]string{}
 	}
 	recordRawLaunch := config.Environment[core.SessionRawLaunchRecordEnv] == "1"
-	maps.Copy(sessionEnvironment, config.Environment)
+	applyEnvOverrides(sessionEnvironment, config.Environment)
 	for _, name := range []string{core.SessionGitConfigIncludePath, core.SessionManagedSubagentEnv, core.SessionRawLaunchRecordEnv, core.SessionMessageMCPEnv, core.SessionProjectToolsRoots} {
 		delete(sessionEnvironment, name)
 	}
@@ -3555,7 +3555,7 @@ func prepareHarnessPrivateWithLoginTimeout(
 	slopcopEndpoint, slopcopErr := credentialsEndpoint, credentialsErr
 	restoreConfigHome := config.Harness.HomeEnv() == "XDG_CONFIG_HOME"
 	var personConfigHome *string
-	if value, ok := baseEnvironment["XDG_CONFIG_HOME"]; ok {
+	if value, ok := core.LookupEnvironment(baseEnvironment, "XDG_CONFIG_HOME"); ok {
 		personConfigHome = &value
 	}
 	initialLaunch := status != nil

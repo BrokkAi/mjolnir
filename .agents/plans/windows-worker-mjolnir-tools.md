@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Windows Git launcher preserves an inherited mixed-case Path; native regression and a live isolated Codex git --version check cover the lost-PATH bug.
+
 - [ ] (2026-12-11) Monitor discovery runs before mutation admission and is cancelled and joined during service shutdown; native tests cover blocked Git, checkpoint gate closure and process exit. Live acceptance remains pending.
 
 - [ ] (2026-12-11) After managed-harness M2, the monitor uses the shared session-PATH resolver; native tests cover large output, job termination, missing Git, session-only PATH and blocked resolution. Live acceptance remains pending.
@@ -83,6 +85,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): fix Windows environment-key casing as a separate reviewed change after the live monitor found Git missing. The worker runtime environment, ACP, Git setup and associated test files are otherwise unassigned and are included under the standing ownership rule.
 
 - Decision (speculative parent recommendation, 2026-12-11): never recover trash across seed operations; a crash can leave no live seed. A failed rename-in immediately restores only the current operation’s own aside, while abandoned trash cleanup is best effort. This awaits the user check-in.
 

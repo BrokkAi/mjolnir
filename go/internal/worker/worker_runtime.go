@@ -485,7 +485,7 @@ func credentialEndpoint(config *core.WorkerLaunchConfig) (CredentialEndpoint, er
 		// A config persisted before the home was stated outright. Those
 		// releases always set the harness home variable.
 		key := config.Harness.HomeEnv()
-		value, ok := config.Environment[key]
+		value, ok := core.LookupEnvironment(config.Environment, key)
 		if !ok {
 			return CredentialEndpoint{}, fmt.Errorf("worker launch config has no harness home and no %s entry, so it cannot locate harness credentials", key)
 		}
@@ -505,20 +505,20 @@ func credentialEndpoint(config *core.WorkerLaunchConfig) (CredentialEndpoint, er
 
 func resolveRelativeHarnessHome(config *core.WorkerLaunchConfig, base string) {
 	if config.Harness.NestedHome() {
-		if value, ok := config.Environment["XDG_DATA_HOME"]; ok && !filepath.IsAbs(value) {
-			config.Environment["XDG_DATA_HOME"] = filepath.Join(base, value)
+		if key, value, ok := core.LookupEnvironmentKey(config.Environment, "XDG_DATA_HOME"); ok && !filepath.IsAbs(value) {
+			config.Environment[key] = filepath.Join(base, value)
 		}
 	}
 	key := config.Harness.HomeEnv()
-	if value, ok := config.Environment[key]; ok && !filepath.IsAbs(value) {
-		config.Environment[key] = filepath.Join(base, value)
+	if actual, value, ok := core.LookupEnvironmentKey(config.Environment, key); ok && !filepath.IsAbs(value) {
+		config.Environment[actual] = filepath.Join(base, value)
 	}
 	if !filepath.IsAbs(config.HarnessHome) && config.HarnessHome != "" {
 		config.HarnessHome = filepath.Join(base, config.HarnessHome)
 	}
 	for _, key := range []string{"AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"} {
-		if value, ok := config.Environment[key]; ok && !filepath.IsAbs(value) {
-			config.Environment[key] = filepath.Join(base, value)
+		if actual, value, ok := core.LookupEnvironmentKey(config.Environment, key); ok && !filepath.IsAbs(value) {
+			config.Environment[actual] = filepath.Join(base, value)
 		}
 	}
 	for index, directory := range config.WritableDirectories {

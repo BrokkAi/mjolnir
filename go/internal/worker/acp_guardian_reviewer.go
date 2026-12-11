@@ -601,7 +601,11 @@ func reviewerEnvironment(harness core.HarnessKind, environment map[string]string
 		return opencodeReviewerEnvironment(environment)
 	case core.HarnessKindCodex:
 		config := jsonvalue.Object{}
-		if text, ok := environment["CODEX_CONFIG"]; ok {
+		key, text, ok := core.LookupEnvironmentKey(environment, "CODEX_CONFIG")
+		if !ok {
+			key = "CODEX_CONFIG"
+		}
+		if ok {
 			value, err := jsonvalue.Parse([]byte(text))
 			object, isObject := value.(jsonvalue.Object)
 			if err != nil || !isObject {
@@ -639,7 +643,7 @@ func reviewerEnvironment(harness core.HarnessKind, environment map[string]string
 		if err != nil {
 			return nil, err
 		}
-		environment["CODEX_CONFIG"] = string(encoded)
+		environment[key] = string(encoded)
 		return environment, nil
 	default:
 	}

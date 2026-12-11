@@ -1387,7 +1387,7 @@ func bridgeExecutable(command string, environment map[string]string) (string, er
 	if strings.ContainsRune(command, filepath.Separator) || strings.ContainsRune(command, '/') {
 		return command, nil
 	}
-	path, ok := environment["PATH"]
+	path, ok := core.LookupEnvironment(environment, "PATH")
 	if !ok {
 		return exec.LookPath(command)
 	}
