@@ -16,7 +16,7 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1e8ff0be769e597877cdebe4179a8156/findings.md` of that session's clone).
 - [x] (2026-12-10) Milestone 1: Go store, promotion, verified repair and collection pushed as ca7edfc2d; native tests and Windows CI lane 48670271420 passed.
 - [x] (2026-12-11) Milestone 2 landed on master as 678e21e7b, including the host-store runner, Windows control contract and ownership probe. The worker-store filesystem boundary was extracted after the Windows CI import-closure failure; native store tests and the import guard passed.
-- [ ] Follow-up #2012: port the prepared-store lifecycle and missing-executable ownership rule to local Windows before enabling local sessions.
+- [ ] Follow-up #2012: local Windows recovery prepares its store pin outside admission, promotes without the store lock, and applies the SSH missing-executable ownership rule; an identified owner can be stopped before destroy removes its root. Round 11 drains the recorded local job on every kill-stop path before removal, including a free root lock; validation and review continue.
 - [ ] Milestone 3: remove the daemon's Windows skip, after the managed-harness track's Milestone 4 is on `master`; live proof on `minastirith`, including deferral while busy or with a live shell, recovery after interruption, and the store race on a separate Windows host.
 
 
@@ -50,8 +50,47 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - Decision: Windows recovery does not use the POSIX managed-worktree existence check. The worker checks its working directory at startup and records a typed, visible missing-directory failure; POSIX recovery retains its existing precheck.
   Date/Author: 2026-12-11, parent after Milestone 3 live proof.
 
+- Decision: local Windows destroy drains the birth-qualified recorded job in-process before removing files on every successful kill-stop path, including a free worker lock; cancellation and stop errors still prevent deletion.
+  Date/Author: 2026-12-11, parent after #2012 round 10 review.
+
+
+- Proposed (awaiting user decision): remove the per-digest download gate so a stalled download does not hold another caller; cancellation of each caller's HTTP transfer and cache-lock wait remains tracked by #2011.
+  Date/Author: 2026-12-11, parent recommendation after #2012 round 9 review.
+
+
+- Decision: local Windows recovery scans executable digests with cancellation; local destroy returns cancellation, timeout and unrelated control failures before deleting files. The pre-existing non-cancellable recursive removal of local worker and profile trees is deferred to #2036.
+  Date/Author: 2026-12-11, parent after #2012 round 8 review.
+
+
+- Decision: warm URL pins must pass both the build-stamp and SHA-256 checks in one read before their verification is memoized; corrupted cached artifacts are captured as startup-pin failures.
+  Date/Author: 2026-12-11, parent after #2012 round 7 review.
+
+
+- Decision: one launch-config replacement writes local Windows roots atomically in-process for install, restart and recovery. Capture verifies warm URL pins alongside local pins before publishing the startup snapshot; cold downloads are verified on publication and successful checks are memoized by digest. The startup capture does not download remote artifacts.
+  A cold pin's first stamp check remains part of its existing download; downloads under a worker permit are tracked by #1991 and download cancellation by #2011. Warm cached artifacts are checked before the snapshot is published, outside lifecycle locks.
+  Date/Author: 2026-12-11, repository owner and parent after #2012 round 6 check-in.
+
+
+- Decision: skip the local Windows preflight liveness probe; the admitted observation alone decides whether preparation is needed. Move the Windows launcher recovery integration assertion to sessionruntime so worker tests do not import daemon staging or runtime packages.
+  Date/Author: 2026-12-11, parent after #2012 round 5 review.
+
+- Decision: local Windows preflight liveness never triggers worker preparation. Only the admitted observation can request preparation; SSH retains its existing preflight behavior.
+  Date/Author: 2026-12-11, parent after #2012 round 4 review.
+
+- Decision: #2012 recovery uses the unlocked full-storage check only as a preparation hint; the admitted observation owns the result, and a preparation it requests runs once outside the permit without repeating that hint. Preparation uses the path and digest of the same verified startup pin, with the Windows local-host requirement for local roots. Local Windows launch configuration and installed-image digests are handled in-process; stale launch configuration is atomically rewritten and retains `windows_worker_store`. The workerstore move carries the cancellable local store implementation; `sessiontypes/lib.go` carries the in-memory local refresh plan.
+  Date/Author: 2026-12-11, repository owner after #2012 round 3 check-in.
+
+- Decision: local Windows create and upgrade share one cancellable store path. Its cross-process lock wait polls with backoff and its copy and store hashing check the preparation executor's cancellation; SSH store commands keep their existing blocking lock. Local control errors preserve stderr and wrapped executor cancellation.
+  Date/Author: 2026-12-11, parent after #2012 round 2 review.
+
+- Decision: a preparation skipped on an unlocked full-storage hint does not consume recovery's single preparation retry; a subsequent admitted storage check permits the real preparation without repeating the stale hint. Unknown ownership on a still-full host stays unknown.
+  Date/Author: 2026-12-11, parent after #2012 review.
+
+- Decision: local Windows recovery follows the same prepared-pin lifecycle and missing-executable rule as SSH. The local daemon observes the existing root lock in process, and destroy stops the identified owner using the existing birth-qualified worker job before removing files. Readiness and diagnosis use one coherent lock/record observation. The stager interface owns both local checks and stop; #2012 must land before local sessions are offered.
+  Date/Author: 2026-12-11, parent after the local-sessions plan merge.
 - Decision: move the Windows store filesystem implementation and its white-box tests into `internal/workerstore`, shared by worker dispatch and daemon staging without importing daemon-side `workerstaging` into the worker. The worker identity input list and the log package mapping include the new package; staging integration tests stay in place. This fixes the native CI import-closure regression.
   Date/Author: 2026-12-11, parent after Windows CI comparison.
+
 
 - Decision: the Windows store uses the shared `core.OpenWindowsFile` for link metadata, digest reads and timestamp updates, with read/write/delete sharing and long-path handling.
   Date/Author: 2026-12-11, parent after Milestone 2.
