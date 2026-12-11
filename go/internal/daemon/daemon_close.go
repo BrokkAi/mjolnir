@@ -1597,9 +1597,6 @@ func (r *RuntimeState) startDeferredCleanup(ctx context.Context, sessionID strin
 // Recovery is teardown only: never reconnect or reprovision a failed worker.
 func (r *RuntimeState) resumeStartupCleanups(ctx context.Context, immediately bool) {
 	r.resumeMoveDestinationCleanups(ctx, immediately)
-	if !immediately {
-		r.resumeInterruptedCreates(ctx)
-	}
 	ids := withOwner(r, func(owner *runtimeStateOwner) []string {
 		var ids []string
 		for session := range owner.controller().State.Sessions.Values() {

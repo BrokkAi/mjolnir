@@ -3780,6 +3780,9 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 			return "", false, err
 		}
 	}
+	if executor.CancellationRequested() {
+		return "", false, errors.New("destroy cancelled before removing session data")
+	}
 	if err := c.removeRawLaunchRecord(&session, executor); err != nil {
 		var lookup rawLaunchLookupError
 		if errors.As(err, &lookup) {
@@ -4253,6 +4256,9 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if _, err := outcome.cleanup(environmentCleanup, &session, "session environment", cleanup, executor); err != nil {
 			return DestroyOutcome{}, err
 		}
+		if executor.CancellationRequested() {
+			return DestroyOutcome{}, errors.New("destroy cancelled before removing session data")
+		}
 		rawErr := c.removeRawLaunchRecord(&session, executor)
 		var lookup rawLaunchLookupError
 		if errors.As(rawErr, &lookup) {
@@ -4335,6 +4341,20 @@ func RawLaunchRecordBackend(session *core.SessionRecord, config *core.Config) (c
 	return targets.BackendLocator(session.Target, session, config)
 }
 
+// Check cancellation after Git resolves the local launch path and before unlink.
+type cancellableLaunchGit struct {
+	runner   checkpoint.GitCommandRunner
+	executor core.CommandExecutor
+}
+
+func (g cancellableLaunchGit) Run(repository string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	output, err := g.runner.Run(repository, command)
+	if g.executor.CancellationRequested() {
+		return checkpoint.GitOutput{}, errors.New("destroy cancelled before removing raw launch record")
+	}
+	return output, err
+}
+
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {
 	if c.State.Subagents.ContainsKey(session.ID) ||
 		session.ManagedWorktree != nil ||
@@ -4357,8 +4377,11 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		if resolved, err := core.ResolveLocalDirectory(projectDirectory, executor); err == nil && resolved.PlainDirectory {
 			return nil
 		}
+		if executor.CancellationRequested() {
+			return errors.New("destroy cancelled before removing raw launch record")
+		}
 		git := executorGitLocal(executor)
-		return checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
+		return checkpoint.RemoveLaunchRecord(cancellableLaunchGit{runner: &git, executor: executor}, projectDirectory, session.ID)
 	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
 			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))

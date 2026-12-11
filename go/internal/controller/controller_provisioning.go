@@ -618,6 +618,19 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 // next daemon retire that and provision again. Any other failure rolls
 // back. The decision is read at the moment of failure from the one owner
 // of the fact, the create's lifecycle control.
+// FailInterruptedCreate settles a recovery that could not prepare its host.
+func (c *Controller) FailInterruptedCreate(ctx context.Context, sessionID string, cause error) error {
+	executor := FailedLaunchCleanupExecutor()
+	_, err := store.RunBlocking(ctx, sessionID, "fail interrupted create", &executor, func(ctx context.Context) (struct{}, error) {
+		if c.State.Subagents.ContainsKey(sessionID) {
+			return struct{}{}, c.recordChildStartupFailure(ctx, sessionID, cause, false)
+		}
+		_, err := c.rollbackFailedNewSessionWith(ctx, sessionID, cause, &executor)
+		return struct{}{}, err
+	})
+	return err
+}
+
 func (c *Controller) rollbackUnlessInterrupted(ctx context.Context, sessionID string, errorArg error, interrupted func() bool) (error, error) {
 	if interrupted() {
 		slog.Info("session creation interrupted by daemon shutdown; the next daemon finishes it",

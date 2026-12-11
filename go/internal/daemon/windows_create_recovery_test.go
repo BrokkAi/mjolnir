@@ -19,10 +19,10 @@ import (
 func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.T) {
 	for _, replay := range []bool{false, true} {
 		for _, oldHost := range []bool{false, true} {
-			for _, mode := range []string{"normal", "repointed", "tick-without-error"} {
+			for _, mode := range []string{"normal", "repointed", "preparation-failure"} {
 				repointed := mode == "repointed"
-				tickOnly := mode == "tick-without-error"
-				if tickOnly && (!replay || oldHost) {
+				failedPreparation := mode == "preparation-failure"
+				if failedPreparation && (!replay || !oldHost) {
 					continue
 				}
 				name := "retry"
@@ -37,8 +37,8 @@ func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.
 				if repointed {
 					name += "-repointed"
 				}
-				if tickOnly {
-					name += "-tick-without-error"
+				if failedPreparation {
+					name += "-preparation-failure-retry"
 				}
 				t.Run(name, func(t *testing.T) {
 					if !isolatedTestStore(t, daemonTestsModule) {
@@ -56,11 +56,10 @@ func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.
 						t.Fatal(err)
 					}
 					t.Setenv("MJ_TEST_CREATE_HOSTS", root)
-					t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-					transient := replay && repointed && !oldHost
-					if transient {
-						t.Setenv("MJ_TEST_FAIL_NEXT_PREPARATION", "1")
+					if failedPreparation {
+						t.Setenv("MJ_TEST_FAIL_CREATE_PREPARATION", "1")
 					}
+					t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 					if repointed {
 						core.EnableTestHooks()
 						t.Setenv("MJ_CHAOS_ISOLATED", "1")
@@ -73,9 +72,7 @@ case "$*" in *old.test*) host=old;; *new.test*) host=new;; *next.test*) host=nex
 printf '%s %s\n' "$host" "$*" >> "$MJ_TEST_CREATE_HOSTS/commands"
 case "$*" in
  *PROCESSOR_ARCHITECTURE*)
-   if [ "$host" = next ] && [ -n "$MJ_TEST_FAIL_NEXT_PREPARATION" ] && [ ! -e "$MJ_TEST_CREATE_HOSTS/restored" ]; then
-     : > "$MJ_TEST_CREATE_HOSTS/failed-next"; exit 255
-   fi
+   if [ "$host" = new ] && [ -n "$MJ_TEST_FAIL_CREATE_PREPARATION" ] && [ ! -e "$MJ_TEST_CREATE_HOSTS/restored" ]; then exit 255; fi
    printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; printf '%s\n' "$host" >> "$MJ_TEST_CREATE_HOSTS/uploads"; while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow" ]; do sleep 0.01; done; exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-$host"; exit 0;;
@@ -151,13 +148,7 @@ esac
 							t.Fatal(err)
 						}
 						defer startup.Release()
-						if tickOnly {
-							record, err := store.ReadDurableSessionRecord(session.ID)
-							if err != nil || record == nil || record.LastError != nil {
-								t.Fatalf("unfinished create has unexpected error: %+v, %v", record, err)
-							}
-							state.resumeInterruptedCreatesUsing(ctx, state.startCreateLifecycle)
-						} else if _, err := state.recoverCreatesUsing(ctx, ctx, intents, state.startCreateLifecycle); err != nil {
+						if _, err := state.recoverCreatesUsing(ctx, ctx, intents, state.startCreateLifecycle); err != nil {
 							t.Fatal(err)
 						}
 						if _, err := os.Stat(filepath.Join(root, "uploads")); !os.IsNotExist(err) {
@@ -165,6 +156,25 @@ esac
 						}
 						startup.Release()
 					} else {
+						go func() {
+							started, err := state.startResumeSession(ctx, resumeRequest(session.ID, workspace.ID, "codex", "winbox"), NewLifecycleControl())
+							if err == nil {
+								_, err = waitStartedLifecycle(ctx, started)
+							}
+							retryDone <- err
+						}()
+					}
+					if failedPreparation {
+						if err := os.WriteFile(filepath.Join(root, "allow"), nil, 0600); err != nil {
+							t.Fatal(err)
+						}
+						pollDaemonTest(t, daemonTestWait, "failed startup settlement", func() bool {
+							record, err := store.ReadDurableSessionRecord(session.ID)
+							return err == nil && record != nil && store.FailedFirstLaunch(record, false, nil)
+						})
+						if err := os.WriteFile(filepath.Join(root, "restored"), nil, 0600); err != nil {
+							t.Fatal(err)
+						}
 						go func() {
 							started, err := state.startResumeSession(ctx, resumeRequest(session.ID, workspace.ID, "codex", "winbox"), NewLifecycleControl())
 							if err == nil {
@@ -198,23 +208,16 @@ esac
 						}
 						expectedHost = "next"
 					}
-					if transient {
-						pollDaemonTest(t, 10*time.Second, "transient preparation failure recorded", func() bool {
-							record, err := store.LoadSessionRecord(session.ID)
-							_, failed := os.Stat(filepath.Join(root, "failed-next"))
-							return failed == nil && err == nil && record != nil && record.LastError != nil
+					if replay && repointed {
+						pollDaemonTest(t, 10*time.Second, "changed destination settled", func() bool {
+							record, err := store.ReadDurableSessionRecord(session.ID)
+							return err == nil && record != nil && store.FailedFirstLaunch(record, false, nil)
 						})
-						if err := os.WriteFile(filepath.Join(root, "restored"), nil, 0600); err != nil {
-							t.Fatal(err)
+						data, _ := os.ReadFile(filepath.Join(root, "uploads"))
+						if strings.Contains(string(data), "next\n") {
+							t.Fatalf("changed destination was prepared again: %q", data)
 						}
-						if err := store.DelayCreateRecovery(session.ID, intents[0].OperationID, "host temporarily unreachable", time.Now().Add(-time.Minute)); err != nil {
-							t.Fatal(err)
-						}
-						pollDaemonTest(t, 10*time.Second, "retry tick provisions after destination preparation", func() bool {
-							state.resumeInterruptedCreatesUsing(ctx, state.startCreateLifecycle)
-							data, _ := os.ReadFile(filepath.Join(root, "cleanups"))
-							return strings.Contains(string(data), "next\n")
-						})
+						return
 					}
 					pollDaemonTest(t, 10*time.Second, "reserved Windows destination cleaned up", func() bool {
 						data, _ := os.ReadFile(filepath.Join(root, "cleanups"))
@@ -224,7 +227,7 @@ esac
 					if err != nil || !strings.Contains(string(data), expectedHost+"\n") {
 						t.Fatalf("destination was not prepared: %q, %v", data, err)
 					}
-					if !replay {
+					if !replay || failedPreparation {
 						select {
 						case err := <-retryDone:
 							if err == nil || !strings.Contains(err.Error(), "managed clone is not supported on a Windows target") {

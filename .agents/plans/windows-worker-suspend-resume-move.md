@@ -12,9 +12,9 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
-- [x] Round 15: the retry tick picks up every unowned unfinished create intent; a recorded error applies backoff but is not required for retry.
+- [x] Interrupted creates replay once from the bootstrap snapshot. Failed Windows preparation settles through failed-startup cleanup; handoff retains the intent.
 
-- [x] Round 14: create recovery checks the prepared destination before lifecycle admission, leaving no receipt on a changed destination; the durable intent retains one recovery key. A transient failure preparing the changed destination is retried by the existing tick.
+- [x] Create recovery checks the prepared destination before lifecycle admission, and uses the checked controller for provisioning.
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/4f6d9df8b86e711e8d817cf586085b72/recon.md`, not checked in); cross-OS follow-up filed as #1957; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
@@ -40,19 +40,21 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Decision Log
 
-- Decision (2026-12-11): bind recovering create provisioning to the controller loaded after preparation and before lifecycle admission. If the destination changed, requeue preparation without admitting a lifecycle or recording a success, using the same durable intent and recovery key.
+- Decision (2026-12-11, user): interrupted Windows creates replay once from the bootstrap snapshot, like Linux. Preparation failure settles through the existing failed-startup cleanup; handoff preserves the intent. A competing lifecycle cancels preparation, and the bootstrap owner waits for it before settling any remaining intent. This supersedes the round-10 periodic create-retry decision.
+
+- Decision (2026-12-11): bind recovering create provisioning to the controller loaded after preparation and before lifecycle admission. If the destination changed, fail the single replay and settle its failed startup without admitting a create or recording a success.
   Rationale: a successful receipt for an attempt that did not provision can cause the durable retry to join that receipt forever.
 
 - Decision: Windows inherits master's destroy policy: Force Destroy is best-effort per step, cancellation aborts, and sub-agent stop remains strict. Stopped Destroy keeps target teardown strict and raw-record cleanup warning-only. Cancellation is checked before local session data is deleted. This supersedes the round-9 and round-12 Windows-specific retention decisions below. Accepted consequence: Force Destroy may delete the record and checkpoints even when a reachable Windows worker could not be stopped, as on Linux. Download cancellation remains tracked by #2011.
   Date/Author: 2026-12-11, user.
 
-- Decision (cleanup policy superseded by round 13): helper cleanup failures on an unconfirmed Windows placement retain the session for retry, including a stopped session's raw launch record. Confirmed loss retains the existing warning behavior. Unavailable startup pins use the existing unfinished-provisioning failure owner for Disconnected creates with durable intents as well as Provisioning creates.
+- Decision (cleanup policy superseded by round 13; create failure settlement superseded by the one-shot decision above): helper cleanup failures on an unconfirmed Windows placement retain the session for retry, including a stopped session's raw launch record. Confirmed loss retains the existing warning behavior. Unavailable startup pins use the existing unfinished-provisioning failure owner for Disconnected creates with durable intents as well as Provisioning creates.
   Date/Author: 2026-12-11, parent after round-11 review.
 
 - Decision (superseded by round 13): direct Destroy classifies a removed Windows placement before admission with the existing `PlacementNoLongerConfigured` owner and carries that evidence to the permit-checked destroy. Windows Resume remains refused. Settings > Machines offers Remove and Save; the refusal names this action and asks the user to retry Destroy.
   Date/Author: 2026-12-11, parent after lost-host path check.
 
-- Decision: interrupted create preparation failures leave the durable create intent for the existing startup-cleanup retry tick. A conditional store update records the failure and backoff without overwriting a changed lifecycle; the tick uses the existing per-session worker-preparation slot. Definitively unavailable pinned builds settle the existing startup failure. `store/database_session_create.go` owns the conditional intent update. Borrowed-worker teardown handles confirmed-loss failures one environment at a time and continues to reachable environments.
+- Decision (create retry superseded by the 2026-12-11 user decision above): interrupted create preparation failures leave the durable create intent for the existing startup-cleanup retry tick. A conditional store update records the failure and backoff without overwriting a changed lifecycle; the tick uses the existing per-session worker-preparation slot. Definitively unavailable pinned builds settle the existing startup failure. `store/database_session_create.go` owns the conditional intent update. Borrowed-worker teardown handles confirmed-loss failures one environment at a time and continues to reachable environments.
   Date/Author: 2026-12-11, parent after round-10 review.
 
 - Decision (retention policy superseded by round 13): a confirmed lost placement permits best-effort destroy to report that placement's remote cleanup failure as a warning, including a missing pinned helper. Other placements, unconfirmed loss, cancellation and local database failures retain the session. Retry Launch and interrupted-create replay prepare the recorded retirement hosts and prospective owned Windows destination before admission. A changed destination is prepared again and the checked controller configuration is carried into provisioning; failure to prepare the destination stops the attempt before reservation. After retiring the old owned placement, `controller_provisioning.go` replaces its recorded Windows SSH connection with the selected destination and clears the old host's tool-cache placement; its other access settings still pass the existing comparison.

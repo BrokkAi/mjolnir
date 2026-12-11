@@ -25,7 +25,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type createDefaults int
@@ -931,29 +930,22 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 			}
 		}
 		if !hosts.empty() {
-			var err error
-			hosts, err = prepareRecoveringCreateHosts(ctx, sessionID, hosts, &control)
-			if err != nil {
+			if err := prepareWindowsCreateHosts(ctx, hosts, &control); err != nil {
 				inputs.dropPublication()
 				return err
 			}
-		}
-		inputs.preparedWindowsHosts = &hosts
-		loaded, err := loadPreparedCreateController(ctx, sessionID, hosts)
-		if errors.Is(err, errWindowsCreateDestinationChanged) {
-			// No lifecycle was admitted, so this attempt leaves no receipt.
-			// Reprepare outside admission using the same durable operation key.
-			inputs.preparedWindowsHosts = nil
-			if inputs.retryCreate != nil {
-				inputs.retryCreate(inputs)
-				return nil
+			if core.TestHooksEnabled() {
+				if err := core.ReachTestHook("windows_create_prepared"); err != nil {
+					return err
+				}
 			}
-			return err
 		}
+		loaded, err := loadPreparedCreateController(ctx, sessionID, hosts)
 		if err != nil {
 			inputs.dropPublication()
 			return err
 		}
+		inputs.preparedWindowsHosts = &hosts
 		inputs.preparedController = loaded
 		if inputs.releasePreparation != nil {
 			if control.Cancelled.Load() {
@@ -1261,77 +1253,92 @@ func (r *RuntimeState) recoverCreates(ctx, shutdown context.Context, intents []s
 
 type recoveredCreateStarter func(context.Context, string, LifecycleControl, createInputs, *string) error
 
-func (r *RuntimeState) queueWindowsCreateRecovery(ctx, shutdown context.Context, id, operationID string, inputs createInputs, start recoveredCreateStarter) {
-	attempt, refusal := r.sessionGate().TryStart(id, core.BackgroundWorkWorkerPreparation)
-	if refusal != nil {
-		return
-	}
+// Recover the bootstrap snapshot once, after startup admission is released.
+func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, operationID string, inputs createInputs, start recoveredCreateStarter) {
 	goLogged("recover Windows create", func() {
-		defer attempt.Release()
-		var retry *createInputs
-		inputs.retryCreate = func(next createInputs) { retry = &next }
-		inputs.releasePreparation = attempt.Release
 		err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
+			gate := r.sessionGate()
+			changed := gate.Subscribe()
+			var attempt *core.RecoveryAttempt
+			for attempt == nil {
+				if !gate.WaitForBackgroundRelease(recoveryCtx, id, core.BackgroundWorkWorkerPreparation, changed) {
+					return context.Canceled
+				}
+				attempt, _ = gate.TryStart(id, core.BackgroundWorkWorkerPreparation)
+				if recoveryCtx.Err() != nil {
+					attempt.Release()
+					return recoveryCtx.Err()
+				}
+			}
+			defer attempt.Release()
+			inputs.releasePreparation = attempt.Release
 			control := NewLifecycleControl()
 			control.Cancelled = attempt.Cancellation()
-			return start(recoveryCtx, id, control, inputs, &operationID)
-		})
-		if retry != nil && !attempt.Cancelled() {
+			prepareErr := start(recoveryCtx, id, control, inputs, &operationID)
+			cancelled := attempt.Cancelled()
 			attempt.Release()
-			r.queueWindowsCreateRecovery(ctx, shutdown, id, operationID, *retry, start)
-			return
-		}
-		if err == nil || errors.Is(err, context.Canceled) || attempt.Cancelled() {
-			return
-		}
-		if errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
-			r.failUnfinishedProvisioning(ctx, id, errorChainText(err))
-			return
-		}
-		if delayErr := store.DelayCreateRecovery(id, operationID, errorChainText(err), time.Now()); delayErr != nil {
-			slog.Warn("could not record create recovery backoff", "session_id", id, "error", delayErr)
-		}
-		slog.Warn("Windows create preparation failed; retry in 30s", "session_id", id, "error", err)
-	})
-}
-
-// The existing startup-cleanup tick also owns retrying unfinished creates.
-// Their durable intent survives a failed pre-admission host preparation.
-func (r *RuntimeState) resumeInterruptedCreates(ctx context.Context) {
-	goLogged("retry interrupted creates", func() { r.resumeInterruptedCreatesUsing(ctx, r.startCreateLifecycle) })
-}
-
-func (r *RuntimeState) resumeInterruptedCreatesUsing(ctx context.Context, start recoveredCreateStarter) {
-	intents, err := store.LoadSessionCreateIntents()
-	if err != nil {
-		slog.Warn("could not list interrupted creates", "error", err)
-		return
-	}
-	for _, intent := range intents {
-		record, err := store.ReadDurableSessionRecord(intent.SessionID)
-		if err != nil {
-			slog.Warn("could not read interrupted create", "session_id", intent.SessionID, "error", err)
-			continue
-		}
-		if record == nil || store.CreateIntentIsStale(record) {
-			continue
-		}
-		if record.LastError != nil {
-			if updated, err := time.Parse(time.RFC3339Nano, record.UpdatedAt); err == nil && time.Since(updated) < 30*time.Second {
-				continue
+			if recoveryCtx.Err() != nil {
+				return recoveryCtx.Err()
 			}
-		}
-		running := withOwner(r, func(owner *runtimeStateOwner) bool {
-			active := owner.lifecycle[intent.SessionID]
-			return active != nil && active.isRunning()
+			if prepareErr == nil && !cancelled {
+				return nil
+			}
+			if cancelled {
+				prepareErr = errors.New("interrupted create preparation was cancelled by another session action")
+				if !gate.WaitForBackgroundRelease(recoveryCtx, id, core.BackgroundWorkWorkerPreparation, changed) {
+					return context.Canceled
+				}
+				competitor := withOwner(r, func(owner *runtimeStateOwner) lifecycleWatch {
+					if active := owner.lifecycle[id]; active != nil && active.isRunning() {
+						return active.result.Clone()
+					}
+					return nil
+				})
+				if competitor != nil {
+					_, _ = runtimeStateWaitLifecycleResult(recoveryCtx, competitor)
+					competitor.Close()
+					if recoveryCtx.Err() != nil {
+						return recoveryCtx.Err()
+					}
+				}
+			}
+			settlement := lifecycleStartRequest("", nil, nil).automatic()
+			started, err := r.admitLifecycleMode(recoveryCtx, id, lifecycleKindCreate, settlement, nil, admissionModeFreshRequest, false,
+				boxedLifecycleWork(func(ctx context.Context, _ *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+					intents, err := store.LoadSessionCreateIntents()
+					if err != nil {
+						return nil, err
+					}
+					found := false
+					for _, intent := range intents {
+						if intent.SessionID == sessionID && intent.OperationID == operationID {
+							found = true
+							break
+						}
+					}
+					if !found {
+						return daemonLifecycleResultDone{}, nil
+					}
+					loaded, err := controller.ControllerLoad()
+					if err != nil {
+						return nil, err
+					}
+					if err := loaded.FailInterruptedCreate(ctx, sessionID, prepareErr); err != nil {
+						return nil, err
+					}
+					return daemonLifecycleResultDone{}, nil
+				}))
+			if err != nil {
+				return err
+			}
+			started.destroyAdmission.Release()
+			started.result.Close()
+			return nil
 		})
-		if running {
-			continue
+		if err != nil && !errors.Is(err, context.Canceled) {
+			slog.Warn("could not settle interrupted create", "session_id", id, "error", err)
 		}
-		if _, err := r.recoverCreatesUsing(ctx, ctx, []store.SessionCreateIntent{intent}, start); err != nil && ctx.Err() == nil {
-			slog.Warn("could not retry interrupted create", "session_id", intent.SessionID, "error", err)
-		}
-	}
+	})
 }
 
 func (r *RuntimeState) recoverCreatesUsing(ctx, shutdown context.Context, intents []store.SessionCreateIntent, start recoveredCreateStarter) (map[string]struct{}, error) {
@@ -1378,9 +1385,6 @@ func (r *RuntimeState) recoverCreatesUsing(ctx, shutdown context.Context, intent
 		}
 		operationID := intent.OperationID
 		id := intent.SessionID
-		inputs.retryCreate = func(next createInputs) {
-			r.queueWindowsCreateRecovery(ctx, shutdown, id, operationID, next, start)
-		}
 		hosts, err := windowsCreateHosts(ctx, id)
 		if err != nil {
 			return nil, err
@@ -1388,7 +1392,7 @@ func (r *RuntimeState) recoverCreatesUsing(ctx, shutdown context.Context, intent
 		inputs.preparedWindowsHosts = &hosts
 		owned[id] = struct{}{}
 		if !hosts.empty() {
-			r.queueWindowsCreateRecovery(ctx, shutdown, id, operationID, inputs, start)
+			r.recoverWindowsCreate(ctx, shutdown, id, operationID, inputs, start)
 			continue
 		}
 		if err := start(ctx, id, NewLifecycleControl(), inputs, &operationID); err != nil {
@@ -1437,7 +1441,6 @@ type createInputs struct {
 	child                 *core.SubagentRecord
 	preparedWindowsHosts  *windowsCreateHostInventory
 	preparedController    *controller.Controller
-	retryCreate           func(createInputs)
 	releasePreparation    func()
 }
 
