@@ -284,6 +284,16 @@ const queued = new Map<string, { force: boolean }>();
 /** Bumped when a session's cache is dropped, so an answer for the old cache is discarded. */
 const epochs = new Map<string, number>();
 const epochOf = (id: string) => epochs.get(id) ?? 0;
+/**
+ * Drop a session's cache generation: answers for the old cache are discarded,
+ * and its running request no longer owns the in-flight or queued bookkeeping,
+ * so it cannot clear or consume what a replacement request records there.
+ */
+function resetRequests(id: string) {
+  epochs.set(id, epochOf(id) + 1);
+  inflight.delete(id);
+  queued.delete(id);
+}
 
 function needsSync(cached: CachedTranscript | undefined, serverVersion: ConversationVersion | undefined): boolean {
   if (!cached) return false;
@@ -315,7 +325,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         if (evict < 0) break;
         const [gone] = order.splice(evict, 1);
         delete entries[gone];
-        epochs.set(gone, epochOf(gone) + 1);
+        resetRequests(gone);
       }
       return { order, entries };
     });
@@ -381,10 +391,9 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
     }
   }
 
-  async function fetchOnce(id: string): Promise<boolean> {
+  async function fetchOnce(id: string, epoch: number): Promise<boolean> {
     const cached = get().entries[id];
     if (!cached) return true;
-    const epoch = epochOf(id);
     patch(id, { loading: true, error: null });
     if (isHistoryOnly(selectSessionRow(useSessionStore.getState(), id))) {
       return loadStoredHistory(id, epoch);
@@ -487,13 +496,16 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       if (!force && !(historyOnly && staleHistory) && !needsSync(cached, useSessionStore.getState().conversationVersions[id])) {
         return Promise.resolve();
       }
+      // The request owns the bookkeeping only for the cache generation it started in.
+      const epoch = epochOf(id);
       const run = (async () => {
         let ok: boolean;
         try {
-          ok = await fetchOnce(id);
+          ok = await fetchOnce(id, epoch);
         } finally {
-          inflight.delete(id);
+          if (epochOf(id) === epoch) inflight.delete(id);
         }
+        if (epochOf(id) !== epoch) return;
         const again = queued.get(id);
         queued.delete(id);
         // A failed fetch is not retried by itself: the next stream change or an explicit retry is.
@@ -581,9 +593,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       ),
 
     invalidateSession: id => {
-      epochs.set(id, epochOf(id) + 1);
-      inflight.delete(id);
-      queued.delete(id);
+      resetRequests(id);
       set(state => {
         const { [id]: _gone, ...entries } = state.entries;
         return { entries, order: state.order.filter(other => other !== id) };
@@ -593,9 +603,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
     },
 
     clearAll: () => {
-      for (const id of get().order) epochs.set(id, epochOf(id) + 1);
-      inflight.clear();
-      queued.clear();
+      for (const id of new Set([...get().order, ...inflight.keys()])) resetRequests(id);
       // Watch registrations belong to the panes that made them, which drop them
       // on unmount; a pane still mounted across a sign-out is reopened by boot.
       set({ entries: {}, order: [], activeId: null });

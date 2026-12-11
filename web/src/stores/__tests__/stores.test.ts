@@ -469,6 +469,42 @@ describe('boot', () => {
     expect(transcripts().entries.split?.hasLoaded).toBe(true);
   });
 
+  it('keeps a request from before sign-out from clearing or consuming the bookkeeping of its replacement', async () => {
+    location.hash = '#/conversation/s1';
+    const releases: ((response: Response) => void)[] = [];
+    const net = mockFetch({
+      '/api/v1/snapshot': () => jsonResponse(snapshot([liveRow('s1')])),
+      '/api/v1/conversations/s1': () => new Promise<Response>(resolve => releases.push(resolve)),
+    });
+    const s1Calls = () => net.urls().filter(url => url.startsWith('/api/v1/conversations/s1'));
+    sessions().boot();
+    await flush();
+    expect(s1Calls()).toHaveLength(1);
+    sessions().handleSignedOut();
+    sessions().boot();
+    await flush();
+    expect(s1Calls()).toHaveLength(2);
+    void transcripts().syncConversation('s1', { force: true });
+
+    // The old request finishing must neither start the replacement's queued
+    // refresh nor free the slot, so nothing overlaps the replacement.
+    releases[0](jsonResponse(transcript()));
+    await flush();
+    expect(s1Calls()).toHaveLength(2);
+    void transcripts().syncConversation('s1', { force: true });
+    await flush();
+    expect(s1Calls()).toHaveLength(2);
+
+    // The replacement runs the queued refresh exactly once.
+    releases[1](jsonResponse(transcript()));
+    await flush();
+    expect(s1Calls()).toHaveLength(3);
+    releases[2](jsonResponse(transcript()));
+    await flush();
+    expect(s1Calls()).toHaveLength(3);
+    expect(transcripts().entries.s1?.hasLoaded).toBe(true);
+  });
+
   it('shows signed_out on a 401 snapshot and clears state', async () => {
     mockFetch({ '/api/v1/snapshot': () => new Response('', { status: 401 }) });
     await sessions().boot();
@@ -1074,6 +1110,33 @@ describe('conversation fetch gating', () => {
     net.calls.length = 0;
     await open('c0');
     expect(net.urls()).toEqual(['/api/v1/conversations/c0']);
+  });
+
+  it('fetches an evicted in-flight conversation again at once when it is reopened, ignoring the old answer', async () => {
+    const releases: ((response: Response) => void)[] = [];
+    const routes: Parameters<typeof mockFetch>[0] = {
+      '/api/v1/conversations/c0': () => new Promise<Response>(resolve => releases.push(resolve)),
+    };
+    for (let i = 1; i <= TRANSCRIPT_CACHE_CAPACITY; i += 1) {
+      routes[`/api/v1/conversations/c${i}`] = () => jsonResponse(transcript());
+    }
+    net = mockFetch(routes);
+    const c0Calls = () => net.urls().filter(url => url.startsWith('/api/v1/conversations/c0'));
+    void open('c0');
+    await flush();
+    for (let i = 1; i <= TRANSCRIPT_CACHE_CAPACITY; i += 1) await open(`c${i}`);
+    expect(transcripts().entries.c0).toBeUndefined();
+
+    void open('c0');
+    await flush();
+    expect(c0Calls()).toHaveLength(2);
+    releases[0](jsonResponse(transcript({ latest_seq: 1, entries: [entry(1)] })));
+    await flush();
+    expect(transcripts().entries.c0.hasLoaded).toBe(false);
+    releases[1](jsonResponse(transcript({ latest_seq: 7, entries: [entry(7)] })));
+    await flush();
+    expect(transcripts().entries.c0.latestSeq).toBe(7);
+    expect(c0Calls()).toHaveLength(2);
   });
 
   it('drops a pending local prompt once the server row with its command_id arrives', async () => {
