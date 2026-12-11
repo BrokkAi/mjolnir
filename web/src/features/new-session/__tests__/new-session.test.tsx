@@ -198,7 +198,7 @@ describe('new session wizard', () => {
     expect(screen.getByRole('checkbox', { name: 'Enable the oracle tool' })).toBeChecked();
   });
 
-  it('ranks and badges recently used bundles from launch options even when only stopped sessions used them, and reorders on newer live activity', async () => {
+  it('ranks and badges recently used bundles from launch options even when only stopped sessions used them, reorders on newer live activity, and keeps it after the session leaves the feed', async () => {
     const options = {
       ...LAUNCH_OPTIONS,
       bundles: [
@@ -229,6 +229,13 @@ describe('new session wizard', () => {
     await waitFor(() =>
       expect(within(list).getAllByRole('option')[0]).toHaveTextContent(LAUNCH_OPTIONS.bundles[0].id));
     expect(within(list).getAllByRole('option')[1]).toHaveTextContent('z-stopped-recent');
+
+    // Leaving the live feed (suspended elsewhere) keeps the activity it showed.
+    act(() => {
+      useSessionStore.setState({ sessionsById: {} });
+    });
+    expect(within(list).getAllByRole('option')[0]).toHaveTextContent(LAUNCH_OPTIONS.bundles[0].id);
+    expect(within(list).getAllByRole('option')[0]).toHaveTextContent('Recent');
   });
 
   it('reports a provider lookup failure, permits manual selection, and retries the lookup', async () => {

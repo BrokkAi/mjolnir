@@ -195,11 +195,13 @@ func TestBrowserFeedExceptionalMembership(t *testing.T) {
 			}
 		})
 	}
+	// Muting silences notifications but the row still needs a person, and the
+	// desktop status bar counts it among the sessions that need you.
 	base.Verdict.NeedsPerson = true
-	base.Attention = core.SessionAttentionNeedsInput
+	base.Attention = core.SessionAttentionFailed
 	base.NotificationsIgnored = true
-	if isDirectlyIncludedInBrowserFeed(&base, nil, nil) {
-		t.Fatal("ignored attention included")
+	if !isDirectlyIncludedInBrowserFeed(&base, nil, nil) {
+		t.Fatal("muted attention excluded")
 	}
 }
 

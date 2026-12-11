@@ -161,7 +161,7 @@ func (s browserFeedScope) includes(id string) bool {
 }
 func isDirectlyIncludedInBrowserFeed(s *ViewerSession, decisions, launchFailures map[string]int) bool {
 	decision := decisions[s.ID] > 0 || launchFailures[s.ID] > 0
-	exceptional := s.Operation != nil || s.Transitioning || s.MoveRecovery != nil || len(s.PendingElicitations) > 0 || s.NotificationCard != nil || decision || (!s.NotificationsIgnored && s.Verdict.NeedsPerson && (s.Attention == core.SessionAttentionNeedsInput || s.Attention == core.SessionAttentionImportant || s.Attention == core.SessionAttentionFailed || s.Attention == core.SessionAttentionUnreachable))
+	exceptional := s.Operation != nil || s.Transitioning || s.MoveRecovery != nil || len(s.PendingElicitations) > 0 || s.NotificationCard != nil || decision || (s.Verdict.NeedsPerson && (s.Attention == core.SessionAttentionNeedsInput || s.Attention == core.SessionAttentionImportant || s.Attention == core.SessionAttentionFailed || s.Attention == core.SessionAttentionUnreachable))
 	return exceptional || !isBrowserFeedStopped(s)
 }
 
