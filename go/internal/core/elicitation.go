@@ -275,11 +275,20 @@ func ElicitationRequestFromACPParams(id string, params json.RawMessage) (Elicita
 		return ElicitationRequest{}, err
 	}
 	fields := make([]ElicitationField, 0, len(properties))
+	meta, _ := object.Get("_meta")
+	codex, _ := transcriptGet(meta, "codex")
+	delivery, _ := transcriptGetStr(codex, "delivery")
 	for _, property := range properties {
 		_, isRequired := required[property.Key]
 		field, err := elicitationParseField(property.Key, property.Value, isRequired)
 		if err != nil {
 			return ElicitationRequest{}, err
+		}
+		// Codex async questions accept both a choice and a note; its older
+		// synchronous forms use the note as an alternative answer.
+		if delivery == "async" && field.CustomAnswerFor != nil && field.CustomAnswerOption == nil {
+			alongside := CompanionAlongside
+			field.CustomAnswerOption = &alongside
 		}
 		fields = append(fields, field)
 	}
@@ -308,10 +317,10 @@ func (r *ElicitationRequest) ValidateResponse(response *ElicitationResponse) err
 // value: a select's picks, and the text of its companion field. How the two
 // combine depends on the companion's CompanionRole:
 //
-//   - CompanionRoleAlongside (claude-agent-acp's "Other") goes beside any
+//   - CompanionRoleAlongside (Claude's "Other" and Codex async notes) goes beside any
 //     pick: the bridge joins a multi-select's picks with the text and
 //     attaches the text to a single pick as a note, so both are forwarded.
-//   - CompanionRoleAlternative (codex-acp's note and Antigravity's
+//   - CompanionRoleAlternative (Codex's synchronous note and Antigravity's
 //     `qN_other`) is the answer in place of a pick, so a pick sent with it
 //     is refused. On a required select (codex-acp), its text becomes the
 //     select's own value, the Air convention codex-acp reads on both its
@@ -767,12 +776,10 @@ type CompanionRole int
 
 const (
 	// CompanionRoleAlternative is the answer in place of any pick:
-	// codex-acp's user_note, which its async question path reads instead of
-	// the pick, and Antigravity's `qN_other` free-form alternative.
+	// older Codex synchronous notes and Antigravity's `qN_other`.
 	CompanionRoleAlternative CompanionRole = iota
 	// CompanionRoleAlongside is beside any pick, or the whole answer when
-	// nothing is picked: claude-agent-acp's "Other" ("Type your own answer,
-	// or add a note to the option you chose above").
+	// nothing is picked: Claude's "Other" and Codex async notes.
 	CompanionRoleAlongside
 	// CompanionRoleDetail is the detail of the one option CustomAnswerOption
 	// names, sent with it: Mjolnir's plan-review feedback on Revise.
@@ -1203,8 +1210,8 @@ func elicitationParseField(fieldID string, value any, required bool) (Elicitatio
 	secretValue, _ := transcriptGet(codex, "isSecret")
 	secret, _ := secretValue.(bool)
 	// A companion names its select with the bridge's own marker, and the
-	// marker also says how its text relates to the pick. codex-acp's note
-	// (_meta.codex, role: "user_note") is the answer in place of a pick;
+	// marker also says how its text relates to the pick. Codex's note
+	// defaults to an alternative; async delivery changes it above.
 	// claude-agent-acp's "Other" (the Air customAnswer key, sent because
 	// Mjolnir declares _meta.jetbrains.air) goes beside it.
 	jetbrains, _ := transcriptGet(meta, "jetbrains")

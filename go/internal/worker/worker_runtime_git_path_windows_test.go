@@ -127,9 +127,22 @@ func TestWindowsGitResolutionUsesStagedProfilePath(t *testing.T) {
 	core.ApplyEnvironmentForTarget(environment, map[string]string{"Path": targetDir}, core.SshHostOsWindows)
 	core.ApplyEnvironmentForTarget(environment, map[string]string{"PATH": profileDir}, core.SshHostOsWindows)
 	resolved, err := resolveCommand("git.exe", environment)
-	if err != nil || !strings.EqualFold(resolved, filepath.Join(profileDir, "git.exe")) {
-		t.Fatalf("resolved Git = %q, %v", resolved, err)
+	if want := canonicalTestPath(t, filepath.Join(profileDir, "git.exe")); err != nil || !strings.EqualFold(resolved, want) {
+		t.Fatalf("resolved Git = %q, want %q: %v", resolved, want, err)
 	}
+}
+
+// canonicalTestPath is path as resolveCommand reports a command: with every
+// link resolved and every short name spelled out. A runner's temporary
+// directory is given by its short name (C:\Users\RUNNER~1), so a path built
+// from t.TempDir() is not the text a resolved one has.
+func canonicalTestPath(t *testing.T, path string) string {
+	t.Helper()
+	canonical, err := core.Canonicalize(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return canonical
 }
 
 func TestWindowsProfileAndSupervisorPathWinnerReachesChild(t *testing.T) {
@@ -162,8 +175,8 @@ func TestWindowsProfileAndSupervisorPathWinnerReachesChild(t *testing.T) {
 		t.Fatalf("supervisor PATH entries = %v", environment)
 	}
 	resolved, err := resolveCommand("git.exe", environment)
-	if err != nil || !strings.EqualFold(resolved, filepath.Join(mixed, "git.exe")) {
-		t.Fatalf("resolved Git = %q, %v", resolved, err)
+	if want := canonicalTestPath(t, filepath.Join(mixed, "git.exe")); err != nil || !strings.EqualFold(resolved, want) {
+		t.Fatalf("resolved Git = %q, want %q: %v", resolved, want, err)
 	}
 	executable, err := os.Executable()
 	if err != nil {

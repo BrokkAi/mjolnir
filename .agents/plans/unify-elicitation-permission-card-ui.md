@@ -23,8 +23,13 @@ Concretely, a user sees:
 - [x] (2026-12-10 20:41 CST) Milestone 1 implementation & Web validation complete (`web l10n`, `typecheck`, `build`, 33/33 files / 350/350 Web tests passing); ready for review and push.
 - [x] (2026-12-10) Milestone 1 Round 4 fix: the Go elicitation parser no longer synthesizes select defaults (see Decision Log).
 - [x] (2026-12-11) Milestone 1 Round 9: removed the full-screen elicitation view (phone dock, auto-open sheet, `Expand`, `Peek transcript`); every viewport shows the inline card. Go chat never starts a permission with an option picked (see Decision Log).
-- [ ] Milestone 2: Implement, validate, review, and push the **Go TUI & `go/internal/chat` Unified Card UI** slice (`go/internal/chat`, `go/internal/tui`, Go l10n catalogs, and goldens).
-- [ ] Milestone 3: Install all 7 optimized local binaries into `/home/jonathan/.local/bin/` and verify `go version -m` across all 7 binaries.
+- [x] (2026-12-11) Pushed to origin/master through 9d6b8781c (Milestone 1 and its review rounds). Separately pushed (user request): terminal Priority Activity and Decisions list the newest card at the bottom (through af76c2ffa).
+- [ ] (2026-12-11, refreshed) Milestone 2 status before it starts: already landed in go/internal/chat during Milestone 1 review: permissions start unpicked (02b8eb3e8), the parser no longer synthesizes defaults, Enter never picks (3bf38929c), permissions pick on purpose with ↑/↓ and the wheel moving only the cursor (15dad5af9), and a double-click confirms only after a completed second click (5c1949193). The remaining Milestone 2 steps are below.
+- [x] (2026-12-11) Milestone 2 implemented (Alt+1–9, pick-on-purpose for every single-select, Decline / Next / Confirm option N / Cancel turn, numbered rows with the recommended marker, PERMISSION/QUESTION badges, borderless addElicitationCard on Priority → Decisions, translations); in review.
+- [x] (2026-12-11) Milestone 2 pushed to origin/master (merge a0198f191) after 15 review rounds; the user chose to ship with these tracked: #2058 (paging the message scrolls the question away in short prompts), #2065 (clicks on a free-text row or Next/Previous don't arm the quick-second-click guard), #2066 (the guard can swallow a release whose press a control captured).
+- [x] Milestone 2: Implement, validate, review, and push the **Go TUI & `go/internal/chat` Unified Card UI** slice (`go/internal/chat`, `go/internal/tui`, Go l10n catalogs, and goldens).
+- [x] (2026-12-11) Milestone 3 done: installed from cd83a7c77 with MJ_GO_OPTIMIZE=1 scripts/install.sh plus the two macOS workers built through mj_go_build; go version -m shows vcs.revision cd83a7c77, vcs.modified=false and no dev -gcflags on all 7.
+- [x] Milestone 3: Install all 7 optimized local binaries into `/home/jonathan/.local/bin/` and verify `go version -m` across all 7 binaries.
 
 ## Surprises & Discoveries
 
@@ -80,6 +85,9 @@ Concretely, a user sees:
 - Decision: Terminal permission prompts pick on purpose, through the existing `picksOnPurpose` rule: ↑/↓, Home/End and the wheel move only the cursor, Space or a click picks, Enter confirms. The mouse keeps working: a click picks, a double-click picks and confirms, the wheel moves through the options.
   Rationale: Round 18 found the wheel (and the arrows) picking a permission, so Enter could approve an option the user only scrolled past ("don't ask again" in the test). The old preselected Allow had masked it. The short-pane layout limit found in the same round is #2029.
   Date/Author: 2026-12-11 / User decision (`dec_3bca636cd95da39d6e3f5d8009f19572`, "but i want mouse to keep working").
+- Decision: Terminal prompts have no double-click confirmation. A click picks (repeat clicks on the same option within the double-click interval count once), and only Enter or an activation of Confirm/Next sends; the shared choice list's mouse activation is consumed as a pick. A quick second click near the first that lands on an action button reflowed under the pointer is absorbed.
+  Rationale: Double-click-to-confirm drew review findings in Milestone 2 rounds 3, 5, 8 and 12, each a way to confirm or approve something the user did not choose (reflow, drift, a reflowed Confirm, clear-then-re-pick on one row). The mouse still picks and confirms with a click on Confirm.
+  Date/Author: 2026-12-11 / User decision (`dec_8abc0411ce86bee8d210bdf610dc6907`, `drop_double_click`).
 
 ## Outcomes & Retrospective
 
@@ -187,7 +195,7 @@ To be updated at the completion of each milestone and at task completion.
 ### Milestone 2: Go TUI & `go/internal/chat` Unified Card UI
 
 1. **Unify `elicitationDialog` interaction & state in `go/internal/chat/chat_elicitation.go`:**
-   - **Initial selection (`defaultValue`):** For `ElicitationFieldKindSingleSelect`, start `fieldValueSingle{Selected: nil}` whenever `request.ToolPermission != nil` (no pre-selection on permissions!) or `alongside` / no `Default` is set, while preserving explicit `field.Default` on non-permission non-`alongside` single-select forms. Keep `optionCursors[i]` initialized to the selected/default option index (or `0`) so arrow navigation starts at a sensible row. Retain existing defaults for `multi_select`, `boolean`, `text`, `integer`, and `number`.
+   - **Initial selection (`defaultValue`):** (Done: permissions start unpicked and the parser keeps only a schema's own default.) For `ElicitationFieldKindSingleSelect`, start `fieldValueSingle{Selected: nil}` whenever `request.ToolPermission != nil` (no pre-selection on permissions!) or `alongside` / no `Default` is set, while preserving explicit `field.Default` on non-permission non-`alongside` single-select forms. Keep `optionCursors[i]` initialized to the selected/default option index (or `0`) so arrow navigation starts at a sensible row. Retain existing defaults for `multi_select`, `boolean`, `text`, `integer`, and `number`.
    - **Add `Decline` control (`elicitationControlDecline`):**
      - Add `elicitationControlKindDecline` to `elicitationControlKind` (exhaustive switches updated cleanly for `sumcheck` and `golangci-lint`).
      - In `actions()`, emit:
@@ -205,10 +213,10 @@ To be updated at the completion of each milestone and at task completion.
      - `Alt+1–9` (on `single_select` or `multi_select`, when not editing text in a focused text input — wait: `Alt+digit` never types printable text in `SingleLineInput`, so handle `Alt+1–9` cleanly on `single_select`/`multi_select` pages!):
        - On `single_select`: selects option `digit-1` (toggling off to `nil` if already selected, matching `decision_cards.go:317-321`, and clearing/activating any attached `detail`/`alternative` custom field!). If `digit == len(options)+1` and an `alternative` custom field exists, activates that custom field!
        - On `multi_select`: toggles option `digit-1`!
-     - `↑/↓` moves `optionCursors` without changing `Selected` (deliberate pick everywhere, removing the inconsistent auto-pick on cursor movement).
+     - `↑/↓` moves `optionCursors` without changing `Selected` (deliberate pick everywhere, removing the inconsistent auto-pick on cursor movement). Today `picksOnPurpose` covers permissions and choices beside their own text field; extend it to every single-select.
      - `Space` or single left click on a `single_select` option selects/toggles that option (and never auto-submits!).
-     - Remove double-click auto-submit (`doubleClickOption`) on `single_select` so a rapid double-click on a permission card can never accidentally approve a tool call!
-     - Remove `pickCursorWhenEmpty()` auto-selection on `Enter`: pressing `Enter` on a `single_select` page with nothing chosen and no custom text entered does NOT silently pick option 0; instead, if required it sets a clear inline error (`l10n.F("%s is required", field.Title)` or `l10n.T("Choose an option (Alt+1-9 or Space) before confirming.")`), and if optional it leaves the field omitted and proceeds!
+     - No double-click confirmation (decided 2026-12-11, superseding the earlier keep-double-click note): a click picks, Enter or a click on Confirm sends; a double-click on an option is one pick, and a quick nearby second click never activates a button reflowed under the pointer.
+     - (Done, 3bf38929c) Enter never picks: a required single-select with nothing chosen reports that it is required; an optional one is omitted.
      - `Esc`: on `confirmingUnanswered`, goes back; otherwise cancels (`ElicitationResponseCancel`), preserving existing modal dismiss semantics.
 
 2. **Unify Card rendering in `go/internal/chat/chat_elicitation.go` and `go/internal/chat/chat_active_surfaces.go`:**
@@ -234,10 +242,10 @@ To be updated at the completion of each milestone and at task completion.
      - Keep `DrawElicitationIn` / `ElicitationHeight` working cleanly for `PriorityTabActivity`'s untouched `addNotificationCard` path (so Activity continues working with zero breakage!).
 
 3. **Add `addElicitationCard` for TUI Priority → Decisions in `go/internal/tui/priority_cards.go` & `go/internal/tui/priority_view.go`:**
-   - In `layoutPriorityStream` (`go/internal/tui/priority_view.go:253-257`):
+   - In `layoutPriorityStream` (`go/internal/tui/priority_view.go`; line numbers have moved, and Decisions now lists the newest card at the bottom):
      - When `entry.decision != nil`: `c.addDecisionCard(...)` (unchanged).
      - When `grouped` (`PriorityTabDecisions`) and `entry.decision == nil`: `c.addElicitationCard(stream, index, entry, index == active)` (NEW!).
-     - When `!grouped` (`PriorityTabActivity`) and `entry.decision == nil`: `c.addNotificationCard(...)` (**100% unchanged — Activity stays untouched!**).
+     - When `!grouped` (`PriorityTabActivity`) and `entry.decision == nil`: `c.addNotificationCard(...)` (**Activity's card design stays untouched**; only its order changed, at the user's request).
    - `addElicitationCard` lays out an elicitation/permission entry on **Priority → Decisions** visually identically to `addDecisionCard`:
      - **Header row:** badge (` PERMISSION ` in warning badge style if `dashboard.entryIsToolPermission(entry, c.activeChat)` else ` QUESTION ` in `chat.FocusControl()`) + ` workspace · title · age` + right-aligned live status (`● working` / `Suspended — resume to answer`), matching `addDecisionCard` pixel-for-pixel!
      - **Body:**

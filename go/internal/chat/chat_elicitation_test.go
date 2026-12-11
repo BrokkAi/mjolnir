@@ -469,7 +469,7 @@ func TestSixRowPlanPaneKeepsTextAndPageDownActionable(t *testing.T) {
 		return strings.Join(rows, "\n")
 	}
 	beforeText := screen(elRenderedInPane(dialog, 60, 6))
-	for _, want := range []string{"plan-000", "Answer & Next", "PgUp/PgDn"} {
+	for _, want := range []string{"plan-000", "Confirm option 1", "PgUp/PgDn"} {
 		if !strings.Contains(beforeText, want) {
 			t.Fatalf("%q is hidden: %s", want, beforeText)
 		}
@@ -572,6 +572,7 @@ func TestLeavingReviseKeepsItsDraftOutOfTheAnswer(t *testing.T) {
 	elKey(dialog, tea.KeyDown, 0)
 	dialog.paste("stale revision")
 	elKey(dialog, tea.KeyUp, 0)
+	elKey(dialog, '1', tea.ModAlt)
 	elAssertResponse(t, elKey(dialog, tea.KeyEnter, 0),
 		elAccept(map[string]core.ElicitationValue{"question_0": core.ElicitationValueString("implement")}))
 }
@@ -602,6 +603,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	elAppendGoldenState(&output, "Codex async question with a custom answer", elRenderedInPane(billing, 100, 20), nil)
 	elKey(billing, tea.KeyEnter, 0)
 	elKey(billing, tea.KeyDown, 0)
+	elKey(billing, '2', tea.ModAlt)
 	elKey(billing, tea.KeyEnter, 0)
 	billing.paste("BedrockCI")
 	answer := elKey(billing, tea.KeyEnter, 0)
@@ -656,8 +658,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	if !own.confirmingUnanswered {
 		t.Fatal("the targets question is unanswered")
 	}
-	elKey(own, tea.KeyTab, 0)
-	answer = elKey(own, ' ', 0)
+	answer = elClickQuestionButton(t, own, "Confirm")
 	if answer == nil {
 		t.Fatal("submitting with an unanswered question still answers")
 	}
@@ -694,13 +695,9 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	steps = append(steps, "click Other, write Valkey: "+pageAnswer(toggles))
 	elAppendGoldenState(&output, "Claude clicks and Space toggle the pick", elRenderedInPane(toggles, 100, 20), steps)
 
-	// A double-click on an option is an activation, as on any other list:
-	// the option ends picked and the question is answered. A real
-	// double-click lands twice on one screen cell, and the first click moves
-	// the cursor, which reflows the rows below it, so the second click lands
-	// on whatever row now occupies that cell. Starting from the default
-	// cursor on the first option, that is Other on the recorded form and Dragonfly once
-	// a third option follows Memcached.
+	// A second completed click on a different row after reflow picks that
+	// row instead of confirming the first option.
+
 	withDragonfly := elFixture(t, "claude-ask-user-question.json")
 	question := elPath(withDragonfly, "requestedSchema", "properties", "question_0").(map[string]any)
 	question["oneOf"] = append(question["oneOf"].([]any), map[string]any{
@@ -726,11 +723,95 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			return character == '│' || unicode.IsSpace(character)
 		})
 		response := elClickCellAt(double, column, row, first.Add(DoubleClickInterval/2))
+		if response != nil || double.currentQuestion != 0 || double.confirmed.contains(0) {
+			t.Fatalf("%s: changed-target click confirmed the question", c.label)
+		}
+		if c.label == "with Dragonfly after Memcached" {
+			selected := double.values[double.displayFields[0].field].(*fieldValueSingle).Selected
+			if selected == nil || *selected != 2 {
+				t.Fatalf("changed-target click selected %v, want Dragonfly", selected)
+			}
+		}
 		steps = append(steps, fmt.Sprintf("%s: second click lands on %s; %s, answered=%t, now on question %d, response=%s",
 			c.label, core.RustDebugString(underCell), pageAnswer(double), double.confirmed.contains(0),
 			double.currentQuestion+1, elOptionResponseDebug(response)))
 	}
-	elAppendGoldenState(&output, "Claude double-click picks the option and answers", elRenderedInPane(double, 100, 20), steps)
+	elAppendGoldenState(&output, "Claude second click after reflow picks its current target", elRenderedInPane(double, 100, 20), steps)
+	// The conversation card is bottom anchored. Collapsing a focused preview
+	// can move its close control onto the option's old screen cell.
+	closeRequest := elPairedRequest(1, false)
+	closeKind := closeRequest.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+	preview := strings.Repeat("preview content ", 13)
+	closeKind.Options[1].Preview = &preview
+	closeRequest.Fields[0].Kind = closeKind
+	closeDialog := newElicitationDialog(closeRequest)
+	elKey(closeDialog, tea.KeyDown, 0)
+	const closeWidth, closeHeight = 40, 30
+	drawBottom := func() (*uv.Buffer, int) {
+		buffer := uv.NewBuffer(closeWidth, closeHeight)
+		frame := NewFrame(buffer)
+		height := min(closeDialog.naturalHeight(closeWidth), closeHeight)
+		top := closeHeight - height
+		surfaces := NewFrameSurfaces()
+		renderElicitationIn(frame, closeDialog, &surfaces, uv.Rect(0, top, closeWidth, height), true)
+		return buffer, top
+	}
+	beforeClose, _ := drawBottom()
+	optionRow := -1
+	for y := range beforeClose.Height() {
+		if _, ok := elFind(elBufferRow(beforeClose, y, 0, closeWidth), "Alpha"); ok {
+			optionRow = y
+			break
+		}
+	}
+	if optionRow < 0 {
+		t.Fatal("Alpha is not visible")
+	}
+	closeAt := start.Add(DoubleClickInterval * 12)
+	elClickCellAt(closeDialog, 2, optionRow, closeAt)
+	afterClose, closeTop := drawBottom()
+	if optionRow != closeTop {
+		t.Fatalf("close control did not move onto option: option=%d close=%d", optionRow, closeTop)
+	}
+	closeResponse := elClickCellAt(closeDialog, 2, closeTop, closeAt.Add(DoubleClickInterval/2))
+	if closeResponse != nil {
+		t.Fatalf("nearby close cancelled: %v", closeResponse)
+	}
+	elAppendGoldenState(&output, "bottom anchored reflow does not close the question", afterClose, []string{"nearby close: " + elOptionResponseDebug(closeResponse), "answer: " + pageAnswer(closeDialog)})
+	multiClick := newElicitationDialog(elPairedRequest(1, true))
+	multiColumn, multiRow := elLabelCell(t, multiClick, "Alpha")
+	multiAt := start.Add(DoubleClickInterval * 10)
+	firstMulti := elClickCellAt(multiClick, multiColumn, multiRow, multiAt)
+	multiClick.resetComponentGeometry()
+	elRenderedInPane(multiClick, 110, 22)
+	secondMulti := elClickCellAt(multiClick, multiColumn, multiRow, multiAt.Add(DoubleClickInterval/2))
+	multiAnswer := elKey(multiClick, tea.KeyEnter, 0)
+	elAppendGoldenState(&output, "multi-select repeated click needs Enter", elRenderedInPane(multiClick, 100, 14), []string{
+		"first click: " + elOptionResponseDebug(firstMulti), "second click: " + elOptionResponseDebug(secondMulti), "Enter: " + elOptionResponseDebug(multiAnswer),
+	})
+
+	// Repeated clicks with one-cell drift count once. An explicit Enter
+	// confirms, and focusing its accompanying text keeps it confirmed.
+	drift := newElicitationDialog(claude.req)
+	driftAt := start.Add(DoubleClickInterval * 5)
+	column, row := elLabelCell(t, drift, "Memcached")
+	elClickCellAt(drift, column, row, driftAt)
+	column, row = elLabelCell(t, drift, "Memcached")
+	elClickCellAt(drift, column+1, row, driftAt.Add(DoubleClickInterval/2))
+	revisit := newElicitationDialog(claude.req)
+	revisitAt := start.Add(DoubleClickInterval * 7)
+	elClickQuestionButtonAt(t, revisit, "Memcached", revisitAt)
+	elClickQuestionButtonAt(t, revisit, "Memcached", revisitAt.Add(DoubleClickInterval/2))
+	elKey(revisit, tea.KeyEnter, 0)
+	elKey(revisit, tea.KeyLeft, tea.ModAlt)
+	elClickQuestionButtonAt(t, revisit, "Other", revisitAt.Add(DoubleClickInterval*3))
+	if drift.confirmed.contains(0) || !revisit.confirmed.contains(0) {
+		t.Fatalf("drifted double-click answered=%t, confirmed answer after clicking Other=%t", drift.confirmed.contains(0), revisit.confirmed.contains(0))
+	}
+	elAppendGoldenState(&output, "Claude repeated click and the Other label keep the answer", elRenderedInPane(revisit, 100, 20), []string{
+		fmt.Sprintf("repeated click on Memcached with a one-cell drift: answered=%t, now on question %d", drift.confirmed.contains(0), drift.currentQuestion+1),
+		fmt.Sprintf("back to question 1, click Other: %s, answered=%t", pageAnswer(revisit), revisit.confirmed.contains(0)),
+	})
 
 	// Enter submits what is already there; it never turns the cursor into a
 	// pick. A required question with no pick or Other text stays unanswered.
@@ -770,6 +851,77 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			"Space then Enter: " + elOptionResponseDebug(ordinaryResponse),
 		})
 
+	shortcuts := newElicitationDialog(ordinary)
+	elKey(shortcuts, tea.KeyDown, 0)
+	states := []string{"Down only moves: " + pageAnswer(shortcuts)}
+	elKey(shortcuts, '2', tea.ModAlt)
+	states = append(states, "Alt+2 picks: "+pageAnswer(shortcuts))
+	elKey(shortcuts, '2', tea.ModAlt)
+	states = append(states, "Alt+2 clears: "+pageAnswer(shortcuts))
+	elKey(shortcuts, '1', tea.ModAlt)
+	elAppendGoldenState(&output, "number shortcuts select and clear", elRenderedInPane(shortcuts, 100, 14), states)
+	custom := newElicitationDialog(elPairedRequest(1, false))
+	elKey(custom, '3', tea.ModAlt)
+	custom.paste("draft")
+	elKey(custom, tea.KeyUp, 0)
+	states = []string{"move away keeps Other: " + pageAnswer(custom)}
+	elKey(custom, '2', tea.ModAlt)
+	states = append(states, "Alt+2 replaces Other: "+pageAnswer(custom))
+	elAppendGoldenState(&output, "custom choice follows deliberate selection", elRenderedInPane(custom, 100, 14), states)
+	cursorOnly := newElicitationDialog(elPairedRequest(1, false))
+	elKey(cursorOnly, '1', tea.ModAlt)
+	elKey(cursorOnly, tea.KeyEnd, 0)
+	cursorOnly.confirmed.insert(0)
+	elKey(cursorOnly, tea.KeyLeft, 0)
+	elKey(cursorOnly, tea.KeyRight, 0)
+	cursorBuffer := elRenderedInPane(cursorOnly, 100, 14)
+	stillConfirmed := cursorOnly.confirmed.contains(0)
+	cursorAnswer := elKey(cursorOnly, tea.KeyEnter, 0)
+	elAppendGoldenState(&output, "write-in cursor movement keeps the picked option", cursorBuffer, []string{
+		fmt.Sprintf("still confirmed: %t", stillConfirmed), "Enter: " + elOptionResponseDebug(cursorAnswer),
+	})
+	detailCursor := elPlanReview(4)
+	elKey(detailCursor, tea.KeyDown, 0)
+	detailCursor.confirmed.insert(0)
+	elKey(detailCursor, tea.KeyLeft, 0)
+	elKey(detailCursor, tea.KeyRight, 0)
+	detailBuffer := elRenderedInPane(detailCursor, 100, 14)
+	detailConfirmed := detailCursor.confirmed.contains(0)
+	detailAnswer := elKey(detailCursor, tea.KeyEnter, 0)
+	elAppendGoldenState(&output, "detail cursor movement keeps the picked option", detailBuffer, []string{
+		fmt.Sprintf("still confirmed: %t", detailConfirmed), "Enter: " + elOptionResponseDebug(detailAnswer),
+	})
+	typedOther := newElicitationDialog(elPairedRequest(1, false))
+	elKey(typedOther, '1', tea.ModAlt)
+	elKey(typedOther, tea.KeyEnd, 0)
+	typedOther.confirmed.insert(0)
+	elKey(typedOther, 'x', 0)
+	typedDetail := elPlanReview(4)
+	elKey(typedDetail, tea.KeyDown, 0)
+	typedDetail.confirmed.insert(0)
+	elKey(typedDetail, 'x', 0)
+	elAppendGoldenState(&output, "editing a companion changes the answer", elRenderedInPane(typedDetail, 100, 14), []string{
+		fmt.Sprintf("other confirmed: %t; %s", typedOther.confirmed.contains(0), pageAnswer(typedOther)),
+		fmt.Sprintf("detail confirmed: %t; %s", typedDetail.confirmed.contains(0), pageAnswer(typedDetail)),
+	})
+	ten := ordinary
+	options := make([]core.ElicitationOption, 10)
+	for index := range options {
+		options[index] = core.ElicitationOption{Value: fmt.Sprintf("option-%d", index+1), Title: fmt.Sprintf("Option %d", index+1)}
+	}
+	ten.Fields = slices.Clone(ordinary.Fields)
+	ten.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: options}
+	tenth := newElicitationDialog(ten)
+	elKey(tenth, tea.KeyEnd, 0)
+	elKey(tenth, ' ', 0)
+	elAppendGoldenState(&output, "option ten has no shortcut hint", elRenderedInPane(tenth, 100, 20), nil)
+
+	multiShortcut := newElicitationDialog(elPairedRequest(1, true))
+	elKey(multiShortcut, '1', tea.ModAlt)
+	elKey(multiShortcut, '3', tea.ModAlt)
+	multiShortcut.paste("other")
+	elAppendGoldenState(&output, "multi-select shortcuts and Other", elRenderedInPane(multiShortcut, 100, 14), []string{"answer: " + pageAnswer(multiShortcut)})
+
 	// Tool permissions share the three form actions; rejection is chosen
 	// from their permission options. Preserve the harness response
 	// semantics for one-time rejection and persistent network rules.
@@ -808,11 +960,84 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			}},
 		})
 		request.ToolPermission = &core.ToolPermissionForm{Skip: c.skip}
+		if c.skip {
+			declining := newElicitationDialog(request)
+			saved := declining.draft()
+			for _, offset := range []int{1, 2, 3} {
+				saved.focus = len(declining.displayFields) + offset
+				restored := elicitationDialogFromDraft(request, saved)
+				want := elicitationControlKindCancel
+				if offset == 3 {
+					want = elicitationControlKindDecline
+				}
+				if restored.focus == nil || restored.focus.kind != want {
+					t.Fatalf("restored focus offset %d: %+v", offset, restored.focus)
+				}
+			}
+			response := elClickQuestionButton(t, declining, "Decline")
+			elAppendGoldenState(&output, "permission decline", elRenderedInPane(declining, 100, 14), []string{"action: " + elOptionResponseDebug(response)})
+		}
 		dialog := newElicitationDialog(request)
 		skip, skipErr := dialog.req.HarnessResponse(core.ElicitationResponse{Action: core.ElicitationResponseDecline})
 		elAppendGoldenState(&output, c.label, elRenderedInPane(dialog, 100, 14),
 			[]string{"skip: " + elResultResponseDebug(skip, skipErr)})
 		if c.skip {
+			errorPane := newElicitationDialog(request)
+			elKey(errorPane, tea.KeyEnter, 0)
+			errorBuffer := elRenderedInPane(errorPane, 30, 6)
+			if !strings.Contains(elBufferText(errorBuffer), "Permission is required") {
+				t.Fatal("required error is hidden in the six-row permission pane")
+			}
+			elAppendGoldenState(&output, "narrow six-row permission shows validation", errorBuffer, nil)
+			// A fieldless request in a compact frame whose actions wrap onto
+			// three rows still shows its message: it is all there is to read.
+			fieldless := newElicitationDialog(core.ElicitationRequest{ID: "fieldless", Message: "Proceed now?"})
+			fieldlessBuffer := elRenderedInPane(fieldless, 14, 5)
+			if !strings.Contains(elBufferText(fieldlessBuffer), "Proceed") {
+				t.Fatal("the compact fieldless prompt hides its message")
+			}
+			elAppendGoldenState(&output, "compact fieldless prompt keeps its message", fieldlessBuffer, nil)
+			narrow := newElicitationDialog(request)
+			narrowBuffer := elRenderedInPane(narrow, 30, 12)
+			narrowColumn, narrowRow, found := 0, 0, false
+			for y := 0; y < narrowBuffer.Height() && !found; y++ {
+				narrowColumn, found = elFind(elBufferRow(narrowBuffer, y, 0, narrowBuffer.Width()), "Cancel turn")
+				narrowRow = y
+			}
+			if !found {
+				t.Fatal("wrapped Cancel turn is not visible")
+			}
+			narrowResponse := elClickCellAt(narrow, narrowColumn, narrowRow, time.Now())
+			elAppendGoldenState(&output, "narrow permission wraps its actions", narrowBuffer, []string{"last action: " + elOptionResponseDebug(narrowResponse)})
+			capped := newElicitationDialog(request)
+			elRenderedInPane(capped, 30, 5)
+			elKey(capped, tea.KeyTab, 0)
+			elKey(capped, tea.KeyTab, 0)
+			cappedBuffer := elRenderedInPane(capped, 30, 5)
+			cappedColumn, cappedRow, cappedFound := 0, 0, false
+			for y := 0; y < cappedBuffer.Height() && !cappedFound; y++ {
+				cappedColumn, cappedFound = elFind(elBufferRow(cappedBuffer, y, 0, cappedBuffer.Width()), "Cancel turn")
+				cappedRow = y
+			}
+			if !cappedFound {
+				t.Fatal("focused wrapped action is hidden in a capped pane")
+			}
+			cappedResponse := elClickCellAt(capped, cappedColumn, cappedRow, time.Now())
+			elAppendGoldenState(&output, "capped permission reveals the focused action", cappedBuffer, []string{"last action: " + elOptionResponseDebug(cappedResponse)})
+			cleared := newElicitationDialog(request)
+			elKey(cleared, tea.KeyEnter, 0)
+			if cleared.error == nil {
+				t.Fatal("blank required permission did not report an error")
+			}
+			elClickQuestionButton(t, cleared, "Yes")
+			clearedError := "none"
+			if cleared.error != nil {
+				clearedError = *cleared.error
+			}
+			if cleared.error != nil {
+				t.Fatalf("click retained error: %s", clearedError)
+			}
+			elAppendGoldenState(&output, "click clears the required error", elRenderedInPane(cleared, 100, 14), []string{"error after click: " + clearedError})
 			unpicked := newElicitationDialog(request)
 			unpickedSubmit := elKey(unpicked, tea.KeyEnter, 0)
 			errorText := "none"
@@ -850,14 +1075,58 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			clickedSubmit := elKey(clicked, tea.KeyEnter, 0)
 			start := time.Unix(1_700_000_000, 0)
 			doubled := newElicitationDialog(request)
-			elClickQuestionButtonAt(t, doubled, "Yes", start)
-			doubledSubmit := elClickQuestionButtonAt(t, doubled, "Yes", start.Add(100*time.Millisecond))
+			doubleColumn, doubleRow := elLabelCell(t, doubled, "Yes")
+			elClickCellAt(doubled, doubleColumn, doubleRow, start)
+			elRendered(doubled)
+			doubledSubmit := elClickCellAt(doubled, doubleColumn, doubleRow, start.Add(100*time.Millisecond))
+			if doubledSubmit != nil {
+				t.Fatal("repeated click submitted permission")
+			}
+			doubledEnter := elKey(doubled, tea.KeyEnter, 0)
 			dragged := newElicitationDialog(request)
 			yesColumn, yesRow := elLabelCell(t, dragged, "Yes")
 			noColumn, noRow := elLabelCell(t, dragged, "No")
 			elClickCellAt(dragged, yesColumn, yesRow, start)
 			dragged.handleMouseAt(tea.MouseClickMsg{X: noColumn, Y: noRow, Button: tea.MouseLeft}, start.Add(50*time.Millisecond))
 			draggedSubmit := dragged.handleMouseAt(tea.MouseReleaseMsg{X: yesColumn, Y: yesRow, Button: tea.MouseLeft}, start.Add(100*time.Millisecond))
+			// In a short prompt the actions sit right under the options. A
+			// click on an action beside the cell an option click just landed
+			// on, inside the double-click interval, is that double-click's
+			// second click moved by reflow: it does nothing. After the
+			// interval it acts; a click on Next elsewhere acts at once (see
+			// TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules).
+			quick := newElicitationDialog(request)
+			quickFind := func(label string) (int, int) {
+				buffer := elRenderedInPane(quick, 30, 6)
+				for y := range buffer.Height() {
+					if x, ok := elFind(elBufferRow(buffer, y, 0, buffer.Width()), label); ok {
+						return x, y
+					}
+				}
+				t.Fatalf("%q not rendered in the short prompt", label)
+				return 0, 0
+			}
+			_, optionRow := quickFind("1  Yes")
+			actionColumn, _ := quickFind("Confirm")
+			elClickCellAt(quick, actionColumn, optionRow, start)
+			actionColumn, actionRow := quickFind("Confirm")
+			if actionRow-optionRow > 1 || optionRow-actionRow > 1 {
+				t.Fatalf("Confirm on row %d is not beside the option row %d", actionRow, optionRow)
+			}
+			quick.resetComponentGeometry()
+			quickFind("Confirm")
+			quickSubmit := elClickCellAt(quick, actionColumn, actionRow, start.Add(DoubleClickInterval/2))
+			quick.resetComponentGeometry()
+			quickFind("Confirm")
+			burstSubmit := elClickCellAt(quick, actionColumn, actionRow, start.Add(DoubleClickInterval))
+			lateSubmit := elClickCellAt(quick, actionColumn, actionRow, start.Add(DoubleClickInterval*3))
+			shortcut := newElicitationDialog(request)
+			elKey(shortcut, tea.KeyEnter, 0)
+			elKey(shortcut, '1', tea.ModAlt)
+			shortcutError := "none"
+			if shortcut.error != nil {
+				shortcutError = *shortcut.error
+			}
 			kept := newElicitationDialog(request)
 			elKey(kept, ' ', 0)
 			elKey(kept, tea.KeyDown, 0)
@@ -869,7 +1138,9 @@ func TestGoldenElicitationDialog(t *testing.T) {
 				"Down then Enter: " + elOptionResponseDebug(movedSubmit),
 				"Wheel over the options then Enter: " + elOptionResponseDebug(wheeledSubmit),
 				"Click No then Enter: " + elOptionResponseDebug(clickedSubmit),
-				"Double-click Yes: " + elOptionResponseDebug(doubledSubmit),
+				"Enter with nothing picked, then Alt+1: error=" + core.RustDebugString(shortcutError),
+				"Repeated click Yes: " + elOptionResponseDebug(doubledSubmit) + "; Enter: " + elOptionResponseDebug(doubledEnter),
+				"Short prompt: click Yes, then nearby Confirm twice: " + elOptionResponseDebug(quickSubmit) + ", " + elOptionResponseDebug(burstSubmit) + "; Confirm after interval: " + elOptionResponseDebug(lateSubmit),
 				"Click Yes, then press on No and release on Yes: " + elOptionResponseDebug(draggedSubmit) + ", value=" + elFieldValueDebug(dragged.values[0]),
 				"Space, Down, Enter: " + elOptionResponseDebug(keptSubmit),
 			}
@@ -927,6 +1198,40 @@ func TestGoldenElicitationDialog(t *testing.T) {
 		elAppendGoldenState(&output, c.label, elRenderedInPane(dialog, 100, 30),
 			[]string{"field value=" + elFieldValueDebug(dialog.values[0])})
 	}
+
+	detailSpace := elPlanReview(4)
+	elKey(detailSpace, tea.KeyDown, 0)
+	elKey(detailSpace, ' ', 0)
+	firstSpace := elResultContentDebug(detailSpace.questionContent(0))
+	detailField := *detailSpace.displayFields[0].custom
+	firstText := detailSpace.values[detailField].(*fieldValueText).Input.Value()
+	elKey(detailSpace, ' ', 0)
+	secondText := detailSpace.values[detailField].(*fieldValueText).Input.Value()
+	if firstText != "" || secondText != " " {
+		t.Fatalf("detail Space text: first %q, second %q", firstText, secondText)
+	}
+	elAppendGoldenState(&output, "Space picks then edits detail", elRenderedInPane(detailSpace, 100, 14), []string{
+		"first Space: " + firstSpace + "; text=" + core.RustDebugString(firstText),
+		"second Space: " + elResultContentDebug(detailSpace.questionContent(0)) + "; text=" + core.RustDebugString(secondText),
+	})
+
+	alternativeSpace := newElicitationDialog(elPairedRequest(1, false))
+	elKey(alternativeSpace, ' ', 0)
+	elKey(alternativeSpace, tea.KeyDown, 0)
+	elKey(alternativeSpace, tea.KeyDown, 0)
+	elKey(alternativeSpace, ' ', 0)
+	otherField := *alternativeSpace.displayFields[0].custom
+	otherFirst := alternativeSpace.values[otherField].(*fieldValueText).Input.Value()
+	otherActive := alternativeSpace.activeCustomFields.contains(otherField)
+	elKey(alternativeSpace, ' ', 0)
+	otherSecond := alternativeSpace.values[otherField].(*fieldValueText).Input.Value()
+	if otherFirst != "" || !otherActive || otherSecond != " " {
+		t.Fatalf("alternative Space: first %q (active %t), second %q", otherFirst, otherActive, otherSecond)
+	}
+	elAppendGoldenState(&output, "Space picks then edits the free-text alternative", elRenderedInPane(alternativeSpace, 100, 14), []string{
+		fmt.Sprintf("Space on Alpha, then Space on Other: text=%s, Other picked=%t", core.RustDebugString(otherFirst), otherActive),
+		"second Space: text=" + core.RustDebugString(otherSecond),
+	})
 
 	revise := elPlanReview(4)
 	elAppendGoldenState(&output, "plan review implement option selected", elRenderedInPane(revise, 100, 30), nil)
@@ -1007,6 +1312,7 @@ func TestChoosingAnOptionAfterTypingOtherOmitsTheCustomDraft(t *testing.T) {
 	elKey(dialog, tea.KeyEnd, 0)
 	dialog.paste("custom draft")
 	elKey(dialog, tea.KeyUp, 0)
+	elKey(dialog, '2', tea.ModAlt)
 	elAssertResponse(t, elKey(dialog, tea.KeyEnter, 0),
 		elAccept(map[string]core.ElicitationValue{"question_0": core.ElicitationValueString("beta")}))
 }
@@ -1067,7 +1373,7 @@ func TestCompactQuestionPaneShowsTheFocusedFieldTitleWithItsControl(t *testing.T
 		if !strings.Contains(text, "☐ No") {
 			t.Fatalf("boolean control missing at height %d:\n%s", height, text)
 		}
-		if !strings.Contains(text, "Answer & Next") {
+		if !strings.Contains(text, "Next") {
 			t.Fatalf("actions missing:\n%s", text)
 		}
 	}
@@ -1084,7 +1390,7 @@ func TestCompactQuestionKeepsValidationErrorsAndTheLabeledControlVisible(t *test
 	if !strings.Contains(text, "Architecture is required") {
 		t.Fatalf("error missing:\n%s", text)
 	}
-	if !strings.Contains(text, "Answer & Next") {
+	if !strings.Contains(text, "Confirm") {
 		t.Fatalf("actions missing:\n%s", text)
 	}
 }
@@ -1230,7 +1536,7 @@ func TestEmptyFormsStillSubmitAndButtonFocusKeepsTheQuestionVisible(t *testing.T
 		buffer := elRenderedInPane(dialog, 100, height)
 		column, row, found := 0, 0, false
 		for y := 0; y < height && !found; y++ {
-			column, found = elFind(elBufferRow(buffer, y, 0, 100), "Answer & Next")
+			column, found = elFind(elBufferRow(buffer, y, 0, 100), "Confirm")
 			row = y
 		}
 		if !found {
@@ -1345,8 +1651,8 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 	dialog.paste(" ")
 	column, row := elLabelCell(t, dialog, "Alpha")
 	elClickCellAt(dialog, column, row, time.Now())
-	elAssertResponse(t, elClickQuestionButton(t, dialog, "Answer & Next"), nil)
-	elAssertResponse(t, elClickQuestionButton(t, dialog, "Answer & Next"), nil)
+	elAssertResponse(t, elClickQuestionButton(t, dialog, "Next"), nil)
+	elAssertResponse(t, elClickQuestionButton(t, dialog, "Confirm"), nil)
 	if !dialog.confirmingUnanswered {
 		t.Fatal("the warning is not shown")
 	}
@@ -1354,7 +1660,7 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 	buffer := elRenderedInPane(dialog, 100, 4)
 	column, row, found := 0, 0, false
 	for y := 0; y < 4 && !found; y++ {
-		column, found = elFind(elBufferRow(buffer, y, 0, 100), "Answer & Next")
+		column, found = elFind(elBufferRow(buffer, y, 0, 100), "Confirm")
 		row = y
 	}
 	if !found {
@@ -1374,7 +1680,7 @@ func TestMultilineQuestionTextWrapsScrollsAndSurvivesResize(t *testing.T) {
 		strings.Join(details, " ") + "\nFinal authored line"
 	dialog := newElicitationDialog(request)
 	first := elBufferText(elRenderedInPane(dialog, 48, 16))
-	for _, want := range []string{"How should we handle JPEG", "existing linearization", "Answer & Next"} {
+	for _, want := range []string{"How should we handle JPEG", "existing linearization", "Confirm"} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("%q missing:\n%s", want, first)
 		}
@@ -1391,7 +1697,7 @@ func TestMultilineQuestionTextWrapsScrollsAndSurvivesResize(t *testing.T) {
 	}
 	dialog.scrollMessage(int(^uint(0) >> 1))
 	last := elBufferText(elRenderedInPane(dialog, 48, 16))
-	if !strings.Contains(last, "Final authored line") || !strings.Contains(last, "Answer & Next") {
+	if !strings.Contains(last, "Final authored line") || !strings.Contains(last, "Confirm") {
 		t.Fatalf("the end of the question is hidden:\n%s", last)
 	}
 }

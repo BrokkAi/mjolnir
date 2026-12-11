@@ -299,6 +299,7 @@ const (
 	elicitationControlKindSubmit
 	elicitationControlKindCancel
 	elicitationControlKindPrevious
+	elicitationControlKindDecline
 )
 
 // elicitationControl is a control of the dialog's form: the field of display
@@ -317,6 +318,7 @@ var (
 	elicitationControlSubmit   = elicitationControl{kind: elicitationControlKindSubmit}
 	elicitationControlCancel   = elicitationControl{kind: elicitationControlKindCancel}
 	elicitationControlPrevious = elicitationControl{kind: elicitationControlKindPrevious}
+	elicitationControlDecline  = elicitationControl{kind: elicitationControlKindDecline}
 )
 
 // ElicitationDraft is a process-local copy of an unanswered form. The request
@@ -635,22 +637,31 @@ type elicitationView struct {
 	// focusScroll is the wrapped rows to skip in the form body when a long
 	// option list is taller than the space left above the answer controls.
 	focusScroll int
-	// lastOptionClick is the last click on an option of a page that picks on
-	// purpose. The dialog decides double-clicks there by screen cell,
-	// because the first click moves the cursor and reflows the rows below
-	// it: the second click lands on the same cell but often on a different
-	// row.
+	// lastOptionClick coalesces repeat clicks and protects actions that move
+	// under the pointer when a choice reflows.
 	lastOptionClick *optionClick
 }
 
-// optionClick is a click on an option: the screen cell it landed on, the
-// option drawn there at the time, and when.
+// optionClick is a click on an option: which option, the screen cell it
+// landed on, and when.
 type optionClick struct {
 	field  int
 	option int
 	column int
 	row    int
 	at     time.Time
+}
+
+// absorbsNearbyAction extends the guarded burst when reflow places another
+// target under or beside the option's last click.
+func (v *elicitationView) absorbsNearbyAction(x, y int, now time.Time) bool {
+	first := v.lastOptionClick
+	if first == nil || now.Sub(first.at) > DoubleClickInterval ||
+		max(x-first.column, first.column-x) > 1 || max(y-first.row, first.row-y) > 1 {
+		return false
+	}
+	first.at = now
+	return true
 }
 
 func (v *elicitationView) viewport(page elicitationPage) elicitationViewport {
@@ -822,20 +833,16 @@ func (d *elicitationDialog) request() *core.ElicitationRequest { return &d.req }
 // Prompts use their complete wrapped height, capped by the caller to the
 // available pane. Overflow scrolls independently of the controls.
 func (d *elicitationDialog) minimumHeight(width int) int {
-	// Match renderElicitationBody: two borders, footer, two button rows, one
-	// readable message row, and the focused label/control.
-	return 2 + 1 + 2 + 1 + min(elicitationFocusContent(d).wrappedHeight(max(width-2, 1)), 2)
+	// Match the wrapped actions and reserve a message and focused control.
+	return 2 + 1 + len(d.actionRows(max(width-2, 1))) + 1 + min(elicitationFocusContent(d).wrappedHeight(max(width-2, 1)), 2)
 }
 
 func (d *elicitationDialog) naturalHeight(width int) int {
 	contentWidth := max(width-2, 1)
 	focusRows := elicitationFocusContent(d).wrappedHeight(contentWidth)
 	messageRows := max(min(NewParagraph(RawText(d.promptText())).WithWrap(Wrap{Trim: true}).LineCount(contentWidth), math.MaxUint16), 1)
-	// Two border rows, one footer row, and the two action rows match the
-	// full-size renderer. The renderer collapses actions to one row only
-	// when the capped pane itself is exceptionally small.
-	// Rust adds in u16, saturating at its maximum.
-	return min(2+1+2+messageRows+focusRows, math.MaxUint16)
+	// The framed header, borders, footer and wrapped actions surround the body.
+	return min(2+1+1+len(d.actionRows(contentWidth))+messageRows+focusRows, math.MaxUint16)
 }
 
 func (d *elicitationDialog) draft() ElicitationDraft {
@@ -905,7 +912,7 @@ func elicitationDialogFromDraft(request core.ElicitationRequest, draft Elicitati
 		}
 	}
 	dialog.resetControls()
-	dialog.focusControl(min(draft.focus, len(dialog.displayFields)+2))
+	dialog.focusControl(min(draft.focus, len(dialog.displayFields)+3))
 	dialog.selectSurface(draft.surface)
 	dialog.view.messageScroll = draft.messageScroll
 	dialog.view.messageAnchor = draft.messageAnchor
@@ -933,6 +940,15 @@ func (d *elicitationDialog) paste(text string) {
 	}
 	if custom {
 		d.activeCustomFields.insert(field)
+		display := d.displayFields[d.currentQuestion]
+		if single, ok := d.values[display.field].(*fieldValueSingle); ok && !display.alongside {
+			if display.customOption == nil {
+				single.Selected = nil
+			} else {
+				selected := *display.customOption
+				single.Selected = &selected
+			}
+		}
 	}
 	if field < len(d.values) {
 		if value, ok := d.values[field].(*fieldValueText); ok {
@@ -984,6 +1000,19 @@ func (d *elicitationDialog) handleKeyInView(key tea.KeyMsg) *core.ElicitationRes
 			return nil
 		}
 		if !d.confirmingUnanswered {
+			if modifiers == tea.ModAlt && code >= '1' && code <= '9' && d.currentQuestion < len(d.displayFields) {
+				display := d.displayFields[d.currentQuestion]
+				count, selectable := selectOptionCount(&d.req.Fields[display.field])
+				choice := int(code - '1')
+				if selectable && (choice < count || choice == count && display.custom != nil && display.customOption == nil && !display.alongside) {
+					d.focusControl(d.currentQuestion)
+					d.optionCursors[display.field] = choice
+					d.pickOption(display, choice)
+				}
+				if selectable {
+					return nil
+				}
+			}
 			if modifiers == tea.ModAlt && (code == tea.KeyLeft || code == tea.KeyRight) {
 				d.navigate(code == tea.KeyRight)
 				return nil
@@ -1003,6 +1032,25 @@ func (d *elicitationDialog) handleKeyInView(key tea.KeyMsg) *core.ElicitationRes
 		return nil
 	}
 	d.error = nil
+	// On an unpicked option that owns a text row (an option's detail, or the
+	// free-text alternative), Space picks it before it edits the text, as
+	// Alt+N and a click do.
+	if code == ' ' && modifiers == 0 && !d.confirmingUnanswered {
+		if focused, ok := d.view.form.Focused(); ok && focused.kind == elicitationControlKindField && focused.field < len(d.displayFields) {
+			display := d.displayFields[focused.field]
+			if value, single := d.values[display.field].(*fieldValueSingle); single && display.custom != nil && !display.alongside {
+				count, _ := selectOptionCount(&d.req.Fields[display.field])
+				cursor := d.optionCursors[display.field]
+				detail := display.customOption != nil && cursor == *display.customOption && (value.Selected == nil || *value.Selected != cursor)
+				alternative := display.customOption == nil && cursor == count && !d.activeCustomFields.contains(*display.custom)
+				if detail || alternative {
+					d.view.form.CancelPointer()
+					d.pickOption(display, cursor)
+					return nil
+				}
+			}
+		}
+	}
 	// Inline custom answers retain their parent question's focus. Text
 	// editing and option navigation are distinct operations on that page.
 	if _, custom, ok := d.editableField(); ok && custom &&
@@ -1038,6 +1086,8 @@ func (d *elicitationDialog) applyInteraction(interaction Interaction[elicitation
 			return nil
 		case elicitationControlKindCancel:
 			return cancel
+		case elicitationControlKindDecline:
+			return &core.ElicitationResponse{Action: core.ElicitationResponseDecline}
 		case elicitationControlKindField:
 			return d.answerAndNext()
 		}
@@ -1095,54 +1145,68 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 	if wheel {
 		d.view.lastOptionClick = nil
 	}
-	// The dialog alone decides double-clicks on pages that pick on purpose:
-	// a second click on the cell of the last option click, within the
-	// interval, is a double-click on the option drawn there then, whatever
-	// the first click has since reflowed onto that cell. The second click
-	// must be one the form completed (pressed and released on one control);
-	// a release after a press elsewhere confirms nothing.
-	if click && d.view.lastOptionClick != nil {
-		first := *d.view.lastOptionClick
-		d.view.lastOptionClick = nil
-		if result.Action != nil && first.column == event.X && first.row == event.Y && now.Sub(first.at) <= DoubleClickInterval {
-			return d.doubleClickOption(first.field, first.option)
+	// Choice-list mouse activations are picks, never submissions. Coalesce
+	// repeated clicks and absorb a nearby action exposed by option reflow.
+	clickedIndex, clickedRow, clicked := 0, 0, false
+	if click {
+		switch interaction := result.Action.(type) {
+		case InteractionSelect[elicitationControl]:
+			if interaction.ID.kind == elicitationControlKindField {
+				clickedIndex, clickedRow, clicked = interaction.ID.field, interaction.Index, true
+			}
+		case InteractionActivate[elicitationControl]:
+			if interaction.ID.kind == elicitationControlKindField {
+				if row, ok := d.view.form.Selected(interaction.ID); ok {
+					clickedIndex, clickedRow, clicked = interaction.ID.field, row, true
+				}
+			}
 		}
+	}
+	option := false
+	if clicked && clickedIndex < len(d.displayFields) {
+		display := d.displayFields[clickedIndex]
+		count, selectable := selectOptionCount(&d.req.Fields[display.field])
+		option = selectable && clickedRow < count
+	}
+	if click && d.view.lastOptionClick != nil {
+		first := d.view.lastOptionClick
+		if now.Sub(first.at) <= DoubleClickInterval {
+			if option && clickedIndex == first.field && clickedRow == first.option {
+				first.at = now
+				return nil
+			}
+			// Option picks and companion text remain actionable; everything
+			// else at the reflowed cell belongs to the original click burst.
+			_, editing := result.Action.(InteractionEdit[elicitationControl])
+			companion := clicked && !option
+			if !option && !companion && !editing && d.view.absorbsNearbyAction(event.X, event.Y, now) {
+				return nil
+			}
+		}
+		d.view.lastOptionClick = nil
 	}
 	if result.Action != nil {
 		interaction := result.Action
-		clickedIndex, clickedRow, clicked := 0, 0, false
-		if click {
-			switch interaction := interaction.(type) {
-			case InteractionSelect[elicitationControl]:
-				if interaction.ID.kind == elicitationControlKindField {
-					clickedIndex, clickedRow, clicked = interaction.ID.field, interaction.Index, true
+		if clicked && clickedIndex < len(d.displayFields) {
+			display := d.displayFields[clickedIndex]
+			if _, selectable := selectOptionCount(&d.req.Fields[display.field]); selectable {
+				if d.picksOnPurpose(display) {
+					return d.clickOptionOnPurpose(clickedIndex, clickedRow, event, now)
 				}
-			case InteractionActivate[elicitationControl]:
-				if interaction.ID.kind == elicitationControlKindField {
-					if row, ok := d.view.form.Selected(interaction.ID); ok {
-						clickedIndex, clickedRow, clicked = interaction.ID.field, row, true
+				if _, multi := d.values[display.field].(*fieldValueMulti); multi {
+					d.focusControl(clickedIndex)
+					d.selectOption(clickedRow)
+					if option {
+						d.pickOption(display, clickedRow)
+						d.view.lastOptionClick = &optionClick{field: clickedIndex, option: clickedRow, column: event.X, row: event.Y, at: now}
+					} else if display.custom != nil && !display.alongside && !d.activeCustomFields.contains(*display.custom) {
+						d.pickOption(display, clickedRow)
 					}
+					return nil
 				}
 			}
 		}
-		if clicked && clickedIndex < len(d.displayFields) && d.picksOnPurpose(d.displayFields[clickedIndex]) {
-			return d.clickOptionOnPurpose(clickedIndex, clickedRow, event, now)
-		}
-		// A click on a multi-select option toggles it, as Space does.
-		toggle := false
-		if selectInteraction, ok := interaction.(InteractionSelect[elicitationControl]); ok && click &&
-			selectInteraction.ID.kind == elicitationControlKindField && selectInteraction.ID.field < len(d.displayFields) {
-			_, toggle = d.values[d.displayFields[selectInteraction.ID.field].field].(*fieldValueMulti)
-		}
-		response := d.applyInteraction(interaction)
-		if toggle {
-			if custom, isCustom, ok := d.editableField(); ok && isCustom {
-				d.activeCustomFields.insert(custom)
-			} else {
-				d.toggleCurrent()
-			}
-		}
-		return response
+		return d.applyInteraction(interaction)
 	}
 	if result.Consumed {
 		return nil
@@ -1218,7 +1282,6 @@ func (d *elicitationDialog) resetComponentGeometry() {
 		}
 		view.form.ResetGeometry()
 		view.renderedArea = nil
-		view.lastOptionClick = nil
 	}
 }
 
@@ -1233,6 +1296,8 @@ func (d *elicitationDialog) focusIndex() int {
 		return len(d.displayFields)
 	case elicitationControlKindCancel:
 		return len(d.displayFields) + 2
+	case elicitationControlKindDecline:
+		return len(d.displayFields) + 3
 	default:
 		return d.currentQuestion
 	}
@@ -1246,6 +1311,8 @@ func (d *elicitationDialog) focusControl(index int) {
 		control = elicitationControlField(index)
 	case index == fieldCount:
 		control = elicitationControlSubmit
+	case index == fieldCount+3 && d.req.OffersSkip():
+		control = elicitationControlDecline
 	default:
 		// Older upgrade drafts used fieldCount + 1 for the removed Skip action.
 		control = elicitationControlCancel
@@ -1267,12 +1334,59 @@ type elicitationAction struct {
 	enabled bool
 }
 
-func (d *elicitationDialog) actions() [3]elicitationAction {
-	return [3]elicitationAction{
-		{elicitationControlSubmit, l10n.T("Answer & Next"), true},
-		{elicitationControlPrevious, l10n.T("Previous"), d.confirmingUnanswered || d.currentQuestion > 0},
-		{elicitationControlCancel, l10n.T("Cancel"), true},
+func (d *elicitationDialog) actions() []elicitationAction {
+	label := l10n.T("Confirm")
+	if !d.confirmingUnanswered && d.currentQuestion+1 < len(d.displayFields) {
+		label = l10n.T("Next")
+	} else if !d.confirmingUnanswered && d.currentQuestion < len(d.displayFields) {
+		display := d.displayFields[d.currentQuestion]
+		if value, ok := d.values[display.field].(*fieldValueSingle); ok && value.Selected != nil {
+			label = l10n.F("Confirm option %d", *value.Selected+1)
+		}
 	}
+	enabled := true
+	if !d.confirmingUnanswered && d.currentQuestion < len(d.displayFields) {
+		display := d.displayFields[d.currentQuestion]
+		if value, ok := d.values[display.field].(*fieldValueSingle); ok && d.req.Fields[display.field].Required && value.Selected == nil {
+			enabled = false
+			if display.custom != nil && (display.alongside || d.activeCustomFields.contains(*display.custom)) {
+				if text, ok := d.values[*display.custom].(*fieldValueText); ok && strings.TrimSpace(text.Input.Value()) != "" {
+					enabled = true
+				}
+			}
+		}
+	}
+	actions := []elicitationAction{{elicitationControlSubmit, label, enabled}}
+	if len(d.displayFields) > 1 || d.confirmingUnanswered {
+		actions = append(actions, elicitationAction{elicitationControlPrevious, l10n.T("Previous"), d.confirmingUnanswered || d.currentQuestion > 0})
+	}
+	if d.req.OffersSkip() {
+		actions = append(actions, elicitationAction{elicitationControlDecline, l10n.T("Decline"), true})
+	}
+	cancel := l10n.T("Cancel")
+	if d.req.ToolPermission != nil {
+		cancel = l10n.T("Cancel turn")
+	}
+	return append(actions, elicitationAction{elicitationControlCancel, cancel, true})
+}
+
+// actionRows partitions buttons by the same widths and gaps used to draw them.
+func (d *elicitationDialog) actionRows(width int) [][]elicitationAction {
+	var rows [][]elicitationAction
+	used := 0
+	for _, action := range d.actions() {
+		w := buttonWidth(action.label)
+		if len(rows) == 0 || used > 0 && used+1+w > width {
+			rows = append(rows, nil)
+			used = 0
+		}
+		if used > 0 {
+			used++
+		}
+		rows[len(rows)-1] = append(rows[len(rows)-1], action)
+		used += w
+	}
+	return rows
 }
 
 func (d *elicitationDialog) resetControls() {
@@ -1377,30 +1491,7 @@ func (d *elicitationDialog) selectOption(selected int) {
 		return
 	}
 	d.optionCursors[display.field] = selected
-	// Where a pick is deliberate (Space or a click), moving the cursor with
-	// the arrows or the wheel never picks an option the user did not choose.
-	if d.picksOnPurpose(display) {
-		return
-	}
-	value, ok := d.values[display.field].(*fieldValueSingle)
-	if !ok {
-		return
-	}
-	var next *int
-	if selected < optionCount {
-		next = &selected
-	}
-	if !optionalIntEqual(value.Selected, next) {
-		d.confirmed.remove(d.currentQuestion)
-	}
-	value.Selected = next
-	if display.custom != nil {
-		if (display.customOption != nil && *display.customOption == selected) || selected == optionCount {
-			d.activeCustomFields.insert(*display.custom)
-		} else {
-			d.activeCustomFields.remove(*display.custom)
-		}
-	}
+
 }
 
 func (d *elicitationDialog) isPlanReview() bool { return core.IsPlanReviewID(d.req.ID) }
@@ -1489,46 +1580,35 @@ func (d *elicitationDialog) scrollMessage(delta int) {
 
 // clickOptionOnPurpose is a single click on row of a page that picks on
 // purpose, the list's own activation included. On an option it toggles the
-// option as Space does and records the click, so a second click on the same
-// cell is a double-click on this option. On the text row it starts writing.
+// option as Space does and records the click for repeat-click detection.
+// On the text row it starts writing.
 func (d *elicitationDialog) clickOptionOnPurpose(index, row int, mouse tea.Mouse, now time.Time) *core.ElicitationResponse {
 	d.focusControl(index)
 	d.selectOption(row)
 	display := d.displayFields[index]
 	optionCount, _ := selectOptionCount(&d.req.Fields[display.field])
 	if row >= optionCount {
-		if custom, isCustom, ok := d.editableField(); ok && isCustom {
-			d.activeCustomFields.insert(custom)
+		// The text row. Beside an answer it always rides along with, or on
+		// an alternative that already is the answer, a click only starts
+		// writing: the answer and its confirmation stay as they are.
+		if display.custom != nil && (display.alongside || d.activeCustomFields.contains(*display.custom)) {
+			return nil
 		}
+		d.pickOption(display, row)
 		return nil
 	}
-	d.toggleCurrent()
+	d.pickOption(display, row)
 	d.view.lastOptionClick = &optionClick{field: index, option: row, column: mouse.X, row: mouse.Y, at: now}
 	return nil
 }
 
-// doubleClickOption is a double-click on option of display field index: it
-// ends picked and the question is answered, as a double-click does on any
-// other list.
-func (d *elicitationDialog) doubleClickOption(index, option int) *core.ElicitationResponse {
-	d.focusControl(index)
-	display := d.displayFields[index]
-	d.optionCursors[display.field] = option
-	if single, ok := d.values[display.field].(*fieldValueSingle); ok &&
-		(single.Selected == nil || *single.Selected != option) {
-		single.Selected = &option
-		d.confirmed.remove(d.currentQuestion)
-	}
-	return d.answerAndNext()
-}
-
 // picksOnPurpose reports whether display is a single-select where a pick is
-// deliberate: a tool permission, or a choice beside its own text field. ↑/↓
+// deliberate: ↑/↓
 // and the wheel move only the cursor, Space or a click picks the option under
 // it, and Enter answers with what is there.
 func (d *elicitationDialog) picksOnPurpose(display displayField) bool {
 	_, single := d.values[display.field].(*fieldValueSingle)
-	return single && (display.alongside || d.req.ToolPermission != nil)
+	return single
 }
 
 func (d *elicitationDialog) toggleCurrent() {
@@ -1541,28 +1621,55 @@ func (d *elicitationDialog) toggleCurrent() {
 		return
 	}
 	display := d.displayFields[index]
-	d.confirmed.remove(d.currentQuestion)
+	d.pickOption(display, d.optionCursors[display.field])
+}
+
+func (d *elicitationDialog) pickOption(display displayField, cursor int) {
+	before := cloneFieldValues([]fieldValue{d.values[display.field]})
+	customActive := func() bool {
+		return display.custom != nil && !display.alongside && d.activeCustomFields.contains(*display.custom)
+	}
+	beforeCustom := customActive()
+	defer func() {
+		d.error = nil
+		if !fieldValuesEqual(before, []fieldValue{d.values[display.field]}) || beforeCustom != customActive() {
+			d.confirmed.remove(d.currentQuestion)
+		}
+	}()
 	switch value := d.values[display.field].(type) {
 	case *fieldValueSingle:
-		cursor := d.optionCursors[display.field]
-		if display.alongside {
-			// Beside its own text field a pick can be taken back, so the
-			// text alone can be the whole answer.
-			if value.Selected != nil && *value.Selected == cursor {
+		count, _ := selectOptionCount(&d.req.Fields[display.field])
+		if cursor >= count {
+			if !display.alongside {
 				value.Selected = nil
-			} else {
-				value.Selected = &cursor
+			}
+			if display.custom != nil {
+				d.activeCustomFields.insert(*display.custom)
 			}
 			return
 		}
-		value.Selected = &cursor
-		if display.custom != nil {
-			d.activeCustomFields.remove(*display.custom)
+		if value.Selected != nil && *value.Selected == cursor {
+			value.Selected = nil
+		} else {
+			value.Selected = &cursor
+		}
+		if display.custom != nil && !display.alongside {
+			if value.Selected != nil && display.customOption != nil && *display.customOption == cursor {
+				d.activeCustomFields.insert(*display.custom)
+			} else {
+				d.activeCustomFields.remove(*display.custom)
+			}
 		}
 	case *fieldValueMulti:
-		index := d.optionCursors[display.field]
-		if !value.Selected.remove(index) {
-			value.Selected.insert(index)
+		count, _ := selectOptionCount(&d.req.Fields[display.field])
+		if cursor >= count {
+			if display.custom != nil {
+				d.activeCustomFields.insert(*display.custom)
+			}
+			return
+		}
+		if !value.Selected.remove(cursor) {
+			value.Selected.insert(cursor)
 		}
 		if display.custom != nil && !display.alongside {
 			d.activeCustomFields.remove(*display.custom)
@@ -1579,7 +1686,6 @@ func (d *elicitationDialog) editText(key tea.KeyMsg) {
 	if !ok {
 		return
 	}
-	activated := custom && d.activeCustomFields.insert(field)
 	if field >= len(d.values) {
 		panic("editable fields contain text values")
 	}
@@ -1589,9 +1695,22 @@ func (d *elicitationDialog) editText(key tea.KeyMsg) {
 	}
 	before := value.Input.Value()
 	value.Input.HandleKey(tea.KeyPressMsg(key.Key()))
-	if activated || value.Input.Value() != before {
-		d.confirmed.remove(d.currentQuestion)
+	if value.Input.Value() == before {
+		return
 	}
+	if custom {
+		d.activeCustomFields.insert(field)
+		display := d.displayFields[d.currentQuestion]
+		if single, ok := d.values[display.field].(*fieldValueSingle); ok && !display.alongside {
+			if display.customOption == nil {
+				single.Selected = nil
+			} else {
+				selected := *display.customOption
+				single.Selected = &selected
+			}
+		}
+	}
+	d.confirmed.remove(d.currentQuestion)
 }
 
 // questionContent is the answer the question at displayIndex gives, keyed by
@@ -2076,6 +2195,20 @@ func renderElicitationAt(frame *Frame, dialog *elicitationDialog, surfaces *Fram
 	focusedField := dialog.currentQuestion
 	form := dialog.view.form
 	form.BeginFrame()
+	badge := l10n.T("QUESTION")
+	if dialog.req.ToolPermission != nil {
+		badge = l10n.T("PERMISSION")
+	}
+	headline := l10n.T("Question")
+	if dialog.req.ToolPermission != nil {
+		headline = l10n.T("Tool permission")
+	}
+	if dialog.req.Title != nil && *dialog.req.Title != "" {
+		headline = *dialog.req.Title
+	}
+	if area.Dy() < 7 {
+		title = badge + " · " + headline + " · " + title
+	}
 	titleLine := DismissibleModalTitle(form, area, title, Title(focused), true)
 	block := Panel(focused).WithTitle(titleLine)
 	// Compact panes reserve their content rows for the labeled control and
@@ -2085,6 +2218,15 @@ func renderElicitationAt(frame *Frame, dialog *elicitationDialog, surfaces *Fram
 	}
 	inner := block.Inner(area)
 	frame.RenderWidget(block, area)
+	if inner.Dy() >= 5 {
+		badgeStyle := FocusControl()
+		if dialog.req.ToolPermission != nil {
+			badgeStyle = Style{}.Foreground(ThemePalette().Warning).Add(ModifierBold)
+		}
+		header := LineFrom(StyledSpan(" "+badge+" ", badgeStyle), StyledSpan(" "+headline, Style{}.Add(ModifierBold)))
+		frame.RenderWidget(NewParagraph(TextFrom(header)), uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 1))
+		inner.Min.Y++
+	}
 	renderElicitationBody(frame, dialog, surfaces, inner, focused, focus, focusedField)
 }
 
@@ -2124,32 +2266,50 @@ func paragraphLineCount(lines []Line, width int) int {
 	return NewParagraph(TextFrom(lines...)).WithWrap(Wrap{Trim: false}).LineCount(width)
 }
 
+// bodyReserve keeps the question and field visible. A page with no field
+// (a fieldless request, or the unanswered-questions confirmation) keeps a
+// message row: it is all there is to read before confirming, and a form
+// with no message row cannot take input.
+func (d *elicitationDialog) bodyReserve() int {
+	if len(d.displayFields) > 0 && !d.confirmingUnanswered {
+		return 2
+	}
+	return 1
+}
+
+// bodyPartition preserves the question/control, then the feedback footer,
+// then as many action rows as fit.
+func (d *elicitationDialog) bodyPartition(height, width int) (body, buttons, footer int) {
+	if height >= 4 {
+		footer = 1
+	}
+	if height == 1 && d.bodyReserve() == 1 {
+		// A single row on a page with no field shows its message beside its
+		// first action row (renderElicitationBody), so that row is both.
+		return 0, min(len(d.actionRows(width)), 1), 0
+	}
+	buttons = min(len(d.actionRows(width)), max(height-d.bodyReserve()-footer, 0))
+	body = max(height-footer-buttons, 0)
+	return body, buttons, footer
+}
+
+// cardMinimum is the first height at which that partition leaves the
+// reserved body, feedback and an action visible.
+func (d *elicitationDialog) cardMinimum(width int) int {
+	for height := d.bodyReserve() + 2; ; height++ {
+		body, buttons, footer := d.bodyPartition(height, width)
+		if body >= d.bodyReserve() && buttons > 0 && footer > 0 {
+			return height
+		}
+	}
+}
+
 func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *FrameSurfaces, inner uv.Rectangle, focused bool, focus focusContent, focusedField int) {
 	naturalFocusHeight := focus.wrappedHeight(inner.Dx())
 	prompt := dialog.promptText()
 	naturalMessageHeight := max(min(NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16), 1)
-	// Keep a field's title, control, and action row before spending a row
-	// on keyboard hints. A five-row bordered pane has only three content
-	// rows.
-	footerHeight := 0
-	if inner.Dy() >= 4 {
-		footerHeight = 1
-	}
-	// In a compact question pane one button row is enough: the second row is
-	// more valuable to the message and focused control, which can each
-	// scroll their content independently.
-	buttonRows := 2
-	if inner.Dy() <= 4 {
-		buttonRows = 1
-	}
-	// With only two content rows, preserve the question and answer control.
-	// Enter and Esc still use the ordinary dialog handlers without a button
-	// bar.
-	buttonsHeight := min(max(inner.Dy()-footerHeight, 0), buttonRows)
-	if inner.Dy() < 3 && len(dialog.displayFields) > 0 && !dialog.confirmingUnanswered {
-		buttonsHeight = 0
-	}
-	bodyHeight := max(inner.Dy()-(footerHeight+buttonsHeight), 0)
+	rows := dialog.actionRows(inner.Dx())
+	bodyHeight, buttonsHeight, footerHeight := dialog.bodyPartition(inner.Dy(), inner.Dx())
 	var messageHeight, focusHeight int
 	switch {
 	case dialog.confirmingUnanswered || len(dialog.displayFields) == 0:
@@ -2287,12 +2447,25 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	// A compact form without an action bar must not leave invisible buttons
 	// in the Tab order; Enter and Esc answer or cancel directly.
 	if buttonsHeight > 0 {
-		actions := dialog.actions()
-		buttons := make([]ButtonSpec[elicitationControl], len(actions))
-		for i, action := range actions {
-			buttons[i] = ButtonSpec[elicitationControl]{ID: action.control, Label: action.label, Enabled: action.enabled}
+		firstRow := 0
+		for row, actions := range rows {
+			for _, action := range actions {
+				if dialog.focus != nil && *dialog.focus == action.control && row >= buttonsHeight {
+					firstRow = row - buttonsHeight + 1
+				}
+			}
 		}
-		ButtonRowRender(frame, chunks[2], buttons, form)
+		for row, actions := range rows {
+			buttons := make([]ButtonSpec[elicitationControl], len(actions))
+			for i, action := range actions {
+				buttons[i] = ButtonSpec[elicitationControl]{ID: action.control, Label: action.label, Enabled: action.enabled}
+			}
+			area := uv.Rectangle{}
+			if row >= firstRow && row < firstRow+buttonsHeight {
+				area = uv.Rect(chunks[2].Min.X, chunks[2].Min.Y+row-firstRow, chunks[2].Dx(), 1)
+			}
+			ButtonRowRender(frame, area, buttons, form)
+		}
 	}
 	if dialog.confirmingUnanswered {
 		form.EndFrame(elicitationControlPrevious)
@@ -2310,7 +2483,7 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	switch {
 	case dialog.error != nil:
 		footer = *dialog.error
-	case maximumScroll > 0:
+	case maximumScroll > 0 && !picksOnPurpose:
 		start := messageScroll + 1
 		end := min(messageScroll+chunks[0].Dy(), totalLines)
 		footer = l10n.F("Text %d–%d/%d · PgUp/PgDn or wheel scroll · %s · Enter answer · Alt+←/→ questions",
@@ -2318,7 +2491,23 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	case dialog.confirmingUnanswered:
 		footer = l10n.T("Enter confirm · Esc go back")
 	case picksOnPurpose:
-		footer = l10n.T("Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions")
+		display := dialog.displayFields[dialog.currentQuestion]
+		value := dialog.values[display.field].(*fieldValueSingle)
+		if value.Selected == nil {
+			footer = l10n.T("Alt+1-9 or Space choose option · Enter confirms")
+		} else if dialog.currentQuestion+1 < len(dialog.displayFields) {
+			footer = l10n.F("Option %d chosen — Enter or Next continues.", *value.Selected+1)
+		} else if *value.Selected < 9 {
+			footer = l10n.F("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", *value.Selected+1, *value.Selected+1)
+		} else {
+			footer = l10n.F("Option %d chosen — Enter or Confirm sends it.", *value.Selected+1)
+		}
+		if maximumScroll > 0 {
+			footer = l10n.T("PgUp/PgDn scroll") + " · " + footer
+		}
+		if len(dialog.displayFields) > 1 {
+			footer += " · " + l10n.T("Alt+←/→ steps")
+		}
 	default:
 		footer = l10n.T("Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions")
 	}
@@ -2393,9 +2582,6 @@ func elicitationFocusContent(dialog *elicitationDialog) focusContent {
 	focus := dialog.currentQuestion
 	if dialog.confirmingUnanswered || focus >= len(dialog.displayFields) {
 		label := l10n.T("Submit these answers")
-		if dialog.confirmingUnanswered {
-			label = l10n.T("Answer & Next submits; Previous returns to unanswered questions")
-		}
 		return focusContent{lines: []Line{RawLine(label)}, centered: true}
 	}
 	display := dialog.displayFields[focus]
@@ -2448,9 +2634,9 @@ func elicitationFocusContent(dialog *elicitationDialog) focusContent {
 		for index, option := range kind.Options {
 			atCursor := dialog.optionCursors[display.field] == index
 			customReplacesSelection := display.customOption == nil
-			marker := "○"
+			marker := "  "
 			if (!customActive || !customReplacesSelection) && value.Selected != nil && *value.Selected == index {
-				marker = "●"
+				marker = ThemeGlyphs().Selected + " "
 			}
 			if atCursor {
 				row := len(lines)
@@ -2459,7 +2645,22 @@ func elicitationFocusContent(dialog *elicitationDialog) focusContent {
 			padRows()
 			optionIndex := index
 			optionRows = append(optionRows, &optionIndex)
-			lines = append(lines, StyledLine(marker+" "+option.Title, optionStyle(atCursor)))
+			label, recommended := splitRecommendedOptionTitle(option.Title)
+			numberStyle := Actionable().Add(ModifierBold)
+			labelStyle := Style{}.Add(ModifierBold)
+			if atCursor {
+				numberStyle = optionStyle(true)
+				labelStyle = optionStyle(true)
+			}
+			if value.Selected != nil && *value.Selected == index && (!customActive || !customReplacesSelection) {
+				numberStyle = ActiveControl()
+				labelStyle = labelStyle.Patch(Selection(true))
+			}
+			suffix := ""
+			if recommended {
+				suffix = "  " + l10n.Tc("decision option", "recommended")
+			}
+			lines = append(lines, LineFrom(StyledSpan(marker, labelStyle), StyledSpan(fmt.Sprintf("%d  ", index+1), numberStyle), StyledSpan(label, labelStyle), StyledSpan(suffix, Muted())))
 			if atCursor {
 				if option.Description != nil {
 					lines = append(lines, StyledLine("    "+*option.Description, Style{}.Foreground(ThemePalette().Text)))
@@ -2494,7 +2695,12 @@ func elicitationFocusContent(dialog *elicitationDialog) focusContent {
 			padRows()
 			optionIndex := index
 			optionRows = append(optionRows, &optionIndex)
-			lines = append(lines, StyledLine(marker+" "+option.Title, optionStyle(atCursor)))
+			label, recommended := splitRecommendedOptionTitle(option.Title)
+			suffix := ""
+			if recommended {
+				suffix = "  " + l10n.Tc("decision option", "recommended")
+			}
+			lines = append(lines, LineFrom(StyledSpan(marker+" ", optionStyle(atCursor)), StyledSpan(fmt.Sprintf("%d  ", index+1), Actionable().Add(ModifierBold)), StyledSpan(label, optionStyle(atCursor)), StyledSpan(suffix, Muted())))
 		}
 		if display.custom != nil && display.customOption == nil {
 			padRows()
@@ -2545,6 +2751,15 @@ func renderFocus(frame *Frame, area uv.Rectangle, content *focusContent, scroll 
 	}
 }
 
+func splitRecommendedOptionTitle(title string) (string, bool) {
+	trimmed := strings.TrimSpace(title)
+	const suffix = "(recommended)"
+	if strings.HasSuffix(strings.ToLower(trimmed), suffix) {
+		return strings.TrimSpace(trimmed[:len(trimmed)-len(suffix)]), true
+	}
+	return title, false
+}
+
 func renderCustomAnswer(lines []Line, cursor *textCursor, dialog *elicitationDialog, display displayField, optionCount int, unselectedMarker, selectedMarker string) ([]Line, *textCursor) {
 	if display.custom == nil || display.customOption != nil {
 		return lines, cursor
@@ -2565,7 +2780,11 @@ func renderCustomAnswer(lines []Line, cursor *textCursor, dialog *elicitationDia
 	if focused {
 		style = Style{}.Foreground(ThemePalette().Accent).Add(ModifierBold)
 	}
-	lines = append(lines, StyledLine(marker+" "+custom.Title, style))
+	label := marker + " " + custom.Title
+	if !display.alongside {
+		label = fmt.Sprintf("%s %d  %s", marker, optionCount+1, custom.Title)
+	}
+	lines = append(lines, StyledLine(label, style))
 	if focused {
 		return renderCustomText(lines, cursor, dialog, customIndex)
 	}

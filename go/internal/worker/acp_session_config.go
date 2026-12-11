@@ -794,6 +794,10 @@ func takeSafeMode(
 		candidates = []string{"default"}
 	case harness == core.HarnessKindAntigravity && hasDesired && desired == "auto" && refusal.unoffered:
 		candidates = []string{"default"}
+	case harness == core.HarnessKindCodex && hasDesired && desired == "agent" && refusal.unoffered:
+		// Managed requirements can forbid auto review while allowing a
+		// human to approve actions in the workspace sandbox.
+		candidates = []string{"workspace-write", "read-only"}
 	}
 	var safeMode string
 	found := false

@@ -432,7 +432,7 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		lines = terminal.drawCombined(dashboard, chats)
 		// Hard-won: 1f62bc101: a hidden presentation could regain an old pressed button when it returned.
 		card = *dashboard.notificationsArea
-		at := point(lines[card.Min.Y:card.Max.Y], "Answer & Next")
+		at := point(lines[card.Min.Y:card.Max.Y], "Confirm")
 		press := mouseAtCell(leftButtonDown, at.X, card.Min.Y+at.Y)
 		requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, press))
 		tiny.drawPriority(dashboard, chats)
@@ -744,7 +744,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	terminal := newRatatuiTestTerminal(120, 44)
 	lines := terminal.drawCombined(dashboard, chats)
 	card := *dashboard.notificationsArea
-	at := point(lines[card.Min.Y:card.Max.Y], "Answer & Next")
+	at := point(lines[card.Min.Y:card.Max.Y], "Confirm")
 	press := mouseAtCell(leftButtonDown, at.X, card.Min.Y+at.Y)
 	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, press))
 	if surface, ok := chats["q2"].ElicitationPointerSurface(); !ok || surface != chat.ElicitationSurfaceNotification {
@@ -1278,6 +1278,132 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 	mutableSessionDetail(recency, "q1").lastActivityAtMs = &zero
 	if front(recency) != "q2" {
 		t.Fatal("a zero activity does not outrank a stored one")
+	}
+}
+
+func TestCompactDashboardOptionCannotSubmitByRepeatedClick(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	serveAttention(dashboard, []string{"session-1"}, core.SessionAttentionNeedsInput)
+	request := question("session-1")
+	request.Fields[0].Required = true
+	request.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "yes", Title: "Yes"}}}
+	request.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "session-1", nil, &request)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("session-1", request)
+	chats := map[string]*chat.ActiveChat{"session-1": active}
+	terminal := newRatatuiTestTerminal(80, 24)
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("compact dashboard does not expose its form")
+	}
+	form := *dashboard.notifications.formArea
+	opt := point(lines[form.Min.Y:form.Max.Y], "1  Yes")
+	action := point(lines[form.Min.Y:form.Max.Y], "Confirm")
+	optionAt := uv.Pos(action.X, form.Min.Y+opt.Y)
+	click := func(at uv.Position) {
+		requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, mouseAt(leftButtonDown, at)))
+		requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, mouseAt(leftButtonUp, at)))
+	}
+	click(optionAt)
+	lines = terminal.drawCombined(dashboard, chats)
+	form = *dashboard.notifications.formArea
+	action = point(lines[form.Min.Y:form.Max.Y], "Confirm")
+	actionAt := uv.Pos(action.X, form.Min.Y+action.Y)
+	if max(actionAt.X-optionAt.X, optionAt.X-actionAt.X) > 1 || max(actionAt.Y-optionAt.Y, optionAt.Y-actionAt.Y) > 1 {
+		t.Fatal("compact layout does not place Confirm beside its option")
+	}
+	click(actionAt)
+	terminal.drawCombined(dashboard, chats)
+	click(actionAt)
+	noAnswer(t, answers)
+	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)))
+	answer := recvAnswer(t, answers)
+	if !answer.response.Equal(acceptResponse("path", core.ElicitationValueString("yes"))) {
+		t.Fatalf("answer: %#v", answer.response)
+	}
+}
+
+func TestChoiceClicksSurviveDashboardRedrawWithoutSubmitting(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	serveAttention(dashboard, []string{"session-1"}, core.SessionAttentionNeedsInput)
+	request := question("session-1")
+	request.Fields[0].Kind = core.ElicitationFieldKindMultiSelect{Options: []core.ElicitationOption{{Value: "alpha", Title: "Alpha"}, {Value: "beta", Title: "Beta"}}}
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "session-1", nil, &request)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("session-1", request)
+	chats := map[string]*chat.ActiveChat{"session-1": active}
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("form not rendered")
+	}
+	form := *dashboard.notifications.formArea
+	locate := func(lines []string, label string) uv.Position {
+		at := point(lines[form.Min.Y:form.Max.Y], label)
+		return uv.Pos(at.X, at.Y+form.Min.Y)
+	}
+	click := func(at uv.Position) {
+		requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, mouseAt(leftButtonDown, at)))
+		requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, mouseAt(leftButtonUp, at)))
+	}
+	alpha := locate(lines, "Alpha")
+	click(alpha)
+	lines = terminal.drawCombined(dashboard, chats)
+	click(locate(lines, "Alpha"))
+	lines = terminal.drawCombined(dashboard, chats)
+	click(locate(lines, "Beta"))
+	noAnswer(t, answers)
+	lines = terminal.drawCombined(dashboard, chats)
+	if !anyLineContains(lines, "☒ 1  Alpha") || !anyLineContains(lines, "☒ 2  Beta") {
+		t.Fatalf("clicks did not select both options:\n%s", strings.Join(lines, "\n"))
+	}
+	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)))
+	answer := recvAnswer(t, answers)
+	if !answer.response.Equal(acceptResponse("path", core.ElicitationValueStringArray{"alpha", "beta"})) {
+		t.Fatalf("answer: %#v", answer.response)
+	}
+}
+
+func TestClearingAChoiceAndRepeatingItsClickDoesNotSubmit(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	serveAttention(dashboard, []string{"session-1"}, core.SessionAttentionNeedsInput)
+	request := question("session-1")
+	chosen := "alpha"
+	request.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "alpha", Title: "Alpha"}, {Value: "beta", Title: "Beta"}}, Default: &chosen}
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "session-1", nil, &request)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("session-1", request)
+	chats := map[string]*chat.ActiveChat{"session-1": active}
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("form not rendered")
+	}
+	form := *dashboard.notifications.formArea
+	label := point(lines[form.Min.Y:form.Max.Y], "Alpha")
+	at := uv.Pos(label.X, form.Min.Y+label.Y)
+	click := func(at uv.Position) {
+		requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, mouseAt(leftButtonDown, at)))
+		requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, mouseAt(leftButtonUp, at)))
+	}
+	click(at)
+	lines = terminal.drawCombined(dashboard, chats)
+	form = *dashboard.notifications.formArea
+	label = point(lines[form.Min.Y:form.Max.Y], "Alpha")
+	click(uv.Pos(label.X+1, form.Min.Y+label.Y))
+	noAnswer(t, answers)
+	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, altKey('1')))
+	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)))
+	answer := recvAnswer(t, answers)
+	if !answer.response.Equal(acceptResponse("path", core.ElicitationValueString("alpha"))) {
+		t.Fatalf("answer: %#v", answer.response)
 	}
 }
 
