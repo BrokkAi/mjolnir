@@ -1,10 +1,11 @@
 // Port of the Unix tests in mj-worker/src/worker_runtime/root_owner.rs:
 // ForkedPreExecChild, acquired_worker_root_is_owner_only and the re-exec
 // process test. Unix only for what Windows lacks: exec(2), which replaces a
-// process and keeps its descriptors (Windows has no such call), and
-// owner-only file modes (an owner-only ACL on Windows is #1788).
-// worker_runtime_root_owner_windows_test.go has the Windows forms of the
-// shared helpers.
+// process and keeps its descriptors (Windows has no such call), owner-only
+// file modes (an owner-only ACL on Windows is #1788), and PrepareStartup,
+// which moves stderr into worker.log with dup2 (a Windows worker writes a
+// new worker-launch-<id>.log that its launch attaches). The Windows forms of
+// the shared helpers are in worker_runtime_root_owner_windows_test.go.
 
 //go:build unix
 
