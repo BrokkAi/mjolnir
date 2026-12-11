@@ -600,12 +600,12 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 		var home string
 		if savedHome != nil {
 			home = *savedHome
-		} else if value, ok := environment["HOME"]; ok {
+		} else if value, ok := homeFromEnvironment(environment); ok {
 			home = value
-		} else if value, ok := os.LookupEnv("HOME"); ok {
+		} else if value, ok := homeFromProcess(); ok {
 			home = value
 		} else {
-			return errors.New("resolve HOME for session Git configuration")
+			return errors.New("resolve the home directory for session Git configuration")
 		}
 		home, err := core.AbsolutePath(home)
 		if err != nil {

@@ -325,6 +325,7 @@ func TestAMessageStoredAsJSONSaysTheSameThingWhenReadBack(t *testing.T) {
 		CountMsg(3, "%d command", "%d commands", 3),
 		CountMsg(1, "%d command", "%d commands", 1),
 		Msg("Go to Session"),
+		Msg("Answer was not sent: %s", Msg("unknown session")),
 	} {
 		stored, err := json.Marshal(words)
 		if err != nil {
@@ -337,6 +338,14 @@ func TestAMessageStoredAsJSONSaysTheSameThingWhenReadBack(t *testing.T) {
 		if words.English() != read.English() || words.In(french) != read.In(french) {
 			t.Errorf("%s read back as %q (English %q), was %q (English %q)", stored, read.In(french), read.English(), words.In(french), words.English())
 		}
+	}
+	// A sentence inside a sentence is worded in the reader's language too.
+	nested := Msg("Answer was not sent: %s", Msg("unknown session"))
+	if got, want := nested.In(french), "La réponse n'a pas été envoyée : session inconnue"; got != want {
+		t.Errorf("a nested message in French is %q, want %q", got, want)
+	}
+	if got, want := nested.English(), "Answer was not sent: unknown session"; got != want {
+		t.Errorf("a nested message in English is %q, want %q", got, want)
 	}
 	// An older reader's field and a message with no format both read as empty.
 	var empty Message
