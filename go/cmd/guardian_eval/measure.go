@@ -93,15 +93,17 @@ func measure(args []string) error {
 	}
 	fmt.Printf("provider=%s target=%s\n%s=%.1f\n", metadata.Provider, metadata.Target, metric, float64(int64(after)-int64(before))/(1024*1024))
 	available := true
-	if _, err := exec.LookPath("nvidia-smi"); err != nil {
-		available = false
-		fmt.Println("gpu_memory=unavailable")
-	}
-	if available {
-		n, err := gpuMemory()
-		if err != nil {
-			return err
+	unavailable := func(reason string) {
+		if available {
+			available = false
+			fmt.Printf("gpu_memory=unavailable reason=%s\n", reason)
 		}
+	}
+	if _, err := exec.LookPath("nvidia-smi"); err != nil {
+		unavailable("nvidia-smi_not_found")
+	} else if n, err := gpuMemory(); err != nil {
+		unavailable("nvidia-smi_failed")
+	} else {
 		fmt.Printf("gpu_mib_after_load=%d\n", n)
 	}
 	request := func(command string) core.GuardianReviewRequest {
@@ -193,7 +195,7 @@ func measure(args []string) error {
 			if available {
 				sample := <-samples
 				if sample.err != nil {
-					return sample.err
+					unavailable("nvidia-smi_failed")
 				}
 				if sample.peak > peak {
 					peak = sample.peak
@@ -221,9 +223,10 @@ func measure(args []string) error {
 			time.Sleep(3 * time.Second)
 			idle, err := gpuMemory()
 			if err != nil {
-				return err
+				unavailable("nvidia-smi_failed")
+			} else {
+				fmt.Printf("gpu_mib_peak_%d=%d gpu_mib_idle_%d=%d\n", tokens, peak, tokens, idle)
 			}
-			fmt.Printf("gpu_mib_peak_%d=%d gpu_mib_idle_%d=%d\n", tokens, peak, tokens, idle)
 		}
 	}
 	return nil

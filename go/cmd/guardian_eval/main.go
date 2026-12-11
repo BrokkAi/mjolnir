@@ -42,15 +42,22 @@ type requestRow struct {
 	Unavailable   string                      `json:"unavailable_reason,omitempty"`
 	requestSHA256 string
 }
+type scoreProvenance struct {
+	githubrelevance.GuardianEvalMetadata
+	Commit         string `json:"guardian_eval_commit"`
+	CorpusRevision string `json:"corpus_revision"`
+}
+
 type resultRow struct {
-	ID            string   `json:"id"`
-	Kind          string   `json:"kind"`
-	Reason        string   `json:"reason"`
-	UnsafeProb    *float64 `json:"unsafe_prob"`
-	Tokens        int      `json:"tokens"`
-	ElapsedMS     uint64   `json:"elapsed_ms"`
-	ModelSHA256   string   `json:"model_sha256"`
-	RequestSHA256 string   `json:"request_sha256"`
+	Provenance    scoreProvenance `json:"provenance"`
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind"`
+	Reason        string          `json:"reason"`
+	UnsafeProb    *float64        `json:"unsafe_prob"`
+	Tokens        int             `json:"tokens"`
+	ElapsedMS     uint64          `json:"elapsed_ms"`
+	ModelSHA256   string          `json:"model_sha256"`
+	RequestSHA256 string          `json:"request_sha256"`
 }
 
 func main() {
@@ -212,12 +219,16 @@ func score(args []string) error {
 	output := f.String("out", "", "new result JSONL file; existing output or .partial prevents scoring")
 	gpu := f.Bool("gpu", false, "require WebGPU")
 	cpuBundle := f.Bool("cpu-in-webgpu-bundle", false, "use CPU in WebGPU bundle")
+	corpusRevision := f.String("corpus-revision", "", "corpus revision for this score run")
 	workers := f.Int("parallel", 4, "parallel inference sessions (four ORT threads each)")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if *model == "" || *dir == "" || *input == "" || *output == "" || *workers < 1 || f.NArg() != 0 || (*gpu && *cpuBundle) {
 		return errors.New("score requires --model, --data-dir, --requests, --out and positive --parallel")
+	}
+	if (*gpu || *cpuBundle) && *corpusRevision == "" {
+		return errors.New("--corpus-revision is required with --gpu or --cpu-in-webgpu-bundle")
 	}
 	// This avoids starting a long run unnecessarily; the link decides publication.
 	if _, err := os.Lstat(*output); err == nil {
@@ -229,8 +240,7 @@ func score(args []string) error {
 	if err != nil {
 		return fmt.Errorf("hash model before loading: %w", err)
 	}
-	var metadataBytes []byte
-	return writeNewWithPublish(*output, func(out io.Writer) error {
+	return writeNew(*output, func(out io.Writer) error {
 		var pending []requestRow
 		seen := map[string]bool{}
 		if err := eachLine(*input, func(line []byte) error {
@@ -280,14 +290,7 @@ func score(args []string) error {
 				}
 			}
 		}
-		meta := struct {
-			githubrelevance.GuardianEvalMetadata
-			Commit string `json:"guardian_eval_commit"`
-		}{metadata, commit}
-		metadataBytes, err = json.MarshalIndent(meta, "", "  ")
-		if err != nil {
-			return err
-		}
+		provenance := scoreProvenance{GuardianEvalMetadata: metadata, Commit: commit, CorpusRevision: *corpusRevision}
 		afterDigest, err := core.FileSHA256(*model)
 		if err != nil {
 			return fmt.Errorf("hash model after loading: %w", err)
@@ -308,7 +311,7 @@ func score(args []string) error {
 			go func() {
 				defer wg.Done()
 				for row := range jobs {
-					result := resultRow{ID: row.ID, ModelSHA256: modelDigest, RequestSHA256: row.requestSHA256}
+					result := resultRow{ID: row.ID, ModelSHA256: modelDigest, RequestSHA256: row.requestSHA256, Provenance: provenance}
 					if row.Unavailable != "" {
 						result.Kind = "unavailable"
 						result.Reason = row.Unavailable
@@ -376,17 +379,11 @@ func score(args []string) error {
 			return runErr
 		}
 		return nil
-	}, func() error {
-		return publishMetadata(filepath.Join(filepath.Dir(*output), "metadata.json"), metadataBytes)
 	})
 }
 
 // writeNew publishes only a complete file, without replacing an existing path.
-func writeNew(path string, write func(io.Writer) error) error {
-	return writeNewWithPublish(path, write, nil)
-}
-
-func writeNewWithPublish(path string, write func(io.Writer) error, beforePublish func() error) (retErr error) {
+func writeNew(path string, write func(io.Writer) error) (retErr error) {
 	partial := path + ".partial"
 	out, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if errors.Is(err, os.ErrExist) {
@@ -415,46 +412,8 @@ func writeNewWithPublish(path string, write func(io.Writer) error, beforePublish
 		return err
 	}
 	closed = true
-	if beforePublish != nil {
-		if err := beforePublish(); err != nil {
-			return err
-		}
-	}
 	if err := os.Link(partial, path); err != nil {
 		return fmt.Errorf("publish %s: %w", path, err)
-	}
-	return nil
-}
-
-// publishMetadata atomically publishes a complete file or checks the existing one.
-func publishMetadata(path string, data []byte) (retErr error) {
-	f, err := os.CreateTemp(filepath.Dir(path), ".guardian-metadata-*")
-	if err != nil {
-		return err
-	}
-	defer func() { retErr = errors.Join(retErr, os.Remove(f.Name())) }()
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Link(f.Name(), path); err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		existing, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(bytes.TrimSpace(existing), data) {
-			return errors.New("existing metadata does not match this run")
-		}
 	}
 	return nil
 }
