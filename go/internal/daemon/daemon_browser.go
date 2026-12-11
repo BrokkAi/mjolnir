@@ -343,34 +343,40 @@ func (r *RuntimeState) acquireBrowserConversations() (uint64, func()) {
 	})
 }
 
-func (r *RuntimeState) installBrowserConversation(id string, key conversationProjectionKey, transcriptArg client.WebBrowserTranscript, demandGen uint64) {
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+func (r *RuntimeState) installBrowserConversation(id string, key conversationProjectionKey, transcriptArg client.WebBrowserTranscript, demandGen uint64) *wiretypes.SessionTail {
+	return withOwner(r, func(owner *runtimeStateOwner) *wiretypes.SessionTail {
 		record := owner.controller().State.Sessions.GetShared(id)
 		if record == nil || !record.State.IsActive() {
-			return struct{}{}
+			return nil
 		}
 		tail := owner.transcripts.GetShared(id)
 		if tail == nil {
-			return struct{}{}
+			return nil
 		}
 		latest := conversationProjectionKeyOf(&tail.Header)
-		if latest.ordinal < key.ordinal {
-			return struct{}{}
-		}
+		var retryTail *wiretypes.SessionTail
 		r.browser.With(func(browser *browserState) {
 			if demandGen == 0 || browser.viewers == 0 || browser.demandGeneration != demandGen {
 				return
 			}
 			previous := browser.inputs.conversations.GetShared(id)
+			if latest.ordinal < key.ordinal {
+				if previous == nil {
+					retryTail = tail
+				}
+				return
+			}
 			if previous != nil &&
 				(key.ordinal < previous.key.ordinal ||
 					(key.ordinal == previous.key.ordinal && (key == previous.key || key != latest))) {
 				return
 			}
 			// Do not install a superseded warmup snapshot ahead of a newer
-			// in-flight or returned one-shot read; wait for the dispatcher to
-			// catch up (or allow installation when key matches latest, e.g. rollback).
-			if key != latest && !browser.satisfiesOneShot(id, key) {
+			// one-shot floor or stale same-ordinal digest on an empty cache;
+			// return the current owner tail so the dispatcher retries even if
+			// intermediate watch publications coalesced.
+			if key != latest && (!browser.satisfiesOneShot(id, key) || (previous == nil && key.ordinal == latest.ordinal)) {
+				retryTail = tail
 				return
 			}
 			browser.clearOneShotFloor(id)
@@ -397,7 +403,7 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 			}
 			r.publishRevision()
 		})
-		return struct{}{}
+		return retryTail
 	})
 }
 

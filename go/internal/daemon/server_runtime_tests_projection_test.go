@@ -179,3 +179,39 @@ func TestProjectionClearDoesNotDisturbNewDemand(t *testing.T) {
 		t.Fatal("old result disturbed new demand")
 	}
 }
+
+func TestProjectionRetryAfterRejectionRequeuesWithoutWatchDiff(t *testing.T) {
+	results, completed := async.NewMpsc[conversationProjectionResult](4)
+	d := newConversationProjectionDispatcherWithPermits(results, projectionShutdown(t), 1)
+	d.clear(1)
+	mA := materializedAt(5)
+	mA.AppliedEventDigest = "a"
+	mB := materializedAt(5)
+	mB.AppliedEventDigest = "b"
+	tailA := sessionTailForTest(mA)
+	tailB := sessionTailForTest(mB)
+	d.enqueue(tailA)
+	first := nextConversationProjection(t, completed, "initial projection A did not complete")
+	if _, _, _, ok := d.finish(first, true); !ok {
+		t.Fatal("initial projection A was discarded")
+	}
+	d.retryAfterRejection(mA.SessionID, first.key, tailB)
+	if _, exists := d.completed[mA.SessionID]; exists {
+		t.Fatal("retryAfterRejection retained rejected completed key")
+	}
+	second := nextConversationProjection(t, completed, "retried projection B did not complete")
+	if second.key != conversationProjectionKeyOf(&mB) {
+		t.Fatalf("retried key = %+v, want digest b", second.key)
+	}
+	// If another render is already in flight, retryAfterRejection only clears a
+	// matching completed entry and leaves pending untouched.
+	d.permits = newConversationProjectionGate(0)
+	if _, _, _, ok := d.finish(second, true); !ok {
+		t.Fatal("retried projection B was discarded")
+	}
+	d.enqueue(tailA)
+	d.retryAfterRejection(mA.SessionID, second.key, tailB)
+	if len(d.pending) != 0 {
+		t.Fatalf("retryAfterRejection queued %+v while a newer render was in flight", d.pending)
+	}
+}

@@ -388,7 +388,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					conversationProjections.forget(projected.sessionID)
 				}
 				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive && activeDemandGen != 0 && projected.demandGeneration == activeDemandGen); finished {
-					daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration)
+					if retryTail := daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration); retryTail != nil {
+						conversationProjections.retryAfterRejection(sessionID, key, retryTail)
+					}
 				}
 				// SessionManagerUpdates has a synchronous pending fast
 				// path. Yield after each completion so a hot stream of
