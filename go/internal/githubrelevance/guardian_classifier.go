@@ -241,19 +241,24 @@ func guardianClassifierPreflight(request *core.GuardianReviewRequest) GuardianSt
 	return nil
 }
 
-// NewGuardianEvalScorer loads an offline CPU scorer using the production path.
-// directory contains the pinned tokenizer and configuration, runtimeLib is the
-// pinned ORT library, and model is the graph to evaluate.
-func NewGuardianEvalScorer(directory, runtimeLib, model string) (func(*core.GuardianReviewRequest) (GuardianStage1Result, error), error) {
-	engine, err := loadGuardianClassifierEngineModel(directory, runtimeLib, model, false, nil)
+// NewGuardianEvalScorer prepares the pinned CPU assets once and returns a
+// factory for independent scorers of model, using the production path.
+func NewGuardianEvalScorer(ctx context.Context, dataDirectory, model string) (func() (func(*core.GuardianReviewRequest) (GuardianStage1Result, error), error), error) {
+	directory, runtimeLib, err := guardianClassifierPrepare(ctx, dataDirectory, false)
 	if err != nil {
 		return nil, err
 	}
-	return func(request *core.GuardianReviewRequest) (GuardianStage1Result, error) {
-		if result := guardianClassifierPreflight(request); result != nil {
-			return result, nil
+	return func() (func(*core.GuardianReviewRequest) (GuardianStage1Result, error), error) {
+		engine, err := loadGuardianClassifierEngineModel(directory, runtimeLib, model, false, nil)
+		if err != nil {
+			return nil, err
 		}
-		return engine.score(request)
+		return func(request *core.GuardianReviewRequest) (GuardianStage1Result, error) {
+			if result := guardianClassifierPreflight(request); result != nil {
+				return result, nil
+			}
+			return engine.score(request)
+		}, nil
 	}, nil
 }
 
