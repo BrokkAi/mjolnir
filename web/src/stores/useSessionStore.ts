@@ -172,6 +172,8 @@ export function retainSessionDetail(id: string): () => void {
   };
 }
 
+const reportedRefreshFailures = new WeakSet<object>();
+
 /**
  * An explicit Refresh or Retry of a session: reads its detail again even over a full row or a
  * missing mark (only a successful read clears one), and reports a failure. A view without a row,
@@ -179,6 +181,11 @@ export function retainSessionDetail(id: string): () => void {
  */
 export function refreshSessionDetail(id: string): void {
   useSessionStore.getState().ensureSessionDetail(id, { force: true }).catch(error => {
+    // Overlapping refreshes join one read and are rejected with its one error: report it once.
+    if (typeof error === 'object' && error !== null) {
+      if (reportedRefreshFailures.has(error)) return;
+      reportedRefreshFailures.add(error);
+    }
     const row = selectSessionRow(useSessionStore.getState(), id);
     if (row && !isSummaryRow(row)) useUiStore.getState().pushToast('error', tf('Could not refresh: %s', describe(error)));
   });

@@ -1,1 +1,0 @@
-import{j as t}from"./react-CYB-yf_v.js";import{t as e}from"./index-D9IxMBXW.js";function r(){return t.jsx("p",{role:"note",className:"mt-1 max-w-prose text-xs text-muted",children:e("No container engine was found on this computer. Install Podman or Docker to run sessions in a container here; its runtime is then listed.")})}export{r as N};
