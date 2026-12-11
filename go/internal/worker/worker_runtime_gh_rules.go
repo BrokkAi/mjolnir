@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -66,7 +67,7 @@ func configureNativeRules(root string, sessionID string, home string, harness co
 	case core.GhApprovalStagedFile:
 		// Windows profile paths are recognized now, but these rules have not
 		// yet been verified with the Windows harnesses.
-		if !workerIntegrationRegistrationsReady() {
+		if runtime.GOOS == "windows" {
 			return nil
 		}
 		// Codex reads the rule under every policy, so changing the execution

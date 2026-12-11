@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +18,76 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
+
+func TestWindowsFetchSourceMapping(t *testing.T) {
+	win, posix := core.SshHostOsWindows, core.SshHostOsPosix
+	for _, tc := range []struct {
+		source   string
+		from, to core.SshHostOs
+		want     string
+	}{
+		{`C:\repo\file`, win, posix, "C:/repo/file"},
+		{`D:/repo\file`, win, posix, "D:/repo/file"},
+		{`\\?\C:\repo\file`, win, posix, "C:/repo/file"},
+		{`C:\repo\file`, win, win, `C:\repo\file`},
+		{`/repo/back\slash`, posix, posix, `/repo/back\slash`},
+		{`/repo/back\slash`, posix, win, `/repo/back\slash`},
+	} {
+		got, err := fetchSourceForStore(tc.source, tc.from, tc.to)
+		if err != nil || got != tc.want {
+			t.Fatalf("%q: got %q, %v; want %q", tc.source, got, err, tc.want)
+		}
+	}
+	if _, err := fetchSourceForStore(`\\server\share\file`, win, posix); err == nil {
+		t.Fatal("UNC source must be refused until #2046")
+	}
+}
+
+func TestWindowsFetchSourceToPosixWorker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the destination fixture requires a POSIX filesystem")
+	}
+	component := strings.Repeat("a", 80)
+	original := `C:\` + strings.Join([]string{component, component, component, component, "file"}, `\`)
+	converted, err := fetchSourceForStore(original, core.SshHostOsWindows, core.SshHostOsPosix)
+	if err != nil || len(original) <= 255 {
+		t.Fatalf("fixture: %q, %v", converted, err)
+	}
+	fetched := fetchTransferFetched(t, checkpoint.FetchedKindFile)
+	command, err := storeCommand(fetchTransferSSHLayout("parent-session"), "parent-session", "child-session", fetched, converted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(command.Args, " ")
+	if !strings.Contains(args, "--source") || !strings.Contains(args, converted) || strings.Contains(args, "--source-os") {
+		t.Fatalf("old worker must receive the existing source argument: %q", args)
+	}
+	content := []byte("fetched content")
+	root := t.TempDir()
+	saved, err := checkpoint.FetchedPathStore(checkpoint.FetchedKindFile, converted, root, "child-session", uint64(len(content)), bytes.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(saved.Path)
+	if err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("saved payload: %v, %v", data, err)
+	}
+	want := filepath.Join(root, "mjolnir", "child-session", "C:", component, component, component, component, "file")
+	if saved.Path != want {
+		t.Fatalf("destination %q, want %q", saved.Path, want)
+	}
+	body, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err = restoreFetchSource(body, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &saved); err != nil || saved.Source != original {
+		t.Fatalf("reported source %q, %v", saved.Source, err)
+	}
+}
 
 func fetchTransferSSHLayout(session string) controller.SessionExportLayout {
 	return controller.SessionExportLayout{
@@ -60,7 +132,7 @@ func TestRemoteFetchCompressesTheReadAndOnlyAFileStore(t *testing.T) {
 			},
 			DataRoot: "/old",
 		}
-		if got := remoteSSH(&hostBare); got == nil || got.Destination != "ubuntu@203.0.113.9" {
+		if got := sameHostPipelineSSH(&hostBare); got == nil || got.Destination != "ubuntu@203.0.113.9" {
 			t.Fatalf("remote_ssh = %v", got)
 		}
 		read, err := readCommand(fetchTransferSSHLayout("child-session"), "child-session", "hel", []string{"fetch"})
@@ -79,6 +151,7 @@ func TestRemoteFetchCompressesTheReadAndOnlyAFileStore(t *testing.T) {
 				"parent-session",
 				"child-session",
 				fetchTransferFetched(t, test.kind),
+				"/w/out",
 			)
 			if err != nil {
 				t.Fatal(err)

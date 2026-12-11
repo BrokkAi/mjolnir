@@ -1160,19 +1160,28 @@ func RunWindowsWorkerProbeForRecovery(executor core.CommandExecutor, locator *co
 }
 
 func runWindowsWorkerProbe(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string, recovery bool) (core.CommandOutput, error) {
-	platform, err := TargetPlatform(locator, executor)
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
+	return runner.run([]string{"windows-probe", "--root", root, "--mode", mode}, false, recovery)
+}
+
+// NewPinnedWindowsStoreRunnerReadOnly uses the daemon's pinned digest without
+// downloading, publishing or waiting on the target store lock.
+func NewPinnedWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (*WindowsStoreRunner, error) {
+	platform, err := TargetPlatform(locator, executor)
+	if err != nil {
+		return nil, err
+	}
 	snapshot := PinnedWorkerBinarySources.Get()
 	if snapshot == nil {
-		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
+		return nil, errors.New("this daemon has no Windows worker build")
 	}
 	source := snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}].Availability
 	digest, err := pinnedWorkerDigest(snapshot, source)
 	if err != nil {
-		return core.CommandOutput{}, err
+		return nil, err
 	}
-	runner := newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest)
-	return runner.run([]string{"windows-probe", "--root", root, "--mode", mode}, false, recovery)
+	return newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest), nil
 }

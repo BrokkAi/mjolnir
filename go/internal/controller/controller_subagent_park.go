@@ -631,6 +631,27 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 	V0 *core.SessionRecord
 	V1 core.ParkedMoveLaunch
 }, executor core.CommandExecutor) error {
+	var seedRunner *workerstaging.WindowsStoreRunner
+	var preparedTarget core.TargetLocator
+	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.Target != nil &&
+		(!session.NoProjectMemory || (moveDestination != nil && moveDestination.V0 != nil && !moveDestination.V0.NoProjectMemory)) {
+		decision := core.UnparkDecisionOf(session.State, false, nil)
+		if _, already := decision.(core.UnparkDecisionAlreadyRunning); !already {
+			if _, refused := decision.(core.UnparkDecisionRefuse); !refused {
+				backend, _, err := c.workerPlacement(ctx, sessionID)
+				if err != nil {
+					return err
+				}
+				if windows, ok := targets.WindowsTargetOf(&backend); ok && !windows.Local() {
+					seedRunner, err = workerstaging.PrepareWindowsMemorySeedRunner(executor, &backend)
+					if err != nil {
+						return fmt.Errorf("prepare the Windows project memory helper: %w", err)
+					}
+					preparedTarget = session.Target
+				}
+			}
+		}
+	}
 	_, err := store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (struct{}, error) {
 		owner, err := store.Require(ctx, sessionID)
 		if err != nil {
@@ -638,6 +659,11 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		}
 		if err := owner.VerifyCachedTarget(&c.State); err != nil {
 			return struct{}{}, err
+		}
+		if preparedTarget != nil {
+			if err := owner.VerifyTarget(preparedTarget); err != nil {
+				return struct{}{}, err
+			}
 		}
 		if !c.State.Subagents.ContainsKey(sessionID) {
 			return struct{}{}, fmt.Errorf("session %s is not a sub-agent", sessionID)
@@ -702,7 +728,7 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		}
 		// Stage the current login even when the parked child kept its profile.
 		staged, err := staging.prepareWorkerFilesFor(ctx, sessionID, &backend, workerRoot, executor,
-			workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfileOnly}, workerstaging.LaunchHistoryStored{})
+			workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfileOnly, WindowsMemorySeedRunner: seedRunner}, workerstaging.LaunchHistoryStored{})
 		if err != nil {
 			return struct{}{}, fmt.Errorf("stage the current profile login for the parked sub-agent: %w", err)
 		}

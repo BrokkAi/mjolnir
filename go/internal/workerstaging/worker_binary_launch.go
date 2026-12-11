@@ -39,6 +39,8 @@ type WorkerFilePreparation struct {
 	ExpectedStoreID string
 	CandidateID     string
 	WorkerProtocol  uint32
+	// WindowsMemorySeedRunner is prepared before the session permit for refresh or candidate staging.
+	WindowsMemorySeedRunner *WindowsStoreRunner
 }
 
 const (
@@ -467,9 +469,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		}
 	}
 	var memory *core.ProjectMemoryLaunchConfig
-	// A Windows worker binds no helper sockets, so it has no project memory
-	// replica or history server to point at.
-	if !session.NoProjectMemory && !backend.HostOS().IsWindows() {
+	if !session.NoProjectMemory {
 		memory = &projectMemory
 	}
 	ApplyClaudeSetupTokenForTarget(environment, profile.Kind, core.ClaudeOauthTokenPath(session.LastProfile), backend.HostOS())

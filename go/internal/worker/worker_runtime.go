@@ -28,12 +28,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// workerIntegrationRegistrationsReady gates worker endpoints and registrations.
-// Milestone 2 removes it once staging uses <worker-root>\hel.exe and Windows paths.
-func workerIntegrationRegistrationsReady() bool {
-	return runtime.GOOS != "windows"
-}
-
 // supportsToolCache is whether the worker points build tools at its shared
 // caches (toolCachePrepare) and links the build cache configuration: Unix
 // workers only, because both assume POSIX launchers and symlinks (#1293).

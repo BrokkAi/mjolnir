@@ -2252,7 +2252,6 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 }
 
 func TestSubscriptionOnlyEndpointDoesNotExposeSubagentSocket(t *testing.T) {
-	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
 	shared := &sharedSubagents{}

@@ -11,6 +11,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -752,10 +753,10 @@ func (*windowsLaunchHost) CancellationRequestedWithoutDeadline() bool { return f
 func (*windowsLaunchHost) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
 // A Windows worker binds no helper sockets, so a staged profile must not name
-// any: the mailbox hook, the review MCP and the Kimi history MCP would each
-// point the harness at a server that is not there.
-func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testing.T) {
-	const test = "TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi"
+// the Claude mailbox hook and Windows launch integration grants. Kimi history
+// registration remains gated until its live validation.
+func TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi(t *testing.T) {
+	const test = "TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi"
 	const marker = "MJ_TEST_WINDOWS_STAGING"
 	if _, ok := os.LookupEnv(marker); !ok {
 		dir := t.TempDir()
@@ -792,6 +793,8 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 			WorkspacePrefix: ".local/share/hel/workspaces",
 		}, id))
 		session := store.CheckpointTestSession(id)
+		// Memory seeding is exercised separately; this fixture has no store runner.
+		session.NoProjectMemory = true
 		session.LastProfile = "agent"
 		session.HarnessKind = kind
 		session.NativeSessionID = nil
@@ -830,11 +833,10 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 			body, _ := io.ReadAll(entries)
 			unpacked[strings.TrimSuffix(strings.TrimPrefix(header.Name, "./"), "/")] = string(body)
 		}
-		for _, text := range []string{unpacked["settings.json"], unpacked["mcp.json"]} {
-			for _, helper := range []string{"mailbox-hook", "memory-mcp", "MJOLNIR_MAILBOX_HOOK", "hel.exe", "control.sock"} {
-				if strings.Contains(text, helper) {
-					t.Fatalf("%v staged %s: %s", kind, helper, text)
-				}
+		if kind == core.HarnessKindClaude {
+			settings := unpacked["settings.json"]
+			if !strings.Contains(settings, "mailbox-hook") || !strings.Contains(settings, "hel.exe") {
+				t.Fatalf("Claude mailbox hook missing from staged settings: %s", settings)
 			}
 		}
 		own := unpacked["mcp.json"]
@@ -852,8 +854,8 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 		launchPath := filepath.Join(dir, "launch.json")
 		workerLaunchMust(t, os.WriteFile(launchPath, launchBody, 0o666))
 		launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(launchPath))
-		if launch.AgentMailboxesEnabled || launch.ReviewerLaunch != nil {
-			t.Fatalf("%v: mailboxes or a reviewer launch", kind)
+		if !launch.AgentMailboxesEnabled || launch.ReviewerLaunch != nil {
+			t.Fatalf("%v: mailboxes=%v reviewer=%v", kind, launch.AgentMailboxesEnabled, launch.ReviewerLaunch)
 		}
 		if launch.ProjectMemory != nil {
 			t.Fatalf("%v: project memory", kind)
@@ -866,8 +868,11 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 		if !slices.Equal(launch.BridgeArgs, args) {
 			t.Fatalf("%v: bridge args %q", kind, launch.BridgeArgs)
 		}
-		// No Mjolnir MCP server or launch record exists to mark.
-		for _, name := range []string{core.SessionMessageMCPEnv, core.SessionRawLaunchRecordEnv} {
+		// The message grant is present; keep the independently owned raw-record assertion.
+		if launch.Environment[core.SessionMessageMCPEnv] != "1" {
+			t.Fatal("message MCP grant missing")
+		}
+		for _, name := range []string{core.SessionRawLaunchRecordEnv} {
 			if _, present := launch.Environment[name]; present {
 				t.Fatalf("%s is set", name)
 			}
@@ -880,6 +885,95 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 		}
 		if want := `.local\share\hel\profiles\` + id; launch.HarnessHome != want {
 			t.Fatalf("%v: harness home %q, want %q", kind, launch.HarnessHome, want)
+		}
+	}
+}
+
+func TestWindowsBorrowedChildCapturedLaunchUsesTargetDirectory(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_CAPTURED_CHILD"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	const parentID, childID = "11111111111111111111111111111111", "22222222222222222222222222222222"
+	ssh := core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}
+	template := core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = template
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	target := core.SshTargetFromSshConnection(&ssh)
+	workerID := childID
+	workspace := "workspace/" + parentID
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &target, Workspace: workspace, WorkerID: &workerID}
+	project := `C:\work\repo`
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
+	parent := store.CheckpointTestSession(parentID)
+	parent.LastProfile, parent.HarnessKind = "codex", core.HarnessKindCodex
+	parent.TargetTemplateID, parent.ProjectDirectory = "winbox", &project
+	parent.TargetRuntime = &runtime
+	parent.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: workspace}
+	parent.NoProjectMemory = true
+	workerLaunchMust(t, store.SaveSession(&parent))
+	child := store.CheckpointTestSession(childID)
+	child.LastProfile, child.HarnessKind = "codex", core.HarnessKindCodex
+	child.TargetTemplateID, child.ProjectDirectory = "winbox", nil
+	child.TargetRuntime = &runtime
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: workspace, WorkerID: &workerID}
+	child.NoProjectMemory = true
+	relation := core.SubagentRecord{ChildSessionID: childID, ParentSessionID: parentID, TaskName: "test", ProfileID: "codex", WorkingDirectory: `C:\work\repo`, RequestKey: "cwd-test", CreatedAt: child.CreatedAt, Kind: core.SubagentKindWorker, InitialPrompt: "test"}
+	workerLaunchMust(t, store.RegisterSubagentWithStartup(&child, &relation, nil, nil, nil, false))
+	state := workerLaunchValue[core.StateState](t)(store.LoadState())
+	launch, _, _, err := sessionLaunchConfigWithSource(&config, &state, childID, backend, workerstaging.LaunchHistoryStored{}, nil, nil)
+	workerLaunchMust(t, err)
+	if launch.Cwd != `C:\work\repo` {
+		t.Fatalf("captured child cwd = %q", launch.Cwd)
+	}
+}
+
+func TestWindowsRefreshAndCandidateRequirePreparedSeedHelper(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_UNPREPARED_SEED"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	const id = "66666666666666666666666666666666"
+	ssh := core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}
+	template := core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = template
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	target := core.SshTargetFromSshConnection(&ssh)
+	workspace := "workspace/" + id
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &target, Workspace: workspace}
+	root := workerLaunchValue[string](t)(core.WorkerRoot(backend, id))
+	project := `C:\work\repo`
+	session := store.CheckpointTestSession(id)
+	session.LastProfile, session.HarnessKind = "codex", core.HarnessKindCodex
+	session.TargetTemplateID, session.ProjectDirectory = "winbox", &project
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
+	session.TargetRuntime = &runtime
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: workspace}
+	session.NoProjectMemory = false
+	workerLaunchMust(t, store.SaveSession(&session))
+	state := workerLaunchValue[core.StateState](t)(store.LoadState())
+	for _, preparation := range []workerstaging.WorkerFilePreparation{
+		{Kind: workerstaging.WorkerFilePreparationRefreshProfileOnly},
+		{Kind: workerstaging.WorkerFilePreparationStageCandidate, OperationID: "move", ExpectedStoreID: "store", CandidateID: "candidate", WorkerProtocol: core.RelayProtocolVersion},
+	} {
+		host := &windowsLaunchHost{}
+		store.WorkerTestScope(context.Background(), id, func(ctx context.Context) struct{} {
+			_, _, err := StageWorkerFilesFor(ctx, &config, &state, id, backend, root, host, preparation, workerstaging.LaunchHistoryStored{}, nil)
+			if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+				t.Fatalf("preparation %v: %v", preparation.Kind, err)
+			}
+			return struct{}{}
+		})
+		if host.archive != nil || host.launch != nil {
+			t.Fatal("unprepared refresh transferred profile files")
 		}
 	}
 }
