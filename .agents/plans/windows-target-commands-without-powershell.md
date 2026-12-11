@@ -5,16 +5,16 @@ This ExecPlan is a living document. The sections `Progress`, `Surprises & Discov
 
 ## Purpose / Big Picture
 
-Mjolnir's daemon reaches a Windows computer over SSH (an SSH target with `os = "windows"`) to run a session worker, `hel.exe`. Many of the commands it sends are Windows PowerShell 5.1 scripts. PowerShell kept producing defects in review: no long-path support in its file cmdlets, errors that don't stop a script, output decoded with the console code page, files opened without delete sharing, non-atomic `Move-Item`. The repository owner decided on 2026-12-10 that Mjolnir runs no PowerShell on Windows targets. Every target-side step must run a program directly: a `hel.exe` worker subcommand (Go, which handles long paths, UTF-8, share modes and atomic renames natively), `tar.exe` for uploads, or `git.exe`.
+Mjolnir's daemon reaches a Windows computer over SSH (an SSH target with `os = "windows"`) to run a session worker, `hel.exe`. Many of the commands it sends are Windows PowerShell 5.1 scripts. PowerShell kept producing defects in review: no long-path support in its file cmdlets, errors that don't stop a script, output decoded with the console code page, files opened without delete sharing, non-atomic `Move-Item`. The repository owner decided on 2026-12-10 that Mjolnir runs no PowerShell on Windows targets. Target-side steps run `hel.exe` subcommands and `tar.exe` for uploads. The platform and home probes use cmd builtins by necessity before hel.exe is available; hostname and the doctor’s `git --version` also run before staging.
 
-Four parallel Windows plans remove PowerShell from the files they own. This plan removes it from the remaining files, which no other plan owns, and then deletes the PowerShell command builders so no new use can appear. After this plan, `rg -n -i 'powershell' go/internal --glob '!*_test.go'` finds no command Mjolnir sends to a Windows target. The user's own interactive shell on a Windows worker (`!` commands and the session terminal, `go/internal/worker/user_shell_windows.go`, `session_terminal_windows.go`, `WindowsTerminalShell`) and local Windows-controller features (`go/internal/chat/clipboard.go`, `go/internal/cli/dashboard_surface.go`) are out of scope, as are PowerShell tools a harness or the agent runs on its own.
+Four parallel Windows plans remove PowerShell from the files they own. This plan removes it from the remaining files, which no other plan owns, and then deletes the PowerShell command builders so no new use can appear. After this plan no command Mjolnir sends to a Windows target uses PowerShell. The user's own interactive shell on a Windows worker (`!` commands and the session terminal, `go/internal/worker/user_shell_windows.go`, `session_terminal_windows.go`, `WindowsTerminalShell`) and local Windows-controller features (`go/internal/chat/clipboard.go`, `go/internal/cli/dashboard_surface.go`) are out of scope, as are PowerShell tools a harness or the agent runs on its own.
 
 
 ## Progress
 
 - [x] (2026-12-11 00:30Z) Mapped every PowerShell use (report `.mj/agents/027f610d13f55814d32473816df6f2ec/powershell-map.md`, not checked in); plan written.
 - [x] Milestone 1: platform probe and home lookup without PowerShell.
-- [ ] Milestone 2: bare project validation and remote Git without PowerShell.
+- [ ] Milestone 2: Git and validation subcommand plus native tests written; store-runner integration is next.
 - [ ] Milestone 3: after the other tracks have removed their uses, delete the PowerShell target builders and helpers; prove no target use remains.
 
 
@@ -40,12 +40,15 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 - Decision: the home lookup runs `cmd /d /u /c "set USERPROFILE"`, and the controller decodes the output as UTF-16LE.
   Rationale: `/u` makes `cmd.exe` write the output of its built-in commands as UTF-16, so a non-ASCII user name survives without depending on the console code page (the code-page problem the suspend/resume track hit with PowerShell).
   Date/Author: 2026-12-10, parent session.
-- Decision: bare project validation runs `git -C <path> rev-parse --verify HEAD` directly. Git's own failure (the directory is missing, or isn't a repository, or has no commits) is the answer. A path containing `%` (or any character `cmd.exe` cannot pass literally) is refused with a clear message naming the character, because `cmd.exe` expands `%` even inside quotes.
-  Rationale: one native program; `%` in a Windows directory name is rare, and refusing visibly beats a silently wrong path.
+- Decision: all Windows remote Git and bare project validation use a Git subcommand of the daemon build's `hel.exe` in `.local\share\hel\worker-binaries\<sha256>\hel.exe`. The upgrade track owns the shared runner in `go/internal/workerstaging`, which invokes the home-relative binary and, if no worker start marker appears, publishes this build and retries once. Suspend/resume reuses that runner. Every subcommand first writes `hel-run-start`, then ends stderr with `hel-run-exit: <n>` and exits n. The writer inserts one newline before the exit marker and the runner strips that delimiter and both markers, preserving stdout and the exact stderr; a start without a trailer is abnormal and is never retried. A missing image or failed cd has no start marker. A running image needs no pin.
+  Rationale: all existing RemoteGitExecutor callers run before a session exists and pass environment overrides; refusing before session worker upload breaks session creation.
   Date/Author: 2026-12-10, parent session.
-- Decision: remote Git commands whose arguments contain `%` or `"`, or that need environment overrides, run through a `hel.exe` worker subcommand that reads `{args, env}` as JSON on standard input and runs `git.exe` with exactly those arguments. Commands without such characters keep the existing direct builder. Before a worker exists on the host, such a command is refused with a clear message.
-  Rationale: standard input carries bytes unchanged, so nothing passes through `cmd.exe`'s `%` expansion; a worker is present for every Git operation after session creation.
+- Decision: pass a base64url JSON request in one argument, containing Git arguments and environment or a project-validation path. The command-line builder enforces cmd's length limit. The subcommand runs Git directly; missing paths and non-directories return status 44 with the existing missing-directory sentinel; Git failures retain their status and diagnostic.
+  Rationale: all executor entry points can carry arguments, without changing their stdin interface; request contents never enter cmd parsing.
   Date/Author: 2026-12-10, parent session.
+- Decision: add `go/internal/core/windows_git_request.go` for the shared request encoding and validation status, shared by the controller and worker.
+  Rationale: the controller, worker and staging runner need the same contract; these files are not assigned to another track.
+  Date/Author: 2026-12-10, implementer.
 
 
 ## Outcomes & Retrospective
@@ -57,7 +60,7 @@ None yet.
 
 Read `AGENTS.md` first. Windows target commands are built in `go/internal/core/targets_windows_ssh.go`. It has a direct-command builder (`SSHWindowsDirectCommand` and `SSHWindowsDirectCommandInHome`, which start one program through the `cmd.exe` default shell and refuse arguments containing `%` or `"`) and PowerShell builders (`PowershellEncodedCommand`, `PowershellLiteral`, `PowershellNativeCall`, `windowsPowershell`, `SSHWindowsPowershellCommand`, `SSHWindowsProbeCommand`, and the start marker in `windowsLineWithStartMarker`). The uses this plan owns:
 
-- `go/internal/targets/targets_platform.go:83-98` (`SSHPlatformProbe`, `ProbeSSHPlatform`): reads the OpenSSH `DefaultShell` registry value and the processor architecture during the first contact with a host, before any worker exists there.
+- `go/internal/targets/targets_platform.go:83-98` (`SSHPlatformProbe`, `ProbeSSHPlatform`): probes cmd expansion and processor architecture during first contact, before any worker exists.
 - `go/internal/buildcache/cache_host.go:67-73, 282-313` (`CacheHost.Home`): finds the Windows home directory, possibly before any worker exists.
 - `go/internal/core/targets_ssh.go:740-762, 783-799` (`ValidateBareProjectDirectory`, `windowsProjectValidationScript`): checks a project directory is a Git repository with a commit, during session setup and before a worker exists.
 - `go/internal/targets/targets_remote_git.go:24-57` (`windowsGitCommand`): uses PowerShell when an argument contains `%` or `"` or environment overrides are needed; otherwise it already uses the direct builder.
@@ -74,11 +77,11 @@ This plan owns `go/internal/targets/targets_platform.go`, `go/internal/buildcach
 
 ## Plan of Work
 
-Milestone 1 replaces the platform probe and the home lookup per the Decision Log. Keep the existing refusal semantics: a host whose default shell isn't `cmd.exe` is refused with a message that names the fix. Test on `minastirith`: the probe returns the architecture; a command run under a non-`cmd` shell (simulate by running the probe's command through `powershell -c` or `bash -c` locally on the host only to produce the literal output, then feed that text to the parser in a unit test) is refused; the home lookup returns the exact home. For non-ASCII, test the UTF-16 decoding with `cmd /d /u /c "set X=<non-ASCII> & echo %X%"` on the host.
+Milestone 1 replaces the platform probe and the home lookup per the Decision Log. Keep the existing refusal semantics: a host whose default shell isn't `cmd.exe` is refused with a message that names the fix. Test on `minastirith`: the probe returns the architecture; a command run under a non-`cmd` shell (simulate by running the probe's command through `powershell -c` or `bash -c` locally on the host only to produce the literal output, then feed that text to the parser in a unit test) is refused; the home lookup returns the exact home. For non-ASCII, set the environment for the cmd child and read it with `cmd /d /u /c "set USERPROFILE"`.
 
-Milestone 2 replaces project validation with direct `git -C` and adds the `hel.exe` Git subcommand for arguments the direct builder refuses. Read the subcommand's JSON from stdin, run `git.exe` with exactly that argv and environment, stream output and exit status back, and never use a shell. Test both on `minastirith`, including a Git format string containing `%` and an environment override.
+Milestone 2 builds the Git and validation subcommands and tests them natively now. Wire the landed shared worker-store runner, and route all Windows remote Git and bare validation through it. Test on minastirith, including `%`, quotes, an environment override, missing and non-repository paths, and missing worker publication.
 
-Milestone 3 runs after the other plans have landed their removals. Delete the PowerShell target builders and helpers from `targets_windows_ssh.go` and any test that exists only for them, keeping `WindowsTerminalShell`. Then show `rg -n -i 'powershell' go/internal --glob '!*_test.go'` lists only the out-of-scope files named in Purpose.
+Milestone 3 runs after the other plans have landed their removals. Delete the PowerShell target builders and helpers from `targets_windows_ssh.go` and any test that exists only for them, keeping `WindowsTerminalShell`. Then prove no command sent to a Windows target uses PowerShell, accounting for comments, catalogs and lockfiles separately.
 
 
 ## Concrete Steps
@@ -88,7 +91,7 @@ Work in your own detached worktree (`git worktree add --detach .mj/worktrees/win
 
 ## Validation and Acceptance
 
-Milestone 1: the platform probe and home lookup pass native tests on `minastirith`, including the non-`cmd` refusal and UTF-16 decoding of a non-ASCII value. Milestone 2: project validation and a `%`-containing Git command with an environment override pass natively. Milestone 3: the `rg` check above shows no target PowerShell, and `go build ./...` succeeds with the builders gone.
+Milestone 1: the platform probe and home lookup pass native tests on `minastirith`, including the non-`cmd` refusal and UTF-16 decoding of a non-ASCII value. Milestone 2: project validation and a `%`-containing Git command with an environment override pass natively; a missing store worker and failed cd are retried once, while a Git status 1 with a trailer and a killed command with a start marker are not retried. Milestone 3: no target command uses PowerShell and `go build ./...` succeeds with the builders gone.
 
 
 ## Idempotence and Recovery
@@ -98,12 +101,12 @@ All changes are code; native tests use scratch directories that can be deleted a
 
 ## Artifacts and Notes
 
-On minastirith, the architecture probe returned `AMD64` and the home probe decoded to `C:\Users\jbell`. Native `TestWindowsPlatformProbeRefusesNonCmdShell`, `TestAWindowsHostsHomeIsReadAsUTF16AndExpandsTildePaths`, and `TestWindowsCmdHomeOutputPreservesUnicode` passed.
+On minastirith, the architecture probe returned `AMD64` and the home probe decoded to `C:\Users\jbell`. Native Git request tests passed for a percent format, metacharacters in an environment override, a repository, a missing directory and a non-repository. Native runner tests passed for missing binary, failed cd, status 1 and termination after start. Native `TestWindowsPlatformProbeRefusesNonCmdShell`, `TestAWindowsHostsHomeIsReadAsUTF16AndExpandsTildePaths`, and `TestWindowsCmdHomeOutputPreservesUnicode` passed.
 
 
 ## Interfaces and Dependencies
 
-At the end, `go/internal/core/targets_windows_ssh.go` has no PowerShell builder except `WindowsTerminalShell`, and the worker has a Git subcommand that takes its arguments and environment as JSON on standard input.
+At the end, `go/internal/core/targets_windows_ssh.go` has no PowerShell builder except `WindowsTerminalShell`; the worker Git subcommand takes a base64url JSON request argument; Git, validation and suspend/resume use the shared store runner.
 
 
 Revision note (2026-12-10, first version): written by the parent session from the PowerShell map, after the owner's no-PowerShell decision.

@@ -41,7 +41,7 @@ func (e *failedWakeReadOnlyExecutor) Execute(command *core.CommandSpec) (core.Co
 		if !e.present {
 			return core.CommandOutput{Status: 1, Stderr: []byte("missing build")}, nil
 		}
-		return core.CommandOutput{Stdout: []byte(`{"reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+		return core.CommandOutput{Stdout: []byte(`{"reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	default:
 		return core.CommandOutput{}, fmt.Errorf("forbidden publication or store operation %q", command.Purpose)
 	}

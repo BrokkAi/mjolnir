@@ -598,6 +598,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var liveness workerCommandLiveness
 	var holder workerCommandHolder
 	var windowsProbe workerCommandWindowsProbe
+	var windowsGit workerCommandWindowsGit
 	var stop workerCommandStop
 	var quiesce workerCommandQuiesce
 	var identityAlive workerCommandIdentityAlive
@@ -657,6 +658,9 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("liveness", "Print `alive`, `starting` or `dead` for the worker that owns a root, decided by the lock on its `worker.lock`", true,
 			func(flags *pflag.FlagSet) { path(flags, &liveness.root, "root", "") },
 			func() workerCommand { return liveness }),
+		leaf("windows-git", "Run a Windows Git request", true,
+			func(flags *pflag.FlagSet) { text(flags, &windowsGit.request, "request", "") },
+			func() workerCommand { return windowsGit }),
 		leaf("windows-probe", "Read Windows worker records", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &windowsProbe.root, "root", "")

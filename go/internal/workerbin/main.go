@@ -151,6 +151,7 @@ type workerCommandLiveness struct {
 // workerCommandHolder prints the pid of the worker holding a root's lock, or
 // nothing (hidden).
 type workerCommandWindowsProbe struct{ root, mode string }
+type workerCommandWindowsGit struct{ request string }
 
 type workerCommandHolder struct {
 	root string
@@ -463,6 +464,7 @@ func (workerCommandAuthorizedKeys) isWorkerCommand()         {}
 func (workerCommandExportMoveStream) isWorkerCommand()       {}
 func (workerCommandReceiveMoveStream) isWorkerCommand()      {}
 func (workerCommandLiveness) isWorkerCommand()               {}
+func (workerCommandWindowsGit) isWorkerCommand()             {}
 func (workerCommandWindowsProbe) isWorkerCommand()           {}
 func (workerCommandHolder) isWorkerCommand()                 {}
 func (workerCommandStop) isWorkerCommand()                   {}
@@ -626,7 +628,7 @@ func Main() int {
 		fmt.Fprintln(os.Stderr, "hel-run-start")
 		args = append(append([]string{}, args[:2]...), args[3:]...)
 		status := workerMain(args)
-		fmt.Fprintf(os.Stderr, "hel-run-exit: %d\n", status)
+		fmt.Fprintf(os.Stderr, "\nhel-run-exit: %d\n", status)
 		return status
 	}
 	return workerMain(args)
@@ -659,6 +661,9 @@ func workerMain(argv []string) int {
 		return reportMainError(err)
 	}
 	args := parsed.command.(commandWorker)
+	if git, ok := args.command.(workerCommandWindowsGit); ok {
+		return runGit(git.request)
+	}
 	if probe, ok := args.command.(workerCommandWindowsProbe); ok {
 		status := 0
 		if err := runWindowsProbe(probe); err != nil {
@@ -861,7 +866,7 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwner) error {
 	args := parsed.(commandWorker)
 	switch command := args.command.(type) {
-	case workerCommandInspectRoot, workerCommandWindowsProbe:
+	case workerCommandInspectRoot, workerCommandWindowsProbe, workerCommandWindowsGit:
 		panic("inspection is handled before runtime startup")
 	case workerCommandRun:
 		worker.LeadProcessGroup()
