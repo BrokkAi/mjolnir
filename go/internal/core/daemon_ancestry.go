@@ -4,7 +4,7 @@
 
 package core
 
-import "fmt"
+import "github.com/BrokkAi/mjolnir/go/internal/l10n"
 
 // WorkerAncestor is the nearest worker which can adopt this process's
 // descendants.
@@ -19,6 +19,6 @@ func DaemonAncestryWarning(worker *WorkerAncestor) string {
 	if !ok {
 		session = worker.Root
 	}
-	return fmt.Sprintf("the daemon is a descendant of session %s's worker; stopping that session can stop the daemon. Restart the daemon from a terminal outside any session.",
+	return l10n.F("the daemon is a descendant of session %s's worker; stopping that session can stop the daemon. Restart the daemon from a terminal outside any session.",
 		lossyUTF8([]byte(session)))
 }
