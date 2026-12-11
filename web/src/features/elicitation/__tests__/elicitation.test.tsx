@@ -581,9 +581,14 @@ describe('permission draft safety and shortcuts', () => {
     render(<ElicitationHost session={sessionFor(permission)} />);
     const first = screen.getByRole('radio', { name: /Allow once/ });
     expect(first).not.toBeChecked();
-    fireEvent.keyDown(first, { key: '1', ctrlKey: true });
+    first.focus();
+    // Confirming with nothing picked fails; the keys that follow still reach
+    // the card from wherever focus is.
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter', ctrlKey: true });
+    expect(screen.getByText('Answer the highlighted field before continuing.')).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement!, { key: '1', ctrlKey: true });
     expect(first).toBeChecked();
-    fireEvent.keyDown(first, { key: 'Enter', ctrlKey: true });
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter', ctrlKey: true });
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
   });
 

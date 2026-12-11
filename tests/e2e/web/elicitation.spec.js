@@ -295,7 +295,6 @@ test('a failed shortcut and a step change bring what they show into view', async
     await page.keyboard.press('Control+Enter');
     const failure = dialog.getByText('Answer the highlighted field before continuing.');
     await expect(failure).toBeInViewport({ ratio: 1 });
-    await expect(failure).toBeFocused();
 
     await dialog.locator('label', { hasText: 'First choice 1' }).first().click();
     // Next sits at the end of the card, below the twelve choices.

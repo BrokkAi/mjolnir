@@ -1286,7 +1286,8 @@
     },
     "Answer sent.": {
       "in": [
-        "web/src/features/elicitation/ElicitationCard.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
     "Answer the highlighted field before continuing.": {

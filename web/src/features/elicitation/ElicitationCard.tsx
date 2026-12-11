@@ -106,18 +106,19 @@ export function ElicitationCard({
   }, [currentStep]);
 
   // A failed Next or submit that stays on this step reports beside the actions,
-  // just below the field errors. Focus that message so the browser brings both
-  // into view, even when the shortcut was pressed near the top of the card. A
-  // rejected answer arrives after a round trip; if the user has moved on to
-  // another card by then, it keeps their focus and this card just shows the error.
+  // just below the field errors. Scroll the footer into view, even when the
+  // shortcut was pressed near the top of the card; focus stays where the user
+  // is, so the next shortcut or keystroke still reaches the card. A rejected
+  // answer arrives after a round trip; if the user has moved on to another card
+  // by then, nothing scrolls and this card just shows the error.
   const cardRef = useRef<HTMLElement>(null);
-  const messageRef = useRef<HTMLParagraphElement>(null);
+  const footerRef = useRef<HTMLElement>(null);
   const [failedAttempts, setFailedAttempts] = useState(0);
   useEffect(() => {
     if (failedAttempts === 0) return;
     const focused = document.activeElement;
     if (focused && focused !== document.body && !cardRef.current?.contains(focused)) return;
-    messageRef.current?.focus();
+    footerRef.current?.scrollIntoView({ block: 'nearest' });
   }, [failedAttempts]);
 
   const setValue = (fieldId: string, value: string | boolean | string[] | undefined) => {
@@ -307,17 +308,17 @@ export function ElicitationCard({
   );
 
   const message = displayedError ? (
-    <p ref={messageRef} tabIndex={-1} role="alert" className="mb-2 break-words focus:outline-none rounded-lg border border-danger/50 bg-danger/10 px-3 py-2 text-sm text-danger">
+    <p role="alert" className="mb-2 break-words rounded-lg border border-danger/50 bg-danger/10 px-3 py-2 text-sm text-danger">
       {displayedError}
     </p>
   ) : displayedStatus ? (
-    <p ref={messageRef} tabIndex={-1} role="status" className="mb-2 text-sm text-muted focus:outline-none">
+    <p role="status" className="mb-2 text-sm text-muted">
       {displayedStatus}
     </p>
   ) : null;
 
   const footer = (
-    <footer className={variant === 'inline' ? 'mt-3' : 'border-t border-line bg-surface px-4 pt-3 pb-3'}>
+    <footer ref={footerRef} className={variant === 'inline' ? 'mt-3' : 'border-t border-line bg-surface px-4 pt-3 pb-3'}>
       <div className={variant === 'inline' ? 'w-full' : 'mx-auto w-full max-w-2xl'}>
         {message}
         <div className="flex flex-wrap items-center gap-2">

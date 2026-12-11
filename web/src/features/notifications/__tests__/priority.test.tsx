@@ -1425,10 +1425,8 @@ describe('Decisions tab', () => {
     });
     fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
     expect(await screen.findByText('Answer sent.')).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: /Allow/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Confirm selection' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Decline' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(screen.queryByRole('radio', { name: /Allow/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm selection' })).not.toBeInTheDocument();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
   });
 
@@ -1527,7 +1525,7 @@ describe('Decisions tab', () => {
       resolveSubmit?.(new Response(null, { status: 202 }));
     });
     expect(await screen.findByText('Answer sent.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Confirm selection/ })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Confirm selection/ })).not.toBeInTheDocument();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
   });
 

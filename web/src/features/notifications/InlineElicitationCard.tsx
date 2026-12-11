@@ -141,7 +141,14 @@ export function InlineElicitationCard({
   // background detail refresh runs, so typing focus and drafts are
   // preserved. Only show the loading/retry state when the published request is
   // not yet present in detail.
-  const canAnswer = Boolean(activeDetail?.capabilities.open && activeRequest);
+  // An accepted answer leaves the form at once, as Conversation does, while the
+  // session update that drops the request is still on its way.
+  const answered = useUiStore(state =>
+    activeDetail && activeRequest
+      ? state.elicitationSubmissions[elicitationSubmissionKey(activeDetail.id, activeRequest.id)]?.status === 'answered'
+      : false,
+  );
+  const canAnswer = Boolean(activeDetail?.capabilities.open && activeRequest) && !answered;
   const publishedMessage =
     row.notification_card?.form?.message ||
     activeRequest?.message ||
@@ -197,7 +204,9 @@ export function InlineElicitationCard({
         </p>
       )}
       <p className="mt-1 text-[13px] text-muted">
-        {activeRequest
+        {answered
+          ? t('Answer sent.')
+          : activeRequest
           ? resume
             ? t('Resume the session to answer.')
             : t('This session cannot be answered here.')
