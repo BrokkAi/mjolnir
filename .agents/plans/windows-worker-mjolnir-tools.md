@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Windows harness launch uses the account environment rather than the SSH process environment (#2043). Native and isolated Codex/Claude checks confirm Git Bash loads its hook, Git runs, and review-enabled launches retain MJ_REVIEW_GATE; remaining integration gates await their live checks and review.
+
 - [ ] (2026-12-11) The target-aware setter writes the overriding spelling, so the Windows launch environment has canonical BASH_ENV names. Native coverage checks those values; Git Bash sourcing with inherited SSH variables remains a separate issue, and live integration acceptance is pending.
 
 - [ ] (2026-12-11) Audited environment-map writes after review: reviewer configuration, worker directives, Git setup and target references use the same OS-aware winner. Focused Linux tests, native Windows regressions, Linux and Windows vet and lint pass; live integration gates remain pending.
@@ -97,6 +99,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): align Windows harness launch with the Unix account environment, using the existing non-inheriting Windows account environment rather than filtering SSH variables individually (#2043).
 
 - Decision (parent, 2026-12-11): the target-aware setter removes matching Windows spellings and writes the caller's spelling. Native Windows APIs compare names case-insensitively, while Git Bash and other exact-name readers need the canonical name Mjolnir writes.
 
