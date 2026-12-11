@@ -5,6 +5,7 @@ package worker
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -27,7 +28,12 @@ import (
 // worker windows-store, without requiring a Go toolchain on the test host.
 func init() {
 	if marker := os.Getenv("MJ_TEST_GIT_IDENTITY_STALL"); marker != "" && strings.EqualFold(strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe"), "git") {
-		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		cwd, err := os.Getwd()
+		if err != nil {
+			os.Exit(2)
+		}
+		record, err := json.Marshal(gitIdentityFixtureRecord{Cwd: cwd, Home: os.Getenv("HOME"), Global: os.Getenv("GIT_CONFIG_GLOBAL"), Marker: os.Getenv("LAUNCH_MARKER"), Args: os.Args[1:]})
+		if err != nil || os.WriteFile(marker, record, 0o600) != nil {
 			os.Exit(2)
 		}
 		for {
@@ -54,6 +60,11 @@ func init() {
 	}
 	if len(os.Args) < 3 || os.Args[1] != "worker" || os.Args[2] != "windows-store" {
 		return
+	}
+	if marker := os.Getenv("MJ_TEST_STORE_COMMAND_MARKER"); marker != "" {
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			os.Exit(2)
+		}
 	}
 	flags := flag.NewFlagSet("windows-store", flag.ContinueOnError)
 	operation := flags.String("operation", "", "")
@@ -351,6 +362,16 @@ func TestWindowsLauncherStoreWaitIsItsOwnCancellablePreparationStep(t *testing.T
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	setups, err := filepath.Glob(filepath.Join(root, gitSetupPrefix+"*"))
+	if err != nil || len(setups) != 1 {
+		t.Fatalf("private setup while waiting = %v, %v", setups, err)
+	}
+	if _, err := os.Stat(filepath.Join(setups[0], "gitconfig")); err != nil {
+		t.Fatalf("Git config was not written before store work: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(setups[0], "bin", "gh.exe")); !os.IsNotExist(err) {
+		t.Fatalf("launcher appeared while store was locked: %v", err)
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("preparation did not wait for the held store: %v", err)
@@ -423,4 +444,88 @@ func TestWindowsLauncherGitIdentityProbeCancels(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Git identity probe did not stop when cancelled")
 	}
+}
+
+// A stalled identity probe must consume the login budget before any store
+// subprocess starts, using the same private cwd and environment as setup.
+func TestWindowsLauncherIdentityUsesLoginBudgetBeforeStore(t *testing.T) {
+	root := core.ShortTempDir(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "fake-bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(bin, "git.exe"), filepath.Join(root, "hel.exe")} {
+		if err := os.Link(self, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitMarker := filepath.Join(root, "git-started")
+	storeMarker := filepath.Join(root, "store-started")
+	personHome := filepath.Join(root, "person-home")
+	global := filepath.Join(root, "original-gitconfig")
+	include := filepath.Join(root, "custom include")
+	t.Setenv("HOME", personHome)
+	t.Setenv("USERPROFILE", personHome)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MJ_TEST_GIT_IDENTITY_STALL", gitMarker)
+	t.Setenv("MJ_TEST_GIT_PIN_HELPER", "1")
+	t.Setenv("MJ_TEST_STORE_COMMAND_MARKER", storeMarker)
+	launch := launchConfig(root)
+	launch.WindowsWorkerStore = filepath.Join(root, "store")
+	launch.NoGithubCredentials = true
+	launch.Environment["HOME"] = filepath.Join(root, "harness-home")
+	launch.Environment["GIT_CONFIG_GLOBAL"] = global
+	launch.Environment["LAUNCH_MARKER"] = "from-session"
+	launch.TargetEnvironment[core.SessionGitConfigIncludePath] = include
+	status := async.NewWatchCell(preparationSnapshot{})
+	_, err = prepareHarnessPrivateWithLoginTimeout(context.Background(), root, &launch, nil, status, false, 2*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "login-resolve") || !strings.Contains(err.Error(), "deadline") {
+		t.Fatalf("stalled identity did not consume login budget: %v", err)
+	}
+	if state, ok := status.Borrow().state.(core.HarnessPreparationPreparing); !ok || state.Step != "login-resolve" {
+		t.Fatalf("wrong preparation step: %#v", status.Borrow().state)
+	}
+	if _, err := os.Stat(storeMarker); !os.IsNotExist(err) {
+		t.Fatalf("store command started before identity returned: %v", err)
+	}
+	data, err := os.ReadFile(gitMarker)
+	if err != nil {
+		t.Fatalf("identity probe did not run: %v", err)
+	}
+	var record gitIdentityFixtureRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(record.Cwd) != root || !strings.HasPrefix(filepath.Base(record.Cwd), gitSetupPrefix) {
+		t.Fatalf("identity cwd = %q, want private setup under %q", record.Cwd, root)
+	}
+	if record.Home != personHome || record.Global != global || record.Marker != "from-session" {
+		t.Fatalf("identity environment = %#v", record)
+	}
+	if len(record.Args) < 2 || record.Args[0] != "-c" || record.Args[1] != "include.path="+include {
+		t.Fatalf("identity arguments = %q", record.Args)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		setups, err := filepath.Glob(filepath.Join(root, gitSetupPrefix+"*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(setups) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed-out setup still exists: %v", setups)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+type gitIdentityFixtureRecord struct {
+	Cwd, Home, Global, Marker string
+	Args                      []string
 }

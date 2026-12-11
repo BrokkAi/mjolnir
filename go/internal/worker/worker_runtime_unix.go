@@ -3439,6 +3439,18 @@ func prepareHarnessPrivate(
 	relay *RelayCell,
 	status *async.WatchCell[preparationSnapshot],
 	recordLaunchBaseline bool,
+) (*preparedHarnessEnvironment, error) {
+	return prepareHarnessPrivateWithLoginTimeout(ctx, root, config, relay, status, recordLaunchBaseline, localPreparationStepTimeout)
+}
+
+func prepareHarnessPrivateWithLoginTimeout(
+	ctx context.Context,
+	root string,
+	config *core.WorkerLaunchConfig,
+	relay *RelayCell,
+	status *async.WatchCell[preparationSnapshot],
+	recordLaunchBaseline bool,
+	loginTimeout time.Duration,
 ) (_ *preparedHarnessEnvironment, err error) {
 	// setup is the launch's Git setup generation while this function holds
 	// it. Every exit but the successful return, which hands it to the
@@ -3464,7 +3476,7 @@ func prepareHarnessPrivate(
 	if role, ok := config.SubagentMCPRole(); ok {
 		subagentRole = &role
 	}
-	loginBudget, err := preparationStep(ctx, root, status, "login-resolve", localPreparationStepTimeout)
+	loginBudget, err := preparationStep(ctx, root, status, "login-resolve", loginTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -3525,22 +3537,17 @@ func prepareHarnessPrivate(
 		personConfigHome = &value
 	}
 	initialLaunch := status != nil
-	// Windows launcher installation waits on the shared worker store. That
-	// queue has no deadline; cancellation still stops its subprocess.
-	launcherTimeout := localPreparationStepTimeout
-	if sessionLaunchersArePrograms {
-		launcherTimeout = 0
+	type launcherRequest struct {
+		bin   string
+		names []string
 	}
-	launcherBudget, err := preparationStep(ctx, root, status, "launcher-preparation", launcherTimeout)
-	if err != nil {
-		return nil, err
-	}
+	var launchers []launcherRequest
 	gitSetupHandoff := newStepHandoff((*gitSetup).remove)
 	// The step owns the environment it edits (Rust moves it into the
 	// closure): a cancelled preparation assigns sessionEnvironment while the
 	// step it stopped waiting for may still be reading it.
 	gitEnvironment := sessionEnvironment
-	sessionEnvironment, err = boundedBlockingPreparationStep(ctx, &launcherBudget, func(stepCtx context.Context) (_ map[string]string, err error) {
+	sessionEnvironment, err = boundedBlockingPreparationStep(ctx, &loginBudget, func(stepCtx context.Context) (_ map[string]string, err error) {
 		if stepCtx.Err() != nil {
 			return nil, errors.New("preparation cancelled before resolving Git credentials")
 		}
@@ -3557,9 +3564,12 @@ func prepareHarnessPrivate(
 				gitSetupHandoff.deliver(setup)
 			}
 		}()
-		install, err := sessionLauncherInstaller(stepCtx, root, config.WindowsWorkerStore, setup)
-		if err != nil {
-			return nil, err
+		install := launcherInstaller(installLaunchers)
+		if sessionLaunchersArePrograms {
+			install = func(bin string, names ...string) error {
+				launchers = append(launchers, launcherRequest{bin: bin, names: slices.Clone(names)})
+				return nil
+			}
 		}
 		tokenPath := filepath.Join(root, "github-token")
 		if err := configureGitSetupWithInstaller(stepCtx, setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials, install); err != nil {
@@ -3585,6 +3595,45 @@ func prepareHarnessPrivate(
 		return nil, err
 	}
 	setup, _ = gitSetupHandoff.take()
+	if sessionLaunchersArePrograms {
+		// Only store work waits without a deadline. The setup remains owned by
+		// its writer until installation finishes or cancellation releases it.
+		launcherBudget, err := preparationStep(ctx, root, status, "launcher-preparation", 0)
+		if err != nil {
+			return nil, err
+		}
+		launcherHandoff := newStepHandoff((*gitSetup).remove)
+		storePath := config.WindowsWorkerStore
+		ownedSetup := setup
+		setup = nil
+		_, err = boundedBlockingPreparationStep(ctx, &launcherBudget, func(stepCtx context.Context) (_ struct{}, err error) {
+			defer func() {
+				if err != nil {
+					ownedSetup.remove()
+				} else {
+					launcherHandoff.deliver(ownedSetup)
+				}
+			}()
+			if err := stepCtx.Err(); err != nil {
+				return struct{}{}, err
+			}
+			install, err := sessionLauncherInstaller(stepCtx, root, storePath, ownedSetup)
+			if err != nil {
+				return struct{}{}, err
+			}
+			for _, request := range launchers {
+				if err := install(request.bin, request.names...); err != nil {
+					return struct{}{}, err
+				}
+			}
+			return struct{}{}, nil
+		})
+		if err != nil {
+			launcherHandoff.abandon()
+			return nil, err
+		}
+		setup, _ = launcherHandoff.take()
+	}
 	// Persist only explicit and Mjolnir-generated overrides, never shell
 	// exports.
 	config.Environment = maps.Clone(sessionEnvironment)
