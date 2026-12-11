@@ -1146,7 +1146,13 @@ func TestCompatibleSystemNodeIsReusedWithoutDownloading(t *testing.T) {
 
 // systemNodeIsCompatible is Rust's test-only system_node_is_compatible.
 func systemNodeIsCompatible(ctx context.Context, environment map[string]string, minimumVersion string) bool {
-	return systemNodeIsCompatibleWithMaximum(ctx, environment, minimumVersion, nil, nil)
+	path, ok := core.LookupEnvironment(environment, "PATH")
+	node, found := FindExecutableOnPath("node", path, ok)
+	if !found {
+		return false
+	}
+	node, err := filepath.Abs(node)
+	return err == nil && systemNodeIsCompatibleWithMaximum(ctx, environment, node, "", minimumVersion, nil, nil)
 }
 
 // ensureNodeRuntimeFromMetadata is Rust's test-only
@@ -1175,7 +1181,7 @@ func TestMcodeNodeProbeObeysThePinnedPackagesEngineRange(t *testing.T) {
 		{"27.0.0", false},
 	} {
 		harnessTestExecutable(t, filepath.Join(temp, "bin/node"), fmt.Sprintf("#!/bin/sh\necho v%s\n", test.version))
-		if got := systemNodeIsCompatibleWithMaximum(context.Background(), environment,
+		if got := systemNodeIsCompatibleWithMaximum(context.Background(), environment, filepath.Join(temp, "bin", "node"), "",
 			core.HarnessNodeMinimumVersion(core.HarnessKindMcode), &maximum, &excluded); got != test.expected {
 			t.Fatalf("Node %s: got %v, want %v", test.version, got, test.expected)
 		}
@@ -3131,12 +3137,51 @@ func TestNodeOnPathIsInManagedCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{bin, outside} {
-		if !nodeOnPathIsInCache(map[string]string{"PATH": path}, root) {
+		if !nodePathIsInCache(filepath.Join(path, "node"), root) {
 			t.Fatalf("managed Node on PATH %q was not recognized", path)
 		}
 	}
-	if nodeOnPathIsInCache(map[string]string{"PATH": outside}, filepath.Join(root, "other")) {
+	if nodePathIsInCache(filepath.Join(outside, "node"), filepath.Join(root, "other")) {
 		t.Fatal("unrelated cache matched")
+	}
+}
+
+func TestNonExecutableNodeBeforeManagedRuntimeKeepsLease(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	temp := t.TempDir()
+	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
+	_, env := harnessTestFakeNodeServer(t, archive, temp)
+	env["XDG_CACHE_HOME"] = temp
+	root, err := core.ManagedNodeCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := installManagedNode(context.Background(), root, env, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := nodeBinDir(installed.Path())
+	installed.Release()
+	decoy := filepath.Join(temp, "decoy")
+	if err := os.Mkdir(decoy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoy, "node"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	env["PATH"] = decoy + string(os.PathListSeparator) + bin
+	node, err := ensureNodeRuntimeWithMinimum(context.Background(), env, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node == nil || node.LeasePath() == nil {
+		t.Fatal("managed Node selected without a lease")
+	}
+	node.Release()
+	// An ambient node must not probe managed npm or npx without a lease either.
+	harnessTestExecutable(t, filepath.Join(decoy, "node"), fmt.Sprintf("#!/bin/sh\necho v%s\n", core.NodeVersion))
+	if systemNodeIsCompatibleWithMaximum(context.Background(), env, filepath.Join(decoy, "node"), root, core.NodeMinimumVersion, nil, nil) {
+		t.Fatal("ambient probe selected managed npm without its lease")
 	}
 }
 
