@@ -97,8 +97,14 @@ type proxyStderrTail struct {
 	lines []string
 }
 
-// drainProxyStderr retains the tail for transport classification and connect errors.
-// It does not log raw lines, which may contain sensitive data.
+// drainProxyStderr forwards a relay proxy's stderr to the log, one line at a
+// time, until the child closes it, keeping the tail in tail. Reporting rather
+// than dropping keeps connect failures diagnosable now that the controller no
+// longer shares its terminal, and lets a failed connect put the proxy's own
+// complaint in the error the caller sees rather than only in the log.
+//
+// Raw stderr stays at debug. Connect errors carry a one-line cause to the
+// lifecycle or actor owner that reports the failure.
 func drainProxyStderr(ctx context.Context, errors targets.ProxyReader, purpose string, sessionID string, tail *proxyStderrTail) {
 	reader := bufio.NewReader(errors)
 	for {
@@ -112,7 +118,7 @@ func drainProxyStderr(ctx context.Context, errors targets.ProxyReader, purpose s
 				return
 			}
 			if strings.TrimSpace(line) != "" {
-				// Proxy stderr may contain credentials or request payloads.
+				slog.DebugContext(ctx, "relay proxy stderr", "session_id", sessionID, "purpose", purpose, "line", line)
 				tail.mu.Lock()
 				if len(tail.lines) == relayProxyStderrTail {
 					tail.lines = tail.lines[1:]

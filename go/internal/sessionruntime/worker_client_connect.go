@@ -329,6 +329,7 @@ func attachProxyStderr(err error, lines []string) error {
 	if len(lines) == 0 {
 		return err
 	}
+	slog.Debug("failed relay proxy stderr", "stderr", strings.Join(lines, "\n"))
 	var headline, cause *string
 	for _, line := range lines {
 		if rest, ok := strings.CutPrefix(line, "Error: "); ok {
