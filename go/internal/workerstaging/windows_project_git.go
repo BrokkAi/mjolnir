@@ -1,6 +1,7 @@
 package workerstaging
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -61,4 +62,22 @@ func PrepareProjectTemplate(executor core.CommandExecutor, template core.TargetT
 	}
 	ssh := core.SshTargetFromSshConnection(&sshTemplate.SSH)
 	return PrepareProjectHost(executor, windowsProjectLocator(&ssh))
+}
+
+// WithPreparedProject prepares outside the caller's validation deadline and
+// retries once if collection removes the helper before the read begins.
+func WithPreparedProject[T any](executor core.CommandExecutor, template core.TargetTemplate, validate func() (T, error)) (T, error) {
+	for attempt := 0; ; attempt++ {
+		untimed := core.NewWithoutDeadline(executor)
+		err := PrepareProjectTemplate(untimed, template)
+		untimed.End()
+		if err != nil {
+			var zero T
+			return zero, err
+		}
+		result, err := validate()
+		if attempt != 0 || !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+			return result, err
+		}
+	}
 }

@@ -29,7 +29,7 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 ## Decision Log
 
-- Decision: project preflight prepares the pinned helper before its read-only validation; fresh create reuses its existing pre-admission helper preparation and retries the entire admission once after a confirmed missing helper. Local Windows project handling remains direct and unchanged. Git execution and validation select Windows in shared target/staging code, not at each caller.
+- Decision: all project preflight and catalog discovery use the same prepare-then-validate wrapper, which pauses the validation deadline during helper preparation; fresh create reuses its existing pre-admission helper preparation and retries the entire admission once after a confirmed missing helper. Local Windows project handling remains direct and unchanged. Git execution and validation select Windows in shared target/staging code, not at each caller.
   Date/Author: 2026-12-11, parent and implementer.
 
 - Use `cmd /d /u /c "set USERPROFILE"` and parse the exact variable name, case-insensitively. It does not interpolate the value into a command line. Windows architecture parsing is shared by both platform-probe callers.
@@ -56,7 +56,7 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 ## Outcomes & Retrospective
 
-Git discovery and validation run the daemon-pinned helper without publication under admission. The create regression covers one eviction and a second miss; the old target PowerShell builders have no remaining production callers. Interactive Windows shells and local clipboard/toast operations remain as scoped.
+Git discovery and validation run the daemon-pinned helper without publication under admission. The create regression covers one eviction and a second miss; preflight and historical discovery prepare a missing helper, and a slow upload is excluded from the validation deadline; the old target PowerShell builders have no remaining production callers. Interactive Windows shells and local clipboard/toast operations remain as scoped.
 
 
 ## Context and Orientation

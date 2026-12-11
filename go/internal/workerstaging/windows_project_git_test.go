@@ -1,11 +1,17 @@
 package workerstaging
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -60,5 +66,66 @@ func TestWindowsProjectGitUsesPinnedHelperAndDoesNotPublish(t *testing.T) {
 	_, err = ProjectGitExecutor(fail, &ssh).Execute(&git)
 	if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
 		t.Fatal(fmt.Errorf("missing helper: %w", err))
+	}
+}
+
+// projectDeadlineExecutor runs fake target commands with the same deadline
+// accounting as a real cancellable executor.
+type projectDeadlineExecutor struct {
+	*workerTestExecutor
+	deadline core.CancellableProcessExecutor
+}
+
+func (e *projectDeadlineExecutor) PauseDeadline() *core.DeadlinePause {
+	return e.deadline.PauseDeadline()
+}
+func (e *projectDeadlineExecutor) CancellationRequested() bool {
+	return e.deadline.CancellationRequested()
+}
+func (e *projectDeadlineExecutor) CancellationRequestedWithoutDeadline() bool {
+	return e.deadline.CancellationRequestedWithoutDeadline()
+}
+
+func TestProjectPreparationDoesNotConsumeValidationDeadline(t *testing.T) {
+	const isolated = "MJ_TEST_SLOW_PROJECT_PREPARATION"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	data := []byte(core.WorkerBuildStamp())
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	var downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downloads.Add(1)
+		time.Sleep(700 * time.Millisecond)
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityRemote{URL: server.URL, SHA256: digest, Triple: "x86_64-pc-windows-msvc"}}}})
+	published := 0
+	fake := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch command.Purpose {
+		case "detect target platform":
+			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		case "verify shared Mjolnir worker":
+			return core.CommandOutput{Status: 1}, nil
+		case "publish and link Mjolnir worker":
+			published++
+		}
+		return core.CommandOutput{}, nil
+	}, executeWithStdin: func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		_, err := io.Copy(io.Discard, input)
+		return core.CommandOutput{}, err
+	}}
+	executor := &projectDeadlineExecutor{workerTestExecutor: fake, deadline: core.NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(500 * time.Millisecond)}
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}}
+	value, err := WithPreparedProject(executor, template, func() (string, error) {
+		if executor.CancellationRequested() {
+			return "", errors.New("validation deadline consumed by preparation")
+		}
+		return "validated", nil
+	})
+	if err != nil || value != "validated" || downloads.Load() != 1 || published != 1 {
+		t.Fatalf("value=%q err=%v downloads=%d published=%d", value, err, downloads.Load(), published)
 	}
 }

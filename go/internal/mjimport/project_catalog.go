@@ -128,11 +128,18 @@ func DirectorySnapshot(resolved *core.ResolvedDirectory) core.ProjectBundleSnaps
 // AcceptDirectory resolves directory on target and records it in the
 // catalog, returning the project's id and snapshot.
 func AcceptDirectory(target core.TargetTemplate, directory string, executor core.CommandExecutor) (string, core.ProjectBundleSnapshot, error) {
-	host, resolved, err := ResolveDirectory(target, directory, executor)
+	type projectResolution struct {
+		host     string
+		resolved core.ResolvedDirectory
+	}
+	result, err := workerstaging.WithPreparedProject(executor, target, func() (projectResolution, error) {
+		host, resolved, err := ResolveDirectory(target, directory, executor)
+		return projectResolution{host: host, resolved: resolved}, err
+	})
 	if err != nil {
 		return "", core.ProjectBundleSnapshot{}, err
 	}
-	return AcceptResolvedDirectory(host, directory, resolved)
+	return AcceptResolvedDirectory(result.host, directory, result.resolved)
 }
 
 // AcceptResolvedDirectory records an already resolved directory in the

@@ -17,7 +17,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Rust: `MachinesOperations::machine_preview_build_cache`.
@@ -68,11 +67,6 @@ func (r *RuntimeState) MachineValidateProjectDirectory(ctx context.Context, requ
 	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
 	deadline := 30 * time.Second
 	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) (client.PreflightNew, error) {
-		if template, ok := config.Targets[request.TargetID]; ok {
-			if err := workerstaging.PrepareProjectTemplate(executor, template); err != nil {
-				return client.PreflightNew{}, err
-			}
-		}
 		directory := request.Directory
 		return runNewPreflightWithExecutor(config, "", request.TargetID, &directory, executor)
 	})
