@@ -1585,6 +1585,7 @@
     "Created %s (%s) at %s in %s (%s, %s).": "%s créé (%s) à l'adresse %s dans %s (%s, %s).",
     "Created %s. Next, Mjolnir prepares it and opens sign-in.": "%s créé. Mjolnir va maintenant le préparer et ouvrir la connexion.",
     "Creating %s. Recovery/cleanup: %s": "Création de %s. Récupération/nettoyage : %s",
+    "Creating Windows sub-agents with report folders and waking parked Windows sub-agents are temporarily unavailable.": "La création de sous-agents Windows avec des dossiers de rapports et la réactivation de sous-agents Windows en veille sont temporairement indisponibles.",
     "Creating session": "Création de la session",
     "Credential sync for profile %s (session %s) failed: %s": "La synchronisation des identifiants du profil %s (session %s) a échoué : %s",
     "Credential sync for profile %s failed: %s": "La synchronisation des identifiants du profil %s a échoué : %s",

@@ -6489,6 +6489,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "Creating Windows sub-agents with report folders and waking parked Windows sub-agents are temporarily unavailable.": {
+      "in": [
+        "internal/core/windows_child_gate.go"
+      ]
+    },
     "Creating session": {
       "in": [
         "internal/tui/wizards_render.go"
