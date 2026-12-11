@@ -53,7 +53,7 @@ func ProjectMemoryLaunch(session *core.SessionRecord, checkout core.Checkout, bu
 		targetOS = core.SshHostOsWindows
 	}
 	replicaSlug := ProjectMemoryReplicaSlug(projectKey, session.ID)
-	projectRoot := core.JoinForSSH(targetOS, targetProfileHome, pathJoin("projects", replicaSlug))
+	projectRoot := core.JoinForSSH(targetOS, core.JoinForSSH(targetOS, targetProfileHome, "projects"), replicaSlug)
 	root := core.JoinForSSH(targetOS, projectRoot, "memory")
 	baselineRoot := core.JoinForSSH(targetOS, projectRoot, ".hel-memory-baseline")
 	repositoryRoots := map[string]string{}

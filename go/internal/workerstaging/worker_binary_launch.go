@@ -424,7 +424,11 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	if err != nil {
 		return fail(err)
 	}
-	historySocket := core.Join(sessionWorkerRoot, "control.sock")
+	historyOS := core.SshHostOsPosix
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		historyOS = core.SshHostOsWindows
+	}
+	historySocket := core.JoinForSSH(historyOS, sessionWorkerRoot, "control.sock")
 	projectMemory.HistorySocket = &historySocket
 	if cache := target.ToolCache; cache != nil {
 		workerRoot, err := core.WorkerRoot(backend, sessionID)

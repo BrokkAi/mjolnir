@@ -44,6 +44,9 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Decision Log
 
+- Decision: compute seed siblings and legacy profile-relative memory paths with the target OS; worker-local paths use the same target helpers with the native OS. Added target path helpers and their call sites in otherwise unassigned core/target_path.go and core/worker_launch.go, plus worker_launch_memory_paths_test.go, under the standing ownership rule.
+  Date/Author: 2026-12-11, tools implementer after review.
+
 - Decision: form memory replica and baseline paths with target OS path helpers, passing the OS through launch and synchronization. The relevant call sites in worker_binary_launch.go and worker_launch.go were otherwise unassigned and are included under the standing ownership rule.
   Date/Author: 2026-12-11, tools implementer.
 

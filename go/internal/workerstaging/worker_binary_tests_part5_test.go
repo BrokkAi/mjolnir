@@ -1681,3 +1681,22 @@ func TestNonUtf8SkillNamesStageAndSyncWithoutBlockingValidSkills(t *testing.T) {
 		t.Fatalf("staged %v, collected %v", installed.Entries(), expected.Entries())
 	}
 }
+
+func TestProjectMemorySeedRootUsesTargetPathSyntax(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		os             core.SshHostOs
+		baseline, seed string
+	}{
+		{"windows-drive", core.SshHostOsWindows, `C:\Users\test\profile\projects\one\.hel-memory-baseline`, `C:\Users\test\profile\projects\one\.hel-memory-seed`},
+		{"windows-unc", core.SshHostOsWindows, `\\server\share\profile\projects\two\.hel-memory-baseline`, `\\server\share\profile\projects\two\.hel-memory-seed`},
+		{"windows-relative", core.SshHostOsWindows, `.local\share\hel\profile\projects\three\.hel-memory-baseline`, `.local\share\hel\profile\projects\three\.hel-memory-seed`},
+		{"posix-backslash", core.SshHostOsPosix, `/home/test/a\b/.hel-memory-baseline`, `/home/test/a\b/.hel-memory-seed`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := core.ProjectMemorySeedRootForTarget(test.baseline, test.os); got != test.seed {
+				t.Fatalf("seed = %q, want %q", got, test.seed)
+			}
+		})
+	}
+}

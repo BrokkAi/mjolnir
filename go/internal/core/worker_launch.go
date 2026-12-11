@@ -833,7 +833,16 @@ func (c *ProjectMemoryLaunchConfig) UnmarshalJSON(data []byte) error {
 // ProjectMemorySeedRoot is the session's seed: a sibling of its baseline and
 // never part of a profile overlay.
 func ProjectMemorySeedRoot(baselineRoot string) string {
-	return filepath.Join(filepath.Dir(baselineRoot), ".hel-memory-seed")
+	targetOS := SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		targetOS = SshHostOsWindows
+	}
+	return ProjectMemorySeedRootForTarget(baselineRoot, targetOS)
+}
+
+// ProjectMemorySeedRootForTarget computes a worker path on any controller.
+func ProjectMemorySeedRootForTarget(baselineRoot string, targetOS SshHostOs) string {
+	return JoinForSSH(targetOS, ParentForSSH(targetOS, baselineRoot), ".hel-memory-seed")
 }
 
 type ProjectMemoryMcpDelivery int
