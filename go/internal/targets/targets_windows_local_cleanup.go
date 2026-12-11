@@ -97,6 +97,9 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 		outputs = append(outputs, output)
 	}
 	for _, path := range c.remove {
+		if executor.CancellationRequested() {
+			return nil, core.ErrOperationCancelled
+		}
 		if err := removeLocalWindowsTree(path); err != nil {
 			return nil, fmt.Errorf("%s: %w", c.purpose, err)
 		}

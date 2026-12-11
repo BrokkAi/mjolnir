@@ -135,6 +135,12 @@ func nowSeconds() uint64 {
 // viewerSnapshot is snapshot.rs `viewer_snapshot`: the snapshot of a
 // controller, with the capture a daemon would have published for it.
 func viewerSnapshot(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]wiretypes.ProfileQuota, views *phoneSessionViews, revision uint64) server.ViewerSnapshot {
+	return viewerSnapshotAt(controllerArg, workspaces, quotas, views, revision, nowSeconds())
+}
+
+// viewerSnapshotAt is viewerSnapshot taken at now, for a test whose fixture
+// is dated from the same reading of the clock.
+func viewerSnapshotAt(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]wiretypes.ProfileQuota, views *phoneSessionViews, revision, now uint64) server.ViewerSnapshot {
 	var children server.ViewerChildren
 	for _, relation := range controllerArg.State.Subagents.All() {
 		byChild := children.Entry(relation.ParentSessionID).OrInsertWith(core.NewSnapshotMap[string, core.SubagentKind])
@@ -211,7 +217,7 @@ func viewerSnapshot(controllerArg *controller.Controller, workspaces []core.Work
 		struct {
 			V0 uint64
 			V1 uint64
-		}{revision, nowSeconds()},
+		}{revision, now},
 		viewerRecordSelection{ids: ids, children: children},
 		&capture,
 	)

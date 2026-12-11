@@ -914,6 +914,246 @@ func TestPriorityNavigationKeysPassAroundAnInlineForm(t *testing.T) {
 	}
 }
 
+func TestPriorityDecisionsDrawsAnInlinePermissionWithoutAnInnerFrame(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := booleanQuestion("q1", false)
+	request.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	title := "Deploy the release to production?"
+	request.Title = &title
+	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "q1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, _ := formChat("q1", request)
+	lines := newRatatuiTestTerminal(120, 44).drawCombined(dashboard, map[string]*chat.ActiveChat{"q1": active})
+	text := strings.Join(lines, "\n")
+	for _, want := range []string{"PERMISSION", title, "Decline", "Cancel turn", "Go to Session", "Skip"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in permission card:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "╭ ×") {
+		t.Fatalf("permission form has an inner frame:\n%s", text)
+	}
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("the permission form is not interactive")
+	}
+}
+
+func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	request := question("session-1")
+	preview := strings.Repeat("preview content ", 18)
+	request.Fields[0].Required = true
+	request.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "first", Title: "First", Preview: &preview}, {Value: "second", Title: "Second"}}}
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "session-1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("session-1", request)
+	chats := map[string]*chat.ActiveChat{"session-1": active}
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("form is not shown")
+	}
+	form := *dashboard.notifications.formArea
+	label := point(lines[form.Min.Y:form.Max.Y], "Second")
+	openArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "session-1"})
+	if !ok {
+		t.Fatal("no Go to Session button")
+	}
+	clickAt := uv.Pos(openArea.Min.X+1, form.Min.Y+label.Y)
+	route := func(kind tea.MouseMsg, at uv.Position) {
+		event := mouseAt(kind, at)
+		if _, routed := dashboard.HandleNotificationFormEvent(chats, event); !routed {
+			if _, skipped := dashboard.HandleMouse(event).(DashboardActionNotificationSkip); skipped {
+				t.Fatal("nearby click skipped the unanswered request")
+			}
+		}
+	}
+	route(leftButtonDown, clickAt)
+	route(leftButtonUp, clickAt)
+	lines = terminal.drawCombined(dashboard, chats)
+	openArea, ok = dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "session-1"})
+	if !ok {
+		t.Fatal("no Go to Session button after reflow")
+	}
+	target := uv.Pos(openArea.Min.X+1, openArea.Min.Y)
+	if target != clickAt {
+		t.Fatalf("button did not move beside click %v -> %v:\n%s", clickAt, target, strings.Join(lines, "\n"))
+	}
+	if !anyLineContains(lines, "›  2  Second") {
+		t.Fatalf("the option was not picked:\n%s", strings.Join(lines, "\n"))
+	}
+	for range 2 {
+		route(leftButtonDown, target)
+		route(leftButtonUp, target)
+		terminal.drawCombined(dashboard, chats)
+	}
+	if !dashboard.ViewingPriority() || !active.HasElicitation() {
+		t.Fatal("nearby clicks left the pending card")
+	}
+	noAnswer(t, answers)
+	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	route(leftButtonDown, target)
+	route(leftButtonUp, target)
+	if dashboard.ViewingPriority() {
+		t.Fatal("later Go to Session click did not open the session")
+	}
+
+	// A newer card below the active form can move under the same click too.
+	other := runningSession()
+	other.ID = "session-2"
+	dashboard.state.Mut().Sessions.Insert(other.ID, other)
+	(*dashboard.sessionDetails.Mut())[other.ID] = &SessionDetail{}
+	secondRequest := question(other.ID)
+	longPreview := strings.Repeat("preview content ", 46)
+	firstKind := request.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+	firstKind.Options[0].Preview = &longPreview
+	request.Fields[0].Kind = firstKind
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	mutableSessionDetail(dashboard, other.ID).pendingElicitations = []core.ElicitationRequest{secondRequest}
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	firstForm := wiretypes.CardFormElicitation(&request, 10)
+	secondForm := wiretypes.CardFormElicitation(&secondRequest, 20)
+	cards.Insert("session-1", wiretypes.NotificationCard{SinceMs: 10, Badge: core.NotificationKindNeedsInput, Form: &firstForm})
+	cards.Insert(other.ID, wiretypes.NotificationCard{SinceMs: 20, Badge: core.NotificationKindNeedsInput, Form: &secondForm})
+	dashboard.SetNotificationCards(&cards)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "session-1"})
+	active, answers = formChat("session-1", request)
+	chats = map[string]*chat.ActiveChat{"session-1": active}
+	lines = terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("older form is not shown")
+	}
+	form = *dashboard.notifications.formArea
+	label = point(lines[form.Min.Y:form.Max.Y], "Second")
+	clickAt = uv.Pos(form.Min.X+1, form.Min.Y+label.Y)
+	route(leftButtonDown, clickAt)
+	route(leftButtonUp, clickAt)
+	lines = terminal.drawCombined(dashboard, chats)
+	if !anyLineContains(lines, "›  2  Second") {
+		t.Fatalf("older card option was not picked:\n%s", strings.Join(lines, "\n"))
+	}
+	otherOpen, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: other.ID})
+	if !ok || otherOpen.Dx() == 0 {
+		t.Fatalf("newer card button is not visible:\n%s", strings.Join(lines, "\n"))
+	}
+	target = uv.Pos(otherOpen.Min.X+1, otherOpen.Min.Y)
+	if target != clickAt {
+		t.Fatalf("newer button did not move beside click %v -> %v:\n%s", clickAt, target, strings.Join(lines, "\n"))
+	}
+	if owns, ok := dashboard.NotificationFormMouseOwnership(chats, mouseAt(leftButtonDown, target)); !ok || !owns {
+		t.Fatal("the form did not claim the reflowed target before selection routing")
+	}
+	route(leftButtonDown, target)
+	route(leftButtonUp, target)
+	terminal.drawCombined(dashboard, chats)
+	route(leftButtonDown, target)
+	route(leftButtonUp, target)
+	if !dashboard.ViewingPriority() || !active.HasElicitation() {
+		t.Fatal("newer card click interrupted the pending request")
+	}
+	if len(dashboard.priorityEntries(PriorityTabDecisions)) != 2 {
+		t.Fatal("newer card click changed the decision deck")
+	}
+	noAnswer(t, answers)
+}
+
+func TestDecisionsFormFallsBackBelowItsMinimumAndKeepsDraft(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := question("q1")
+	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "q1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("q1", request)
+	chats := map[string]*chat.ActiveChat{"q1": active}
+	large := newRatatuiTestTerminal(120, 30)
+	large.drawPriority(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("large pane has no form")
+	}
+	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, tea.PasteMsg{Content: "kept draft"}))
+	small := newRatatuiTestTerminal(120, 11)
+	lines := small.drawPriority(dashboard, chats)
+	if dashboard.notifications.formArea != nil {
+		t.Fatal("short pane still exposes the form")
+	}
+	text := strings.Join(lines, "\n")
+	if !strings.Contains(text, "Enlarge this pane") || !strings.Contains(text, "Go to Session") {
+		t.Fatalf("fallback missing guidance:\n%s", text)
+	}
+	if _, routed := dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)); routed {
+		t.Fatal("hidden form accepted Enter")
+	}
+	if _, ok, _ := answers.TryRecv(); ok {
+		t.Fatal("hidden form submitted")
+	}
+	openArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "q1"})
+	if !ok || openArea.Dx() == 0 {
+		t.Fatal("Go to Session button is not visible")
+	}
+	surfaceControlsClick(t, dashboard, uv.Pos(openArea.Min.X+1, openArea.Min.Y))
+	if dashboard.ViewingPriority() {
+		t.Fatal("Go to Session did not open the session")
+	}
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	large.drawPriority(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("form did not return after growing")
+	}
+	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)))
+	answer := recvAnswer(t, answers)
+	if !answer.response.Equal(acceptResponse("path", core.ElicitationValueString("kept draft"))) {
+		t.Fatalf("answer lost draft: %#v", answer.response)
+	}
+}
+
+func TestDecisionsMinimalFieldlessAndUnansweredFormsAcceptInput(t *testing.T) {
+	for _, unanswered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unanswered=%t", unanswered), func(t *testing.T) {
+			dashboard := priorityDashboard()
+			request := question("q1")
+			if !unanswered {
+				request.Fields = nil
+			}
+			mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+			serveFormCard(dashboard, "q1", nil, &request)
+			dashboard.SetPriorityTab(PriorityTabDecisions)
+			dashboard.ShowPriority()
+			dashboard.focus = FocusNotifications
+			active, answers := formChat("q1", request)
+			chats := map[string]*chat.ActiveChat{"q1": active}
+			terminal := newRatatuiTestTerminal(120, 12)
+			terminal.drawPriority(dashboard, chats)
+			if dashboard.notifications.formArea == nil {
+				t.Fatal("minimal form is not exposed")
+			}
+			if unanswered {
+				requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)))
+				terminal.drawPriority(dashboard, chats)
+				if dashboard.notifications.formArea == nil {
+					t.Fatal("unanswered form lost its message row")
+				}
+				requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}))
+			}
+			requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)))
+			answer := recvAnswer(t, answers)
+			if answer.response.Action != core.ElicitationResponseAccept {
+				t.Fatalf("response: %#v", answer.response)
+			}
+		})
+	}
+}
+
 // A failure has nothing to reply to. Neither Enter nor Ctrl+Enter submits a
 // draft left on its session by an earlier card, a paste does not fill the
 // reply behind it, and Enter opens the session instead.
@@ -1696,7 +1936,7 @@ func TestAFormTakesNoInputUntilAFrameSettlesAScroll(t *testing.T) {
 func TestTheWheelPassesAFormThatCannotScrollAndStopsAtTheEndOfOneThatCan(t *testing.T) {
 	wheel := func(dashboard *DashboardState, kind tea.MouseButton) (tea.MouseMsg, uv.Position) {
 		area := *dashboard.notifications.formArea
-		at := uv.Pos(area.Min.X+area.Dx()/2, area.Min.Y+1)
+		at := uv.Pos(area.Min.X+area.Dx()/2, area.Min.Y+2)
 		return mouseAt(tea.MouseWheelMsg{Button: kind}, at), at
 	}
 
@@ -2563,6 +2803,9 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 	if strings.Contains(decLines, "1 of 2") || strings.Contains(decLines, "2 of 2") {
 		t.Fatalf("Decisions elicitation card must not render stack navigation:\n%s", decLines)
 	}
+	if !strings.Contains(decLines, "QUESTION") {
+		t.Fatalf("Decisions card has no question badge:\n%s", decLines)
+	}
 	if !strings.Contains(decLines, "Choose deployment target") {
 		t.Fatalf("Decisions elicitation card must show elicitation message:\n%s", decLines)
 	}
@@ -3345,5 +3588,48 @@ func TestPriorityKeepsTheActiveCardInViewWhenACardAboveGrows(t *testing.T) {
 	lines = drawn(dashboard, 140, 30)
 	if got := entryIDs(dashboard)[0]; got != "q1" || !anyLineContains(lines, "Newest question") {
 		t.Fatalf("after the card above grew the keyboard is on %q:\n%s", got, strings.Join(lines, "\n"))
+	}
+}
+
+// A waiting session can reach Decisions through its pending requests before
+// any card is published; its card still names the request and its kind.
+func TestPriorityDecisionsNamesAnUnpublishedPermission(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := booleanQuestion("q1", false)
+	request.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	title := "Run the database migration?"
+	request.Title = &title
+	detail := mutableSessionDetail(dashboard, "q1")
+	ordinal := uint64(1)
+	detail.pendingElicitations = []core.ElicitationRequest{request}
+	detail.pendingElicitationsAppliedEventOrdinal = &ordinal
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	text := strings.Join(newRatatuiTestTerminal(120, 44).drawCombined(dashboard, map[string]*chat.ActiveChat{}), "\n")
+	for _, want := range []string{"PERMISSION", title} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in the unpublished card:\n%s", want, text)
+		}
+	}
+}
+
+// A suspended question card on a narrow pane keeps Go to Session, the way to
+// answer it, ahead of Resume and Skip in a row that draws what fits.
+func TestDecisionsNarrowSuspendedCardKeepsGoToSession(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := question("q1")
+	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "q1", nil, &request)
+	dashboard.state.Mut().Sessions.GetMut("q1").State = core.SessionStateStopped
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	newRatatuiTestTerminal(28, 30).drawPriority(dashboard, map[string]*chat.ActiveChat{})
+	if !dashboard.PaneSessionIsSuspended("q1") {
+		t.Fatal("the session is not suspended")
+	}
+	area, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "q1"})
+	if !ok || area.Dx() == 0 {
+		t.Fatal("Go to Session is not visible on the narrow suspended card")
 	}
 }

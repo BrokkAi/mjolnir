@@ -279,10 +279,50 @@ func (r *RuntimeState) borrowerResumeGuard(sessionID string) (*restartWorkspaceH
 }
 
 func (r *RuntimeState) startResumeSession(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl) (startedLifecycle, error) {
-	return r.startResumeSessionInner(ctx, request, control, false)
+	return r.startResumeSessionWithParent(ctx, request, control, false)
 }
 
-func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent bool) (startedLifecycle, error) {
+func validateFailedLaunchRequest(request client.ResumeSessionRequest, record *core.SessionRecord) error {
+	if request.WorkspaceID != record.WorkspaceID ||
+		request.ProfileID != record.LastProfile ||
+		request.TargetTemplateID != record.TargetTemplateID ||
+		(request.AdditionalMounts != nil && !slices.Equal(*request.AdditionalMounts, record.AdditionalMounts)) ||
+		(request.ResourceAllocation != nil && !reflect.DeepEqual(request.ResourceAllocation, record.ResourceAllocation)) ||
+		request.RepositoryPreflight != nil || request.DiscardQueue {
+		return core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without changing its settings.")
+	}
+	return nil
+}
+
+func (r *RuntimeState) startResumeSessionWithParent(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent bool) (startedLifecycle, error) {
+	for {
+		failed, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadFailedLaunchRecord(request.SessionID) })
+		if err != nil {
+			return startedLifecycle{}, err
+		}
+		var hosts *windowsCreateHostInventory
+		if failed != nil {
+			if err := validateFailedLaunchRequest(request, failed); err != nil {
+				return startedLifecycle{}, err
+			}
+			inventory, err := windowsCreateHosts(ctx, request.SessionID)
+			if err != nil {
+				return startedLifecycle{}, err
+			}
+			inventory, err = prepareRecoveringCreateHosts(ctx, failed, inventory, &control)
+			if err != nil {
+				return startedLifecycle{}, err
+			}
+			hosts = &inventory
+		}
+		started, err := r.startResumeSessionInner(ctx, request, control, fromParent, hosts)
+		if !errors.Is(err, errWindowsCreateDestinationChanged) {
+			return started, err
+		}
+	}
+}
+
+func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent bool, hosts *windowsCreateHostInventory) (startedLifecycle, error) {
 	gate := r.workspaceResumeGate(request.WorkspaceID)
 	if err := acquireWorkspaceResumeGate(ctx, gate, &control); err != nil {
 		return startedLifecycle{}, err
@@ -319,20 +359,17 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 	}
 	if retry != nil {
 		record := *retry
-		if request.WorkspaceID != record.WorkspaceID ||
-			request.ProfileID != record.LastProfile ||
-			request.TargetTemplateID != record.TargetTemplateID ||
-			(request.AdditionalMounts != nil && !slices.Equal(*request.AdditionalMounts, record.AdditionalMounts)) ||
-			(request.ResourceAllocation != nil && !reflect.DeepEqual(request.ResourceAllocation, record.ResourceAllocation)) ||
-			request.RepositoryPreflight != nil ||
-			request.DiscardQueue {
-			return startedLifecycle{}, core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without changing its settings.")
+		if err := validateFailedLaunchRequest(request, &record); err != nil {
+			return startedLifecycle{}, err
+		}
+		if hosts == nil {
+			return startedLifecycle{}, errWindowsCreateDestinationChanged
 		}
 		encoded, err := core.SerdeJSON(request)
 		if err != nil {
 			return startedLifecycle{}, err
 		}
-		return r.startFailedLaunchRetry(ctx, record, string(encoded), control)
+		return r.startFailedLaunchRetry(ctx, record, string(encoded), control, *hosts)
 	}
 	// Refuse before any probe of the host: a Windows target has no
 	// checkpoint to resume from, and a probe would only mislead.
@@ -621,7 +658,7 @@ func (r *RuntimeState) resumeOwnedChildren(ctx context.Context, parentID string,
 	failures := pmapSessions(ctx, ids,
 		func(ctx context.Context, id string) error {
 			request := children[id]
-			started, err := r.startResumeSessionInner(ctx, request, NewLifecycleControl(), true)
+			started, err := r.startResumeSessionWithParent(ctx, request, NewLifecycleControl(), true)
 			if err != nil {
 				return err
 			}
@@ -1092,6 +1129,17 @@ func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string)
 }
 
 func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest) (startedLifecycle, error) {
+	return r.startDestroySessionWithPreparation(ctx, sessionID, branch, kind, index, request, true)
+}
+
+// The phone already accepted its destroy under a hold. It cannot wait for
+// preparation; a missing helper is reported and prepared after that hold ends.
+func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest, prepare bool) (startedLifecycle, error) {
+	if prepare {
+		if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
+			return startedLifecycle{}, err
+		}
+	}
 	requestedSessionID := sessionID
 	return r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID, struct {
 		V0 bool
@@ -1305,6 +1353,17 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 					state.indexBeforeDestroy(ctx, sessionID)
 				}
 				if err := state.stopSubagentsWithLoss(ctx, children, kind, &requestedSessionID, loss); err != nil {
+					_, settleErr := blocking(ctx, func() (struct{}, error) {
+						loaded, loadErr := controller.ControllerLoad()
+						if loadErr != nil {
+							return struct{}{}, loadErr
+						}
+						loaded.SettleFailedDestroy(sessionID)
+						return struct{}{}, nil
+					})
+					if settleErr != nil {
+						slog.Warn("could not settle failed destroy after child cleanup", "session_id", sessionID, "error", settleErr)
+					}
 					return nil, err
 				}
 				if !retired {

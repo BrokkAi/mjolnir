@@ -649,7 +649,7 @@ func TestStartupCleanupReloadFailureRemainsPendingForRetry(t *testing.T) {
 	if err := os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state.resumeStartupCleanups(t.Context(), true)
+	state.resumeStartupCleanups(t.Context(), t.Context(), true)
 	pollDaemonTest(t, 30*time.Second, "startup cleanup retry warning", func() bool {
 		return strings.Contains(logs.String(), "failed startup cleanup remains pending; retry in 30s")
 	})
