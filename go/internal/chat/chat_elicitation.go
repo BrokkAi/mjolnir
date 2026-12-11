@@ -1003,6 +1003,8 @@ func (d *elicitationDialog) handleKeyInView(key tea.KeyMsg) *core.ElicitationRes
 					d.focusControl(d.currentQuestion)
 					d.optionCursors[display.field] = choice
 					d.pickOption(display, choice)
+					// A pick answers what an earlier Enter reported missing.
+					d.error = nil
 				}
 				if selectable {
 					return nil

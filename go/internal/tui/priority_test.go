@@ -3377,3 +3377,25 @@ func TestPriorityKeepsTheActiveCardInViewWhenACardAboveGrows(t *testing.T) {
 		t.Fatalf("after the card above grew the keyboard is on %q:\n%s", got, strings.Join(lines, "\n"))
 	}
 }
+
+// A waiting session can reach Decisions through its pending requests before
+// any card is published; its card still names the request and its kind.
+func TestPriorityDecisionsNamesAnUnpublishedPermission(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := booleanQuestion("q1", false)
+	request.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	title := "Run the database migration?"
+	request.Title = &title
+	detail := mutableSessionDetail(dashboard, "q1")
+	ordinal := uint64(1)
+	detail.pendingElicitations = []core.ElicitationRequest{request}
+	detail.pendingElicitationsAppliedEventOrdinal = &ordinal
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	text := strings.Join(newRatatuiTestTerminal(120, 44).drawCombined(dashboard, map[string]*chat.ActiveChat{}), "\n")
+	for _, want := range []string{"PERMISSION", title} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in the unpublished card:\n%s", want, text)
+		}
+	}
+}

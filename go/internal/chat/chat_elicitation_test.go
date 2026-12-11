@@ -949,6 +949,13 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			elClickCellAt(dragged, yesColumn, yesRow, start)
 			dragged.handleMouseAt(tea.MouseClickMsg{X: noColumn, Y: noRow, Button: tea.MouseLeft}, start.Add(50*time.Millisecond))
 			draggedSubmit := dragged.handleMouseAt(tea.MouseReleaseMsg{X: yesColumn, Y: yesRow, Button: tea.MouseLeft}, start.Add(100*time.Millisecond))
+			shortcut := newElicitationDialog(request)
+			elKey(shortcut, tea.KeyEnter, 0)
+			elKey(shortcut, '1', tea.ModAlt)
+			shortcutError := "none"
+			if shortcut.error != nil {
+				shortcutError = *shortcut.error
+			}
 			kept := newElicitationDialog(request)
 			elKey(kept, ' ', 0)
 			elKey(kept, tea.KeyDown, 0)
@@ -960,6 +967,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 				"Down then Enter: " + elOptionResponseDebug(movedSubmit),
 				"Wheel over the options then Enter: " + elOptionResponseDebug(wheeledSubmit),
 				"Click No then Enter: " + elOptionResponseDebug(clickedSubmit),
+				"Enter with nothing picked, then Alt+1: error=" + core.RustDebugString(shortcutError),
 				"Double-click Yes: " + elOptionResponseDebug(doubledSubmit),
 				"Click Yes, then press on No and release on Yes: " + elOptionResponseDebug(draggedSubmit) + ", value=" + elFieldValueDebug(dragged.values[0]),
 				"Space, Down, Enter: " + elOptionResponseDebug(keptSubmit),

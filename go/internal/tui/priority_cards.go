@@ -363,10 +363,9 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 func (c *streamContext) addElicitationCard(stream *priorityStream, index int, entry *NotificationEntry, active bool) int {
 	dashboard := c.dashboard
 	sessionID := dashboard.notificationFormDestination(entry)
-	requestID := ""
-	if entry.published != nil && entry.published.Form != nil {
-		requestID = entry.published.Form.RequestID
-	}
+	// The published form names the request, or, before any card is
+	// published, the session's pending requests do.
+	requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
 	formOpen := false
 	natural := 0
 	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.SelectElicitationRequest(requestID) {

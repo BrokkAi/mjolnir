@@ -459,6 +459,7 @@ Enter on a form that carries a default: response=None, error="Permission is requ
 Down then Enter: None
 Wheel over the options then Enter: None
 Click No then Enter: Some(Accept { content: {"choice": String("reject")} })
+Enter with nothing picked, then Alt+1: error="none"
 Double-click Yes: Some(Accept { content: {"choice": String("allow-once")} })
 Click Yes, then press on No and release on Yes: None, value=Single(Some(0))
 Space, Down, Enter: Some(Accept { content: {"choice": String("allow-once")} })
