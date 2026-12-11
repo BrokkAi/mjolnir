@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -353,10 +354,10 @@ func ConfigureGithubCLI(root string, environment map[string]string, savedHome, e
 type launcherInstaller func(bin string, names ...string) error
 
 func configureGitSetup(root, tokenPath string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool) error {
-	return configureGitSetupWithInstaller(root, tokenPath, environment, savedHome, extraGlobalInclude, noGithubCredentials, installLaunchers)
+	return configureGitSetupWithInstaller(context.Background(), root, tokenPath, environment, savedHome, extraGlobalInclude, noGithubCredentials, installLaunchers)
 }
 
-func configureGitSetupWithInstaller(root, tokenPath string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool, install launcherInstaller) error {
+func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool, install launcherInstaller) error {
 	paths := newGithubCliPaths(root)
 	bin := paths.bin
 	if gitEnvIsSymlink(bin) {
@@ -414,14 +415,14 @@ func configureGitSetupWithInstaller(root, tokenPath string, environment map[stri
 		return err
 	}
 	if noGithubCredentials {
-		return configureGitWithoutCredentials(root, environment, &paths, savedHome, extraGlobalInclude, install)
+		return configureGitWithoutCredentials(ctx, root, environment, &paths, savedHome, extraGlobalInclude, install)
 	}
 	return configureGitConfigFile(root, environment, &paths, savedHome, extraGlobalInclude)
 }
 
 // gitAuthorIdentity retains identity without including any source
 // authentication settings.
-func gitAuthorIdentity(root string, environment map[string]string, savedHome, extraGlobalInclude *string) ([]gitConfigEntry, error) {
+func gitAuthorIdentity(ctx context.Context, root string, environment map[string]string, savedHome, extraGlobalInclude *string) ([]gitConfigEntry, error) {
 	var arguments []string
 	if extraGlobalInclude != nil {
 		arguments = append(arguments, "-c", "include.path="+*extraGlobalInclude)
@@ -438,7 +439,7 @@ func gitAuthorIdentity(root string, environment map[string]string, savedHome, ex
 	if savedHome != nil {
 		command.Env = append(command.Env, "HOME="+*savedHome)
 	}
-	output, err := core.RunWithInput(command, nil)
+	output, err := core.CaptureWithInput(ctx, command, nil)
 	if err != nil {
 		return nil, fmt.Errorf("read Git author identity for a credential-free session: %w", err)
 	}
@@ -529,8 +530,8 @@ PATH=$script_dir:$PATH
 export PATH
 `
 
-func configureGitWithoutCredentials(root string, environment map[string]string, paths *GithubCliPaths, savedHome, extraGlobalInclude *string, install launcherInstaller) error {
-	entries, err := gitAuthorIdentity(root, environment, savedHome, extraGlobalInclude)
+func configureGitWithoutCredentials(ctx context.Context, root string, environment map[string]string, paths *GithubCliPaths, savedHome, extraGlobalInclude *string, install launcherInstaller) error {
+	entries, err := gitAuthorIdentity(ctx, root, environment, savedHome, extraGlobalInclude)
 	if err != nil {
 		return err
 	}

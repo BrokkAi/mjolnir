@@ -676,14 +676,18 @@ type preparationStepBudget struct {
 	timeout   time.Duration
 }
 
-// newPreparationStepBudget starts a step. Under a preparation writer (ctx
-// from preparationWriterTrack) it is also the step the gate names.
+// newPreparationStepBudget starts a step; zero timeout leaves it unbounded.
+// Under a preparation writer it is also the step the gate names.
 func newPreparationStepBudget(ctx context.Context, step string, timeout time.Duration) preparationStepBudget {
 	startedAt := time.Now()
 	if gate, ok := ctx.Value(activePreparationKey{}).(*preparationGate); ok {
 		gate.setStep(step, startedAt)
 	}
-	return preparationStepBudget{step: step, startedAt: startedAt, deadline: startedAt.Add(timeout), timeout: timeout}
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = startedAt.Add(timeout)
+	}
+	return preparationStepBudget{step: step, startedAt: startedAt, deadline: deadline, timeout: timeout}
 }
 
 func (b *preparationStepBudget) remaining() time.Duration {
@@ -2627,9 +2631,19 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 		value, err := operation(stepCtx)
 		return result{value, err}
 	})
-	timer := time.NewTimer(budget.remaining())
-	defer timer.Stop()
+	var timeout <-chan time.Time
+	var cancelled <-chan struct{}
+	if budget.deadline.IsZero() {
+		cancelled = ctx.Done()
+	} else {
+		timer := time.NewTimer(budget.remaining())
+		defer timer.Stop()
+		timeout = timer.C
+	}
 	select {
+	case <-cancelled:
+		var zero T
+		return zero, fmt.Errorf("worker preparation step %s cancelled", budget.step)
 	case <-task.Done():
 		outcome, err := task.Join(context.Background())
 		if err != nil {
@@ -2637,7 +2651,7 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 			return zero, err
 		}
 		return outcome.value, outcome.err
-	case <-timer.C:
+	case <-timeout:
 		var zero T
 		return zero, budget.deadlineError()
 	}
@@ -2672,8 +2686,12 @@ func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparat
 	if ctx.Err() != nil {
 		return cancelled()
 	}
-	timer := time.NewTimer(time.Until(budget.deadline))
-	defer timer.Stop()
+	var timeout <-chan time.Time
+	if !budget.deadline.IsZero() {
+		timer := time.NewTimer(time.Until(budget.deadline))
+		defer timer.Stop()
+		timeout = timer.C
+	}
 	select {
 	case <-ctx.Done():
 		return cancelled()
@@ -2684,7 +2702,7 @@ func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparat
 			return zero, fmt.Errorf("worker preparation step %s stopped: %w", budget.step, joinErr)
 		}
 		return outcome.value, outcome.err
-	case <-timer.C:
+	case <-timeout:
 		stepCancel()
 		return zero, budget.deadlineError()
 	}
@@ -3507,12 +3525,22 @@ func prepareHarnessPrivate(
 		personConfigHome = &value
 	}
 	initialLaunch := status != nil
+	// Windows launcher installation waits on the shared worker store. That
+	// queue has no deadline; cancellation still stops its subprocess.
+	launcherTimeout := localPreparationStepTimeout
+	if sessionLaunchersArePrograms {
+		launcherTimeout = 0
+	}
+	launcherBudget, err := preparationStep(ctx, root, status, "launcher-preparation", launcherTimeout)
+	if err != nil {
+		return nil, err
+	}
 	gitSetupHandoff := newStepHandoff((*gitSetup).remove)
 	// The step owns the environment it edits (Rust moves it into the
 	// closure): a cancelled preparation assigns sessionEnvironment while the
 	// step it stopped waiting for may still be reading it.
 	gitEnvironment := sessionEnvironment
-	sessionEnvironment, err = boundedBlockingPreparationStep(ctx, &loginBudget, func(stepCtx context.Context) (_ map[string]string, err error) {
+	sessionEnvironment, err = boundedBlockingPreparationStep(ctx, &launcherBudget, func(stepCtx context.Context) (_ map[string]string, err error) {
 		if stepCtx.Err() != nil {
 			return nil, errors.New("preparation cancelled before resolving Git credentials")
 		}
@@ -3534,7 +3562,7 @@ func prepareHarnessPrivate(
 			return nil, err
 		}
 		tokenPath := filepath.Join(root, "github-token")
-		if err := configureGitSetupWithInstaller(setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials, install); err != nil {
+		if err := configureGitSetupWithInstaller(stepCtx, setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials, install); err != nil {
 			return nil, err
 		}
 		if initialLaunch && noGithubCredentials {

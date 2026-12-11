@@ -1,8 +1,8 @@
 // Port of the tests in mj-worker/src/worker_runtime/util_mcp/mod.rs,
 // cron.rs, monitor.rs and web_fetch.rs.
 //
-// Unix only: a Windows worker serves no utility MCP server (#1798), and its
-// monitors' shells have no process group to stop (monitor_windows.go).
+// Unix-only monitor process and HTTP fixtures. Shared utility service tests
+// run on both Unix and Windows in worker_runtime_util_mcp_service_test.go.
 
 //go:build unix
 

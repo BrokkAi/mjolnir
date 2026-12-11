@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -23,6 +26,29 @@ import (
 // The child calls the real store operations through the same argv contract as
 // worker windows-store, without requiring a Go toolchain on the test host.
 func init() {
+	if marker := os.Getenv("MJ_TEST_GIT_IDENTITY_STALL"); marker != "" && strings.EqualFold(strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe"), "git") {
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			os.Exit(2)
+		}
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
+	if path := os.Getenv("MJ_TEST_LAUNCHER_LOCK_HOLDER"); path != "" {
+		file, err := os.OpenFile(filepath.Join(path, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			os.Exit(2)
+		}
+		if err := windows.LockFileEx(windows.Handle(file.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, new(windows.Overlapped)); err != nil {
+			os.Exit(2)
+		}
+		if err := os.WriteFile(filepath.Join(path, "held"), nil, 0o600); err != nil {
+			os.Exit(2)
+		}
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
 	if os.Getenv("MJ_TEST_GIT_PIN_HELPER") != "1" {
 		return
 	}
@@ -47,6 +73,11 @@ func init() {
 			fmt.Println(value)
 		}
 	case "ensure":
+		if marker := os.Getenv("MJ_TEST_STORE_ENSURE_STARTED"); marker != "" {
+			if err = os.WriteFile(marker, nil, 0o600); err != nil {
+				break
+			}
+		}
 		err = workerstore.EnsureWindowsStoreEntry(*store, *digest)
 	case "link":
 		err = workerstore.LinkWindowsWorker(*store, *digest, *root)
@@ -220,4 +251,176 @@ func (e *launcherRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 	}
 	digest := sha256.Sum256(data)
 	return core.CommandOutput{Stdout: []byte(fmt.Sprintf("%x\n", digest))}, nil
+}
+
+// The store lock belongs to another process. It may outlive the login budget;
+// the visible launcher step has no deadline and cancellation ends its wait.
+func TestWindowsLauncherStoreWaitIsItsOwnCancellablePreparationStep(t *testing.T) {
+	t.Setenv("MJ_TEST_GIT_PIN_HELPER", "1")
+	root := core.ShortTempDir(t)
+	store := filepath.Join(root, "store")
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := filepath.Join(root, "hel.exe")
+	if err := os.Link(self, worker); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := workerstore.WindowsFileDigest(worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(store, digest, "hel.exe")
+	if err := os.MkdirAll(filepath.Dir(entry), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(worker, entry); err != nil {
+		t.Fatal(err)
+	}
+	holderCtx, stopHolder := context.WithCancel(context.Background())
+	holderDone := make(chan struct{})
+	var holderErr error
+	command := exec.Command(self)
+	command.Env = append(os.Environ(), "MJ_TEST_LAUNCHER_LOCK_HOLDER="+store)
+	go func() { _, holderErr = core.Capture(holderCtx, command); close(holderDone) }()
+	t.Cleanup(func() { stopHolder(); <-holderDone })
+	held := filepath.Join(store, "held")
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(held); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		select {
+		case <-holderDone:
+			t.Fatalf("lock holder exited before taking lock: %v", holderErr)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("lock holder did not acquire store lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ensureStarted := filepath.Join(store, "ensure-started")
+	t.Setenv("MJ_TEST_STORE_ENSURE_STARTED", ensureStarted)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	launch := launchConfig(root)
+	launch.WindowsWorkerStore = store
+	status := async.NewWatchCell(preparationSnapshot{})
+	done := make(chan error, 1)
+	go func() { _, err := prepareHarnessPrivate(ctx, root, &launch, nil, status, false); done <- err }()
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		snapshot := status.Borrow()
+		if state, ok := snapshot.state.(core.HarnessPreparationPreparing); ok && state.Step == "launcher-preparation" {
+			if !snapshot.stepDeadline.IsZero() {
+				t.Fatalf("store wait has a deadline: %v", snapshot.stepDeadline)
+			}
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("preparation ended before the launcher step: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("login did not reach the launcher step")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(ensureStarted); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("launcher stopped before entering the store: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("launcher did not enter the store operation")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("preparation did not wait for the held store: %v", err)
+	case <-time.After(250 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled launcher preparation succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("launcher preparation did not respond to cancellation")
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		setups, err := filepath.Glob(filepath.Join(root, gitSetupPrefix+"*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(setups) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("cancelled setup still exists: %v", setups)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestWindowsLauncherGitIdentityProbeCancels(t *testing.T) {
+	root := core.ShortTempDir(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(self, filepath.Join(root, "git.exe")); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "git-started")
+	t.Setenv("MJ_TEST_GIT_IDENTITY_STALL", marker)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := gitAuthorIdentity(ctx, root, nil, nil, nil); done <- err }()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Git probe stopped before cancellation: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Git identity probe did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled Git identity probe succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Git identity probe did not stop when cancelled")
+	}
 }

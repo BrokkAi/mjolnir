@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Launcher preparation reports its own step; Windows store-lock waits have no deadline and cancel with preparation. The live harness and enforcement checks remain pending.
+
 - [ ] (2026-12-11) Review fixes pass staging’s selected Windows store to the worker for local and SSH targets, and reserve launcher delegation for hel.exe so Git aliases keep their arguments.
 
 - [ ] (2026-12-11) Preparing store-pinned Windows launchers that delegate to the current root executable; native tests exercise bootstrap argv, promotion and pin cleanup. Live harness enforcement remains pending.
@@ -56,6 +58,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): launcher preparation has its own visible step. Windows store-lock queues have no deadline; cancelling preparation stops the store and Git identity subprocesses. POSIX launcher preparation retains its bounded step.
 
 - Decision (parent, 2026-12-11): the daemon staging path is the owner of the worker store selection. Persist that target path in an optional Windows-only launch field; the worker resolves only a home-relative SSH path against its home. Released POSIX workers see no new field, and no Windows worker has shipped (#1799). If the field is absent, fail clearly; recovery refreshes the launch before restart. Local Windows recovery of a pre-field launch config depends on #2012. The launch config, staging and new test files are otherwise unassigned and included under the standing ownership rule.
 
