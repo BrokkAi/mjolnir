@@ -387,4 +387,52 @@ describe('Workspaces dashboard', () => {
     });
     expect(await screen.findByText('Second child')).toBeInTheDocument();
   });
+
+  it('shows loading instead of absent/empty copy while an excluded parent loads, and surfaces fetch errors', async () => {
+    hydrate([]);
+    let resolveParent!: (response: Response) => void;
+    mockFetch({
+      '/api/v1/sessions/p-excluded/row': () =>
+        new Promise<Response>(resolve => {
+          resolveParent = resolve;
+        }),
+      '/api/v1/viewer/sessions': () =>
+        jsonResponse({
+          sessions: [
+            liveRow('c1', { title: 'Parked child', workspace_id: 'w1', subagent_parent_id: 'p-excluded' }),
+          ],
+          total: 1,
+          has_more: false,
+        }),
+    });
+
+    const view = render(<DashboardView subagentParentId="p-excluded" />);
+    expect(screen.getByText('Loading sessions…')).toBeInTheDocument();
+    expect(screen.queryByText(/no longer available/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('No sub-agents yet')).not.toBeInTheDocument();
+
+    await act(async () =>
+      resolveParent(
+        jsonResponse({
+          row: liveRow('p-excluded', {
+            title: 'Excluded parent',
+            workspace_id: 'w1',
+            lifecycle: 'suspended',
+            subagent_session_ids: ['c1'],
+          }),
+        }),
+      ),
+    );
+    expect(await screen.findByText('Parked child')).toBeInTheDocument();
+    expect(screen.queryByText('Loading sessions…')).not.toBeInTheDocument();
+    view.unmount();
+
+    mockFetch({
+      '/api/v1/sessions/p-missing/row': () => jsonResponse({ error: 'session not found' }, { status: 404 }),
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [], total: 0, has_more: false }),
+    });
+    render(<DashboardView subagentParentId="p-missing" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the parent session:.*session not found/);
+    expect(screen.queryByText('No sub-agents yet')).not.toBeInTheDocument();
+  });
 });

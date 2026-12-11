@@ -117,6 +117,8 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
     );
   }, [parent, reviewer, rows, children, subagentParentId, workspaceId]);
 
+  const parentPending = Boolean(subagentParentId && !parent && (detailLoading || !detailError));
+  const parentFailed = Boolean(subagentParentId && !parent && !detailLoading && detailError);
   const notices = (noticesValue ?? []).filter(notice => !dismissedNotices.has(notice.id));
   const launchFailures = (failuresValue ?? []).filter(
     failure => !dismissedFailures.has(failure.id),
@@ -311,20 +313,23 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         </section>
       )}
 
-      {subagentParentId && !parent && (
+      {parentFailed ? (
         <p role="alert" className="rounded-xl border border-danger/50 bg-danger/10 p-3 text-sm text-danger">
-          {t('This parent session is no longer available.')}
+          {tf('Could not load the parent session: %s', detailError ?? '')}
         </p>
-      )}
-      {subagentParentId && parent && (detailLoading || detailError) && visibleSessions.length === 0 && (
-        <p className="text-sm text-muted">
-          {detailError ? tf('Could not load the parent session: %s', detailError) : t('Loading sessions…')}
+      ) : subagentParentId && parent && detailError && !detailLoading && visibleSessions.length === 0 ? (
+        <p role="alert" className="text-sm text-danger">
+          {tf('Could not load the parent session: %s', detailError)}
+        </p>
+      ) : (parentPending || (subagentParentId && visibleSessions.length === 0 && (detailLoading || page.loading))) && (
+        <p role="status" className="text-sm text-muted">
+          {t('Loading sessions…')}
         </p>
       )}
 
       {page.error && <div role="alert">{page.error} <button type="button" disabled={page.loading} onClick={page.retry}>{t('Retry')}</button></div>}
       {visibleSessions.length === 0 ? (
-        !page.error && !page.loading && (
+        !page.error && !page.loading && !parentPending && !parentFailed && (
           <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
             <FolderKanban className="size-9 text-muted" aria-hidden />
             <h2 className="text-lg font-semibold text-fg">

@@ -216,3 +216,41 @@ it('refreshes filtered scope=stopped pages on parked-child catalog changes', asy
   await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['child-2']));
   expect(calls).toBe(2);
 });
+
+it('reports loading=true synchronously on initial render and query changes for enabled queries, and loading=false when disabled', async () => {
+  const pending: Array<(response: Response) => void> = [];
+  mockFetch({
+    '/api/v1/viewer/sessions': () => new Promise<Response>(resolve => pending.push(resolve)),
+  });
+  const observed: Array<{ workspace: string | null; loading: boolean }> = [];
+  const { result, rerender } = renderHook(
+    ({ workspace }: { workspace: string | null }) => {
+      const page = useViewerSessionsPage(workspace ? { scope: 'suspended', workspace_id: workspace } : null);
+      observed.push({ workspace, loading: page.loading });
+      return page;
+    },
+    { initialProps: { workspace: 'w1' as string | null } },
+  );
+  // First synchronous render before effects flush must report loading=true.
+  expect(observed[0]).toEqual({ workspace: 'w1', loading: true });
+  await waitFor(() => expect(pending).toHaveLength(1));
+  await act(async () => pending[0](jsonResponse({ sessions: [liveRow('s1')], total: 1, has_more: false })));
+  await waitFor(() => expect(result.current.loading).toBe(false));
+
+  const beforeChange = observed.length;
+  rerender({ workspace: 'w2' });
+  expect(observed[beforeChange]).toEqual({ workspace: 'w2', loading: true });
+
+  const beforeDisable = observed.length;
+  rerender({ workspace: null });
+  expect(observed[beforeDisable]).toEqual({ workspace: null, loading: false });
+  expect(result.current.loading).toBe(false);
+
+  const disabledObserved: boolean[] = [];
+  renderHook(() => {
+    const page = useViewerSessionsPage({ scope: 'suspended' }, { enabled: false });
+    disabledObserved.push(page.loading);
+    return page;
+  });
+  expect(disabledObserved[0]).toBe(false);
+});

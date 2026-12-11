@@ -315,9 +315,11 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
           />
           {t('All workspaces')}
         </label>
-        <span className="text-xs text-muted">
-          {tn(visibleTotal, '%d suspended session', '%d suspended sessions', visibleTotal)}
-        </span>
+        {((!page.loading && !page.error) || visibleSuspended.length > 0) && (
+          <span className="text-xs text-muted">
+            {tn(visibleTotal, '%d suspended session', '%d suspended sessions', visibleTotal)}
+          </span>
+        )}
       </div>
 
       <ul className="flex flex-col gap-1.5" aria-label={t('Suspended sessions')}>
@@ -345,7 +347,12 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
       </ul>
       {page.error && <div role="alert"><p>{page.error}</p><button type="button" onClick={page.retry}>{t('Retry')}</button></div>}
       {page.hasMore && <button type="button" disabled={page.loading} onClick={page.loadMore}>{t('Load more')}</button>}
-      {!visibleSuspended.length && (
+      {!visibleSuspended.length && page.loading && (
+        <p className="rounded-lg border border-line bg-surface p-4 text-sm text-muted" role="status">
+          {t('Loading…')}
+        </p>
+      )}
+      {!visibleSuspended.length && !page.loading && !page.error && (
         <p className="rounded-lg border border-line bg-surface p-4 text-sm text-muted">
           {allWorkspaces ? t('No suspended sessions.') : t('No suspended sessions in this workspace.')}
         </p>
@@ -373,7 +380,12 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
             )}
           </div>
 
-          {!selected && <p className="text-sm text-muted">{t('This session is no longer in the snapshot.')}</p>}
+          {!selected && !detailLoading && !detailError && (
+            <p className="flex items-center gap-2 text-sm text-muted" role="status">
+              <LoaderCircle className="size-4 animate-spin" aria-hidden />
+              {t('Loading session details…')}
+            </p>
+          )}
           {selected && isSummaryRow(selected) && !detailLoading && !detailError && (
             <p className="text-sm text-muted">{t('Loading session details…')}</p>
           )}
@@ -383,7 +395,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
               {t('Loading session details…')}
             </p>
           )}
-          {detailError && (
+          {!detailLoading && detailError && (
             <div className="flex flex-col items-start gap-2" role="alert">
               <p className="text-sm text-danger">{detailError}</p>
               <button

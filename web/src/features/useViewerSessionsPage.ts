@@ -21,7 +21,7 @@ type PageData = Omit<ViewerSessionsPageState, 'loadMore' | 'retry' | 'refresh'> 
   nextCursor?: string;
   failedCursor?: string;
 };
-const emptyPage = (queryKey = ''): PageData => ({ queryKey, rows: [], total: 0, loading: false, error: '', hasMore: false });
+const emptyPage = (queryKey = '', loading = false): PageData => ({ queryKey, rows: [], total: 0, loading, error: '', hasMore: false });
 
 export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, options?: { enabled?: boolean; limit?: number }): ViewerSessionsPageState {
   const scopeEpoch = useSessionStore(state => {
@@ -47,7 +47,7 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
   const params = useMemo(() => scope ? { scope, workspace_id: workspaceId, parent_id: parentId, child_kind: childKind, q, limit } : null,
     [scope, workspaceId, parentId, childKind, q, limit]);
   const key = JSON.stringify([enabled, scope, workspaceId, parentId, childKind, q, limit]);
-  const [page, setPage] = useState<PageData>(() => emptyPage(key));
+  const [page, setPage] = useState<PageData>(() => emptyPage(key, enabled));
   const pageRef = useRef(page);
   pageRef.current = page;
   const generation = useRef(0);
@@ -116,13 +116,13 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
       pagesLoaded.current = 1;
       failedReplay.current = false;
       controller.current = null;
-      setPage(emptyPage(key));
+      setPage(emptyPage(key, false));
       return;
     }
     if (changed) {
       pagesLoaded.current = 1;
       failedReplay.current = false;
-      setPage(emptyPage(key));
+      setPage(emptyPage(key, true));
     }
     const request = new AbortController();
     controller.current = request;
@@ -154,6 +154,6 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
     fetchPage(pageRef.current.failedCursor, request, generation.current, failedReplay.current);
   }, [fetchPage]);
   const refresh = useCallback(() => setRefreshEpoch(value => value + 1), []);
-  const visible = page.queryKey === key ? page : emptyPage(key);
+  const visible = page.queryKey === key ? page : emptyPage(key, enabled);
   return { rows: visible.rows, total: visible.total, loading: visible.loading, error: visible.error, hasMore: visible.hasMore, loadMore, retry, refresh };
 }

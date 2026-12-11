@@ -187,6 +187,44 @@ describe('resume and session history', () => {
     expect(urls().some(url => url.includes('cursor=page-2'))).toBe(true);
   });
 
+  it('shows loading and error states instead of empty or absent copy while suspended pages and details load', async () => {
+    seedStore([]);
+    let resolvePage!: (response: Response) => void;
+    let resolveDetail!: (response: Response) => void;
+    mockFetch({
+      '/api/v1/viewer/sessions': () =>
+        new Promise<Response>(resolve => {
+          resolvePage = resolve;
+        }),
+      '/api/v1/sessions/s-deep/row': () =>
+        new Promise<Response>(resolve => {
+          resolveDetail = resolve;
+        }),
+    });
+
+    const view = render(<SuspendedSessions workspaceId="w1" sessionId="s-deep" />);
+    expect(screen.getByText('Loading…')).toBeInTheDocument();
+    expect(screen.queryByText(/No suspended sessions/)).not.toBeInTheDocument();
+    expect(screen.queryByText('0 suspended sessions')).not.toBeInTheDocument();
+    expect(screen.getByText('Loading session details…')).toBeInTheDocument();
+    expect(screen.queryByText(/no longer in the snapshot/i)).not.toBeInTheDocument();
+
+    await act(async () => resolvePage(jsonResponse({ error: 'catalog unavailable' }, { status: 500 })));
+    await act(async () => resolveDetail(jsonResponse({ error: 'row missing' }, { status: 404 })));
+    expect(await screen.findByText('catalog unavailable')).toBeInTheDocument();
+    expect(screen.getByText('row missing')).toBeInTheDocument();
+    expect(screen.queryByText(/No suspended sessions/)).not.toBeInTheDocument();
+    expect(screen.queryByText('0 suspended sessions')).not.toBeInTheDocument();
+    view.unmount();
+
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [], total: 0, has_more: false }),
+    });
+    render(<SuspendedSessions workspaceId="w1" />);
+    expect(await screen.findByText('No suspended sessions in this workspace.')).toBeInTheDocument();
+    expect(screen.getByText('0 suspended sessions')).toBeInTheDocument();
+  });
+
   it('runs the resume preflight, shows a raw-checkout conversion, and acknowledges before resuming', async () => {
     seedStore([suspendedSummary()]);
     const bodies: Record<string, unknown>[] = [];

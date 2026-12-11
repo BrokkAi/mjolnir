@@ -200,13 +200,12 @@ function SessionLine({ row, label, active }: { row: SessionRow; label: string; a
 
 function Review({ session }: { session: SessionRow }) {
   const rows = useSessionStore(state => state.sessionsById);
-  const root = useSessionStore(state => (session.subagent_parent_id && selectSessionRow(state, session.subagent_parent_id)) || session);
-  const page = useViewerSessionsPage({ scope: 'children', parent_id: root.id, child_kind: 'reviewer' });
+  const page = useViewerSessionsPage({ scope: 'children', parent_id: session.id, child_kind: 'reviewer' });
   const children = { ...Object.fromEntries(page.rows.map(row => [row.id, row])), ...rows };
   const config = useSessionStore(state => state.meta?.review_config);
   const detail = session.detail === false ? undefined : session;
   const review = detail?.turn_review;
-  const reviewers = (root.reviewer_session_ids ?? []).map(id => children[id]).filter((row): row is SessionRow => Boolean(row));
+  const reviewers = (session.reviewer_session_ids ?? []).map(id => children[id]).filter((row): row is SessionRow => Boolean(row));
   const start = () =>
     void useSessionStore
       .getState()

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { BarChart3, Bell, CircleHelp, Columns2, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
@@ -248,6 +248,12 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
     }
     return 0;
   }, [commands, selectedId]);
+  const activeId = active >= 0 ? commands[active].id : null;
+  // Pin the currently highlighted command ID (initial match or fallback if the
+  // prior item disappeared) so arriving async search results cannot shift Enter.
+  useLayoutEffect(() => {
+    if (activeId !== selectedId) setSelectedId(activeId);
+  }, [activeId, selectedId]);
   const run = (command?: Command) => {
     if (!command) return;
     close();

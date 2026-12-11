@@ -132,6 +132,7 @@ export function visibleSessionIds(): string[] {
 
 interface RowProps {
   row: SessionRow;
+  parentRow?: SessionRow;
   tree: Tree;
   depth: number;
   now: number;
@@ -139,7 +140,7 @@ interface RowProps {
   serverMatched: ReadonlySet<string>;
 }
 
-function Row({ row, tree, depth, now, meta, serverMatched }: RowProps) {
+function Row({ row, parentRow, tree, depth, now, meta, serverMatched }: RowProps) {
   const collapsed = useDesktop(state => state.collapsed);
   const filter = useDesktop(state => state.filter);
   const groupBy = useDesktop(state => state.groupBy);
@@ -157,7 +158,7 @@ function Row({ row, tree, depth, now, meta, serverMatched }: RowProps) {
   const waitingKids = kids.filter(kid => rank(tree.treeAttention(kid)) <= 2).length;
   const child = depth > 0;
   const isReviewer = child && Boolean(meta) && row.subagent_parent_id !== undefined &&
-    Boolean(selectSessionRow(useSessionStore.getState(), row.subagent_parent_id)?.reviewer_session_ids?.includes(row.id));
+    Boolean((parentRow ?? selectSessionRow(useSessionStore.getState(), row.subagent_parent_id))?.reviewer_session_ids?.includes(row.id));
 
   return (
     <>
@@ -250,7 +251,7 @@ function Row({ row, tree, depth, now, meta, serverMatched }: RowProps) {
           <SessionMenuButton sessionId={row.id} row={row} from="row" size={13} tabStop={false} className="rounded p-0.5 hover:text-fg" />
         </div>
       </div>
-      {!folded && kids.map(kid => <Row key={kid.id} row={kid} tree={tree} depth={depth + 1} now={now} meta={meta} serverMatched={serverMatched} />)}
+      {!folded && kids.map(kid => <Row key={kid.id} row={kid} parentRow={row} tree={tree} depth={depth + 1} now={now} meta={meta} serverMatched={serverMatched} />)}
     </>
   );
 }

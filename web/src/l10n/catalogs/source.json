@@ -3531,6 +3531,7 @@
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx",
         "web/src/features/usage/UsageView.tsx"
       ]
     },
@@ -6356,11 +6357,6 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
-    "This parent session is no longer available.": {
-      "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
-      ]
-    },
     "This question is no longer waiting.": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
@@ -6446,11 +6442,6 @@
     "This session is no longer available, so the action cannot be prepared.": {
       "in": [
         "web/src/features/lifecycle/SessionActionModal.tsx"
-      ]
-    },
-    "This session is no longer in the snapshot.": {
-      "in": [
-        "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
     "This session is not accepting messages right now.": {

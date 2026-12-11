@@ -19,7 +19,7 @@ You can observe the improvement both by opening the web viewer against a large s
 - [x] (2026-12-10 21:05Z) Milestone 1: Scoped browser snapshot/SSE feed to live + exceptional sessions with incremental `O(delta)` `browserFeedScope`, direct intern-key hashing, metadata caching, and paginated `GET /api/v1/viewer/sessions`.
 - [x] (2026-12-10 21:03Z) Milestone 2: Reused the persistent writer connection in `database_prompts.go` and decoupled prompt submission from SQLite write latency via non-blocking writer-owned prompt-history queueing (`EnqueueUserPrompt`, `FlushUserPrompts`, atomic shutdown close-on-empty drain).
 - [x] (2026-12-10 21:14Z) Milestone 3: Updated `web/` and `desktop/` for on-demand stopped/suspended/child sessions (`onDemandSessionsById` + `selectSessionRow`), incremental `useSessionStore` state and `O(1)` `useAttentionCount`, render/reflow guards, and `O(L)` block-split streaming Markdown.
-- [ ] Milestone 4: Rebuilt `go/internal/server/data/web/dist`, validated Go (`store`, `server`, `daemon`), web (381 Vitest tests, typecheck, l10n), and desktop (10/10) suites plus post-fix benchmarks; remaining: final Round 19 review and push to `origin/master`.
+- [ ] Milestone 4: Rebuilt `go/internal/server/data/web/dist`, validated Go (`store`, `server`, `daemon`), web (384 Vitest tests, typecheck, l10n), and desktop (10/10) suites plus post-fix benchmarks; remaining: final Round 22 review and push to `origin/master`.
 
 ## Surprises & Discoveries
 
@@ -120,6 +120,10 @@ You can observe the improvement both by opening the web viewer against a large s
 - Decision: In filtered `GET /api/v1/viewer/sessions?scope=stopped&q=...`, collect, sort, count (`total`), slice (`page`), and cursor (`next_cursor`) direct matches only, then append each selected page hit's connected excluded ancestor chain (walking through live intermediates, cycle-guarded, stopping on missing or out-of-workspace parents) as context on the same page.
   Rationale: Selected by the user on the Round-18 review check-in (`dec_1939eb2896e5de27f315393f7a5fb8e1`, incorporating Oracle's fan-out warning). Keeps matching parked children attached to their ancestors on every page without splitting across pages or fanning out thousands of matching siblings under one root.
   Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 18 check-in)
+
+- Decision: Fix all five Round-21 UI precision findings directly without changing Go or adding new mechanisms: scope `desktop/SidePanel.tsx` `Review` to `session.id` / `session.reviewer_session_ids`; pin the active command ID via `useLayoutEffect` in `desktop/Chrome.tsx` `CommandPalette` on initial match and disappear-fallback; pass `parentRow` down recursive `desktop/Sidebar.tsx` rows for reviewer badge detection; initialize `useViewerSessionsPage.ts` `loading` from `enabled` (both initial state and query-key reset) and gate loading/error/empty/count copy in `DashboardView.tsx` and `SuspendedSessions.tsx`.
+  Rationale: Selected by the user on the Round-21 review check-in (`dec_17b07962945c5e42df2bbdb38bc96f71`, after Oracle verified all five findings).
+  Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 21 check-in)
 
 ## Outcomes & Retrospective
 
