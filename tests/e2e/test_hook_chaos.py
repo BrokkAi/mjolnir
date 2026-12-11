@@ -380,13 +380,8 @@ def run_hook(lab: Lab, hook: str) -> None:
         checkout = lab.project / ".mj" / "clones" / session_id
         (checkout / "restore-sentinel").write_text("last published contents\n")
         lab.git_output(["add", "restore-sentinel"], checkout)
-        status, result = lab.request("POST", "/api/v1/actions", {
-            "action": "suspend", "session_id": session_id,
-            "discard_untracked": "None", "abort_operations": "None",
-            "without_checkpoint": False,
-        })
-        if status != 202:
-            raise ScenarioFailure(f"suspend returned {status}: {result!r}")
+        # The session's startup can still be settling when it reads running.
+        lab.suspend_when_quiet(session_id)
         wait_hook(lab, hook)
         with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
             table = "session_mirror_seals" if hook == "live_suspend_seal_committed" else "session_suspend_generations"
