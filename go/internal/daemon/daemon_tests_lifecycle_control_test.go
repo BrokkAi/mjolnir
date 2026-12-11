@@ -92,38 +92,6 @@ func TestCreateCancellationAndCommitHaveOneWinner(t *testing.T) {
 	}
 }
 
-// Failure rollback and a concurrent commit must have one winner, while a
-// later real failure still owns the outcome after an external cancellation.
-func TestFailureCancellationOwnsOutcomeAndCannotOverrideCommit(t *testing.T) {
-	control := NewLifecycleControl()
-	if !control.RequestCancel("person cancel") || !control.cancelForFailure("publication failed") {
-		t.Fatal("expected cancellation and failure rollback to be accepted")
-	}
-	if external, failure := control.cancellationDisposition(); external || !failure {
-		t.Fatalf("disposition = external %v, failure %v", external, failure)
-	}
-	if !control.cancelAccepted() || !control.Cancelled.Load() || control.GrantCommit() {
-		t.Fatal("failure rollback must stop work and prevent commit")
-	}
-	for range 32 {
-		control := NewLifecycleControl()
-		var arrived sync.WaitGroup
-		arrived.Add(2)
-		failed := make(chan bool, 1)
-		go func() {
-			arrived.Done()
-			arrived.Wait()
-			failed <- control.cancelForFailure("publication failed")
-		}()
-		arrived.Done()
-		arrived.Wait()
-		committed := control.GrantCommit()
-		if failure := <-failed; committed == failure {
-			t.Fatalf("commit = %v, failure rollback = %v: exactly one must win", committed, failure)
-		}
-	}
-}
-
 // An operation that sees `cancelled` set by shutdown must also see that
 // shutdown stopped it, or it would take the daemon's exit for a person's
 // cancel and record a rollback. Shutdown is published before the flag.

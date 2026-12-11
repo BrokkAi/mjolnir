@@ -7,7 +7,6 @@ package daemon
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -24,28 +23,6 @@ import (
 
 	schema "github.com/BrokkAi/acp-go/schema"
 )
-
-func TestPublicationFailureSurvivesCancellation(t *testing.T) {
-	for range 32 {
-		control := NewLifecycleControl()
-		sender, receiver := async.NewOneshot[async.Result[struct{}]]()
-		failure := errors.New("publication failed")
-		if !sender.Send(async.Result[struct{}]{Err: failure}) || !control.cancelForFailure("publication failed") {
-			t.Fatal("publication and its rollback must be accepted")
-		}
-		err, failed := awaitCreatePublication(t.Context(), receiver, &control)
-		if !failed || !errors.Is(err, failure) {
-			t.Fatalf("publication error = %v, failure = %v", err, failed)
-		}
-	}
-	control := NewLifecycleControl()
-	sender, receiver := async.NewOneshot[async.Result[struct{}]]()
-	defer sender.Drop()
-	control.RequestCancel("person cancel")
-	if err, failed := awaitCreatePublication(t.Context(), receiver, &control); err == nil || failed {
-		t.Fatalf("external cancellation error = %v, failure = %v", err, failed)
-	}
-}
 
 // pollDaemonTest runs condition every 10 ms until it holds, and fails the
 // test with what when it still does not after bound. The bound only keeps a

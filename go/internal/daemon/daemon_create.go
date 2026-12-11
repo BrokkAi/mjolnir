@@ -921,7 +921,6 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 		requestKey = &key
 	}
 	start := lifecycleStartRequest("", nil, &control)
-	start.scheduledAt = scheduledAt
 	start.requestKey = requestKey
 	if automatic {
 		start = start.automatic()
@@ -965,10 +964,8 @@ func endAcceptanceWithLifecycle(what string, sessionID string, result lifecycleW
 func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.SessionRecord, requestKey string, control LifecycleControl) (startedLifecycle, error) {
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	scheduledAt := time.Now()
-	start := lifecycleStartRequest(requestKey, nil, &control)
-	start.scheduledAt = scheduledAt
 	started, err := r.admitPreparedLifecycle(ctx, record.ID, lifecycleKindCreate,
-		start, acceptance,
+		lifecycleStartRequest(requestKey, nil, &control), acceptance,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			defer accepted.Close()
 			cancelled := control.Cancelled
@@ -1088,13 +1085,12 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	}
 	publicationTiming := workerlaunch.NewLaunchPhaseTimer(sessionID, "await publication")
 	var publicationError error
-	var publicationFailed bool
 	if inputs.publication != nil {
-		publicationError, publicationFailed = awaitCreatePublication(ctx, inputs.publication, &control)
+		publicationError = awaitCreatePublication(ctx, inputs.publication, &control)
 	}
 	publicationTiming.End()
-	if publicationFailed {
-		control.cancelForFailure("session publication failed")
+	if publicationError != nil {
+		control.RequestCancel("session publication failed")
 	}
 	executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 	// The commit and the write that marks the session running
@@ -1147,30 +1143,20 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 // awaitCreatePublication waits until the phone was told the session exists,
 // and answers why it was not, if it was not. A create cancelled meanwhile
 // stops waiting.
-func awaitCreatePublication(ctx context.Context, receiver publication, control *LifecycleControl) (error, bool) {
+func awaitCreatePublication(ctx context.Context, receiver publication, control *LifecycleControl) error {
 	cancelled, stopWatching := watchCancelled(ctx, control)
 	defer stopWatching()
-	receive := func() (error, bool) {
-		published, _, err := receiver.TryRecv()
-		if err != nil {
-			return fmt.Errorf("session publication owner stopped: %w", err), true
-		}
-		return published.Err, published.Err != nil
-	}
 	select {
 	case <-receiver.Ready():
-		return receive()
-	case <-cancelled:
-		// A publication failure sends its reason before stopping work. Keep
-		// that reason when both the reply and cancellation are ready.
-		select {
-		case <-receiver.Ready():
-			return receive()
-		default:
-			return errors.New("session creation cancelled before publication"), false
+		published, err := receiver.Recv(ctx)
+		if err != nil {
+			return fmt.Errorf("session publication owner stopped: %w", err)
 		}
+		return published.Err
+	case <-cancelled:
+		return errors.New("session creation cancelled before publication")
 	case <-ctx.Done():
-		return ctx.Err(), false
+		return ctx.Err()
 	}
 }
 

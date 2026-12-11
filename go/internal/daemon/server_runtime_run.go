@@ -716,6 +716,11 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				if publication == nil {
 					requestDaemonControllerReload(daemonRuntime, "new session publication")
 				}
+				if publication != nil {
+					if actionControl, found := actionCancellations[startedAction.actionID]; found {
+						actionControl.requestCancel("phone action publication failed")
+					}
+				}
 				// The phone asked for a session, and now there is one to
 				// point at: that is what its request was waiting for.
 				var outcome server.ActionOutcome
@@ -731,11 +736,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				actionReplies.resolve(startedAction.actionID, outcome)
 				if !startedAction.published.Send(async.Result[struct{}]{Err: publication}) {
 					slog.Debug("phone new-session publication reply dropped after client disconnect", "action_id", startedAction.actionID)
-				}
-				if publication != nil {
-					if actionControl, found := actionCancellations[startedAction.actionID]; found {
-						actionControl.requestFailureCancel("phone action publication failed")
-					}
 				}
 			case <-actionDone.Ready():
 				completed, received, closed := actionDone.TryRecv()

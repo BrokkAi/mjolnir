@@ -800,7 +800,7 @@ func (r *RuntimeState) cancelStalledLifecycle(sessionID string, kind lifecycleKi
 		}
 		stages := operation.stageLabels()
 		var phase stalledLifecycle
-		if operation.requestFailureCancel(sessionID, cancelCause) {
+		if operation.requestCancel(sessionID, cancelCause) {
 			phase = stalledLifecycleCancelled
 		} else if _, cancelling := operation.phase.(lifecyclePhaseCancelling); cancelling {
 			phase = stalledLifecycleAlreadyCancelling
