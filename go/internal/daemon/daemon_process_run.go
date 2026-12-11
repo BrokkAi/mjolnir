@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -231,17 +230,8 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		slog.Warn("could not read previous daemon launch identity", "error", readErr)
 	}
 	// Preserve the predecessor's identity until its crash has been reported.
-	reportUncleanPreviousDaemon(previousLaunch)
+	reportUncleanPreviousDaemon(previousLaunch, logFile)
 	maintainDaemonLaunchSidecar(sidecar, launchID, logFile)
-	if launchID != nil {
-		client.SetControllerLogPathCallback(func(path string) {
-			name := filepath.Base(path)
-			if err := updateDaemonLaunchSidecar(sidecar, launchID, &name); err != nil {
-				core.DiagnosticStderr("could not update daemon launch identity: %s", err)
-			}
-		})
-		defer client.SetControllerLogPathCallback(nil)
-	}
 	databaseWriter, err := guard.StartDatabaseWriter()
 	if err != nil {
 		return err
@@ -269,7 +259,6 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	}
 	recordDaemonCleanup(&outcome, "shut down database writer", writerShutdown)
 	if outcome.Err == nil && launchID != nil {
-		client.SetControllerLogPathCallback(nil)
 		sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()
 		maintainDaemonLaunchSidecar(sidecar, nil, nil)
 	}

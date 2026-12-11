@@ -249,7 +249,7 @@ func (f *deferredLogFile) Flush() error {
 }
 
 // rotatingLogFile is touched only by the log worker. The mutex protects its
-// published path and optional sidecar update, never the descriptor.
+// published path, never the descriptor.
 type rotatingLogFile struct {
 	directory string
 	kind      ProcessKind
@@ -258,22 +258,12 @@ type rotatingLogFile struct {
 	opened    time.Time
 	mu        sync.Mutex
 	path      string
-	onPath    func(string)
 }
 
 func (f *rotatingLogFile) currentPath() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.path
-}
-
-func (f *rotatingLogFile) setPathCallback(callback func(string)) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.onPath = callback
-	if callback != nil {
-		callback(f.path)
-	}
 }
 
 func (f *rotatingLogFile) Write(b []byte) (int, error) {
@@ -293,9 +283,6 @@ func (f *rotatingLogFile) Write(b []byte) (int, error) {
 		path := f.file.path
 		f.mu.Lock()
 		f.path = path
-		if f.onPath != nil {
-			f.onPath(path)
-		}
 		f.mu.Unlock()
 		if pruneErr := pruneLogsForRotation(f.directory, retainedLogs-1, path); pruneErr != nil {
 			core.DiagnosticStderr("Mjolnir could not prune diagnostic logs: %s", pruneErr)
@@ -305,15 +292,6 @@ func (f *rotatingLogFile) Write(b []byte) (int, error) {
 }
 
 func (f *rotatingLogFile) Flush() error { return f.file.Flush() }
-
-// SetControllerLogPathCallback publishes each new path to its owner.
-func SetControllerLogPathCallback(callback func(string)) {
-	if f := activeRotatingLog.Load(); f != nil {
-		f.setPathCallback(callback)
-	}
-}
-
-var activeRotatingLog atomic.Pointer[rotatingLogFile]
 
 // StartControllerLog starts this process's diagnostic log in
 // `<data>/logs`, pruning old logs first, and installs it as the slog
@@ -347,7 +325,6 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 		return nil, err
 	}
 	panicLogWriter.CompareAndSwap(nil, &writer)
-	activeRotatingLog.Store(rotating)
 	filter, filterError := envFilter("info")
 	handler, err := logfmt.NewTracingHandler(filter, writer)
 	if err != nil {

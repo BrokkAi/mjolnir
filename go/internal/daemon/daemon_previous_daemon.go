@@ -103,14 +103,24 @@ type logName struct {
 // When the daemon with `pid` last wrote its tracing log, which the daemon
 // already keeps current: the cheapest record of when it was last alive.
 func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]struct{}) []string {
+	var anchor *core.DaemonLogName
+	var upper string
 	if name != nil {
-		if name.name == nil {
+		if name.name == nil || filepath.Base(*name.name) != *name.name || strings.ContainsAny(*name.name, `/\`) {
 			return nil
 		}
-		if path, found := client.NamedDaemonLog(dataDir, *name.name); found {
-			return []string{path}
+		anchor = core.ParseDaemonLogName(*name.name)
+		if anchor == nil || anchor.Crashed || anchor.Pid == nil || *anchor.Pid != pid {
+			return nil
 		}
-		return nil
+		// The next claimed launch with this PID bounds this launch, including
+		// the daemon performing recovery when the OS has reused the PID.
+		for claimedName := range claimed {
+			other := core.ParseDaemonLogName(claimedName)
+			if other != nil && !other.Crashed && other.Pid != nil && *other.Pid == pid && other.Started > anchor.Started && (upper == "" || other.Started < upper) {
+				upper = other.Started
+			}
+		}
 	}
 	var selected []string
 	for _, log := range daemonLogs(dataDir) {
@@ -118,7 +128,15 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]
 		if parsed.Pid == nil || *parsed.Pid != pid || parsed.Crashed {
 			continue
 		}
-		if _, taken := claimed[filepath.Base(path)]; taken {
+		if anchor != nil {
+			if parsed.Started < anchor.Started || (upper != "" && parsed.Started >= upper) {
+				continue
+			}
+			if _, found := client.NamedDaemonLog(dataDir, filepath.Base(path)); !found {
+				continue
+			}
+		}
+		if _, taken := claimed[filepath.Base(path)]; taken && (name == nil || filepath.Base(path) != *name.name) {
 			continue
 		}
 		selected = append(selected, path)
@@ -175,19 +193,23 @@ func rfc3339(timeArg time.Time) string {
 
 // Report abnormal exits and preserve their diagnostic logs. Call this only
 // while holding the controller store guard, which excludes a live predecessor.
-func reportUncleanPreviousDaemon(previousLaunch *core.DaemonLaunch) {
+func reportUncleanPreviousDaemon(previousLaunch *core.DaemonLaunch, currentLog *string) {
 	metadata, err := client.ReadMetadataAny()
 	reportUncleanPreviousDaemonAt(
 		core.CurrentDataLayout().Root(),
 		async.Result[client.DaemonMetadata]{Value: metadata, Err: err},
 		previousLaunch,
 		hostBootTime,
+		currentLog,
 	)
 }
 
-func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.DaemonMetadata], previousLaunch *core.DaemonLaunch, hostBootTime func() (time.Time, bool)) {
+func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.DaemonMetadata], previousLaunch *core.DaemonLaunch, hostBootTime func() (time.Time, bool), currentLog *string) {
 	exits := readExitRecords(dataDir)
 	claimed := map[string]struct{}{}
+	if currentLog != nil {
+		claimed[*currentLog] = struct{}{}
+	}
 	for _, exit := range exits {
 		if exit.V1.LogFile != nil {
 			claimed[*exit.V1.LogFile] = struct{}{}
