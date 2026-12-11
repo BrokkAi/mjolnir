@@ -1,0 +1,31 @@
+import { useState, type ComponentProps, type ReactNode } from 'react';
+import { t, tc } from '../l10n';
+import { MarkdownContent } from './MarkdownContent';
+
+export const CARD_BUTTON_CLASS = 'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
+export const CARD_PRIMARY_BUTTON_CLASS = 'min-h-10 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50';
+
+export function ActionCardShell({ active, bounded, className = '', children, ...props }: ComponentProps<'article'> & { active?: boolean; bounded?: boolean }) {
+  return <article tabIndex={0} {...props} className={`min-w-0 rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'} ${bounded ? 'max-h-[min(70dvh,calc(100dvh-13rem))] flex flex-col overflow-hidden' : ''} ${className}`}>{children}</article>;
+}
+
+export function ActionCardBadge({ tone, children }: { tone: 'accent' | 'warn' | 'muted'; children: ReactNode }) {
+  return <span className={`rounded-full border px-2 py-1 font-semibold ${tone === 'warn' ? 'border-warn/50 bg-warn/10 text-warn' : tone === 'accent' ? 'border-accent/50 text-accent' : 'border-line text-muted'}`}>{children}</span>;
+}
+
+export function ActionCardOption({ index, label, recommended, description, markdownDescription, preview, selected, multiple, disabled, showShortcut = true, onSelect }: {
+  index: number; label: string; recommended?: boolean; description?: string; markdownDescription?: boolean; preview?: string; selected: boolean; multiple?: boolean; disabled?: boolean; showShortcut?: boolean; onSelect: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const long = !!preview && (preview.length > 480 || preview.split('\n').length > 6);
+  return <div onClick={event => { if (!disabled && !(event.target as HTMLElement).closest('a,button,pre,code')) onSelect(); }} className={`rounded-lg border ${selected ? 'border-accent bg-accent/10' : 'border-line'}`}>
+    <button type="button" role={multiple ? 'checkbox' : undefined} aria-checked={multiple ? selected : undefined} aria-pressed={multiple ? undefined : selected} disabled={disabled} onClick={onSelect} className="block w-full p-3 text-left disabled:opacity-50">
+      {multiple && <span aria-hidden>{selected ? '☑ ' : '☐ '}</span>}
+      <span className="font-semibold">{index + 1}. {label}</span>{' '}
+      {recommended && <span className="text-xs text-accent">{tc('decision option', 'Recommended')}</span>}
+      {showShortcut && index < 9 && <span className="float-right text-xs text-muted">⌘{index + 1} / Ctrl+{index + 1}</span> /* l10n-ignore: key names */}
+    </button>
+    {description && <div className="px-3 pb-3">{markdownDescription ? <MarkdownContent text={description} compact className="mt-1 text-sm text-muted [&_p]:text-muted [&_li]:text-muted" /> : <span className="block text-sm text-muted">{description}</span>}</div>}
+    {preview && <div className="px-3 pb-3"><div className={long && !expanded ? 'max-h-[7.5rem] overflow-hidden' : ''}><pre className="overflow-x-auto rounded-md border border-line bg-bg p-2 text-xs"><code>{preview}</code></pre></div>{long && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="mt-1 text-xs text-accent">{expanded ? t('Collapse preview') : t('Expand preview')}</button>}</div>}
+  </div>;
+}

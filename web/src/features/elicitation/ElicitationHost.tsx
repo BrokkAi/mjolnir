@@ -1,11 +1,11 @@
 // The elicitation entry point mounted above the composer.
 //
 // - No pending requests: render nothing.
-// - A dock is always visible while something waits.
-// - Phones auto-open the full-height sheet once for each unseen request, and
-//   "Peek transcript" collapses it back to the dock without losing drafts.
-// - Desktops show the spacious inline card by default and can expand it into
-//   the same modal sheet.
+// - Phones show a compact dock while something waits, auto-open the unified
+//   Card in a full-height modal once per unseen request, and "Peek transcript"
+//   collapses it back to the dock without losing drafts.
+// - Desktops show the unified ElicitationCard directly above the composer and
+//   can expand it into the same modal sheet.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ViewerSession } from '../../api/types';
@@ -13,7 +13,7 @@ import { useMediaQuery } from '../../components/shell/useMediaQuery';
 import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../stores/useSessionStore';
 import { elicitationSubmissionKey, useUiStore } from '../../stores/useUiStore';
 import { ElicitationDock } from './ElicitationDock';
-import { ElicitationSheet } from './ElicitationSheet';
+import { ElicitationCard } from './ElicitationCard';
 
 export interface ElicitationHostProps {
   session: ViewerSession;
@@ -122,42 +122,13 @@ export function ElicitationHost({
   const pendingIndex = visible.indexOf(active);
   const onSubmitted = () => {};
 
-  return (
-    <div className="min-w-0">
-      <ElicitationDock
-        request={active}
-        pendingIndex={pendingIndex}
-        pendingTotal={visible.length}
-        onAnswer={() => setExpandedKey(requestKey)}
-      />
-      {expanded ? (
-        <ElicitationSheet
-          key={requestKey}
-          session={session}
-          request={active}
-          pendingIndex={pendingIndex}
-          pendingTotal={visible.length}
-          variant="modal"
-          autoFocus
-          onPeek={() => setExpandedKey(null)}
-          onSubmitted={onSubmitted}
-        />
-      ) : !isPhone ? (
-        <div className="mt-2 min-w-0">
-          <ElicitationSheet
-            key={requestKey}
-            session={session}
-            request={active}
-            pendingIndex={pendingIndex}
-            pendingTotal={visible.length}
-            variant="inline"
-            autoFocus={autoFocusInline}
-            onPeek={() => setExpandedKey(null)}
-            onExpand={() => setExpandedKey(requestKey)}
-            onSubmitted={onSubmitted}
-          />
-        </div>
-      ) : null}
-    </div>
-  );
+  const card = (variant: 'modal' | 'conversation') => <ElicitationCard
+    key={requestKey} session={session} request={active} pendingIndex={pendingIndex} pendingTotal={visible.length}
+    variant={variant} autoFocus={variant === 'modal' || autoFocusInline}
+    onPeek={() => setExpandedKey(null)} onExpand={() => setExpandedKey(requestKey)}
+    onSelectPending={index => { const next = visible[index]; if (!next) return; setActiveId(next.id); if (expanded) setExpandedKey(elicitationSubmissionKey(session.id, next.id)); }} onSubmitted={onSubmitted} />;
+  return <div className="min-w-0">
+    {isPhone && <ElicitationDock request={active} pendingIndex={pendingIndex} pendingTotal={visible.length} onAnswer={() => setExpandedKey(requestKey)} />}
+    {expanded ? card('modal') : !isPhone ? card('conversation') : null}
+  </div>;
 }

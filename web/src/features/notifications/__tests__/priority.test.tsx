@@ -535,7 +535,8 @@ describe('Decisions tab', () => {
     expect(within(groups[0] as HTMLElement).getByText('1 decision')).toBeInTheDocument();
     expect(within(groups[0].querySelector('header') as HTMLElement).getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument();
     const elicitation = screen.getByTestId('elicitation-card-s1');
-    expect(within(elicitation).getByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(within(elicitation).getByRole('button', { name: 'Confirm selection' })).toBeInTheDocument();
+    expect(within(elicitation).queryByTestId('elicitation-dock')).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(within(elicitation).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
     // The Decision Card keeps its explicit Dismiss answer.
@@ -649,13 +650,12 @@ describe('Decisions tab', () => {
     expect(within(card).getByText('Child question?')).toBeInTheDocument();
     await waitFor(() => expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/child-1/row'))).toBe(true));
     expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/parent-1/row'))).toBe(false);
-    expect(await within(card).findByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Confirm selection' })).toBeInTheDocument();
     // The child is the holder, not a second Decisions entry.
     expect(document.querySelectorAll('[data-decision-session-group]')).toHaveLength(1);
 
-    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
     fireEvent.change(await screen.findByLabelText(/Colour/), { target: { value: 'green' } });
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
     const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
     expect(body).toMatchObject({
@@ -678,11 +678,10 @@ describe('Decisions tab', () => {
     expect(screen.getByTestId('elicitation-card-s1')).toBeInTheDocument();
     expect(screen.getByText('Summary question?')).toBeInTheDocument();
     await waitFor(() => expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/s1/row'))).toBe(true));
-    expect(await screen.findByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Confirm selection' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
     fireEvent.change(await screen.findByLabelText(/Colour/), { target: { value: 'blue' } });
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
     const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
     expect(body).toMatchObject({
@@ -710,7 +709,7 @@ describe('Decisions tab', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the question/);
     expect(screen.getByText('Summary question?')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Confirm selection' })).toBeInTheDocument();
     expect(requests).toBe(2);
   });
 
@@ -753,8 +752,8 @@ describe('Decisions tab', () => {
     const card = screen.getByTestId('elicitation-card-s1');
     expect(within(card).queryByText('This question is no longer waiting.')).not.toBeInTheDocument();
     await waitFor(() => expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/s1/row'))).toBe(true));
-    expect(await within(card).findByTestId('elicitation-dock')).toBeInTheDocument();
-    expect(within(card).getByText('Fresh question?')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Confirm selection' })).toBeInTheDocument();
+    expect(within(screen.getByTestId('elicitation-card-s1')).getByText('Fresh question?')).toBeInTheDocument();
   });
 
   it('keeps the elicitation editor mounted during a background stale refresh for the same request', async () => {
@@ -771,7 +770,6 @@ describe('Decisions tab', () => {
     render(<NotificationsView />);
 
     // Open the answer form and focus the input (simulates mid-answer typing / open sheet).
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
     const input = await screen.findByLabelText(/Colour/);
     input.focus();
     expect(input).toHaveFocus();
@@ -827,9 +825,8 @@ describe('Decisions tab', () => {
     expect(within(card).queryByText('Parent-agent internal question')).not.toBeInTheDocument();
     expect(within(card).getByText('Approve deploy?')).toBeInTheDocument();
 
-    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
     fireEvent.change(await screen.findByLabelText(/Environment/), { target: { value: 'prod' } });
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
     const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
     expect(body).toMatchObject({
@@ -914,11 +911,8 @@ describe('Decisions tab', () => {
       });
       // Passive inline mount must NOT steal focus from the user's Quick Reply draft.
       expect(replyInput).toHaveFocus();
+      fireEvent.click(screen.getByRole('button', { name: /Other/ }));
       expect(screen.getByLabelText(/Custom approach/)).not.toHaveFocus();
-
-      // Explicitly clicking Expand opens the modal sheet, which DOES autofocus.
-      fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
-      expect(await screen.findByRole('dialog')).toBeInTheDocument();
     } finally {
       window.matchMedia = origMatchMedia;
     }
@@ -1045,10 +1039,9 @@ describe('Decisions tab', () => {
 
     const card = screen.getByTestId('elicitation-card-parent-1');
     expect(within(card).queryByText('This question is no longer waiting.')).not.toBeInTheDocument();
-    expect(within(card).getByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Confirm selection' })).toBeInTheDocument();
 
-    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
     const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
     expect(body).toMatchObject({
@@ -1097,9 +1090,8 @@ describe('Decisions tab', () => {
     render(<NotificationsView />);
 
     const card = screen.getByTestId('elicitation-card-parent-1');
-    expect(within(card).getByTestId('elicitation-dock')).toBeInTheDocument();
-    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    expect(within(card).getByRole('button', { name: 'Confirm selection' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
     const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
     expect(body).toMatchObject({
@@ -1362,6 +1354,24 @@ describe('Decisions tab', () => {
     });
   });
 
+  it('requires an explicit permission choice before confirming and disables unavailable decline', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const row = elicitationRow('s1', { pending_elicitations: [{ id: 'p1', message: 'Run command?', tool_permission: { skip: false }, fields: [{ id: 'choice', title: 'Permission', kind: 'single_select', required: true, default: 'allow', options: [{ value: 'allow', title: 'Allow' }] }] }], notification_card: notification({ form: { source: 'elicitation', request_id: 'p1', message: 'Run command?', raised_at_ms: NOW - 1000 } }) });
+    hydrate([row], []);
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    render(<NotificationsView />);
+    const card = screen.getByTestId('elicitation-card-s1');
+    const confirm = within(card).getByRole('button', { name: 'Confirm selection' });
+    expect(confirm).toBeDisabled();
+    expect(within(card).getByRole('button', { name: 'Decline' })).toBeDisabled();
+    fireEvent.keyDown(card, { key: '1', ctrlKey: true });
+    expect(within(card).getByRole('button', { name: /Allow/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(0);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    expect(JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body))).toMatchObject({ response: { action: 'accept', content: { choice: 'allow' } } });
+  });
+
   it('shares permission submission and answered state across Activity and Decisions tabs', async () => {
     useUiStore.setState({ priorityTab: 'decisions' });
     const permRow = elicitationRow('s1', {
@@ -1399,9 +1409,8 @@ describe('Decisions tab', () => {
     render(<NotificationsView />);
 
     // Submit on Decisions while the HTTP action remains in flight.
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
 
@@ -1418,7 +1427,12 @@ describe('Decisions tab', () => {
     await waitFor(() => expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument());
     fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
     expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Answer' })).not.toBeInTheDocument();
+    expect(screen.getByText('Answer sent.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Allow/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Confirm selection' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Decline' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
   });
 
   it('shares reviewer permission submission state when switching from reviewed parent projection to reviewer child detail', async () => {
@@ -1498,9 +1512,8 @@ describe('Decisions tab', () => {
     });
     useUiStore.setState({ route: { name: 'priority' } });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
 
@@ -1509,9 +1522,8 @@ describe('Decisions tab', () => {
     await act(async () => {
       resolveChildDetail?.(jsonResponse({ revision: 2, row: reviewerDetail }));
     });
-    fireEvent.click(await screen.findByRole('button', { name: 'Answer' }));
     expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Submit/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Confirm selection/ })).toBeDisabled();
 
     // Once the submission resolves, the child projection also stays hidden.
     await act(async () => {
@@ -1590,7 +1602,7 @@ describe('Decisions tab', () => {
       expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/orch-1/row'))).toBe(true),
     );
     const card = screen.getByTestId('elicitation-card-grandparent-1');
-    expect(await within(card).findByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Confirm selection' })).toBeInTheDocument();
 
     fireEvent.click(within(card).getByRole('button', { name: 'Open Session ↗' }));
     expect(useUiStore.getState().route).toEqual({
@@ -1600,9 +1612,8 @@ describe('Decisions tab', () => {
     });
     useUiStore.setState({ route: { name: 'priority' } });
 
-    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
-    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
     const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
     expect(body).toMatchObject({
@@ -1656,8 +1667,8 @@ describe('Decisions tab', () => {
     mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     const { rerender, unmount } = render(<ElicitationHost session={parentWithPerm} autoOpenPhone={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() =>
       expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-1']?.status).toBe('answered'),
     );
@@ -1703,8 +1714,8 @@ describe('Decisions tab', () => {
     hydrate([parentWithPerm2, reviewerWithPerm2], []);
     const second = render(<ElicitationHost session={reviewerWithPerm2} autoOpenPhone={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() =>
       expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-2']?.status).toBe('answered'),
     );
@@ -1797,9 +1808,7 @@ describe('Decisions tab', () => {
     render(<NotificationsView />);
 
     // Open the mobile modal sheet while rendered via the reviewed parent and type a draft.
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    const dialog = await screen.findByRole('dialog');
-    const input = within(dialog).getByLabelText(/Reason/) as HTMLInputElement;
+    const input = screen.getByLabelText(/Reason/) as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'keep this draft' } });
     expect(input.value).toBe('keep this draft');
 
@@ -1808,8 +1817,7 @@ describe('Decisions tab', () => {
     await act(async () => {
       resolveChildDetail?.(jsonResponse({ revision: 2, row: reviewerDetail }));
     });
-    const stillOpen = screen.getByRole('dialog');
-    const stillInput = within(stillOpen).getByLabelText(/Reason/) as HTMLInputElement;
+    const stillInput = screen.getByLabelText(/Reason/) as HTMLInputElement;
     expect(stillInput).toBe(input);
     expect(stillInput.value).toBe('keep this draft');
   });

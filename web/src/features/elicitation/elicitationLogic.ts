@@ -87,9 +87,7 @@ export function defaultValueFor(field: ElicitationField): DraftValue | undefined
     case 'text':
       return field.default ?? '';
     case 'single_select':
-      // The server's parser fills a select's default from the recommended option,
-      // else the first one; a required select therefore always has an answer.
-      return field.default ?? (field.required ? field.options[0]?.value : undefined);
+      return undefined;
     case 'multi_select':
       return [...(field.default ?? [])];
     case 'boolean':
