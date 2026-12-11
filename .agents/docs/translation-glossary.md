@@ -192,6 +192,31 @@ Settled on 2026-12-10 from the choices the first translators made, so every page
 | unpriced | sans tarif | sin precio | sem preço |
 | %dm / %dh / %dd ago | il y a %d min / h / j | hace %d min / h / d | há %d min / h / d |
 
+## Command line and daemon terms
+
+Chosen on 2026-12-11 by the workers who converted the command line, the doctor and the daemon's answers, where the tables above were silent.
+
+| English | Français | Español | Português (Brasil) |
+|---|---|---|---|
+| child (a session or agent that has a parent) | enfant | hija (*sesión hija*) | filha (*sessão filha*) |
+| fence / unfence (`mj daemon fence`) | barrière | barrera | barreira |
+| store (Mjolnir's database) | stockage | almacén | armazenamento |
+| route (a request's path through the daemon) | trajet | ruta | rota |
+| record (an EC2 host's record) | enregistrement | registro | registro |
+| remediation (the fix a doctor check offers) | correctif | solución | correção |
+| notice (a cleanup notice, `mj notices`) | avis | aviso | aviso |
+| provider (quota or model provider) | fournisseur | proveedor | provedor |
+| priced / unpriced | tarifé / sans tarif | con precio / sin precio | com preço / sem preço |
+| dry run | simulation | simulación | simulação |
+| probe (noun) / to probe | sondage / sonder | sondeo / sondear | sondagem / sondar |
+| payload | données | contenido | conteúdo |
+| daemon handoff (a new daemon taking over) | transfert | traspaso | transferência |
+| log | journal | registro | log |
+| Nitro sandbox | bac à sable Nitro | sandbox de Nitro | sandbox Nitro |
+| launch (an EC2 instance's launch) | lancement | lanzamiento | execução |
+
+A message that wraps an error ends with `: %w` in every language, with no space before the colon even in French: `core.ErrorChain` cuts the error chain at `": " + cause`, and the catalog test checks it.
+
 Kept in English in every language: relay (French *relais*), snapshot, endpoint, bearer token, cookie, keepalive, diffstat, stash, skills, issue, pull request, published colour-scheme names (Darcula, Catppuccin, Solarized, Campbell, One Half; a theme named by ordinary words, such as Midnight, Light or High Contrast, is translated), and labels of other products' interfaces that their own translation does not cover (GitHub's permission names). Labels of Apple's and Windows' own interfaces take the operating system's official translation.
 
 Feature names that are ordinary words are translated wherever they appear, labels included: the guardian (*gardien*, *guardián*, *guardião*) and the oracle (*oracle*, *oráculo*, *oráculo*). "Branch" and "build" are feminine and masculine respectively in Brazilian Portuguese (*a branch*, *o build*).
