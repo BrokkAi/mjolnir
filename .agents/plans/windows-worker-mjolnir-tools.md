@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Staging merges environment keys using the target OS, so a Windows profile override replaces the matching target key deterministically; POSIX keeps distinct spellings.
+
 - [ ] (2026-12-11) Windows Git launcher preserves an inherited mixed-case Path; native regression and a live isolated Codex git --version check cover the lost-PATH bug.
 
 - [ ] (2026-12-11) Monitor discovery runs before mutation admission and is cancelled and joined during service shutdown; native tests cover blocked Git, checkpoint gate closure and process exit. Live acceptance remains pending.
@@ -85,6 +87,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): fold target-aware staging environment merging into the PATH fix; extend the managed-harness-owned core environment lookup with the target OS and notify that track.
 
 - Decision (parent, 2026-12-11): fix Windows environment-key casing as a separate reviewed change after the live monitor found Git missing. The worker runtime environment, ACP, Git setup and associated test files are otherwise unassigned and are included under the standing ownership rule.
 

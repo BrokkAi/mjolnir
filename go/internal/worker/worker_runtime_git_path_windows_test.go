@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestGitLauncherPrependsWithoutReplacingWindowsPath(t *testing.T) {
@@ -55,5 +57,25 @@ func TestWindowsCommandLookupUsesMixedCasePath(t *testing.T) {
 	bridge, err := bridgeExecutable("fixture.exe", environment)
 	if err != nil || !strings.EqualFold(bridge, expected) {
 		t.Fatalf("bridge = %q, %v", bridge, err)
+	}
+}
+
+func TestWindowsGitResolutionUsesStagedProfilePath(t *testing.T) {
+	targetDir, profileDir := t.TempDir(), t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{targetDir, profileDir} {
+		if err := os.Link(executable, filepath.Join(dir, "git.exe")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	environment := map[string]string{}
+	core.ApplyEnvironmentForTarget(environment, map[string]string{"Path": targetDir}, core.SshHostOsWindows)
+	core.ApplyEnvironmentForTarget(environment, map[string]string{"PATH": profileDir}, core.SshHostOsWindows)
+	resolved, err := resolveCommand("git.exe", environment)
+	if err != nil || !strings.EqualFold(resolved, filepath.Join(profileDir, "git.exe")) {
+		t.Fatalf("resolved Git = %q, %v", resolved, err)
 	}
 }

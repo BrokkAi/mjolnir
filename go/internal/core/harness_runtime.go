@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -103,7 +104,16 @@ func LookupEnvironment(environment map[string]string, name string) (string, bool
 
 // LookupEnvironmentKey also reports the spelling selected from the map.
 func LookupEnvironmentKey(environment map[string]string, name string) (string, string, bool) {
-	if runtime.GOOS != "windows" {
+	target := SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		target = SshHostOsWindows
+	}
+	return LookupEnvironmentKeyForTarget(environment, name, target)
+}
+
+// LookupEnvironmentKeyForTarget applies the target OS's environment rules.
+func LookupEnvironmentKeyForTarget(environment map[string]string, name string, target SshHostOs) (string, string, bool) {
+	if !target.IsWindows() {
 		value, ok := environment[name]
 		return name, value, ok
 	}
@@ -115,6 +125,30 @@ func LookupEnvironmentKey(environment map[string]string, name string) (string, s
 		}
 	}
 	return selected, value, found
+}
+
+// ApplyEnvironmentForTarget replaces target keys while preserving their spelling.
+func ApplyEnvironmentForTarget(environment, overrides map[string]string, target SshHostOs) {
+	names := slices.Sorted(maps.Keys(overrides))
+	// Exact uppercase owned keys win over mixed-case duplicates.
+	if target.IsWindows() {
+		slices.Reverse(names)
+	}
+	for _, name := range names {
+		value := overrides[name]
+		key, _, found := LookupEnvironmentKeyForTarget(environment, name, target)
+		if !found {
+			key = name
+		}
+		if target.IsWindows() {
+			for existing := range environment {
+				if strings.EqualFold(existing, name) {
+					delete(environment, existing)
+				}
+			}
+		}
+		environment[key] = value
+	}
 }
 
 // ManagedHarnessCacheRoot resolves the shared managed-harness cache root from

@@ -299,6 +299,11 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	if targetEnvironment == nil {
 		targetEnvironment = map[string]string{}
 	}
+	if backend.HostOS().IsWindows() {
+		normalized := make(map[string]string, len(targetEnvironment))
+		core.ApplyEnvironmentForTarget(normalized, targetEnvironment, backend.HostOS())
+		targetEnvironment = normalized
+	}
 	engine, isContainer := backend.ContainerEngine()
 	podmanContainer := isContainer && engine == "podman"
 	nitroBuildCache := session.BuildCache != nil && backend.Kind == core.TargetsTargetLocatorSshNitro
@@ -351,8 +356,9 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		targetEnvironment["MBX_SUMMARY"] = "off"
 		targetEnvironment["MBX_SAVINGS"] = "off"
 	}
-	environment := maps.Clone(targetEnvironment)
-	maps.Copy(environment, profile.Environment.Resolved())
+	environment := make(map[string]string, len(targetEnvironment))
+	core.ApplyEnvironmentForTarget(environment, targetEnvironment, backend.HostOS())
+	core.ApplyEnvironmentForTarget(environment, profile.Environment.Resolved(), backend.HostOS())
 	// Only the placement may set the Nitro mbx launch directive.
 	nitroMbxDirective := core.SessionNitroMbxEnv
 	delete(targetEnvironment, nitroMbxDirective)
@@ -473,6 +479,14 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 			return fail(err)
 		}
 		environment[core.SessionProjectToolsRoots] = roots
+	}
+	if backend.HostOS().IsWindows() {
+		normalized := make(map[string]string, len(environment))
+		core.ApplyEnvironmentForTarget(normalized, environment, backend.HostOS())
+		environment = normalized
+		normalizedTarget := make(map[string]string, len(targetEnvironment))
+		core.ApplyEnvironmentForTarget(normalizedTarget, targetEnvironment, backend.HostOS())
+		targetEnvironment = normalizedTarget
 	}
 	approvalChoices := config.ProfileApprovalChoices(*profile)
 	var authenticationMarker *string
