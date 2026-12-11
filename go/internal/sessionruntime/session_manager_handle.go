@@ -649,3 +649,47 @@ func (h *ManagedSessionHandle) receiveActorReply(ctx context.Context, result *as
 	}
 	return answer
 }
+
+type listFinishedKeysJob struct {
+	after string
+	reply *async.OneshotSender[async.Result[core.RelayResponsePayloadPinnedFinishedKeys]]
+}
+
+func (j *listFinishedKeysJob) Run(ctx context.Context, relay *RelayClient) {
+	page, err := relay.ListPinnedFinishedKeys(ctx, j.after)
+	j.reply.Send(async.Result[core.RelayResponsePayloadPinnedFinishedKeys]{Value: page, Err: err})
+}
+func (j *listFinishedKeysJob) Refuse(err error) {
+	j.reply.Send(async.Result[core.RelayResponsePayloadPinnedFinishedKeys]{Err: err})
+}
+func (j *listFinishedKeysJob) WakeWhenUsable() bool { return false }
+func (h *ManagedSessionHandle) ListPinnedFinishedKeys(ctx context.Context, after string) (core.RelayResponsePayloadPinnedFinishedKeys, error) {
+	reply, response := async.NewOneshot[async.Result[core.RelayResponsePayloadPinnedFinishedKeys]]()
+	h.RunOnConnection(ctx, &listFinishedKeysJob{after: after, reply: reply})
+	result, err := response.Recv(ctx)
+	if err != nil {
+		return core.RelayResponsePayloadPinnedFinishedKeys{}, err
+	}
+	return result.Value, result.Err
+}
+
+type retireFinishedKeysJob struct {
+	pins  []core.FinishedKeyPin
+	reply *async.OneshotSender[error]
+}
+
+func (j *retireFinishedKeysJob) Run(ctx context.Context, relay *RelayClient) {
+	j.reply.Send(relay.RetireFinishedKeys(ctx, j.pins))
+}
+func (j *retireFinishedKeysJob) Refuse(err error)     { j.reply.Send(err) }
+func (j *retireFinishedKeysJob) WakeWhenUsable() bool { return false }
+
+func (h *ManagedSessionHandle) RetireFinishedKeys(ctx context.Context, pins []core.FinishedKeyPin) error {
+	reply, response := async.NewOneshot[error]()
+	h.RunOnConnection(ctx, &retireFinishedKeysJob{pins: pins, reply: reply})
+	result, err := response.Recv(ctx)
+	if err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	return result
+}

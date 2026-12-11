@@ -160,9 +160,6 @@ func TestCommandFailureDoesNotReplaceExistingPair(t *testing.T) {
 }
 
 func TestPersistedPrivateKeyIsOwnerOnly(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only, as in Rust")
-	}
 	directory := t.TempDir()
 	executor := newTailscaleFakeExecutor([]core.CommandOutput{
 		tailscaleOutput(0, `{"BackendState":"Running","CertDomains":["host.ts.net"]}`, ""),
@@ -177,7 +174,9 @@ func TestPersistedPrivateKeyIsOwnerOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
+	// Windows has no file modes (Go reports every writable file as 0666);
+	// an owner-only ACL there is #1788.
+	if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0o600 {
 		t.Fatalf("key mode = %o, want 600", mode)
 	}
 }

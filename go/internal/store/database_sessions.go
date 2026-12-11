@@ -799,6 +799,34 @@ func LoadSessionState(sessionID string) (core.SessionState, bool, error) {
 
 // LoadSubagentReport is everything recorded about one child's report. A
 // child with nothing recorded yet reads as the empty report.
+// LoadSubagentWithReport reads a child's sub-agent record and recorded report
+// from a single SQLite read transaction so a concurrent session deletion cannot
+// pair a pre-delete sub-agent row with a post-delete empty report.
+func LoadSubagentWithReport(childSessionID string) (*core.SubagentRecord, core.SubagentReport, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, core.SubagentReport{}, err
+	}
+	defer connection.Close()
+	transaction, err := connection.BeginWith(TransactionDeferred)
+	if err != nil {
+		return nil, core.SubagentReport{}, err
+	}
+	defer transaction.Rollback()
+	record, err := loadSubagentWith(transaction, childSessionID)
+	if err != nil || record == nil {
+		return nil, core.SubagentReport{}, err
+	}
+	report, err := loadSubagentReportWith(transaction, childSessionID)
+	if err != nil {
+		return nil, core.SubagentReport{}, err
+	}
+	if report == nil {
+		return record, core.SubagentReport{}, nil
+	}
+	return record, *report, nil
+}
+
 func LoadSubagentReport(childSessionID string) (core.SubagentReport, error) {
 	return loadSubagentReportFrom(DatabasePath(), childSessionID)
 }

@@ -1330,8 +1330,14 @@ type CanonicalMailbox struct {
 	// DeliveredEventKeys are recently delivered event keys and the journal
 	// ordinal of their delivery. A producer that retries one is acknowledged
 	// without a second delivery; this is the worker's only deduplication
-	// record for mail.
+	// record for mail. Identified child finish report keys stay here, outside the
+	// RelayRetryIDRetention window, until the daemon retires them.
 	DeliveredEventKeys map[string]uint64 `json:"delivered_event_keys,omitempty"`
+	// ReleasedFinishedKeys are the delivered child finish report keys the
+	// daemon has already settled, sorted; they age out with the rolling
+	// window. Absent in older archives, whose ID-less finishes use the rolling window.
+	ReleasedFinishedKeys []string          `json:"released_finished_keys,omitempty"`
+	FinishedKeyPins      map[string]string `json:"finished_key_pins,omitempty"`
 	// PromptContexts is mail already rendered into the hidden context of a
 	// queued prompt, keyed by that prompt's command ID. A worker restart
 	// moves an interrupted prompt's claim to its recovery prompt, which
@@ -1411,7 +1417,8 @@ func (m *CanonicalMailbox) UnmarshalJSON(data []byte) error {
 }
 
 func (m *CanonicalMailbox) IsEmpty() bool {
-	return len(m.PendingEvents) == 0 && len(m.DeliveredEventKeys) == 0 && len(m.PromptContexts) == 0 &&
+	return len(m.PendingEvents) == 0 && len(m.DeliveredEventKeys) == 0 && len(m.ReleasedFinishedKeys) == 0 &&
+		len(m.PromptContexts) == 0 &&
 		m.QuotaInput.IsEmpty()
 }
 
@@ -1445,8 +1452,21 @@ func (m *CanonicalMailbox) Validate() error {
 			return fmt.Errorf("archived mailbox event '%s' is both pending and delivered", event.Key)
 		}
 	}
-	if len(m.DeliveredEventKeys) > RelayRetryIDRetention {
-		return errors.New("archived mailbox retains more delivered keys than a worker keeps")
+	for key, pin := range m.FinishedKeyPins {
+		if _, ok := m.DeliveredEventKeys[key]; !ok || !IsSubagentFinishedKey(key) || pin == "" {
+			return fmt.Errorf("archived mailbox has invalid finished pin for %q", key)
+		}
+	}
+	for _, key := range m.ReleasedFinishedKeys {
+		if _, delivered := m.DeliveredEventKeys[key]; !delivered || !IsSubagentFinishedKey(key) {
+			return fmt.Errorf("archived mailbox releases '%s', which is not a delivered finish report key", key)
+		}
+	}
+	if !slices.IsSorted(m.ReleasedFinishedKeys) || len(slices.Compact(slices.Clone(m.ReleasedFinishedKeys))) != len(m.ReleasedFinishedKeys) {
+		return errors.New("archived mailbox released finish keys are not sorted and unique")
+	}
+	if RollingDeliveredMailboxKeyCount(m.DeliveredEventKeys, m.FinishedKeyPins, m.ReleasedFinishedKeys) > RelayRetryIDRetention {
+		return errors.New("archived mailbox retains more unpinned delivered keys than a worker keeps")
 	}
 	for _, commandID := range slices.Sorted(maps.Keys(m.PromptContexts)) {
 		if strings.TrimSpace(commandID) == "" || strings.TrimSpace(m.PromptContexts[commandID]) == "" {
