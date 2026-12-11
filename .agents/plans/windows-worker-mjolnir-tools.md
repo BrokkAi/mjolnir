@@ -13,6 +13,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 ## Progress
 
 - [x] (2026-12-11) Switched the Windows case-sensitive authorization fixture to the shared long-path, share-delete opener after it landed on master.
+- [ ] (2026-12-11) Memory replica and baseline paths use target OS syntax; direct seeding and live memory checks remain pending.
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/9f349803de056c639c9da6c792711633/recon.md`, not checked in); plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/dba2eb3b72e9353b7820ed909f8a6de9/windows-tools-review.md` of that session's clone).
@@ -43,6 +44,12 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision: compute seed siblings and legacy profile-relative memory paths with the target OS; worker-local paths use the same target helpers with the native OS. Added target path helpers and their call sites in otherwise unassigned core/target_path.go and core/worker_launch.go, plus worker_launch_memory_paths_test.go, under the standing ownership rule.
+  Date/Author: 2026-12-11, tools implementer after review.
+
+- Decision: form memory replica and baseline paths with target OS path helpers, passing the OS through launch and synchronization. The relevant call sites in worker_binary_launch.go and worker_launch.go were otherwise unassigned and are included under the standing ownership rule.
+  Date/Author: 2026-12-11, tools implementer.
 
 - Decision: fail closed on Windows path authorization by folding only the drive or volume prefix; compare all ordinary components by exact spelling and retain case-distinct additional directories. This supersedes the case-insensitive comparison choice. Two spellings of the same path on ordinary NTFS can consequently be denied; #1969 tracks comparison by filesystem identity.
   Date/Author: 2026-12-10, parent session as the safe default while the user is away.

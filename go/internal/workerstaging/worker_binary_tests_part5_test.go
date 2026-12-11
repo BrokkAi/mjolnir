@@ -313,6 +313,27 @@ func TestContainerAttachmentGuidanceMatchesEnginePermissionsAndHarnessInstructio
 	core.AssertGolden(t, "testdata", "container-attachment-instructions", output.String())
 }
 
+func TestProjectMemoryLaunchUsesTargetPathSyntax(t *testing.T) {
+	key := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	session := &core.SessionRecord{ID: "session-a"}
+	for _, check := range []struct {
+		os                   core.SshHostOs
+		home, root, baseline string
+	}{
+		{core.SshHostOsWindows, `C:\Users\test\profile`, `C:\Users\test\profile\projects\hel-0123456789abcdef-session-a\memory`, `C:\Users\test\profile\projects\hel-0123456789abcdef-session-a\.hel-memory-baseline`},
+		{core.SshHostOsPosix, `/home/test/profile`, `/home/test/profile/projects/hel-0123456789abcdef-session-a/memory`, `/home/test/profile/projects/hel-0123456789abcdef-session-a/.hel-memory-baseline`},
+	} {
+		backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Os: check.os}}
+		launch, err := ProjectMemoryLaunch(session, nil, nil, "", nil, check.home, backend, nil, &key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if launch.Root != check.root || launch.BaselineRoot != check.baseline {
+			t.Errorf("%s: root=%q baseline=%q", check.os, launch.Root, launch.BaselineRoot)
+		}
+	}
+}
+
 func TestProjectMemoryReplicasAreSessionPrivate(t *testing.T) {
 	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if got := ProjectMemoryReplicaSlug(key, "session-a"); got != "hel-0123456789abcdef-session-a" {
@@ -1658,5 +1679,24 @@ func TestNonUtf8SkillNamesStageAndSyncWithoutBlockingValidSkills(t *testing.T) {
 	}
 	if !reflect.DeepEqual(installed.Entries(), expected.Entries()) {
 		t.Fatalf("staged %v, collected %v", installed.Entries(), expected.Entries())
+	}
+}
+
+func TestProjectMemorySeedRootUsesTargetPathSyntax(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		os             core.SshHostOs
+		baseline, seed string
+	}{
+		{"windows-drive", core.SshHostOsWindows, `C:\Users\test\profile\projects\one\.hel-memory-baseline`, `C:\Users\test\profile\projects\one\.hel-memory-seed`},
+		{"windows-unc", core.SshHostOsWindows, `\\server\share\profile\projects\two\.hel-memory-baseline`, `\\server\share\profile\projects\two\.hel-memory-seed`},
+		{"windows-relative", core.SshHostOsWindows, `.local\share\hel\profile\projects\three\.hel-memory-baseline`, `.local\share\hel\profile\projects\three\.hel-memory-seed`},
+		{"posix-backslash", core.SshHostOsPosix, `/home/test/a\b/.hel-memory-baseline`, `/home/test/a\b/.hel-memory-seed`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := core.ProjectMemorySeedRootForTarget(test.baseline, test.os); got != test.seed {
+				t.Fatalf("seed = %q, want %q", got, test.seed)
+			}
+		})
 	}
 }
