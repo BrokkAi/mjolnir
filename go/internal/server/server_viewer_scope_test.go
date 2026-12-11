@@ -189,7 +189,7 @@ func TestBrowserFeedExceptionalMembership(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			row := base
 			tc.set(&row)
-			if !isDirectlyIncludedInBrowserFeed(&row, nil) {
+			if !isDirectlyIncludedInBrowserFeed(&row, nil, nil) {
 				t.Fatal("exception excluded")
 			}
 		})
@@ -197,7 +197,7 @@ func TestBrowserFeedExceptionalMembership(t *testing.T) {
 	base.Verdict.NeedsPerson = true
 	base.Attention = core.SessionAttentionNeedsInput
 	base.NotificationsIgnored = true
-	if isDirectlyIncludedInBrowserFeed(&base, nil) {
+	if isDirectlyIncludedInBrowserFeed(&base, nil, nil) {
 		t.Fatal("ignored attention included")
 	}
 }
@@ -558,5 +558,168 @@ func TestViewerSessionsStoppedScopeIncludesDismissedFailedRoots(t *testing.T) {
 	}
 	if !reflect.DeepEqual(delta["detail_changed"], []any{"lost-root"}) {
 		t.Fatalf("expected detail_changed for destroyed dismissed lost root: %v", delta)
+	}
+}
+
+func TestViewerMetadataTotalSessionsTracksExcludedDestroy(t *testing.T) {
+	stopped := feedRow(t, "quiet-stopped", "suspended")
+	stopped.State = "suspended"
+	stopped.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+	var feed testFeed
+	initial, err := feed.start(feedSnapshot(1, stopped), nil)
+	initial = mustEncode(t, initial, err)
+	snap := decodeFrame(t, initial[0])["snapshot"].(map[string]any)
+	if snap["total_sessions"].(float64) != 1 {
+		t.Fatalf("initial total_sessions = %v, want 1", snap["total_sessions"])
+	}
+	if rows := snap["sessions"].([]any); len(rows) != 0 {
+		t.Fatalf("expected quiet stopped row omitted from snapshot: %v", rows)
+	}
+
+	// Unchanged count must omit total_sessions from delta metadata.
+	unchanged, err := feed.update(feedSnapshot(2, stopped))
+	unchanged = mustEncode(t, unchanged, err)
+	if _, present := decodeFrame(t, unchanged[0])["metadata"].(map[string]any)["total_sessions"]; present {
+		t.Fatalf("unexpected total_sessions in unchanged delta metadata")
+	}
+
+	// Destroying the last excluded stopped row updates total_sessions to 0 even with no live row changes.
+	destroyed, err := feed.update(feedSnapshot(3))
+	destroyed = mustEncode(t, destroyed, err)
+	meta := decodeFrame(t, destroyed[0])["metadata"].(map[string]any)
+	if meta["total_sessions"] != float64(0) {
+		t.Fatalf("after destroy total_sessions = %v, want 0", meta["total_sessions"])
+	}
+}
+
+func TestViewerFeedScopeRetainsLaunchFailureSession(t *testing.T) {
+	stopped := feedRow(t, "stopped-launch", "suspended")
+	stopped.State = "suspended"
+	stopped.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+	missingID := "rolled-back"
+
+	first := feedSnapshot(1, stopped)
+	var feed testFeed
+	frames, err := feed.start(first, nil)
+	frames = mustEncode(t, frames, err)
+	if rows := decodeFrame(t, frames[0])["snapshot"].(map[string]any)["sessions"].([]any); len(rows) != 0 {
+		t.Fatalf("expected stopped row excluded initially: %v", rows)
+	}
+
+	// Launch failure naming an existing quiet stopped row brings it into the live feed;
+	// a failure naming a rolled-back/deleted session emits no phantom row or detail_changed.
+	withFailures := feedSnapshot(2, stopped)
+	withFailures.LaunchFailures = []ViewerLaunchFailure{
+		{ID: "lf-1", WorkspaceID: "w1", SessionID: &stopped.ID},
+		{ID: "lf-2", WorkspaceID: "w1", SessionID: &missingID},
+	}
+	frames, err = feed.update(withFailures)
+	frames = mustEncode(t, frames, err)
+	delta := decodeFrame(t, frames[0])
+	sessions := delta["sessions"].([]any)
+	if len(sessions) != 1 || sessions[0].([]any)[0] != stopped.ID || sessions[0].([]any)[1] == nil {
+		t.Fatalf("expected stopped-launch included on launch failure: %v", sessions)
+	}
+	if details := delta["detail_changed"].([]any); len(details) != 0 {
+		t.Fatalf("unexpected detail_changed for missing launch failure session: %v", details)
+	}
+	if fresh := browserFeedScopeOf(&withFailures); !fresh.includes(stopped.ID) || fresh.includes(missingID) {
+		t.Fatalf("fresh scope mismatch for launch failures")
+	}
+
+	// Dismissing the failure removes the quiet stopped row from the live feed again.
+	cleared := feedSnapshot(3, stopped)
+	frames, err = feed.update(cleared)
+	frames = mustEncode(t, frames, err)
+	delta = decodeFrame(t, frames[0])
+	sessions = delta["sessions"].([]any)
+	if len(sessions) != 1 || sessions[0].([]any)[0] != stopped.ID || sessions[0].([]any)[1] != nil {
+		t.Fatalf("expected stopped-launch removal after dismissal: %v", sessions)
+	}
+}
+
+func TestViewerSessionsSearchScopeMatchesStoppedAndParkedChildren(t *testing.T) {
+	live := feedRow(t, "live-parent", "running")
+	live.Title = "Parent coordinator"
+	susp := feedRow(t, "susp-root", "suspended")
+	susp.State = "suspended"
+	susp.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+	susp.Title = "Needle Alpha suspended"
+	susp.UpdatedAt = "2026-12-10T02:00:00Z"
+
+	parentID := live.ID
+	taskName := "unique-task-needle"
+	parked := feedRow(t, "parked-child", "suspended")
+	parked.State = core.SessionStateParked.AsStr()
+	parked.SubagentParentID = &parentID
+	parked.SubagentTaskName = &taskName
+	parked.Title = "Needle Beta parked"
+	parked.UpdatedAt = "2026-12-10T03:00:00Z"
+
+	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
+		s.Sessions = ViewerSessionsFromRows([]ViewerSession{live, susp, parked})
+	}, nil)
+	cookie := loginCookie(t, app.handler)
+
+	// Empty query is rejected for scope=search.
+	bad := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=search&q=+", cookieHeader(cookie), "")
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty search q, got %d", bad.Code)
+	}
+
+	// Search by unique parked child task name returns the parked child.
+	byTask := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=search&q=unique-task-needle", cookieHeader(cookie), "")
+	if byTask.Code != http.StatusOK {
+		t.Fatalf("search by task: %d %s", byTask.Code, byTask.Body.String())
+	}
+	taskRows := jsonBody(t, byTask)["sessions"].([]any)
+	if len(taskRows) != 1 || taskRows[0].(map[string]any)["id"] != "parked-child" {
+		t.Fatalf("search by task rows: %v", taskRows)
+	}
+
+	// Paginated search across both parked children and quiet suspended roots uses its own cursor scope.
+	p1 := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=search&q=needle&limit=1", cookieHeader(cookie), "")
+	if p1.Code != http.StatusOK {
+		t.Fatalf("search page 1: %d %s", p1.Code, p1.Body.String())
+	}
+	b1 := jsonBody(t, p1)
+	if b1["total"].(float64) != 2 || b1["has_more"] != true {
+		t.Fatalf("search page 1 meta: %v", b1)
+	}
+	nextCursor := b1["next_cursor"].(string)
+	wrongScope := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=children&parent_id=live-parent&cursor="+nextCursor, cookieHeader(cookie), "")
+	if wrongScope.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for search cursor used with children scope, got %d", wrongScope.Code)
+	}
+	p2 := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=search&q=needle&limit=1&cursor="+nextCursor, cookieHeader(cookie), "")
+	if p2.Code != http.StatusOK {
+		t.Fatalf("search page 2: %d %s", p2.Code, p2.Body.String())
+	}
+	b2 := jsonBody(t, p2)
+	id1 := b1["sessions"].([]any)[0].(map[string]any)["id"].(string)
+	id2 := b2["sessions"].([]any)[0].(map[string]any)["id"].(string)
+	if b2["has_more"] != false || id1 == id2 || (id1 != "parked-child" && id2 != "parked-child") || (id1 != "susp-root" && id2 != "susp-root") {
+		t.Fatalf("search pages mismatch: p1=%s p2=%s has_more=%v", id1, id2, b2["has_more"])
+	}
+}
+
+func TestLaunchOptionsRecentBundleIDsIncludesStoppedSessions(t *testing.T) {
+	olderLive := feedRow(t, "live-old", "running")
+	olderLive.BundleID = "bundle-live-old"
+	olderMs := int64(1000)
+	olderLive.LastActivityAtMs = &olderMs
+
+	newerStopped := feedRow(t, "stopped-new", "suspended")
+	newerStopped.State = "suspended"
+	newerStopped.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+	newerStopped.BundleID = "bundle-stopped-new"
+	newerMs := int64(5000)
+	newerStopped.LastActivityAtMs = &newerMs
+
+	snap := feedSnapshot(1, olderLive, newerStopped)
+	opts := launchOptions(&snap, "")
+	want := []string{"bundle-stopped-new", "bundle-live-old"}
+	if !reflect.DeepEqual(opts.RecentBundleIDs, want) {
+		t.Fatalf("RecentBundleIDs = %v, want %v", opts.RecentBundleIDs, want)
 	}
 }

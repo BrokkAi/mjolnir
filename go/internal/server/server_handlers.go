@@ -177,7 +177,7 @@ type childCursor struct {
 	ID    string `json:"id"`
 }
 
-func childKey(row *ViewerSession) childCursor {
+func childKey(scope string, row *ViewerSession) childCursor {
 	rank := 7
 	switch row.Attention {
 	case core.SessionAttentionNeedsInput:
@@ -203,7 +203,7 @@ func childKey(row *ViewerSession) childCursor {
 	} else if t, err := time.Parse(time.RFC3339Nano, row.UpdatedAt); err == nil {
 		stamp = t.UnixMilli()
 	}
-	return childCursor{Scope: "children", Rank: rank, Stamp: stamp, Title: row.Title, ID: row.ID}
+	return childCursor{Scope: scope, Rank: rank, Stamp: stamp, Title: row.Title, ID: row.ID}
 }
 func compareChildKey(a, b childCursor) int {
 	if a.Rank < b.Rank {
@@ -231,7 +231,7 @@ func viewerSuspendedMatchesSearch(row *ViewerSession, needle string) bool {
 			return true
 		}
 	}
-	for _, value := range []*string{row.QuestionMessage, row.LaunchError, row.StorageProblem} {
+	for _, value := range []*string{row.QuestionMessage, row.LaunchError, row.StorageProblem, row.SubagentTaskName} {
 		if value != nil && matches(*value) {
 			return true
 		}
@@ -274,7 +274,9 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	}
 	scope, parentID, kind := q.Get("scope"), q.Get("parent_id"), q.Get("child_kind")
 	isRootCatalog := scope == "suspended" || scope == "stopped"
-	if (!isRootCatalog && scope != "children") || (scope == "children" && parentID == "") || (kind != "" && kind != "subagent" && kind != "reviewer") || (isRootCatalog && (parentID != "" || kind != "")) || (scope == "children" && (q.Get("workspace_id") != "" || q.Get("q") != "")) {
+	isSearch := scope == "search"
+	trimmedSearch := strings.TrimSpace(q.Get("q"))
+	if (!isRootCatalog && !isSearch && scope != "children") || (scope == "children" && parentID == "") || (kind != "" && kind != "subagent" && kind != "reviewer") || ((isRootCatalog || isSearch) && (parentID != "" || kind != "")) || (isSearch && trimmedSearch == "") || (scope == "children" && (q.Get("workspace_id") != "" || q.Get("q") != "")) {
 		return nil, newApiError(http.StatusBadRequest, "invalid viewer sessions query")
 	}
 	if scope == "children" {
@@ -335,6 +337,15 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 		slices.SortFunc(rows, func(a, b *ViewerSession) int {
 			return compareSuspendedKey(suspendedKey(scope, a), suspendedKey(scope, b))
 		})
+	} else if isSearch {
+		search := strings.ToLower(trimmedSearch)
+		for row := range snapshot.Sessions.Iter() {
+			if (workspaceID != "" && row.WorkspaceID != workspaceID) || !viewerSuspendedMatchesSearch(row, search) {
+				continue
+			}
+			rows = append(rows, row)
+		}
+		slices.SortFunc(rows, func(a, b *ViewerSession) int { return compareChildKey(childKey(scope, a), childKey(scope, b)) })
 	} else {
 		parent, ok := snapshot.Sessions.Get(parentID)
 		if !ok {
@@ -353,7 +364,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 				rows = append(rows, row)
 			}
 		}
-		slices.SortFunc(rows, func(a, b *ViewerSession) int { return compareChildKey(childKey(a), childKey(b)) })
+		slices.SortFunc(rows, func(a, b *ViewerSession) int { return compareChildKey(childKey(scope, a), childKey(scope, b)) })
 	}
 	total := len(rows)
 	if hasCursor {
@@ -361,7 +372,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 			if isRootCatalog {
 				return compareSuspendedKey(suspendedKey(scope, row), suspendedAfter) <= 0
 			}
-			return compareChildKey(childKey(row), childAfter) <= 0
+			return compareChildKey(childKey(scope, row), childAfter) <= 0
 		})
 	}
 	hasMore := len(rows) > limit
@@ -384,7 +395,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 		if isRootCatalog {
 			key = suspendedKey(scope, page[len(page)-1])
 		} else {
-			key = childKey(page[len(page)-1])
+			key = childKey(scope, page[len(page)-1])
 		}
 		encoded, err := json.Marshal(key)
 		if err != nil {

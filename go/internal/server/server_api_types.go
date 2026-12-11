@@ -663,7 +663,10 @@ type LaunchOptions struct {
 	PrimaryConfigured bool            `json:"primary_configured" serde:"default"`
 	Profiles          []LaunchProfile `json:"profiles"`
 	Targets           []LaunchTarget  `json:"targets"`
-	Bundles           []LaunchBundle  `json:"bundles"`
+	Bundles []LaunchBundle `json:"bundles"`
+	// RecentBundleIDs lists bundle IDs ordered by most recent session activity
+	// across all stored sessions (including stopped rows omitted from the live feed).
+	RecentBundleIDs []string `json:"recent_bundle_ids,omitempty" serde:"default"`
 	// Hosts has one entry per host that has published a capacity reading.
 	// The label is how a person names the host; it is never a locator or an
 	// address.

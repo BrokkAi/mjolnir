@@ -73,6 +73,7 @@ interface SessionState {
   onDemandOrder: string[];
   sessionRemovalEpoch: number;
   suspendedCatalogEpoch: number;
+  childCatalogEpoch: number;
   childCatalogEpochs: Record<string, number>;
   catalogResetEpoch: number;
   attentionRowIds: ReadonlySet<string>;
@@ -301,7 +302,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   decisionCards: [],
   decisionCardsCursor: null,
   sessionsById: {},
-  onDemandSessionsById: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
+  onDemandSessionsById: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), attentionCount: 0,
   staleDetailIds: {},
   detailEpochs: {},
@@ -372,7 +373,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCards: [],
       decisionCardsCursor: null,
       sessionsById: {},
-  onDemandSessionsById: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
+  onDemandSessionsById: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), attentionCount: 0,
       staleDetailIds: {},
       detailEpochs: {},
@@ -819,5 +820,9 @@ function catalogEpochs(state: SessionState, membershipChanges: SessionRow[], sus
     childCatalogEpochs = { ...childCatalogEpochs };
     for (const id of parents) childCatalogEpochs[id] = (childCatalogEpochs[id] ?? 0) + 1;
   }
-  return { suspendedCatalogEpoch: state.suspendedCatalogEpoch + (suspendedChanged ? 1 : 0), childCatalogEpochs };
+  return {
+    suspendedCatalogEpoch: state.suspendedCatalogEpoch + (suspendedChanged ? 1 : 0),
+    childCatalogEpoch: state.childCatalogEpoch + (parents.size ? 1 : 0),
+    childCatalogEpochs,
+  };
 }

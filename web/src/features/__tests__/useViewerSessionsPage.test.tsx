@@ -140,3 +140,52 @@ it('lets an in-flight loadMore finish during a matching catalog update and then 
   expect(firstCalls).toBe(2);
   expect(secondCalls).toBe(2);
 });
+
+it('discards superseded scope=search responses on query change and refreshes on parked-child invalidation', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  const pending = new Map<string, (response: Response) => void>();
+  let parkedCalls = 0;
+  mockFetch({
+    '/api/v1/viewer/sessions': url => {
+      const q = new URL(url, 'http://localhost').searchParams.get('q') ?? '';
+      if (q === 'second') {
+        parkedCalls++;
+        return jsonResponse({
+          sessions: [liveRow(parkedCalls === 1 ? 'parked-1' : 'parked-2', { title: 'Unique parked child' })],
+          total: 1,
+          has_more: false,
+        });
+      }
+      return new Promise<Response>(resolve => {
+        pending.set(q, resolve);
+      });
+    },
+  });
+  const { result, rerender } = renderHook(
+    ({ q }: { q: string }) => useViewerSessionsPage(q ? { scope: 'search', q } : null, { enabled: Boolean(q) }),
+    { initialProps: { q: 'first' } },
+  );
+  await waitFor(() => expect(pending.has('first')).toBe(true));
+
+  // Query changes before the first response returns: stale result must be ignored.
+  rerender({ q: 'second' });
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['parked-1']));
+  await act(async () => pending.get('first')!(jsonResponse({ sessions: [liveRow('stale-first')], total: 1, has_more: false })));
+  expect(result.current.rows.map(row => row.id)).toEqual(['parked-1']);
+
+  // An excluded parked child update triggers a search refresh via childCatalogEpoch.
+  act(() =>
+    useSessionStore.getState().applyFrame({
+      kind: 'delta',
+      from: cursor(1),
+      cursor: cursor(2),
+      metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' },
+      sessions: [],
+      detail_changed: [],
+      interned: {},
+      children_changed_parents: ['some-parent'],
+    }),
+  );
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['parked-2']));
+  expect(parkedCalls).toBe(2);
+});

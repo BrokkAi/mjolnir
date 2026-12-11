@@ -965,6 +965,8 @@ export interface SnapshotMetadata {
   generated_at: string;
   server_time_ms: number;
   server_version?: string;
+  /** Total sessions stored on the daemon, including stopped rows omitted from the live feed. */
+  total_sessions?: number;
   workspaces?: ViewerWorkspace[];
   profiles: ViewerProfile[];
   targets: ViewerTarget[];
@@ -1536,6 +1538,7 @@ export interface LaunchOptions {
   profiles: LaunchProfile[];
   targets: LaunchTarget[];
   bundles: LaunchBundle[];
+  recent_bundle_ids?: string[];
   hosts?: LaunchHost[];
   default?: LaunchDefault;
 }
@@ -2143,7 +2146,7 @@ export interface TranscriptionStatus {
 }
 
 export interface ViewerSessionsQuery {
-  scope: 'suspended' | 'stopped' | 'children';
+  scope: 'suspended' | 'stopped' | 'search' | 'children';
   workspace_id?: string;
   parent_id?: string;
   child_kind?: 'subagent' | 'reviewer';

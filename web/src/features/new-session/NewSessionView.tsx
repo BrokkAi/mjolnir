@@ -438,12 +438,18 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       if (!choices.has(bundle.id)) choices.set(bundle.id, bundle);
     }
     const recent = new Map<string, number>();
+    for (const id of options?.recent_bundle_ids ?? []) {
+      if (!recent.has(id)) recent.set(id, recent.size);
+    }
     const sorted = Object.values(sessions).sort((a, b) => (b.last_activity_at_ms ?? (Date.parse(b.updated_at) || 0)) - (a.last_activity_at_ms ?? (Date.parse(a.updated_at) || 0)));
     for (const row of sorted) if (!recent.has(row.bundle_id)) recent.set(row.bundle_id, recent.size);
     if (options?.default?.bundle_id && !recent.has(options.default.bundle_id)) recent.set(options.default.bundle_id, recent.size);
     return [...choices.values()].sort((a, b) => (recent.get(a.id) ?? Infinity) - (recent.get(b.id) ?? Infinity) || a.label.localeCompare(b.label));
   }, [options, projects, createdBundles, sessions]);
-  const recentBundleIds = useMemo(() => new Set([...Object.values(sessions).map(row => row.bundle_id), options?.default?.bundle_id].filter(Boolean)), [sessions, options]);
+  const recentBundleIds = useMemo(
+    () => new Set([...(options?.recent_bundle_ids ?? []), ...Object.values(sessions).map(row => row.bundle_id), options?.default?.bundle_id].filter(Boolean)),
+    [sessions, options],
+  );
   const filteredBundles = bundleChoices.filter(bundle => `${bundle.id} ${bundle.label} ${bundle.repositories.join(' ')} ${bundle.search ?? ''}`.toLowerCase().includes(bundleSearch.toLowerCase()));
   const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
   const tabBundleId = filteredBundles.find(bundle => bundle.id === focusedBundleId)?.id ??

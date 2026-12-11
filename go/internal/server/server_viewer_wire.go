@@ -29,7 +29,7 @@ var internedFields = [5]string{
 }
 
 // metadataFields are the snapshot members that are not sessions.
-var metadataFields = [24]string{
+var metadataFields = [25]string{
 	"profile_capabilities",
 	"last_subagent_policies",
 	"last_oracle_choices",
@@ -44,6 +44,7 @@ var metadataFields = [24]string{
 	"generated_at",
 	"server_time_ms",
 	"server_version",
+	"total_sessions",
 	"workspaces",
 	"profiles",
 	"targets",
@@ -145,19 +146,20 @@ func viewerStoppedRoot(row *ViewerSession) bool {
 }
 
 type browserFeedScope struct {
-	snapshot           *ViewerSnapshot
-	direct             map[string]struct{}
-	openDecisionCounts map[string]int
-	directHolders      map[string][]string
-	holderCounts       map[string]int
+	snapshot            *ViewerSnapshot
+	direct              map[string]struct{}
+	openDecisionCounts  map[string]int
+	launchFailureCounts map[string]int
+	directHolders       map[string][]string
+	holderCounts        map[string]int
 }
 
 func (s browserFeedScope) includes(id string) bool {
 	_, direct := s.direct[id]
 	return (direct || s.holderCounts[id] > 0) && s.snapshot.Sessions.getShared(id) != nil
 }
-func isDirectlyIncludedInBrowserFeed(s *ViewerSession, decisions map[string]int) bool {
-	decision := decisions[s.ID] > 0
+func isDirectlyIncludedInBrowserFeed(s *ViewerSession, decisions, launchFailures map[string]int) bool {
+	decision := decisions[s.ID] > 0 || launchFailures[s.ID] > 0
 	exceptional := s.Operation != nil || s.Transitioning || s.MoveRecovery != nil || len(s.PendingElicitations) > 0 || s.NotificationCard != nil || decision || (!s.NotificationsIgnored && s.Verdict.NeedsPerson && (s.Attention == core.SessionAttentionNeedsInput || s.Attention == core.SessionAttentionImportant || s.Attention == core.SessionAttentionFailed || s.Attention == core.SessionAttentionUnreachable))
 	return exceptional || !isBrowserFeedStopped(s)
 }
@@ -172,14 +174,19 @@ func browserFeedHolders(s *ViewerSession) []string {
 	return holders
 }
 func browserFeedScopeOf(snapshot *ViewerSnapshot) browserFeedScope {
-	scope := browserFeedScope{snapshot: snapshot, direct: map[string]struct{}{}, openDecisionCounts: map[string]int{}, directHolders: map[string][]string{}, holderCounts: map[string]int{}}
+	scope := browserFeedScope{snapshot: snapshot, direct: map[string]struct{}{}, openDecisionCounts: map[string]int{}, launchFailureCounts: map[string]int{}, directHolders: map[string][]string{}, holderCounts: map[string]int{}}
 	for card := range snapshot.DecisionCards.Values() {
 		if card.Status == core.DecisionCardStatusOpen {
 			scope.openDecisionCounts[card.SessionID]++
 		}
 	}
+	for _, failure := range snapshot.LaunchFailures {
+		if failure.SessionID != nil && *failure.SessionID != "" {
+			scope.launchFailureCounts[*failure.SessionID]++
+		}
+	}
 	for session := range snapshot.Sessions.Iter() {
-		if !isDirectlyIncludedInBrowserFeed(session, scope.openDecisionCounts) {
+		if !isDirectlyIncludedInBrowserFeed(session, scope.openDecisionCounts, scope.launchFailureCounts) {
 			continue
 		}
 		scope.direct[session.ID] = struct{}{}
@@ -214,13 +221,30 @@ func (s *browserFeedScope) advance(previous, current *ViewerSnapshot) map[string
 			directCandidates[card.SessionID] = struct{}{}
 		}
 	}
+	nextLaunchFailures := map[string]int{}
+	for _, failure := range current.LaunchFailures {
+		if failure.SessionID != nil && *failure.SessionID != "" {
+			nextLaunchFailures[*failure.SessionID]++
+		}
+	}
+	for id, count := range s.launchFailureCounts {
+		if nextLaunchFailures[id] != count {
+			directCandidates[id] = struct{}{}
+		}
+	}
+	for id, count := range nextLaunchFailures {
+		if s.launchFailureCounts[id] != count {
+			directCandidates[id] = struct{}{}
+		}
+	}
+	s.launchFailureCounts = nextLaunchFailures
 	candidates := map[string]bool{}
 	for id := range directCandidates {
 		candidates[id] = s.includes(id)
 		for _, holder := range s.directHolders[id] {
 			candidates[holder] = s.includes(holder)
 		}
-		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts) {
+		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts, s.launchFailureCounts) {
 			for _, holder := range browserFeedHolders(row) {
 				candidates[holder] = s.includes(holder)
 			}
@@ -235,7 +259,7 @@ func (s *browserFeedScope) advance(previous, current *ViewerSnapshot) map[string
 		}
 		delete(s.directHolders, id)
 		delete(s.direct, id)
-		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts) {
+		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts, s.launchFailureCounts) {
 			s.direct[id] = struct{}{}
 			holders := browserFeedHolders(row)
 			if len(holders) > 0 {
@@ -281,6 +305,7 @@ type snapshotMetadata struct {
 	GeneratedAt             string                            `json:"generated_at"`
 	ServerTimeMs            int64                             `json:"server_time_ms"`
 	ServerVersion           string                            `json:"server_version,omitempty"`
+	TotalSessions           int                               `json:"total_sessions"`
 	Workspaces              []ViewerWorkspace                 `json:"workspaces,omitempty"`
 	Profiles                []ViewerProfile                   `json:"profiles"`
 	Targets                 []ViewerTarget                    `json:"targets"`
@@ -368,6 +393,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Objec
 		GeneratedAt:             snapshot.GeneratedAt,
 		ServerTimeMs:            serverTimeMs,
 		ServerVersion:           snapshot.ServerVersion,
+		TotalSessions:           snapshot.Sessions.Len(),
 		Workspaces:              snapshot.Workspaces,
 		Profiles:                snapshot.Profiles,
 		Targets:                 snapshot.Targets,

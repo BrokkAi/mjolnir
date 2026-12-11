@@ -198,6 +198,29 @@ describe('new session wizard', () => {
     expect(screen.getByRole('checkbox', { name: 'Enable the oracle tool' })).toBeChecked();
   });
 
+  it('ranks and badges recently used bundles from launch options even when only stopped sessions used them', async () => {
+    const options = {
+      ...LAUNCH_OPTIONS,
+      bundles: [
+        LAUNCH_OPTIONS.bundles[0],
+        { id: 'z-stopped-recent', primary_repository: 'stopped', repositories: [{ id: 'repo', github: 'owner/stopped', destination: '/stopped' }] },
+      ],
+      recent_bundle_ids: ['z-stopped-recent'],
+    };
+    useSessionStore.setState({ sessionsById: {} });
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(options),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: {} }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    const list = await screen.findByRole('listbox', { name: 'Project bundles' });
+    const bundleOptions = within(list).getAllByRole('option');
+    expect(bundleOptions[0]).toHaveTextContent('z-stopped-recent');
+    expect(bundleOptions[0]).toHaveTextContent('Recent');
+  });
+
   it('reports a provider lookup failure, permits manual selection, and retries the lookup', async () => {
     let requests = 0;
     useSessionStore.setState(state => ({

@@ -3393,6 +3393,7 @@
     },
     "Load more": {
       "in": [
+        "desktop/src/app/Chrome.tsx",
         "desktop/src/app/SidePanel.tsx",
         "desktop/src/app/Sidebar.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
@@ -3524,6 +3525,7 @@
     },
     "Loading…": {
       "in": [
+        "desktop/src/app/Chrome.tsx",
         "desktop/src/app/SessionMenu.tsx",
         "desktop/src/app/Sidebar.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",

@@ -25,9 +25,14 @@ const emptyPage = (queryKey = ''): PageData => ({ queryKey, rows: [], total: 0, 
 
 export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, options?: { enabled?: boolean; limit?: number }): ViewerSessionsPageState {
   const scopeEpoch = useSessionStore(state => {
-    const base = query?.scope === 'suspended' || query?.scope === 'stopped'
-      ? state.suspendedCatalogEpoch
-      : query?.scope === 'children' && query.parent_id ? (state.childCatalogEpochs[query.parent_id] ?? 0) : 0;
+    const base =
+      query?.scope === 'suspended' || query?.scope === 'stopped'
+        ? state.suspendedCatalogEpoch
+        : query?.scope === 'search'
+          ? state.suspendedCatalogEpoch + state.childCatalogEpoch + state.sessionRemovalEpoch
+          : query?.scope === 'children' && query.parent_id
+            ? (state.childCatalogEpochs[query.parent_id] ?? 0)
+            : 0;
     return base + state.catalogResetEpoch;
   });
   const enabled = (options?.enabled ?? true) && query !== null;
