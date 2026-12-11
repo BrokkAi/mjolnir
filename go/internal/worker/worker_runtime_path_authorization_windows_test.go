@@ -91,11 +91,14 @@ func TestWindowsDifferentSpellingOfSameDirectoryFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, err := os.Stat(other)
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("temporary directory is case-sensitive; alternate-spelling check cannot run")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !os.SameFile(first, second) {
-		t.Fatal("fixture is not a case-insensitive NTFS directory")
+		t.Skip("temporary directory is case-sensitive; alternate-spelling check cannot run")
 	}
 	if gitSandboxInside([]string{directory}, other) {
 		t.Fatal("different spelling unexpectedly authorized")
