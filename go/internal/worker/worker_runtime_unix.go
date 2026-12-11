@@ -3067,6 +3067,20 @@ func applyProfileConfiguration(
 		}
 	}
 
+	linkCache := func() error {
+		cacheEnvironment := maps.Clone(baseEnvironment)
+		if cacheEnvironment == nil {
+			cacheEnvironment = map[string]string{}
+		}
+		maps.Copy(cacheEnvironment, config.Environment)
+		return linkBuildCacheConfiguration(ctx, cacheEnvironment)
+	}
+	// Do not advertise profile integrations while their endpoints and
+	// platform registrations are unavailable.
+	if !workerIntegrationRegistrationsReady() {
+		return false, false, nil, linkCache()
+	}
+
 	switch {
 	case config.Harness == core.HarnessKindCodex:
 		budget, err := preparationStep(ctx, root, status, "subagent-profile", localPreparationStepTimeout)
@@ -3316,12 +3330,7 @@ func applyProfileConfiguration(
 		}
 		profileRegistration = false
 	}
-	cacheEnvironment := maps.Clone(baseEnvironment)
-	if cacheEnvironment == nil {
-		cacheEnvironment = map[string]string{}
-	}
-	maps.Copy(cacheEnvironment, config.Environment)
-	if err := linkBuildCacheConfiguration(ctx, cacheEnvironment); err != nil {
+	if err := linkCache(); err != nil {
 		return false, false, nil, err
 	}
 	return profileRegistration, boundaryMailboxHookAvailable, mailboxDeliveryMode, nil
