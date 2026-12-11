@@ -23,7 +23,7 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 - [x] (2026-12-11) User decision on the residual software-adapter gap: ship gated, document the gap, push an upstream fix (see `Decision Log`).
 - [ ] Milestone 2: Linux `-webgpu` bundles, plugin binding, hardware gate, GPU failure transition, calibration tooling, full calibration; CUDA retired.
 - [ ] Milestone 3: macOS arm64 `-webgpu` bundle (macOS 14+), validated and calibrated on the Mac test host.
-- [ ] Milestone 4: Windows decision: WebGPU replaces DirectML, or Windows keeps DirectML.
+- [ ] Milestone 4: Windows on `minastirith` (NVIDIA T1000): qualify WebGPU, then review a Windows loading design, then implement it; or keep DirectML with evidence.
 - [ ] Milestone 5: live install through normal daemon replacement, measurement, follow-up issues.
 
 
@@ -300,14 +300,27 @@ Validate on the Mac test host (`ssh jonathans-macbook-air`, arm64, 16 GB). Use a
 
 ### Milestone 4: Windows
 
-Windows today uses DirectML on ORT 1.23. WebGPU replaces it only with evidence from a real Windows machine with a GPU, which the user must provide or confirm. On that machine, with Developer Mode off:
+Windows today uses DirectML on ORT 1.23. WebGPU replaces it only with evidence from a real Windows machine with a GPU. That machine is `minastirith`, an NVIDIA T1000 8 GB with driver 538.67, reached as `ssh jbell@minastirith.lan` (user `jbell`). Reach it over plain SSH, not through a Mjolnir Windows session: cross-compile with `GOOS=windows`, copy with `scp`, run with `ssh`. Its rules come from the session that owns Windows support:
 
-- Run the plugin with the default D3D12 backend. Determine whether the bundled Agility runtime is required, or whether Dawn uses the system's Direct3D 12 when Agility activation fails.
-- If D3D12 fails, test `dawnBackendType=Vulkan`. A Vulkan-only success counts only if the machines that use DirectML today would keep GPU coverage.
+- Run no PowerShell, only programs directly.
+- Never touch `%USERPROFILE%\.local\share\hel`.
+- Install nothing on `PATH` or system-wide, and change no system settings, including Developer Mode.
+- Keep binaries and DLLs in a private scratch folder, created for this work and removed afterwards.
+- The Windows tracks run native tests there throughout the day, so ask the user before any long exclusive GPU or CPU run, such as the full calibration gate.
 
-A GitHub Actions Windows runner, which has only the "Microsoft Basic Render Driver" software adapter, can show that a DXGI hardware check refuses software (`IDXGIFactory1::EnumAdapters1`, rejecting `DXGI_ADAPTER_FLAG_SOFTWARE`). It cannot show hardware D3D12 working, and that check is insufficient if the chosen backend is Vulkan.
+This milestone has three parts.
 
-If WebGPU qualifies, add `x86_64-pc-windows-msvc-webgpu`. It needs `D3D12/` extracted as a subdirectory, and it loads DLLs only from the bundle directory with a secure search path; today's code preloads every DLL in a flat directory (`onnx_runtime_runtime_windows.go:70-103`). Then delete the DirectML target, `directx12Available` and the DirectML binding, and run the full gate on that machine. If WebGPU does not qualify, or no machine is available, keep DirectML, record the evidence here, and file a GitHub issue to revisit with a later plugin release. Dispatch the Windows lane after any Windows change (`gh workflow run nightly.yml --ref master -f lanes=windows`).
+First, qualify WebGPU on Windows. Read Developer Mode's state without changing it (`reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock /v AllowDevelopmentWithoutDevLicense`). With it off, run the plugin with the default D3D12 backend and determine whether the bundled Agility runtime is required, or whether Dawn uses the system's Direct3D 12 when Agility activation fails. If D3D12 fails, test `dawnBackendType=Vulkan`; a Vulkan-only success counts only if the machines that use DirectML today would keep GPU coverage. Record the latency and memory figures (`guardian_eval measure`, and `nvidia-smi` for GPU memory), and check that the Milestone 1b behaviors hold on this smaller GPU: a maximum-length request that runs out of memory escalates without poisoning the session. Pass the plugin path as UTF-16 (`ortPathChars`). A GitHub Actions Windows runner, which has only the "Microsoft Basic Render Driver" software adapter, can show that a DXGI hardware check refuses software (`IDXGIFactory1::EnumAdapters1`, rejecting `DXGI_ADAPTER_FLAG_SOFTWARE`). It cannot show hardware D3D12 working, and that check is insufficient if the chosen backend is Vulkan.
+
+Second, if WebGPU qualifies, revise this plan with the Windows loading design, and have it reviewed, before writing Windows code. The design must show that a failed native load leaves the 1.23 CPU bundle usable in the same process. On Windows that boundary sits earlier than the Go API pointer. Today's `preloadWindowsLibraries` (`onnx_runtime_runtime_windows.go:70-103`) keeps earlier DLLs mapped when a later one fails, and caches a successful preload before `loadOrtAPI` validates the core. Both bundles also contain DLLs with the same names (`onnxruntime.dll`, `onnxruntime_providers_shared.dll`), and Windows resolves a dependency by name to a module already loaded. The design must therefore cover three things:
+
+- The handles of one load attempt are owned together, and freed in reverse order on any failure before the API is published.
+- A preload is recorded as successful only together with API publication.
+- The process switches to the CPU bundle after a failed `-webgpu` load only if every module of that attempt is verifiably unloaded (`GetModuleHandleExW` by full path finds none). Otherwise it stays on the `-webgpu` bundle, using its CPU session if the core works, and logs why.
+
+It must also cover extracting `D3D12/` as a subdirectory, and loading DLLs only from the bundle directory with a secure search path (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`).
+
+Third, implement that design: add `x86_64-pc-windows-msvc-webgpu` with the DXGI probe, delete the DirectML target, `directx12Available` and the DirectML binding, and run the full gate on `minastirith` once the user has agreed to the long run. If WebGPU does not qualify, keep DirectML, record the evidence here, and file a GitHub issue to revisit with a later plugin release. Dispatch the Windows lane after any Windows change (`gh workflow run nightly.yml --ref master -f lanes=windows`).
 
 ### Milestone 5: live install and follow-up
 
@@ -383,7 +396,7 @@ Milestone 2 is accepted when all of the following hold on the development host:
 - Offline upgrade: populate only the cache directory of the previous manifest (today's 1.23 CPU bundle), not the new one, and block downloads (for example `HTTPS_PROXY=http://127.0.0.1:9` in the daemon's environment). The upgraded daemon logs one WARN naming the `-webgpu` failure, reuses the verified 1.23 files into its new CPU directory without downloading, and scores on the CPU bundle.
 - `guardian_eval measure --gpu` with the `bucket` cache mode reports idle GPU memory after a 2,048-token request within about 0.5 GiB of the Milestone 1b figure (1.4 GiB).
 
-Milestone 3 is accepted when the Mac shows the session on `WebGPU`, its memory figures (including unified memory pressure) are recorded, and the full gate passes on both of its configurations. Milestone 4 is complete when its outcome is recorded. Either WebGPU is adopted, with real-machine evidence, or DirectML is kept, with the evidence or the lack of a Windows GPU machine stated and a GitHub issue filed. Milestone 5 is accepted when the live daemon's numbers are recorded after a normal daemon replacement.
+Milestone 3 is accepted when the Mac shows the session on `WebGPU`, its memory figures (including unified memory pressure) are recorded, and the full gate passes on both of its configurations. Milestone 4 is complete when its outcome is recorded. Either WebGPU is adopted, with real-machine evidence from `minastirith`, a reviewed loading design and a passing full gate, or DirectML is kept with the evidence recorded and a GitHub issue filed. Milestone 5 is accepted when the live daemon's numbers are recorded after a normal daemon replacement.
 
 Add tests only of the kinds `AGENTS.md` allows ("Which tests to add"):
 
@@ -491,3 +504,5 @@ Revision note (2026-12-11, review round 1 and oracle follow-up): a failed downlo
 Revision note (2026-12-11, review round 2): recorded the user's pre-approval of deployment for this line of work. Preparation now reuses verified files of the same target from older cache directories, so an offline upgrade keeps its CPU bundle. A 1.32 library that fails to open or to resolve its API also switches the process to the CPU bundle, because the ORT API has not been published yet.
 
 Revision note (2026-12-11, Milestone 1 results and review check-in): recorded Milestone 1 and 1b findings. A failed GPU `Run` now escalates only that request and keeps the session unless a check input on the same session also fails; this replaces retiring the GPU on any failure. The cache mode is fixed at `bucket`. The smoke test now needs an approval-producing profile and a fresh Stage-1 result from the same daemon, and a run that never asks is inconclusive.
+
+Revision note (2026-12-11, review check-in answer): the user chose to include Windows now that a Windows GPU machine is available (`minastirith`, reached over SSH). Milestone 4 is now three parts: qualification on that machine, a reviewed Windows loading design that keeps the 1.23 CPU bundle usable after a failed load (making DLL loading transactional, per review round 3), and implementation.
