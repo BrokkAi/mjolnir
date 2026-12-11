@@ -2941,7 +2941,7 @@ func retainChangedEnvironment(environment, explicit, base map[string]string) {
 			continue
 		}
 		if baseValue, ok := core.LookupEnvironment(base, name); ok && baseValue == value {
-			delete(environment, name)
+			removeEnvKey(environment, name)
 		}
 	}
 }
@@ -3189,14 +3189,14 @@ func applyProfileConfiguration(
 			// stops Claude Code's own updater, which the pinned managed
 			// install does not use.
 			if _, ok := core.LookupEnvironment(config.Environment, "DISABLE_AUTOUPDATER"); !ok {
-				config.Environment["DISABLE_AUTOUPDATER"] = "1"
+				applyEnvOverrides(config.Environment, map[string]string{"DISABLE_AUTOUPDATER": "1"})
 			}
 			// Claude Code otherwise reminds a child that has gone several
 			// steps without text that "the user hasn't heard from you",
 			// prompting status messages nobody reads; the parent sees only
 			// the child's report.
 			if _, ok := core.LookupEnvironment(config.Environment, "CLAUDE_CODE_SILENT_TURN_REMINDER"); !ok {
-				config.Environment["CLAUDE_CODE_SILENT_TURN_REMINDER"] = "false"
+				applyEnvOverrides(config.Environment, map[string]string{"CLAUDE_CODE_SILENT_TURN_REMINDER": "false"})
 			}
 		}
 		// config.Environment keeps only overrides; the login shell's HOME,

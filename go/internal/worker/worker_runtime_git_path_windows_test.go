@@ -41,6 +41,35 @@ func TestGitConfigEnvironmentUsesWindowsKeyCase(t *testing.T) {
 	}
 }
 
+func TestWindowsOpenCodeReviewerReplacesMixedCaseConfig(t *testing.T) {
+	input := `{"plugins":["C:\\session\\opencode-guardian"],"permissions":[]}`
+	environment := map[string]string{"OPENCODE_CONFIG_CONTENT": `{}`, "opencode_config_content": input}
+	reviewer, err := opencodeReviewerEnvironment(environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for key := range reviewer {
+		if strings.EqualFold(key, opencodeContent) {
+			count++
+		}
+	}
+	config, ok := core.LookupEnvironment(reviewer, opencodeContent)
+	if !ok || count != 1 || !strings.Contains(config, guardianReviewerPlugin) || !strings.Contains(config, `"deny"`) {
+		t.Fatalf("reviewer config has %d spellings: %q", count, config)
+	}
+	if environment["opencode_config_content"] != input {
+		t.Fatal("reviewer preparation changed the session environment")
+	}
+}
+
+func TestWindowsManagedSubagentDirectiveUsesKeyCase(t *testing.T) {
+	config := core.WorkerLaunchConfig{Environment: map[string]string{strings.ToLower(core.SessionManagedSubagentEnv): "1"}}
+	if !config.IsManagedSubagent() {
+		t.Fatal("mixed-case managed-subagent directive was not recognized")
+	}
+}
+
 func TestWindowsCommandLookupUsesMixedCasePath(t *testing.T) {
 	dir := t.TempDir()
 	executable, err := os.Executable()

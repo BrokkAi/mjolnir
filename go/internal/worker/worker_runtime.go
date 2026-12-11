@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -342,7 +341,7 @@ func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 		excluded = credentialFreeExclusions(excluded, inherited, config.Environment, config.TargetEnvironment)
 	}
 	environment := make(map[string]string, len(config.Environment))
-	maps.Copy(environment, config.Environment)
+	applyEnvOverrides(environment, config.Environment)
 	return AcpSupervisorSpec{
 		Command:             config.BridgeCommand,
 		Args:                slices.Clone(config.BridgeArgs),
@@ -506,19 +505,19 @@ func credentialEndpoint(config *core.WorkerLaunchConfig) (CredentialEndpoint, er
 func resolveRelativeHarnessHome(config *core.WorkerLaunchConfig, base string) {
 	if config.Harness.NestedHome() {
 		if key, value, ok := core.LookupEnvironmentKey(config.Environment, "XDG_DATA_HOME"); ok && !filepath.IsAbs(value) {
-			config.Environment[key] = filepath.Join(base, value)
+			applyEnvOverrides(config.Environment, map[string]string{key: filepath.Join(base, value)})
 		}
 	}
 	key := config.Harness.HomeEnv()
 	if actual, value, ok := core.LookupEnvironmentKey(config.Environment, key); ok && !filepath.IsAbs(value) {
-		config.Environment[actual] = filepath.Join(base, value)
+		applyEnvOverrides(config.Environment, map[string]string{actual: filepath.Join(base, value)})
 	}
 	if !filepath.IsAbs(config.HarnessHome) && config.HarnessHome != "" {
 		config.HarnessHome = filepath.Join(base, config.HarnessHome)
 	}
 	for _, key := range []string{"AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"} {
 		if actual, value, ok := core.LookupEnvironmentKey(config.Environment, key); ok && !filepath.IsAbs(value) {
-			config.Environment[actual] = filepath.Join(base, value)
+			applyEnvOverrides(config.Environment, map[string]string{actual: filepath.Join(base, value)})
 		}
 	}
 	for index, directory := range config.WritableDirectories {

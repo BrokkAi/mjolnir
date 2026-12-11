@@ -69,7 +69,7 @@ func prependGithubCLIPath(bin string, environment map[string]string) error {
 			return fmt.Errorf("prepend session GitHub CLI to PATH: path segment contains separator `%c`", os.PathListSeparator)
 		}
 	}
-	environment[key] = strings.Join(entries, string(os.PathListSeparator))
+	applyEnvOverrides(environment, map[string]string{key: strings.Join(entries, string(os.PathListSeparator))})
 	return nil
 }
 
@@ -217,7 +217,7 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 	if !exists {
 		globalKey = "GIT_CONFIG_GLOBAL"
 	}
-	environment[globalKey] = paths.gitConfig
+	applyEnvOverrides(environment, map[string]string{globalKey: paths.gitConfig})
 	// Startup already migrated these entries into the generated configuration.
 	// Reapplying them would outrank its absolute credential helper.
 	for name := range environment {
@@ -230,7 +230,7 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 			isIndexedGitConfigName(normalized, "VALUE") ||
 			normalized == "GH_TOKEN" ||
 			normalized == "GITHUB_TOKEN" {
-			delete(environment, name)
+			removeEnvKey(environment, name)
 		}
 	}
 	if noGithubCredentials {
@@ -627,8 +627,7 @@ func credentialFreeEnvironment(root string, environment map[string]string) {
 		"GIT_TERMINAL_PROMPT":   "0",
 		"GIT_ASKPASS":           askpass,
 	} {
-		removeEnvKey(environment, name)
-		environment[name] = value
+		applyEnvOverrides(environment, map[string]string{name: value})
 	}
 }
 
@@ -695,8 +694,7 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 	}
 	var entries []gitConfigEntry
 	if originalGlobal != nil {
-		removeEnvKey(environment, originalGitConfigGlobal)
-		environment[originalGitConfigGlobal] = *originalGlobal
+		applyEnvOverrides(environment, map[string]string{originalGitConfigGlobal: *originalGlobal})
 		entries = []gitConfigEntry{{key: "include.path", value: *originalGlobal}}
 	} else {
 		removeEnvKey(environment, originalGitConfigGlobal)
@@ -788,7 +786,7 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 	if err := os.Chmod(path, 0o600); err != nil {
 		return err
 	}
-	environment[globalKey] = pathText
+	applyEnvOverrides(environment, map[string]string{globalKey: pathText})
 	return nil
 }
 
@@ -800,7 +798,7 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 func takeEnvironmentGitConfig(environment map[string]string) []gitConfigEntry {
 	count := 0
 	if key, text, ok := core.LookupEnvironmentKey(environment, "GIT_CONFIG_COUNT"); ok {
-		delete(environment, key)
+		removeEnvKey(environment, key)
 		parsed, err := strconv.ParseUint(text, 10, strconv.IntSize)
 		if err != nil {
 			slog.Warn("ignoring inherited Git configuration with an unparsable count",
@@ -814,9 +812,9 @@ func takeEnvironmentGitConfig(environment map[string]string) []gitConfigEntry {
 		keyName := fmt.Sprintf("GIT_CONFIG_KEY_%d", index)
 		valueName := fmt.Sprintf("GIT_CONFIG_VALUE_%d", index)
 		actualKey, key, hasKey := core.LookupEnvironmentKey(environment, keyName)
-		delete(environment, actualKey)
+		removeEnvKey(environment, actualKey)
 		actualValue, value, hasValue := core.LookupEnvironmentKey(environment, valueName)
-		delete(environment, actualValue)
+		removeEnvKey(environment, actualValue)
 		if hasKey && hasValue {
 			entries = append(entries, gitConfigEntry{key: key, value: value})
 			continue
@@ -832,7 +830,7 @@ func takeEnvironmentGitConfig(environment map[string]string) []gitConfigEntry {
 			normalized = strings.ToUpper(name)
 		}
 		if isIndexedGitConfigName(normalized, "KEY") || isIndexedGitConfigName(normalized, "VALUE") {
-			delete(environment, name)
+			removeEnvKey(environment, name)
 		}
 	}
 	return entries

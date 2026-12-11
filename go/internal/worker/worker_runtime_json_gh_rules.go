@@ -360,7 +360,7 @@ func opencodeReviewerEnvironment(environment map[string]string) (map[string]stri
 		}))
 	}
 	reviewer := maps.Clone(environment)
-	reviewer[opencodeContent] = document.String()
+	applyEnvOverrides(reviewer, map[string]string{opencodeContent: document.String()})
 	return reviewer, nil
 }
 

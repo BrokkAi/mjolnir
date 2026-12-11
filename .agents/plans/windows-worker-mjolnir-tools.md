@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Audited environment-map writes after review: reviewer configuration, worker directives, Git setup and target references use the same OS-aware winner. Focused Linux tests, native Windows regressions, Linux and Windows vet and lint pass; live integration gates remain pending.
+
 - [ ] (2026-12-11) Speculative review fix uses one environment-key winner for staging and worker merges, and sorts the direct and supervised child environments. Native PATH security retest of the reviewed checkpoint passes; the check-in decision and live acceptance remain pending.
 
 - [ ] (2026-12-11) Target-aware environment access now covers execution-policy flags and credential exclusion as well as staging merges; Linux Windows-target security tests and Windows cross-vet pass, with native retest pending the test host.
@@ -91,6 +93,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): preserve user-supplied MCP server environment maps as raw harness configuration; Mjolnir does not inject or remove variables in those maps. Apply the target-aware winner wherever Mjolnir does change a launch or worker environment.
 
 - Decision (speculative parent recommendation, 2026-12-11): use the target-aware lookup to select each override layer's winner, including retained Windows supervisor environments. Apply base layers from empty to remove duplicates and sort child environment lists. This awaits the user check-in; the process-order correspondence here is for ASCII names such as PATH.
 

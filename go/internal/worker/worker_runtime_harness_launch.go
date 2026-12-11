@@ -179,10 +179,8 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		if err != nil {
 			return nil, err
 		}
-		removeEnvKey(environment, name)
-		environment[name] = path
-		removeEnvKey(spec.Environment, name)
-		spec.Environment[name] = path
+		applyEnvOverrides(environment, map[string]string{name: path})
+		applyEnvOverrides(spec.Environment, map[string]string{name: path})
 	}
 	if linkCache && supportsToolCache() {
 		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
@@ -216,7 +214,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		}
 		for name, value := range environment {
 			if previous, ok := before[name]; !ok || previous != value {
-				spec.Environment[name] = value
+				applyEnvOverrides(spec.Environment, map[string]string{name: value})
 			}
 		}
 	}
@@ -286,8 +284,7 @@ func applyHarnessNodePath(environment map[string]string, spec *AcpSupervisorSpec
 	if !ok {
 		return errors.New("selected Node.js runtime did not produce PATH")
 	}
-	removeEnvKey(spec.Environment, "PATH")
-	spec.Environment[key] = path
+	applyEnvOverrides(spec.Environment, map[string]string{key: path})
 	spec.NodeLease = node.LeasePath()
 	return nil
 }
@@ -358,12 +355,14 @@ func launchEnvironment(ctx context.Context, overrides map[string]string) (map[st
 	if runtime.GOOS != "windows" {
 		return loginEnvironmentWith(ctx, overrides)
 	}
-	environment := map[string]string{}
+	raw := map[string]string{}
 	for _, entry := range os.Environ() {
 		if name, value, found := strings.Cut(entry, "="); found && name != "" {
-			environment[name] = value
+			raw[name] = value
 		}
 	}
+	environment := map[string]string{}
+	applyEnvOverrides(environment, raw)
 	return environment, nil
 }
 

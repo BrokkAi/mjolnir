@@ -44,7 +44,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 		if err != nil {
 			return core.ProfileConfig{}, err
 		}
-		environment[key] = path
+		applyEnvOverrides(environment, map[string]string{key: path})
 	}
 	prepared := PreparedHarnessLaunch{harness: spec.Harness, usesBridgeProviders: true}
 	defer prepared.Release()

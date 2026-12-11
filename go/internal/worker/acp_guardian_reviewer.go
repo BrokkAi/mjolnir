@@ -643,7 +643,7 @@ func reviewerEnvironment(harness core.HarnessKind, environment map[string]string
 		if err != nil {
 			return nil, err
 		}
-		environment[key] = string(encoded)
+		applyEnvOverrides(environment, map[string]string{key: string(encoded)})
 		return environment, nil
 	default:
 	}
