@@ -2706,7 +2706,7 @@ func (c Config) WithLocalTargets() Config {
 		template TargetTemplate
 	}
 	var defaults []candidate
-	if HostRunsWorkers {
+	if LocalSessionsAvailable {
 		defaults = append(defaults, candidate{"localhost", TargetTemplateLocalBare{}})
 	}
 	if runtime.GOOS != "darwin" {

@@ -4232,6 +4232,10 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 	if !ok {
 		return nil
 	}
+	// A Windows session runs in the attached checkout and never wrote one.
+	if template.HostOS().IsWindows() {
+		return nil
+	}
 	switch template := template.(type) {
 	case core.TargetTemplateLocalBare:
 		if info, err := os.Stat(projectDirectory); err != nil || !info.IsDir() {
@@ -4243,10 +4247,6 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		git := executorGitLocal(executor)
 		return checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
 	case core.TargetTemplateSshBare:
-		// A Windows session runs in the attached checkout and never wrote one.
-		if template.SSH.Os.IsWindows() {
-			return nil
-		}
 		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
 			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))
 		})

@@ -16,6 +16,7 @@ import (
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func projectionEvent(t testing.TB, previous *core.MaterializedSession, observation core.RelayObservation) core.RelayEvent {
@@ -2637,6 +2638,30 @@ func TestClearPreservesHistoryAndAddsOneDurableContextBoundary(t *testing.T) {
 	}
 	if boundaries() != 1 {
 		t.Fatalf("boundaries = %d", boundaries())
+	}
+}
+
+// A notice the relay journal holds with its words becomes a system line that
+// keeps them, so each reader words it; one without words stays plain text.
+func TestARecordedNoticeBecomesASystemLineThatKeepsItsWords(t *testing.T) {
+	session := core.MaterializedSessionEmpty("notice-words")
+	words := l10n.Msg("Settings")
+	projectionApplyObservation(t, &session, core.RelayObservationNotice{Message: words.English(), Words: &words})
+	projectionApplyObservation(t, &session, core.RelayObservationNotice{Message: "Written without words"})
+	var lines []core.TranscriptBodySystem
+	for _, item := range session.Transcript {
+		if body, ok := item.Body.(core.TranscriptBodySystem); ok {
+			lines = append(lines, body)
+		}
+	}
+	if len(lines) != 2 {
+		t.Fatalf("the transcript holds %d system lines, want 2: %+v", len(lines), lines)
+	}
+	if lines[0].Text != "Settings" || lines[0].Words == nil || lines[0].Words.In(l10n.For("fr")) != "Paramètres" {
+		t.Errorf("the recorded line is %+v, want its English text and its words", lines[0])
+	}
+	if lines[1].Text != "Written without words" || lines[1].Words != nil {
+		t.Errorf("the plain line is %+v, want English text only", lines[1])
 	}
 }
 

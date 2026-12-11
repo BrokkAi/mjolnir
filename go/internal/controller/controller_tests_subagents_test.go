@@ -850,13 +850,13 @@ func TestOrdinaryChildrenGetNoReviewToolsWhenTheParentReviews(t *testing.T) {
 }
 
 // skipLocalBareOnWindows skips a test whose fixture records a local bare
-// session, a worker on the controller's own machine. A Windows controller
-// runs none (core.HostRunsWorkers), so the store refuses the fixture's
-// worker root there. #1291: the test runs on Windows once it has a second
-// placement on the stand-in container, as the park and fenced Move tests do.
+// session, a worker on the controller's own machine, which a Windows
+// controller does not run yet (core.LocalSessionsAvailable). #1291: the test
+// runs on Windows once local Windows sessions launch
+// (.agents/plans/windows-local-sessions.md).
 func skipLocalBareOnWindows(t *testing.T) {
 	t.Helper()
-	if !core.HostRunsWorkers {
-		t.Skip("#1291: records a local bare session, which a Windows controller does not run; needs the stand-in container placement")
+	if !core.LocalSessionsAvailable {
+		t.Skip("#1291: records a local bare session, which a Windows controller does not run yet")
 	}
 }

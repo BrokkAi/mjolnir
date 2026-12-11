@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -35,7 +36,9 @@ func openDirNoFollow(parent *os.File, name string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: errConfinedLink}
 	}
 	if !info.IsDir() {
-		return nil, &os.PathError{Op: "open", Path: path, Err: fmt.Errorf("not a directory")}
+		// ENOTDIR, as openat with O_DIRECTORY answers on Unix: callers tell a
+		// non-directory from a failure by it (openMemoryDirectory).
+		return nil, &os.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}
 	}
 	return os.Open(path)
 }

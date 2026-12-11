@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sort"
 	"time"
@@ -50,7 +51,11 @@ func deliverPendingNoticesWith(ctx context.Context, state *RuntimeState, session
 	for attempt := 0; attempt < max(attempts, 1); attempt++ {
 		notices, err := blocking(ctx, func() ([]store.SessionNotice, error) { return store.LoadSessionNotices(sessionID) })
 		if err != nil {
-			slog.Warn("could not load pending session notices", "session_id", sessionID, "error", err)
+			if errors.Is(err, context.Canceled) || core.IsRuntimeShuttingDown(err) || isUpgradeHandoffRefusal(err) {
+				slog.Debug("could not load pending session notices", "session_id", sessionID, "error", err)
+			} else {
+				slog.Warn("could not load pending session notices", "session_id", sessionID, "error", err)
+			}
 			return
 		}
 		if len(notices) == 0 {
@@ -71,7 +76,13 @@ func deliverPendingNoticesWith(ctx context.Context, state *RuntimeState, session
 		remaining := 0
 		for _, notice := range notices {
 			commandID := notice.CommandID
-			if _, err := session.Submit(ctx, commandID, core.RelayCommandRecordNotice{Text: notice.Text}); err != nil {
+			// A row written with words is recorded with them, so each reader
+			// words it in their own language; any other row is its English.
+			command := core.RelayCommandRecordNotice{Text: notice.Text}
+			if notice.Words != nil {
+				command = core.RecordNoticeOf(*notice.Words)
+			}
+			if _, err := session.Submit(ctx, commandID, command); err != nil {
 				slog.Debug("session notice is waiting for its worker", "session_id", sessionID, "error", err)
 				remaining++
 				continue

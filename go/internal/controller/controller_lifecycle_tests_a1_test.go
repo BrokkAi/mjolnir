@@ -36,7 +36,7 @@ func TestOwningSettlementRecordsKindAfterClosing(t *testing.T) {
 	} {
 		session := store.CheckpointTestSession(entry.id)
 		session.State = core.SessionStateError
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/" + entry.id}
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/" + entry.id)}
 		requireNoError(t, store.SaveSession(&session))
 		session.State = core.SessionStateClosing
 		requireNoError(t, store.SaveLifecycleSession(&session))

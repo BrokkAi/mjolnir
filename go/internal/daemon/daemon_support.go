@@ -91,7 +91,7 @@ func newDaemonStageReportingExecutor[E core.CommandExecutor](inner E, state *Run
 }
 
 func (d *daemonStageReportingExecutor[E]) stagedStream(command *core.CommandSpec, run func(*core.CommandSpec) (core.CommandOutput, error)) (core.CommandOutput, error) {
-	return d.staged(command, "session streaming command stage finished", func() (core.CommandOutput, error) {
+	return d.staged(command, true, func() (core.CommandOutput, error) {
 		if d.operationID == nil {
 			return run(command)
 		}
@@ -113,7 +113,7 @@ func (d *daemonStageReportingExecutor[E]) stagedStream(command *core.CommandSpec
 
 // Hold the command's lifecycle stage while `run` executes it, and log the
 // outcome.
-func (d *daemonStageReportingExecutor[E]) staged(command *core.CommandSpec, finished string, run func() (core.CommandOutput, error)) (core.CommandOutput, error) {
+func (d *daemonStageReportingExecutor[E]) staged(command *core.CommandSpec, streaming bool, run func() (core.CommandOutput, error)) (core.CommandOutput, error) {
 	if command.Stage != nil {
 		guard := core.NewProvisionStageGuard(d, *command.Stage)
 		defer guard.End()
@@ -124,13 +124,17 @@ func (d *daemonStageReportingExecutor[E]) staged(command *core.CommandSpec, fini
 	if command.Stage != nil {
 		stage = command.Stage.Label()
 	}
-	slog.Info(finished,
-		"session_id", d.sessionID,
-		"stage", stage,
-		"purpose", command.Purpose,
-		"duration_ms", time.Since(started).Milliseconds(),
-		"succeeded", err == nil && result.Status == 0,
-	)
+	level := slog.LevelDebug
+	if err != nil || result.Status != 0 {
+		level = slog.LevelInfo
+	}
+	attrs := []any{"session_id", d.sessionID, "stage", stage, "purpose", command.Purpose,
+		"duration_ms", time.Since(started).Milliseconds(), "succeeded", err == nil && result.Status == 0}
+	if streaming {
+		slog.Log(context.Background(), level, "session streaming command stage finished", attrs...)
+	} else {
+		slog.Log(context.Background(), level, "session command stage finished", attrs...)
+	}
 	return result, err
 }
 
@@ -171,7 +175,7 @@ func (d *daemonStageReportingExecutor[E]) ExecuteCleanupWithTimeout(command *cor
 
 // Rust: `CommandExecutor::execute`.
 func (d *daemonStageReportingExecutor[E]) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
-	return d.staged(command, "session command stage finished", func() (core.CommandOutput, error) {
+	return d.staged(command, false, func() (core.CommandOutput, error) {
 		return d.inner.Execute(command)
 	})
 }
@@ -187,7 +191,7 @@ func (d *daemonStageReportingExecutor[E]) ExecuteWithStdin(command *core.Command
 func (d *daemonStageReportingExecutor[E]) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
 	// Staging that precedes a timeout-bound command is still session work, so
 	// it shows in the lifecycle stage and the log like any other command.
-	return d.staged(command, "session command stage finished", func() (core.CommandOutput, error) {
+	return d.staged(command, false, func() (core.CommandOutput, error) {
 		return d.inner.ExecuteWithoutDeadline(command)
 	})
 }

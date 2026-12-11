@@ -353,7 +353,7 @@ def wait_for_quit_log(lab: Lab, pid: int) -> dict[str, int]:
     pattern = re.compile(r"\b([a-z_]+_ms)=(\d+)\b")
     while time.monotonic() < deadline:
         lines = []
-        for path in (lab.data / "logs").glob(f"mj-tui-*-{pid}.log"):
+        for path in list((lab.data / "logs").glob(f"mj-tui-*-{pid}.log")) + [p for p in (lab.data / "logs").glob(f"mj-tui-*-{pid}.[0-9]*.log") if p.stem.rsplit(".", 1)[-1].isdigit()]:
             try:
                 lines.extend(path.read_text(errors="replace").splitlines())
             except OSError:

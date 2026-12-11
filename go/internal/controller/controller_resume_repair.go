@@ -21,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -1078,15 +1079,15 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 				}
 			}
 		}
-		var text string
+		var words l10n.Message
 		if kind == "partial" {
 			switch {
 			case isMirror:
-				text = fmt.Sprintf("Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.", parentMirror.value.PublishedAt)
+				words = l10n.Msg("Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.", parentMirror.value.PublishedAt)
 			case recordCheckpoint != nil:
-				text = fmt.Sprintf("Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.", recordCheckpoint.CreatedAt)
+				words = l10n.Msg("Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.", recordCheckpoint.CreatedAt)
 			default:
-				text = "The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept."
+				words = l10n.Msg("The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.")
 			}
 		} else {
 			if checkoutSource == nil {
@@ -1101,10 +1102,12 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			default:
 				return false, errors.New("recovery copy disappeared")
 			}
-			text = fmt.Sprintf("Checkout recovery completed using the recovery copy taken at %s; any current files and parent history were kept.", createdAt)
-		}
-		if checkoutSelection != nil && len(checkoutSelection.MissingRepositories) != 0 {
-			text += fmt.Sprintf(" The recovery copy did not restore these repositories: %s.", strings.Join(checkoutSelection.MissingRepositories, ", "))
+			if checkoutSelection != nil && len(checkoutSelection.MissingRepositories) != 0 {
+				words = l10n.Msg("Checkout recovery completed using the recovery copy taken at %s; any current files and parent history were kept. The recovery copy did not restore these repositories: %s.",
+					createdAt, strings.Join(checkoutSelection.MissingRepositories, ", "))
+			} else {
+				words = l10n.Msg("Checkout recovery completed using the recovery copy taken at %s; any current files and parent history were kept.", createdAt)
+			}
 		}
 		var noticeID string
 		switch {
@@ -1128,8 +1131,8 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			}
 			noticeID = "resume-parent-store-" + seed.EventFrontierDigest
 		}
-		executor.NotifyNotice(text)
-		if _, err := relay.Submit(ctx, noticeID, core.RelayCommandRecordNotice{Text: text}); err != nil {
+		executor.NotifyNotice(words.English())
+		if _, err := relay.Submit(ctx, noticeID, core.RecordNoticeOf(words)); err != nil {
 			return false, err
 		}
 		if kind == "checkout-partial" {
@@ -1211,15 +1214,15 @@ func (c *Controller) noteMissingQueuedAttachments(ctx context.Context, sessionID
 	if !missing {
 		return nil
 	}
-	var text string
+	var words l10n.Message
 	if attachmentKind == "image" {
-		text = fmt.Sprintf("Queued prompt %s could not recover its image attachments. Re-send this prompt with its images; its content and references remain in the transcript.", prompt.CommandID)
+		words = l10n.Msg("Queued prompt %s could not recover its image attachments. Re-send this prompt with its images; its content and references remain in the transcript.", prompt.CommandID)
 	} else {
-		text = fmt.Sprintf("Queued prompt %s could not recover all its attachments. Re-send this prompt with its attachments; its content and references remain in the transcript.", prompt.CommandID)
+		words = l10n.Msg("Queued prompt %s could not recover all its attachments. Re-send this prompt with its attachments; its content and references remain in the transcript.", prompt.CommandID)
 	}
-	executor.NotifyNotice(text)
+	executor.NotifyNotice(words.English())
 	digest := sha256.Sum256([]byte(prompt.CommandID))
-	_, err = relay.Submit(ctx, fmt.Sprintf("resume-missing-%s-%s", attachmentKind, core.LowerHex(digest[:])), core.RelayCommandRecordNotice{Text: text})
+	_, err = relay.Submit(ctx, fmt.Sprintf("resume-missing-%s-%s", attachmentKind, core.LowerHex(digest[:])), core.RecordNoticeOf(words))
 	return err
 }
 

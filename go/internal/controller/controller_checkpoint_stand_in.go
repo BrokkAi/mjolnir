@@ -185,8 +185,8 @@ func CloseCutControllerForChild(ctx context.Context, state core.SessionState, ru
 // CloseCutControllerPlaced is CloseCutControllerWith with the session placed
 // by place, which may also add the target template it names to the
 // configuration, before the session is first saved. The default placement is
-// a local bare worker root, which only a host that runs workers records
-// (core.HostRunsWorkers).
+// a local bare worker root, which only a controller that offers local
+// sessions runs (core.LocalSessionsAvailable).
 func CloseCutControllerPlaced(ctx context.Context, state core.SessionState, running bool, place func(*core.SessionRecord, *core.Config)) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
 	return closeCutController(ctx, state, running, nil, place)
 }

@@ -22,7 +22,7 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 	for _, id := range []string{"one", "two"} {
 		record := phoneSession(id, 0)
 		record.State = core.SessionStateRunning
-		record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/worker", id)}
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/worker", id))}
 		insertSessionFixture(&controllerArg, record, nil)
 	}
 	runtimeArg := wiretypes.RuntimeProjection{Records: controllerArg.State.Sessions}

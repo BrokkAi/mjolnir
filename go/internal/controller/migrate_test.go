@@ -16,7 +16,7 @@ import (
 func TestFencedMemoryCaptureUsesFinalSnapshotAndSkipsMissingIdentity(t *testing.T) {
 	root := t.TempDir()
 	data := filepath.Join(root, "data")
-	sourceData := "/old-data"
+	sourceData := core.LocalPathFixture("/old-data")
 	requireNoError(t, os.MkdirAll(filepath.Join(data, "sessions"), 0o777))
 	path := filepath.Join(data, "mj.sqlite3")
 	fence := store.StoreFenceRecord{

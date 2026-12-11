@@ -319,7 +319,7 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	record.State = core.SessionStateRunning
 	for _, target := range []core.TargetLocator{
 		nil,
-		core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/replacement-worker", core.LeasedRelaySession)},
+		core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/replacement-worker", core.LeasedRelaySession))},
 	} {
 		record.Target = target
 		save(&record)

@@ -2007,17 +2007,18 @@ func UnmarshalWebViewerStatusJSON(data []byte) (WebViewerStatus, error) {
 	return nil, wiretypes.DaemonUnknownVariant(name, []string{"disabled", "starting", "ready", "stopped", "error"})
 }
 
-func (WebViewerStatusDisabled) String() string { return "disabled" }
-func (WebViewerStatusStarting) String() string { return "starting" }
-func (WebViewerStatusStopped) String() string  { return "stopped unexpectedly" }
-func (v WebViewerStatusError) String() string  { return "error: " + v.Message }
+// String says the web viewer's state in this process's language: a status
+// line for a person (the daemon's logs run in English).
+func (WebViewerStatusDisabled) String() string { return l10n.T("disabled") }
+func (WebViewerStatusStarting) String() string { return l10n.T("starting") }
+func (WebViewerStatusStopped) String() string  { return l10n.T("stopped unexpectedly") }
+func (v WebViewerStatusError) String() string  { return l10n.F("error: %s", v.Message) }
 
 func (v WebViewerStatusReady) String() string {
-	text := fmt.Sprintf("%s; viewer code %s", v.ViewerURL, v.ViewerCode)
 	if v.FallbackReason != nil {
-		text += "; local only because Tailscale HTTPS is unavailable: " + *v.FallbackReason
+		return l10n.F("%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s", v.ViewerURL, v.ViewerCode, *v.FallbackReason)
 	}
-	return text
+	return l10n.F("%s; viewer code %s", v.ViewerURL, v.ViewerCode)
 }
 
 func (WebViewerStatusDisabled) GoString() string { return "Disabled" }

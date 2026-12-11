@@ -314,6 +314,18 @@ func POSIXShellKeepingPATH() (string, error) {
 	return keeping, nil
 }
 
+// LocalPathFixture is path, written with `/` from the root, as a path absolute
+// on this machine: path itself on Unix, and on Windows the same path on the
+// drive of the temporary directory (`C:\workers\<id>`). It is for a fixture
+// that records a local bare worker root or project directory nothing reads or
+// writes; the store takes only a path absolute on this machine there.
+func LocalPathFixture(path string) string {
+	if runtime.GOOS != "windows" {
+		return path
+	}
+	return filepath.VolumeName(os.TempDir()) + filepath.FromSlash(path)
+}
+
 // POSIXShellPathOnHost is where a path POSIXShell printed lies on this
 // machine. On Unix the shell sees this machine's paths. On Windows it is Git's
 // MSYS shell, which spells paths its own way (`/c/Users/...`, and `%TEMP%` as

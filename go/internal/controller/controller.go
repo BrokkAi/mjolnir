@@ -674,7 +674,7 @@ func interpretNetworkSource(source string, shorthand core.Shorthand) (interprete
 		return interpretedRepositorySource{}, fmt.Errorf("use a Git URL, GitHub owner/repository, or an existing local repository: %w", err)
 	}
 	if stripped {
-		slog.Warn(core.HTTPUserinfoRemoved)
+		slog.Warn("HTTP userinfo removed", "detail", core.HTTPUserinfoRemoved)
 	}
 	identity := core.RepositoryIdentityFromRemoteWith(accepted, shorthand)
 	if identity == nil {
@@ -905,7 +905,7 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 	destinationIsWindows := false
 	if destination != nil {
 		if template, ok := c.Config.Targets[*destination]; ok {
-			destinationIsWindows = template.SSHHostOS().IsWindows()
+			destinationIsWindows = template.HostOS().IsWindows()
 		}
 	}
 	if sourceIsWindows || destinationIsWindows {
@@ -925,7 +925,7 @@ func (c *Controller) PreparePersistedSessions() error {
 	}
 	for _, session := range c.State.Sessions.All() {
 		if issue, ok := c.State.ConfigurationIssue(session, &c.Config); ok {
-			slog.Warn(issue, "session_id", session.ID)
+			slog.Warn("session configuration issue", "session_id", session.ID, "detail", issue)
 		}
 	}
 	if err := c.backfillTargetRuntime(); err != nil {
@@ -1151,12 +1151,12 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
 		return SessionRegistration{}, core.RefusalUnusable(refusal)
 	}
-	if template.SSHHostOS().IsWindows() && (branch != nil || launchBase != nil) {
+	if template.HostOS().IsWindows() && (branch != nil || launchBase != nil) {
 		return SessionRegistration{}, core.RefusalUnusablef(
 			"a Windows target runs in the selected checkout (managed clones are not yet " +
 				"supported, #1791), so `branch` and `base` cannot choose its starting revision")
 	}
-	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && template.SSHHostOS().IsWindows() {
+	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && template.HostOS().IsWindows() {
 		return SessionRegistration{}, core.RefusalUnusablef(
 			"a managed clone is not yet supported on Windows targets (#1791); " +
 				"omit `create_managed_worktree` to run in the selected checkout")
@@ -1165,7 +1165,11 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		return SessionRegistration{}, errors.New("raw project directories require a bare target, and bare targets require one")
 	}
 	if options.ProjectDirectory != nil {
-		if err := core.ValidateBareProjectPath(template.SSHHostOS(), *options.ProjectDirectory); err != nil {
+		validate := func(path string) error { return core.ValidateBareProjectPath(template.HostOS(), path) }
+		if _, local := template.(core.TargetTemplateLocalBare); local {
+			validate = core.ValidateLocalBareProjectPath
+		}
+		if err := validate(*options.ProjectDirectory); err != nil {
 			return SessionRegistration{}, err
 		}
 	}
@@ -1341,7 +1345,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		ManagedWorktree:    nil,
 		Review:             storedReview,
 		// A Windows worker has no project-memory endpoint to sync.
-		NoProjectMemory:      options.NoProjectMemory || template.SSHHostOS().IsWindows(),
+		NoProjectMemory:      options.NoProjectMemory || template.HostOS().IsWindows(),
 		NoGithubEvents:       options.NoGithubEvents,
 		NoGithubCredentials:  options.NoGithubCredentials || !c.Config.Github.SessionCredentials,
 		TargetTemplateID:     targetID,

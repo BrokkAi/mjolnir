@@ -674,7 +674,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	var admissionTimingOnce sync.Once
 	endAdmissionTiming := func() { admissionTimingOnce.Do(admissionTiming.End) }
 	defer endAdmissionTiming()
-	slog.Info("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
+	slog.Debug("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
 	parent := request.ProfileID
 	useRememberedPolicy := request.RememberLaunchChoices && request.Subagents == nil
 	resolveProvider := request.RememberLaunchChoices
@@ -1050,7 +1050,7 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	// Whatever the create does with the phone's publication, it is finished
 	// with it when this ends.
 	defer inputs.dropPublication()
-	slog.Info("session launch lifecycle scheduled", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds())
+	slog.Debug("session launch lifecycle scheduled", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds())
 	total := workerlaunch.NewLaunchPhaseTimer(sessionID, "create lifecycle")
 	defer total.End()
 	loading := workerlaunch.NewLaunchPhaseTimer(sessionID, "load controller")

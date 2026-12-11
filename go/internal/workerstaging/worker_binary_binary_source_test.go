@@ -40,7 +40,7 @@ func TestBuildPinSurvivesInstallReplacementAndRejectsCorruption(t *testing.T) {
 	directory := t.TempDir()
 	cache := filepath.Join(directory, "cache")
 	controller := filepath.Join(directory, "mj")
-	worker := filepath.Join(directory, "mj-worker")
+	worker := filepath.Join(directory, nativeWorkerName())
 	writeFixture(t, controller, []byte("controller"))
 	stamp := core.WorkerBuildStamp()
 	a := "worker A" + stamp

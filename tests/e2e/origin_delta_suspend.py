@@ -531,8 +531,10 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
                            if session in line and "checkpoint archive exported on the target" in line]
                 assert len(exports) == 1, exports
                 if not dead_capture:
-                    replacement_log, = daemon_logs.glob(f"mj-daemon-*-{daemon_pid()}.log")
-                    starts = [line for line in replacement_log.read_text().splitlines()
+                    pid = daemon_pid()
+                    replacement_logs = list(daemon_logs.glob(f"mj-daemon-*-{pid}.log")) + [p for p in daemon_logs.glob(f"mj-daemon-*-{pid}.[0-9]*.log") if p.stem.rsplit(".", 1)[-1].isdigit()]
+                    assert replacement_logs, "replacement daemon log missing"
+                    starts = [line for log in replacement_logs for line in log.read_text().splitlines()
                               if session in line and "start detached Mjolnir worker" in line]
                     assert not starts, starts
             if live_race:

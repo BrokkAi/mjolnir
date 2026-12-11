@@ -131,7 +131,7 @@ func TestChangingASessionsWorkspaceReachesThePublishedProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
-	live.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/session-1"}
+	live.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/session-1")}
 	if err := store.SaveSession(&live); err != nil {
 		t.Fatal(err)
 	}

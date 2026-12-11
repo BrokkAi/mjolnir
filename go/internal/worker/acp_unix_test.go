@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -469,6 +470,7 @@ for line in sys.stdin:
 // session's `mcp__mj_agents__*` tools disappeared after the first daemon or
 // bridge restart (#1085).
 func TestARelaunchedCodexSessionKeepsDelegationAndHistoryTools(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	temp := t.TempDir()
 	marker := filepath.Join(temp, "second-bridge")
 	opens := filepath.Join(temp, "opens.txt")
@@ -504,7 +506,7 @@ for line in sys.stdin:
         servers = request.get("params", {}).get("mcpServers")
         names = "none" if servers is None else ",".join(
             server["name"] for server in servers)
-        with open(opens, "a") as log:
+        with open(opens, "a", newline="\n") as log:
             log.write(method + " " + names + "\n")
         write({"jsonrpc": "2.0", "id": ident, "result": {
             "sessionId": "scripted", "configOptions": [mode],
@@ -596,6 +598,7 @@ for line in sys.stdin:
 
 // Hard-won: bd326e2bb: Bridge startup and recovery can exceed five seconds under parallel I/O load.
 func TestDeadBridgeAfterSessionStartReloadsTheNativeSession(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	temp := t.TempDir()
 	marker := filepath.Join(temp, "second-bridge")
 	script := filepath.Join(temp, "dying_acp.py")
@@ -824,12 +827,14 @@ func TestBridgeExitDuringInitializeReturnsAnActionableError(t *testing.T) {
 	requests := newCommandChannel(1)
 	eventsQueue := newRuntimeEventQueue(16)
 	events := eventsQueue.rx
-	spec := acpTestsSpec(core.HarnessKindKimi, "sh", acpTestsCurrentDir(t))
-	spec.Args = []string{
-		"-c",
-		// Exit during initialize, after the request has reached the bridge.
-		"IFS= read -r initialize; echo 'specific supervisor failure' >&2; exit 17",
+	// Exit during initialize, after the request has reached the bridge.
+	shell, args, shellEnvironment := testShellCommand(t, "IFS= read -r initialize; echo 'specific supervisor failure' >&2; exit 17")
+	if goruntime.GOOS != "windows" {
+		shell = "sh"
 	}
+	spec := acpTestsSpec(core.HarnessKindKimi, shell, acpTestsCurrentDir(t))
+	spec.Args = args
+	maps.Copy(spec.Environment, shellEnvironment)
 	spec.ExecutionPolicy = core.ExecutionPolicyUnconstrained
 
 	// The runtime spawns a real `sh` and waits on its real stdout, so this
@@ -876,9 +881,14 @@ func TestBridgeExitDuringInitializeReturnsAnActionableError(t *testing.T) {
 // Hard-won: #1379: ENOENT from current_dir was reported as a missing bridge executable.
 func TestBridgeLaunchFailureIsReportedBeforeTheRuntimeStops(t *testing.T) {
 	temp := t.TempDir()
+	// A bridge that exists: `sh` on PATH, or Git's shell on Windows.
+	present := "sh"
+	if goruntime.GOOS == "windows" {
+		present, _, _ = testShellCommand(t, "")
+	}
 	for _, launch := range []struct{ bridge, cwd string }{
 		{filepath.Join(temp, "missing-acp-bridge"), temp},
-		{"sh", filepath.Join(temp, "missing-checkout")},
+		{present, filepath.Join(temp, "missing-checkout")},
 	} {
 		requests := newCommandChannel(1)
 		eventsQueue := newRuntimeEventQueue(16)
@@ -891,11 +901,11 @@ func TestBridgeLaunchFailureIsReportedBeforeTheRuntimeStops(t *testing.T) {
 			t.Fatalf("launching %s in %s must fail", launch.bridge, launch.cwd)
 		}
 		rendered := err.Error()
-		if launch.bridge == "sh" {
+		if launch.bridge == present {
 			if !strings.Contains(rendered, fmt.Sprintf("working directory %s does not exist", launch.cwd)) {
 				t.Fatal(rendered)
 			}
-			if strings.Contains(rendered, "executable sh was not found") {
+			if strings.Contains(rendered, "executable "+present+" was not found") {
 				t.Fatal(rendered)
 			}
 		} else {
@@ -1548,6 +1558,7 @@ func acpTestsRelayCell(t *testing.T, root, sessionID string) *RelayCell {
 
 // Hard-won: 1f0ee89: synchronous terminal card admission overtook an earlier ACP chunk.
 func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	owner := acpTestsRelayCell(t, t.TempDir(), "terminal-order")
 	weakOwner := weak.Make(owner)
 	reached := make(chan struct{}, 1)
@@ -1600,6 +1611,7 @@ func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
 
 // Hard-won: 9a72411: a failed synthetic terminal opened an idle Claude turn with no result.
 func TestTerminalSpawnFailureReleasesItsCutRegistration(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	root := t.TempDir()
 	owner := acpTestsRelayCell(t, root, "terminal-adoption")
 	owner.Write(func(guard *DurableRelay) {
@@ -1702,6 +1714,7 @@ func TestADisappearedTerminalOwnerRefusesSpawn(t *testing.T) {
 }
 
 func TestTerminalOutputKeepsTheLastBytesWhenAChildExceedsTheLimit(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	runner := startScriptedRuntime(t)
 	// 512 KiB is far past the 64 KiB pipe buffer: a supervisor that did not
 	// drain the pipes while the child ran would block it forever, and the
@@ -1756,6 +1769,7 @@ func acpTestsAwaitRunning(t *testing.T, runner *scriptedRuntime, terminalID stri
 }
 
 func TestTerminalKillReportsTheSignalAndKeepsOutputReadable(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	runner := startScriptedRuntime(t)
 	terminalID := createTerminal(t, &runner.agent, map[string]any{
 		"sessionId": "scripted",
@@ -1815,6 +1829,7 @@ func TestTerminalKillReportsTheSignalAndKeepsOutputReadable(t *testing.T) {
 }
 
 func TestCancelKillsLiveClientTerminals(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	runner := startScriptedRuntime(t)
 	terminalID := createTerminal(t, &runner.agent, map[string]any{
 		"sessionId": "scripted",
@@ -1906,6 +1921,7 @@ func assertProcessesAreGone(t *testing.T, pids []int) {
 }
 
 func TestRuntimeTeardownKillsTerminalProcessGroups(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	pidsPath := filepath.Join(t.TempDir(), "pids")
 	runner := startScriptedRuntime(t)
 	// Nothing killed or released this terminal: teardown owns it.
@@ -1917,6 +1933,7 @@ func TestRuntimeTeardownKillsTerminalProcessGroups(t *testing.T) {
 }
 
 func TestDroppingTheConnectionKillsTerminalProcessGroups(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	pidsPath := filepath.Join(t.TempDir(), "pids")
 	runner := startScriptedRuntime(t)
 	pids := startTerminalWithAGrandchild(t, runner, pidsPath)
@@ -2041,7 +2058,7 @@ for line in sys.stdin:
     if "method" not in req or "id" not in req:
         continue
     m = req["method"]
-    with Path("%[1]s-methods").open("a") as methods:
+    with Path("%[1]s-methods").open("a", newline="\n") as methods:
         methods.write(m + "\n")
     if m == "initialize":
         res = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}

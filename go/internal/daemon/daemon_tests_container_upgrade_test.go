@@ -519,7 +519,7 @@ func TestContainerReplacementSerializesWithChildWakeAndRegistration(t *testing.T
 		t.Fatal(err)
 	}
 	child := runtimeTestSession("child-1", core.DefaultWorkspaceID, core.SessionStateParked)
-	child.Target = core.TargetLocatorLocalBare{WorkerRoot: "/isolated/child-1"}
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/isolated/child-1")}
 	childRecord := runtimeTestSubagent("child-1", "session-1")
 	if err := store.SaveSubagentSession(&child, &childRecord); err != nil {
 		t.Fatal(err)

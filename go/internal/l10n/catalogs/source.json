@@ -2041,6 +2041,12 @@
       ],
       "other": "%ds ago"
     },
+    "%s": {
+      "in": [
+        "internal/controller/controller_resume_restore.go",
+        "internal/reviewhost/review_host_persist.go"
+      ]
+    },
     "%s\nRunning · %s": {
       "in": [
         "internal/chat/chat_transcript.go"
@@ -2883,6 +2889,21 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "%s, built %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
+    "%s, committed %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
+    "%s, committed %s, built %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
     "%s, or %s": {
       "in": [
         "internal/core/config_harness.go"
@@ -3025,6 +3046,16 @@
     "%s; the session is not idle: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "%s; viewer code %s": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
+    "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": {
+      "in": [
+        "internal/client/daemon.go"
       ]
     },
     "'%s %s' exists": {
@@ -3846,6 +3877,16 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "Answer failed: %s": {
+      "in": [
+        "internal/daemon/server_runtime_phone_actions.go"
+      ]
+    },
+    "Answer failed: see daemon log reference %s": {
+      "in": [
+        "internal/daemon/server_runtime_phone_actions.go"
+      ]
+    },
     "Answer sent; follow-up failed: %s": {
       "in": [
         "internal/chat/chat_remote.go"
@@ -3901,6 +3942,16 @@
     "Apple container over SSH": {
       "in": [
         "internal/tui/wizards.go"
+      ]
+    },
+    "Apple container requires Apple silicon; Intel Macs are unsupported.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "Apple container requires macOS %d or newer (found %d).": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Apple container runtime": {
@@ -4182,11 +4233,26 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Before restoring this session's retained branch, Mjolnir preserved its tip at %s.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
     "Before-push review is enabled by default without a [[subagents.oracle]] model, so review check-in pauses will skip the oracle second opinion (individual sessions can override either setting).": {
       "in": [
         "internal/client/settings_schema.go",
         "internal/server/server_settings.go",
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s": {
+      "in": [
+        "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
+    "Before-push review verdict delivery failed: %s; retrying while the push stays blocked.": {
+      "in": [
+        "internal/reviewhost/review_host_resolve.go"
       ]
     },
     "Beginning of conversation | Up/Down/PgUp/PgDn: scroll | Esc: live": {
@@ -4410,7 +4476,13 @@
     },
     "Cancellation failed: %s": {
       "in": [
-        "internal/chat/chat.go"
+        "internal/chat/chat.go",
+        "internal/daemon/server_runtime_phone_actions.go"
+      ]
+    },
+    "Cancellation failed: see daemon log reference %s": {
+      "in": [
+        "internal/daemon/server_runtime_phone_actions.go"
       ]
     },
     "Cancelled Move without a sealed checkpoint": {
@@ -4736,6 +4808,16 @@
     "Checkout folder": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Checkout recovery completed using the recovery copy taken at %s; any current files and parent history were kept.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "Checkout recovery completed using the recovery copy taken at %s; any current files and parent history were kept. The recovery copy did not restore these repositories: %s.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
       ]
     },
     "Checkpoint each session and release its worker and target, leaving a session a person can resume": {
@@ -5105,6 +5187,16 @@
     "Configuration ID cannot be empty.": {
       "in": [
         "internal/tui/dialogs.go"
+      ]
+    },
+    "Configuration change failed: %s": {
+      "in": [
+        "internal/daemon/server_runtime_phone_actions.go"
+      ]
+    },
+    "Configuration change failed: see daemon log reference %s": {
+      "in": [
+        "internal/daemon/server_runtime_phone_actions.go"
       ]
     },
     "Configuration was not changed: %s": {
@@ -6274,6 +6366,11 @@
     "Daemon %d is recorded but not running; the next command starts one from this build.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Daemon %d runs %s (version %s), while this client runs %s (version %s)": {
+      "in": [
+        "internal/client/executable.go"
       ]
     },
     "Daemon %d runs this build (version %s).": {
@@ -9380,6 +9477,11 @@
         "internal/daemon/daemon_capacity.go"
       ]
     },
+    "Mjolnir could not remove the worktree at %s: %s. Remove it with `git worktree remove --force %s`.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
     "Mjolnir daemon %d is using an older development build; restarting it.": {
       "in": [
         "internal/cli/daemon.go"
@@ -9785,6 +9887,16 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Moved from %s / %s to %s / %s in a fresh environment. Queued work was accepted. The interrupted prompt was not replayed.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Moved from %s / %s to %s / %s in a fresh environment. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
     "Move…": {
       "in": [
         "internal/tui/palette.go"
@@ -9858,6 +9970,11 @@
     "Native agents are owned by their parent session": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
       ]
     },
     "Native session UUID to import": {
@@ -11874,9 +11991,29 @@
         "internal/chat/chat_submissions.go"
       ]
     },
+    "Queued prompt %s could not recover all its attachments. Re-send this prompt with its attachments; its content and references remain in the transcript.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "Queued prompt %s could not recover its image attachments. Re-send this prompt with its images; its content and references remain in the transcript.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Queued prompt has unsupported attachments and cannot be edited": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Queued prompt removal failed: %s": {
+      "in": [
+        "internal/daemon/server_runtime_phone_actions.go"
+      ]
+    },
+    "Queued prompt removal failed: see daemon log reference %s": {
+      "in": [
+        "internal/daemon/server_runtime_phone_actions.go"
       ]
     },
     "Queued prompt returned to the draft: %s": {
@@ -12773,6 +12910,11 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Restored from the live checkpoint taken at %s; work after that time isn't included.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "Restoring needs a profile and a target template.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
@@ -12838,6 +12980,11 @@
     "Resumed %s with %s on %s": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
       ]
     },
     "Resuming": {
@@ -12955,6 +13102,16 @@
         "internal/cli/root.go"
       ]
     },
+    "Review cancelled": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer.go"
+      ]
+    },
+    "Review cancelled: stopped waiting for approval recording. The worker may already have recorded approval; if it did, the push is allowed. Otherwise, request review again.": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer.go"
+      ]
+    },
     "Review check-in (round %d)": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -12968,6 +13125,16 @@
     "Review failed": {
       "in": [
         "internal/wiretypes/review.go"
+      ]
+    },
+    "Review failed: %s": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer.go"
+      ]
+    },
+    "Review failed: %s. The change stays unreviewed": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer.go"
       ]
     },
     "Review id, as a verdict message names it. Defaults to the newest finished review for the session": {
@@ -12988,6 +13155,11 @@
     "Review runs before push when reviewers are set.": {
       "in": [
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Review started without a relation brief: %s": {
+      "in": [
+        "internal/reviewhost/review_host_persist.go"
       ]
     },
     "Review the settings draft before checking a machine: %s": {
@@ -13028,6 +13200,11 @@
     "Review trigger: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Review was cancelled when Mjolnir restarted; request review again.": {
+      "in": [
+        "internal/reviewhost/review_host_dispatch.go"
       ]
     },
     "Reviewer %d": {
@@ -14054,6 +14231,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Sessions on this Windows computer itself are not available yet. Until they are, run the session in a container target, such as docker, or on an SSH host.": {
+      "in": [
+        "internal/core/session_host.go"
+      ]
+    },
     "Sessions pane": {
       "in": [
         "internal/tui/actions.go"
@@ -14234,6 +14416,16 @@
     "Shared proxy key": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Shell cancellation failed: %s": {
+      "in": [
+        "internal/daemon/server_runtime_phone_actions.go"
+      ]
+    },
+    "Shell cancellation failed: see daemon log reference %s": {
+      "in": [
+        "internal/daemon/server_runtime_phone_actions.go"
       ]
     },
     "Shell command was not sent: %s": {
@@ -15047,6 +15239,26 @@
         "internal/tui/actions.go"
       ]
     },
+    "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
     "Symbols": {
       "in": [
         "internal/client/settings_schema.go"
@@ -15616,6 +15828,16 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "The mirror did not restore these repositories: %s.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The move ended before this prompt was admitted; its draft is kept.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -15629,6 +15851,16 @@
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
       ]
     },
     "The pane to resize": {
@@ -15694,6 +15926,12 @@
     "The provider of profile %s could not be determined (%s), so this session uses profile %s.": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "The recovery copy did not restore these repositories: %s.": {
+      "in": [
+        "internal/controller/controller_resume_in_place.go",
+        "internal/controller/controller_resume_session.go"
       ]
     },
     "The reply remains in the Notifications pane and this notice.": {
@@ -15880,6 +16118,26 @@
     "The worker is closing; this shell command was not sent": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "The working tree at %s moved from %s (%s) to %s (%s) while this session was stopped.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The working tree at %s moved from %s (%s) to %s (detached) while this session was stopped.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The working tree at %s moved from %s (detached) to %s (%s) while this session was stopped.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The working tree at %s moved from %s (detached) to %s (detached) while this session was stopped.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The workspace no longer exists.": {
@@ -16101,9 +16359,54 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "This session moved out of %s and into the %s target, where its checkout is on %s. Its branch %s stays in %s.": {
+      "in": [
+        "internal/controller/controller_resume_bundle.go"
+      ]
+    },
+    "This session moved out of %s and into the %s target, where its checkout is on %s. The checkout on this machine stays where it is.": {
+      "in": [
+        "internal/controller/controller_resume_bundle.go"
+      ]
+    },
+    "This session moved out of %s and into the %s target, where its checkout is on a detached head. Its branch %s stays in %s.": {
+      "in": [
+        "internal/controller/controller_resume_bundle.go"
+      ]
+    },
+    "This session moved out of %s and into the %s target, where its checkout is on a detached head. The checkout on this machine stays where it is.": {
+      "in": [
+        "internal/controller/controller_resume_bundle.go"
+      ]
+    },
+    "This session moved out of its %s target and into %s. Its branch %s is now %s.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "This session moved out of its %s target and into %s. Its branch a detached head is now %s.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
     "This session was %s. Use Destroy to remove its record.": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "This session's attached directories %s don't apply on a bare target and were dropped.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This session's container size and attached directories %s don't apply on a bare target and were dropped.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This session's container size don't apply on a bare target and were dropped.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
       ]
     },
     "This session's turn is running.": {
@@ -16396,6 +16699,11 @@
     "Unsent reply kept; Alt+Enter restores it.": {
       "in": [
         "internal/tui/decision_cards.go"
+      ]
+    },
+    "Untracked files were not copied and remain in %s: %s": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
       ]
     },
     "Untracked files: %d, nested repositories: %d, untracked stashes: %d": {
@@ -17660,6 +17968,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "an unknown file": {
+      "in": [
+        "internal/client/executable.go"
+      ]
+    },
     "another container launch with different sizing or a different target is already in progress; wait for it to finish and retry": {
       "in": [
         "internal/daemon/daemon_capacity.go"
@@ -18597,6 +18910,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "disabled": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
     "disabled, so sub-agents do not use it": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -18721,7 +19039,8 @@
     },
     "error: %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/client/daemon.go"
       ]
     },
     "error: %s (%s)": {
@@ -19495,6 +19814,16 @@
     "lower bound: totals from the %d of %d turns that reported a whole turn; %d started turns without a completion report": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "macOS only": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "macOS only (current platform: %s)": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "machine or target %s already exists": {
@@ -21792,6 +22121,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "starting": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
     "startup request queue is unavailable: channel closed": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -21816,6 +22150,11 @@
       "in": [
         "internal/cli/daemon_process_windows.go",
         "internal/cli/daemon_signal_unix.go"
+      ]
+    },
+    "stopped unexpectedly": {
+      "in": [
+        "internal/client/daemon.go"
       ]
     },
     "storage-preserving upgrades do not support this container's device, privilege, port, or namespace overrides; the existing container is unchanged": {
@@ -22206,6 +22545,11 @@
     "the daemon has pinned no worker": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "the daemon is a descendant of session %s's worker; stopping that session can stop the daemon. Restart the daemon from a terminal outside any session.": {
+      "in": [
+        "internal/core/daemon_ancestry.go"
       ]
     },
     "the daemon is shutting down": {

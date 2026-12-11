@@ -609,15 +609,15 @@ func excludeHarnessEnvironmentWithResolver(profileID string, profile *core.Harne
 // HarnessRuntimePolicy is where a worker on backend gets its harness. Local
 // work follows core.LocalHarnessRuntime.
 func HarnessRuntimePolicy(backend *core.TargetsTargetLocator) core.HarnessRuntimePolicy {
+	// A Windows host, over SSH or this machine, has no managed Node.js
+	// install; the harness runs as the host provides it.
+	if backend.HostOS().IsWindows() {
+		return core.HarnessRuntimePolicyAmbient
+	}
 	switch backend.Kind {
 	case core.TargetsTargetLocatorLocalBare:
 		return core.LocalHarnessRuntime()
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
-		// A Windows host has no managed Node.js install; the harness runs as
-		// the host provides it.
-		if WindowsHost(backend) != nil {
-			return core.HarnessRuntimePolicyAmbient
-		}
 		return core.HarnessRuntimePolicyManaged
 	default:
 		return core.HarnessRuntimePolicyAmbient
