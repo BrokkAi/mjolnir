@@ -366,7 +366,10 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 			if err := copyReloadOverlay(seed, temporary); err != nil {
 				return err
 			}
-			if err := copyReloadOverlay(seed, baseline); err != nil {
+			if err := core.ReachTestHook("memory_seed_replica_copied"); err != nil {
+				return err
+			}
+			if err := copyReloadOverlay(temporary, baseline); err != nil {
 				return err
 			}
 			if err := os.Rename(baseline, memory.BaselineRoot); err != nil {
