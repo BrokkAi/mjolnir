@@ -27,8 +27,9 @@ def wait_file(path, runner, expected):
     deadline = time.monotonic() + 15
     while True:
         if path.exists():
-            values = path.read_text().split()
-            if len(values) == expected and all(len(value.split(":")) == 2 and
+            text = path.read_text()
+            values = text.splitlines()
+            if text.endswith("\n") and len(values) == expected and all(len(value.split(":")) == 2 and
                                                 all(part.isdecimal() for part in value.split(":"))
                                                 for value in values):
                 return values
@@ -44,14 +45,20 @@ def run_fixture(mode, directory):
     if mode == "before-assignment":
         original = check.windows_job_for
         def barrier(process):
-            ready.write_text(f"{process.pid}:{process_creation_time(int(process._handle))}")
+            ready.write_text(f"{process.pid}:{process_creation_time(int(process._handle))}\n")
             time.sleep(60)
             return original(process)
         check.windows_job_for = barrier
         code = "import time; time.sleep(60)"
         check.Jsonl([sys.executable, "-c", code], directory, os.environ.copy())
-    else:
+    elif mode == "after-grandchild":
         check.Jsonl([sys.executable, __file__, "--fixture-parent", str(ready)], directory, os.environ.copy())
+        time.sleep(60)
+    else:
+        child = check.Jsonl([sys.executable, "-c", "pass"], directory, os.environ.copy())
+        created = process_creation_time(int(child.process._handle))
+        child.process.wait(timeout=10)
+        ready.write_text(f"{child.process.pid}:{created}\n")
         time.sleep(60)
 
 
@@ -73,6 +80,21 @@ def open_verified_process(kernel, pid, created):
     return None  # This PID now names a different process.
 
 
+def require_running_process(kernel, pid, created):
+    handle = open_verified_process(kernel, pid, created)
+    if handle is None:
+        raise AssertionError("fixture process not running before the kill")
+    status = kernel.WaitForSingleObject(handle, 0)
+    if status == 0xFFFFFFFF:  # WAIT_FAILED is not evidence of termination.
+        error = ctypes.WinError(ctypes.get_last_error())
+        kernel.CloseHandle(handle)
+        raise error
+    if status != 258:  # WAIT_TIMEOUT: the process has not exited.
+        kernel.CloseHandle(handle)
+        raise AssertionError("fixture process not running before the kill")
+    return handle
+
+
 def main():
     if os.name != "nt":
         print("skip: Windows job objects required")
@@ -83,7 +105,7 @@ def main():
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         parent_id = f"{os.getpid()}:{process_creation_time(kernel.GetCurrentProcess())}"
         child_id = f"{child.pid}:{process_creation_time(int(child._handle))}"
-        Path(sys.argv[2]).write_text(parent_id + " " + child_id)
+        Path(sys.argv[2]).write_text(parent_id + "\n" + child_id + "\n")
         time.sleep(60)
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--runner":
@@ -102,18 +124,25 @@ def main():
         raise AssertionError("reused PID was accepted despite a different creation time")
     with tempfile.TemporaryDirectory(prefix="claude-job-check-") as temp:
         directory = Path(temp)
-        for mode in ("before-assignment", "after-grandchild"):
+        for mode in ("before-assignment", "after-grandchild", "early-exit"):
             ready = directory / "ready"
             ready.unlink(missing_ok=True)
             env = {**os.environ, "MJ_TEST_JOB_DIRECTORY": str(directory)}
             runner = subprocess.Popen([sys.executable, __file__, "--runner", mode], env=env)
             handles = []
             try:
-                for identity in wait_file(ready, runner, 1 if mode == "before-assignment" else 2):
-                    pid, created = (int(value) for value in identity.split(":"))
-                    handle = open_verified_process(kernel, pid, created)
-                    if handle is not None:
-                        handles.append(handle)
+                try:
+                    for identity in wait_file(ready, runner, 2 if mode == "after-grandchild" else 1):
+                        pid, created = (int(value) for value in identity.split(":"))
+                        handles.append(require_running_process(kernel, pid, created))
+                except AssertionError as error:
+                    if mode != "early-exit" or "fixture process not running before the kill" not in str(error):
+                        raise
+                    continue
+                if mode == "early-exit":
+                    raise AssertionError("early-exit fixture was incorrectly counted as running")
+                if runner.poll() is not None:
+                    raise AssertionError("fixture runner exited before the kill")
                 runner.kill()
                 runner.wait(timeout=10)
                 for handle in handles:

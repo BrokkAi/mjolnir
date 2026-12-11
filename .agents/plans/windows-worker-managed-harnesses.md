@@ -14,6 +14,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M5 round 6: the Windows observer requires every recorded process to be verified and running before killing the runner; complete newline-terminated readiness records prevent partial reads. A deliberately early-exiting child is rejected natively.
+
 - [x] (2026-12-11) M5 round 5: the runner-kill observer records and verifies each PID's creation time before retaining a process handle. A native mismatch regression, both runner-kill cases and the full Windows/Linux checks pass.
 
 - [x] (2026-12-11) M5 round 4: the runner owns a non-inheritable kill-on-close Windows job before spawning children. A native observer confirms that killing only the runner stops both a suspended unassigned child and an already spawned grandchild.
