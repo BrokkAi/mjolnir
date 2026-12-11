@@ -554,15 +554,9 @@ func nowSecs() uint64 {
 	return uint64(seconds)
 }
 
-// cleanupWasInterrupted is whether any error in the chain says the cleanup
-// was cancelled.
+// cleanupWasInterrupted is whether the cleanup was cancelled.
 func cleanupWasInterrupted(err error) bool {
-	for ; err != nil; err = errors.Unwrap(err) {
-		if strings.HasPrefix(err.Error(), "operation cancelled") {
-			return true
-		}
-	}
-	return false
+	return errors.Is(err, core.ErrOperationCancelled)
 }
 
 // ReleaseFailure is a release that failed recently, for `mj doctor`.

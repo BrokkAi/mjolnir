@@ -325,7 +325,7 @@ func observeCommandOutput(command *CommandSpec, output *CommandOutput) {
 	stderr := targetsLossyText(output.Stderr)
 	host := StorageHostOfDestination(command.SSHDestination)
 	if ReportIfNoSpace(host, stderr) {
-		slog.Warn("target command failed because the disk is full: "+strings.TrimSpace(stderr),
+		slog.Warn("target command failed because the disk is full", "stderr", strings.TrimSpace(stderr),
 			"host", host, "purpose", command.Purpose)
 	}
 }
