@@ -503,6 +503,9 @@ func restartOwnedWorker(ctx context.Context, plan *sessiontypes.WorkerRecoveryPl
 			return err
 		}
 		staged = prepared
+		if staged != nil {
+			defer staged.Close()
+		}
 	}
 	swap, err := core.UpgradeActivityUnlessDraining("worker recovery swap")
 	if err != nil {

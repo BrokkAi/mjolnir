@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -24,7 +27,54 @@ func (failedWakeEvidenceExecutor) Execute(command *core.CommandSpec) (core.Comma
 		return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
 	}
 }
-func TestFailedUnparkWithUnreadableExitStaysPending(t *testing.T) {
+
+type failedWakePrepareExecutor struct {
+	core.ProcessExecutor
+	yielded, published, reacquired bool
+}
+
+func (e *failedWakePrepareExecutor) BeginResumableWork() error     { e.yielded = true; return nil }
+func (e *failedWakePrepareExecutor) EndResumableWork(string) error { e.reacquired = true; return nil }
+func (e *failedWakePrepareExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if !e.yielded || e.reacquired {
+		return core.CommandOutput{}, errors.New("preparation held admission")
+	}
+	switch command.Purpose {
+	case "detect target platform":
+		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+	case "verify shared Mjolnir worker":
+		return core.CommandOutput{Status: 1}, nil
+	case "publish and link Mjolnir worker":
+		e.published = true
+		return core.CommandOutput{}, nil
+	case "remove completed worker upload", "collect unused worker builds":
+		return core.CommandOutput{}, nil
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
+	}
+}
+func (e *failedWakePrepareExecutor) ExecuteWithStdinWithoutDeadline(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if !e.yielded || e.reacquired {
+		return core.CommandOutput{}, errors.New("upload held admission")
+	}
+	_, err := io.Copy(io.Discard, input)
+	return core.CommandOutput{}, err
+}
+
+func TestFailedWakeWindowsEvidencePreparesOutsideAdmission(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	executor := &failedWakePrepareExecutor{}
+	got, err := prepareFailedWakeWindowsEvidence(executor, backend, core.LatchRelaySession)
+	if err != nil || got != source || !executor.yielded || !executor.published || !executor.reacquired {
+		t.Fatalf("source=%q state=%+v err=%v", got, executor, err)
+	}
+}
+func TestFailedUnparkWithUnreadableExitRollsBack(t *testing.T) {
 	if !subagentParkInChild(t) {
 		return
 	}
@@ -41,18 +91,18 @@ func TestFailedUnparkWithUnreadableExitStaysPending(t *testing.T) {
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
 	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
-	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, failedWakeEvidenceExecutor{}, backend, `worker`)
-	if err == nil || !strings.Contains(err.Error(), "unpark remains pending") {
+	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, failedWakeEvidenceExecutor{}, backend, `worker`, "")
+	if err == nil || strings.Contains(err.Error(), "unpark remains pending") {
 		t.Fatalf("error=%v", err)
 	}
 	pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
 	requireNoError(t, err)
-	if pending == nil {
-		t.Fatal("unread exit evidence cleared the pending intent")
+	if pending != nil {
+		t.Fatal("unread exit evidence left the pending intent")
 	}
 	state, known, err := store.LoadSessionState(core.LatchRelaySession)
 	requireNoError(t, err)
-	if !known || state == core.SessionStateParked {
+	if !known || state != core.SessionStateParked {
 		t.Fatalf("state=%v known=%v", state, known)
 	}
 }
@@ -86,7 +136,7 @@ func TestFailedUnparkWithTruncatedExitRollsBack(t *testing.T) {
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
 	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
-	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, truncatedWakeEvidenceExecutor{}, backend, "worker")
+	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, truncatedWakeEvidenceExecutor{}, backend, "worker", "")
 	if err == nil || strings.Contains(err.Error(), "unpark remains pending") {
 		t.Fatalf("error=%v", err)
 	}

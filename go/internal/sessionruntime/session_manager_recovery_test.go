@@ -541,6 +541,55 @@ func TestWindowsRecoveryUploadDoesNotHoldAdmission(t *testing.T) {
 	}
 }
 
+type refusedRecoverySwapExecutor struct {
+	core.ProcessExecutor
+	image, pin string
+	cleaned    bool
+}
+
+func (e *refusedRecoverySwapExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "detect target platform":
+		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+	case "test old digest":
+		return core.CommandOutput{Stdout: []byte("old")}, nil
+	case "verify shared Mjolnir worker", "collect unused worker builds":
+		return core.CommandOutput{}, nil
+	case "link shared Mjolnir worker":
+		if err := os.Link(e.image, e.pin); err != nil {
+			return core.CommandOutput{}, err
+		}
+		core.UpgradeGate().BeginDraining()
+		return core.CommandOutput{}, nil
+	case "discard private worker staging":
+		e.cleaned = true
+		return core.CommandOutput{}, os.Remove(e.pin)
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
+	}
+}
+
+func TestWindowsRecoveryRefusedSwapDiscardsPreparedLink(t *testing.T) {
+	dir := t.TempDir()
+	source, pin := filepath.Join(dir, "worker"), filepath.Join(dir, "prepared")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	const session = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: `workspace\` + session, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: sessiontypes.DeferredWorkerBinaryRefresh{Locator: locator, SessionID: session, InstalledDigest: core.NewCommandSpec("test", nil).WithPurpose("test old digest")}}}
+	executor := &refusedRecoverySwapExecutor{image: source, pin: pin}
+	defer core.UpgradeGate().ExpireDrainForTest()
+	err := restartOwnedWorker(context.Background(), &plan, nil, executor, true)
+	if err == nil || !executor.cleaned {
+		t.Fatalf("error=%v cleaned=%v", err, executor.cleaned)
+	}
+	if _, err := os.Stat(pin); !os.IsNotExist(err) {
+		t.Fatalf("prepared link remains: %v", err)
+	}
+}
+
 type missingWindowsEvidenceExecutor struct {
 	core.ProcessExecutor
 	restarted bool

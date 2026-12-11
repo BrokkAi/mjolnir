@@ -47,10 +47,13 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: each failed-exit-read path follows its existing POSIX behavior on both platforms: relay recovery reports the error and retries, while failed unpark logs it and rolls a dead worker back to parked. Windows prepares its unpark evidence build after the wake intent is durable and outside daemon admission. Prepared recovery staging is closed on every outcome and its registration is released when Windows promotion consumes the pin.
+  Date/Author: 2026-12-10, parent after round 13 review.
+
 - Decision: accept that a missing Windows root executable may leave ownership unknown for the lifetime of the daemon when its pinned build cannot be read; restarting the daemon recaptures its sources, and destroying the session is also available. The repeated source resolution is tracked by #1988, and the runner's retry after a lost SSH reply by #1987. Runner invocations use an explicit dispatch mode that emits start and exit markers for every operation; ordinary controls remain unchanged.
   Date/Author: 2026-12-10, repository owner after round 12 review.
 
-- Decision: Windows recovery asks the installed worker for liveness before preparing any store evidence. Alive or starting workers reconnect without uploading; dead or unknown triggers pre-admission preparation for the exit-only read or the missing-control fallback. A failed exit-record read is unknown and cannot authorize recovery or parked-child rollback. A successfully read but malformed record is logged and treated as unusable evidence, as before this change.
+- Decision: Windows recovery asks the installed worker for liveness before preparing any store evidence. Alive or starting workers reconnect without uploading; dead or unknown triggers pre-admission preparation for the exit-only read or the missing-control fallback. A failed recovery exit-record read is unknown and cannot authorize recovery; failed unpark follows the later decision above. A successfully read but malformed record is logged and treated as unusable evidence, as before this change.
   Date/Author: 2026-12-10, parent after rounds 10 and 11 review.
 
 - Decision: the pre-lock relaunch window exists on Unix too (`StartWorkerCommand`, `worker_binary_process.go:582-607`; liveness via `WorkerRootOwnerIsHeld`) and is tracked by #1981. Windows matches Unix recovery: frozen liveness, exit-only read and existing relaunch branches, with no Windows-only pending-intent guard.

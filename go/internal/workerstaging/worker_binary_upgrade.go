@@ -184,6 +184,8 @@ func (p *PreparedWorkerBinary) Install(owner *store.WorkerPermit) error {
 	err := InstallStagedWorkerBinary(owner, p.name, p.executor, &p.locator, p.sessionID)
 	if err == nil && WindowsHost(&p.locator) != nil {
 		p.cleanupNeeded = false
+		p.live.Release()
+		p.live = nil
 	}
 	return err
 }
@@ -198,6 +200,7 @@ func (p *PreparedWorkerBinary) Close() {
 		if _, err := targets.ExecuteChecked(p.executor, p.cleanup); err != nil {
 			slog.Warn("worker binary staging cleanup failed", "error", err.Error(), "staging", p.name)
 		}
+		p.cleanupNeeded = false
 	}
 	p.live.Release()
 }
