@@ -688,6 +688,11 @@
       }
     },
     "reviewer effort": {
+      "%s default": {
+        "in": [
+          "internal/profilecatalog/profile_catalog.go"
+        ]
+      },
       "default": {
         "in": [
           "internal/tui/review_settings.go"
@@ -2157,7 +2162,8 @@
     "%s %s": {
       "in": [
         "internal/core/subagent.go",
-        "internal/daemon/daemon_views.go"
+        "internal/daemon/daemon_views.go",
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "%s %s free of %s%s": {
@@ -2930,6 +2936,16 @@
         "internal/tui/render_quota_pools.go"
       ]
     },
+    "%s uses %s (%s is not offered)": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
+    "%s uses the default (%s is not offered)": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
     "%s was not run: %s": {
       "in": [
         "internal/chat/chat_remote.go"
@@ -2985,6 +3001,11 @@
     "%s%s hourly / %s%s recent": {
       "in": [
         "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "%s, %s": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "%s, +%d more": {
@@ -3127,6 +3148,7 @@
     },
     "%s; %s": {
       "in": [
+        "internal/profilecatalog/profile_catalog.go",
         "internal/setup/doctor.go",
         "internal/tui/session_cpu_report.go"
       ]
@@ -4293,6 +4315,11 @@
         "internal/tui/review_settings.go"
       ]
     },
+    "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
     "Automatic review is off; /review reviews commits": {
       "in": [
         "internal/chat/chat.go"
@@ -5215,6 +5242,16 @@
     "Code Review": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Code review reviewers were configured from your profiles: %s.": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
+    "Code review reviewers were configured from your profiles: %s; %s.": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": {

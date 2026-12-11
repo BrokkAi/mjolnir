@@ -207,6 +207,7 @@
       "rejected": "rejeitado"
     },
     "reviewer effort": {
+      "%s default": "%s padrão",
       "default": "padrão"
     },
     "runtime choice": {
@@ -849,6 +850,8 @@
     "%s to cancel %s": "%s para cancelar: %s",
     "%s tok": "%s tok",
     "%s unknown": "%s desconhecido",
+    "%s uses %s (%s is not offered)": "%s usa %s (%s não é oferecido)",
+    "%s uses the default (%s is not offered)": "%s usa o padrão (%s não é oferecido)",
     "%s was not run: %s": "O comando %s não foi executado: %s",
     "%s was written by a newer Mjolnir (config version %d; this build supports %d)": "%s foi gravado por um Mjolnir mais novo (versão de configuração %d; este build suporta a %d)",
     "%s worker is available from %s: %s": "O worker %s está disponível em %s: %s",
@@ -866,6 +869,7 @@
     "%s · nothing to reclaim": "%s · nada a recuperar",
     "%s · sidebar %s": "%s · barra lateral %s",
     "%s%s hourly / %s%s recent": "%s%s por hora / %s%s recente",
+    "%s, %s": "%s, %s",
     "%s, +%d more": "%s, +%d outros",
     "%s, and remove the HTTPS rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`": "%s e remova a reescrita de HTTPS com `git config --global --unset-all url.https://github.com/.insteadOf`",
     "%s, built %s": "%s, compilado em %s",
@@ -1131,6 +1135,7 @@
     "Auto: %s (terminal did not report its background)": "Auto: %s (o terminal não informou o fundo)",
     "Autoconfigure": "Configurar automaticamente",
     "Autoconfigure unavailable: no supported models": "Configuração automática indisponível: nenhum modelo compatível",
+    "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": "A revisão de código automática foi desativada: nenhum dos seus perfis oferece um modelo compatível com Configurar automaticamente. Escolha os revisores em Configurações › Revisão de código.",
     "Automatic review is off; /review reviews commits": "A revisão automática está desativada; /review revisa os commits",
     "Available logical CPUs": "CPUs lógicas disponíveis",
     "BANK": "RESERVA",
@@ -1324,6 +1329,8 @@
     "Closed": "Fechada",
     "Closing": "Fechamento",
     "Code Review": "Revisão de código",
+    "Code review reviewers were configured from your profiles: %s.": "Os revisores de código foram configurados a partir dos seus perfis: %s.",
+    "Code review reviewers were configured from your profiles: %s; %s.": "Os revisores de código foram configurados a partir dos seus perfis: %s; %s.",
     "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": "Codex no Windows: %d permissões de arquivos do Linux omitidas (lista completa: log do daemon): %s",
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Somente Codex: o nome de um arquivo de perfil no diretório da conta, como ds para ds.config.toml, aplicado sobre o config.toml como codex -p ds.",
     "Codex profile": "Perfil do Codex",

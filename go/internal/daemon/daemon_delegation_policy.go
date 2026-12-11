@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -285,8 +286,8 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 		// ten-minute poll.
 		state.quotaReserveRefresh.NotifyOne()
 	})
-	catalog.SetNotice(func(message string) {
-		state.pushNotice("", message)
+	catalog.SetNotice(func(message l10n.Message) {
+		state.pushNoticeMsg("", message)
 	})
 	if !state.profileCatalog.Set(catalog) {
 		panic("daemon catalogue installed once")
