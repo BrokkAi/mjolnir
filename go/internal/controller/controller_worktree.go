@@ -32,7 +32,7 @@ import (
 // the Windows one, which also covers the missing review gate, or none.
 func directCheckoutNotice(template core.TargetTemplate) (string, bool) {
 	if template.HostOS().IsWindows() {
-		return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The pre-push review gate, Git sandbox, and gh approval rules are not yet available."), true
+		return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses, except starting sub-agents with report folders and waking parked sub-agents. Codex receives mailbox messages at the end of a turn. The pre-push review gate, Git sandbox, and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 	}
 	return "", false
 }

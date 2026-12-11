@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Codex's generated Windows Git restrictions passed a native configuration fixture. Live enforcement remains unverified: the available login explicitly selects a custom permission profile that Mjolnir preserves, so the generated profile was not active during the probe. The Windows notice names the uncertainty and the held child-creation and wake gates.
+
 - [ ] (2026-12-11) Speculative check-in option gates Windows report-bearing child creation and parked-child wake while leaving reviewers and brief writers available. Follow-up #2051 owns target-aware report cleanup, preparing the pinned helper on the parent's host before the first report step, and live spawn-then-destroy and busy-parent-after-daemon-upgrade proofs. Awaiting the user decision.
 
 - [ ] (2026-12-11) Windows child report roots use the daemon-pinned, read-only host-store worker and the direct ensure-directory command; local Windows uses the same Go directory operation in process. Windows report reads use target path rules and direct worker argv. An isolated real Codex session spawned a normal child, received `WIN-CHILD-HANDBACK-82EA` and read `WIN-CHILD-REPORT-82EA` from its report; the test session was destroyed and the daemon stopped. Review remains pending.
@@ -119,6 +121,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): do not alter the user's Codex configuration or create a profile alias to force a live sandbox test. The available login selects its own permission profile, and neither a per-session setting nor the available Codex overlay makes Mjolnir stage `mjolnir_workspace`. Keep Codex enforcement unverified in the Windows notice until a live proof uses that generated profile.
 
 - Decision (parent recommendation, 2026-12-11; user check-in pending): keep Windows report-bearing child creation and parked-child wake closed until #2051 supplies target-aware report cleanup and pre-admission helper preparation. Verify both spawn followed by destroy and spawn by a busy parent after daemon upgrade before opening it. Reviewers and brief writers do not use report roots and remain available.
 
