@@ -3236,3 +3236,24 @@ func TestPriorityOpensATallNewestCardAtTheTopOfTheWindow(t *testing.T) {
 		t.Fatalf("the newest card does not start at the top of the window:\n%s", strings.Join(lines, "\n"))
 	}
 }
+
+// When the active card resolves, the card standing in for it stays the one
+// the keyboard is on: a newer card arriving afterwards does not take over.
+func TestPriorityKeepsTheStandInForAResolvedCard(t *testing.T) {
+	d := priorityDashboard()
+	d.SetPriorityTab(PriorityTabDecisions)
+	terminal := newRatatuiTestTerminal(100, 120)
+	active := func() string { return d.priorityDeck()[d.priorityActiveIndex(d.priorityDeck())].decisionID() }
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35)})
+	terminal.drawPriority(d, nil)
+	if active() != "dec_1" {
+		t.Fatalf("opened on %q", active())
+	}
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_2", "d2", 35)})
+	terminal.drawPriority(d, nil)
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_2", "d2", 35), decisionAt("dec_3", "d1", 50)})
+	terminal.drawPriority(d, nil)
+	if active() != "dec_2" {
+		t.Fatalf("after a resolution and an arrival the keyboard is on %q, want the stand-in dec_2", active())
+	}
+}

@@ -272,6 +272,12 @@ func (d *DashboardState) settlePriorityView(
 	focused bool,
 ) (int, *streamContext, *priorityStream, int, int) {
 	state := d.notifications.priority.current()
+	// A resolved active card leaves the last card standing in for it. That
+	// stand-in is the card the keyboard is on now: a newer card arriving
+	// below must not take its place.
+	if key := deck[active].key(); state.active != nil && *state.active != key {
+		state.active = &key
+	}
 	height := inner.Dy()
 	layout := func(active int) (*streamContext, *priorityStream) {
 		context := &streamContext{
