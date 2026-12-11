@@ -758,10 +758,10 @@ func (e missingWindowsControlExecutor) Execute(command *core.CommandSpec) (core.
 		args := strings.Join(command.Args, " ")
 		if strings.Contains(args, "missing-control") {
 			*e.fallback = true
-			return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+			return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}
 		if strings.Contains(args, "exit") {
-			return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+			return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}
 	}
 	return core.CommandOutput{}, fmt.Errorf("unexpected command %q: %v", command.Purpose, command.Args)

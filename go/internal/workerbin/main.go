@@ -628,7 +628,7 @@ func Main() int {
 		fmt.Fprintln(os.Stderr, "hel-run-start")
 		args = append(append([]string{}, args[:2]...), args[3:]...)
 		status := workerMain(args)
-		fmt.Fprintf(os.Stderr, "hel-run-exit: %d\n", status)
+		fmt.Fprintf(os.Stderr, "\nhel-run-exit: %d\n", status)
 		return status
 	}
 	return workerMain(args)
