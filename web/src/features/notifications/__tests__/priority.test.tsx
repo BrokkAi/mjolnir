@@ -730,12 +730,13 @@ describe('Decisions tab', () => {
     useUiStore.setState({ priorityTab: 'decisions' });
     hydrate([summaryElicitation('s1')], []);
     let requests = 0;
+    let answer!: (response: Response) => void;
     mockFetch({
       '/api/v1/sessions/s1/row': () => {
         requests += 1;
         return requests === 1
           ? new Response(JSON.stringify({ error: 'gone' }), { status: 404 })
-          : jsonResponse({ revision: 1, row: detailElicitation('s1') });
+          : new Promise<Response>(resolve => { answer = resolve; });
       },
     });
     const view = render(<NotificationsView />);
@@ -746,6 +747,11 @@ describe('Decisions tab', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the question/);
     expect(requests).toBe(1);
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    // While Retry asks, the card shows the lookup, not the old failure and its button.
+    expect(await screen.findByText('Loading question…')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    await act(async () => answer(jsonResponse({ revision: 1, row: detailElicitation('s1') })));
     expect(await screen.findByTestId('elicitation-dock')).toBeInTheDocument();
     expect(requests).toBe(2);
   });

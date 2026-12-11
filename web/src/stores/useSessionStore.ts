@@ -798,7 +798,9 @@ export function selectSessionRow(state: Pick<SessionState, 'sessionsById' | 'det
   return state.sessionsById[id] ?? state.details[id]?.row;
 }
 export const selectDetailLoading = (state: SessionState, id: string): boolean => Boolean(state.details[id]?.request);
-export const selectDetailError = (state: SessionState, id: string): string | undefined => state.missingSessions[id] ? t('This session no longer exists.') : state.details[id]?.error;
+// A confirmed-missing session reads as an error except while a lookup (a Retry) is asking again.
+export const selectDetailError = (state: SessionState, id: string): string | undefined =>
+  state.missingSessions[id] && !state.details[id]?.request ? t('This session no longer exists.') : state.details[id]?.error;
 /**
  * The row to show for `id`: the store's, else one the caller got elsewhere (a catalog
  * page, the row a menu opened with), but never once the store knows the session is gone.

@@ -136,9 +136,8 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
     return () => { generation.current++; request.abort(); };
   }, [key, enabled, params, refreshEpoch, fetchPage]);
 
-  useEffect(() => {
-    if (observedScopeEpoch.current === scopeEpoch) return;
-    observedScopeEpoch.current = scopeEpoch;
+  // Ask for the loaded pages again, after the read in flight if there is one.
+  const replay = useCallback(() => {
     const request = controller.current;
     if (!enabled || !params || !request || request.signal.aborted) return;
     if (active.current) {
@@ -146,7 +145,24 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
       return;
     }
     fetchPage(undefined, request, generation.current, true);
-  }, [scopeEpoch, enabled, params, fetchPage]);
+  }, [enabled, params, fetchPage]);
+
+  useEffect(() => {
+    if (observedScopeEpoch.current === scopeEpoch) return;
+    observedScopeEpoch.current = scopeEpoch;
+    replay();
+  }, [scopeEpoch, replay]);
+
+  // A row of this list confirmed missing leaves it at once; ask for the pages again so the list
+  // refills from the server. The store cannot tell which list held a session it had no row for.
+  const refilledFor = useRef(new Set<string>());
+  useEffect(() => {
+    for (const id of refilledFor.current) if (!hidden.has(id)) refilledFor.current.delete(id);
+    const fresh = page.rows.filter(row => hidden.has(row.id) && !refilledFor.current.has(row.id));
+    if (!fresh.length) return;
+    for (const row of fresh) refilledFor.current.add(row.id);
+    replay();
+  }, [page.rows, hidden, replay]);
 
   const loadMore = useCallback(() => {
     const request = controller.current;

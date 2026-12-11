@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { selectDetailError, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailError, selectDetailLoading, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { cursor, jsonResponse, liveRow, mockFetch, snapshot, summaryRow } from '../../test-utils';
 import { useViewerSessionsPage } from '../useViewerSessionsPage';
 
@@ -278,8 +278,10 @@ it('hides a confirmed missing catalog row until a successful detail retry', asyn
   expect(result.current.total).toBe(0);
   let retry!: Promise<unknown>;
   act(() => { retry = useSessionStore.getState().ensureSessionDetail('missing', { force: true }); });
+  // While Retry asks, the borrowed row stays hidden and the lookup shows instead of the old error.
   expect(selectSessionRowOr(useSessionStore.getState(), 'missing', row)).toBeUndefined();
-  expect(selectDetailError(useSessionStore.getState(), 'missing')).toBe('This session no longer exists.');
+  expect(selectDetailError(useSessionStore.getState(), 'missing')).toBeUndefined();
+  expect(selectDetailLoading(useSessionStore.getState(), 'missing')).toBe(true);
   await act(async () => { releaseRetry(jsonResponse({ row })); await retry; });
   await act(async () => releaseCatalog(jsonResponse({ sessions: [row], total: 1, has_more: false })));
   await waitFor(() => expect(result.current.rows).toHaveLength(1));
@@ -329,6 +331,25 @@ it('keeps the live summary and does not refetch a missing detail on stream chang
   expect(calls).toBe(1);
   await useSessionStore.getState().ensureSessionDetail('s1', { force: true }).catch(() => {});
   expect(calls).toBe(2);
+});
+
+it('asks for a child list again when one of its catalog-only children answers 404', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  const child = liveRow('child-1', { subagent_parent_id: 'parent-1' });
+  const sibling = liveRow('child-2', { subagent_parent_id: 'parent-1' });
+  let pageReads = 0;
+  mockFetch({
+    '/api/v1/viewer/sessions': () => ++pageReads === 1
+      ? jsonResponse({ sessions: [child], total: 1, has_more: true, next_cursor: 'c1' })
+      : jsonResponse({ sessions: [sibling], total: 1, has_more: false }),
+    '/api/v1/sessions/child-1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'children', parent_id: 'parent-1', child_kind: 'subagent' }));
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['child-1']));
+  // The store never held the child, so it cannot name the parent's list; the list refills itself.
+  await act(async () => { await useSessionStore.getState().ensureSessionDetail('child-1').catch(() => {}); });
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['child-2']));
+  expect(pageReads).toBe(2);
 });
 
 it('keeps the catalog row of a missing session while the stream still holds it', async () => {
