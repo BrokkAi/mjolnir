@@ -105,7 +105,7 @@ Measurements and scoring run on hel. Go commands run from `go/` in the mjolnir c
     ../guardian_eval requests --corpus /mnt/optane/guardian-eval-corpus --glob 'data/codex/*.jsonl' --out <requests.jsonl>
     ../guardian_eval score --requests <requests.jsonl> --model <path to .onnx> --assets <directory with the pinned tokenizer and config files> --ort <pinned libonnxruntime> --out /mnt/optane/guardian-eval-corpus/scores/<variant>/<population>.jsonl --parallel 4
 
-`requests` sorts rows by session and position and carries each session's last `WolfStage1PriorDenyWindow` outcomes as prior reviews, so the prior-deny rule applies as in production; a row whose action is missing, or that follows an unsettled review within the window, is written as unavailable. `score` uses four ONNX Runtime threads per parallel session, appends one result per row, and skips row IDs already in the output, so it can be stopped and restarted. Calibration runs from the corpus repository with the command its README gives.
+`requests` sorts rows by session and position and carries each session's last `WolfStage1PriorDenyWindow` outcomes as prior reviews, so the prior-deny rule applies as in production; a row whose action is missing, or that follows an unsettled review within the window, is written as unavailable. Child-session rows carry omitted parent instructions and are unavailable as in production. `score` uses four ONNX Runtime threads per parallel session and writes to an exclusive `<out>.partial`, then renames it to the new output on success. Scoring does not resume; remove a partial file left by a crash before retrying. Calibration runs from the corpus repository with the command its README gives.
 
 
 ## Validation and Acceptance
