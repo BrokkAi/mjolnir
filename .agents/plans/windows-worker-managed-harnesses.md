@@ -40,6 +40,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Surprises & Discoveries
 
+- Master gained native Windows credential launchers (#1994). The scratch merge keeps those launchers with M2's inherited-variable exclusions and local managed-cache fixture. A native comparison found Git Bash can bypass the launcher through PATH; #2018 tracks it. The cold-cache recovery review finding is tracked in #2015 pending the owner's check-in decision.
+
 - M2 review found Codex can select any named permissions profile and inherited Git environment variables can be reintroduced by launch composition. The staged filter now visits every permissions profile; the credential-free setup records removed names in the existing supervisor exclusion list, including inherited indexed Git config and GitHub tokens.
 
 - A Linux controller previously calculated a nested Windows profile home using Linux path separators, so native Muse could not read its staged login. The controller now asks the single core environment calculation to use the target OS. Its first native retry authenticated and reached the same quota limit as the Linux control.

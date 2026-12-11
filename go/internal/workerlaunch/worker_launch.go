@@ -438,7 +438,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	// it on every start, because an upgrade or recovery replaces the
 	// launch configuration without restaging this profile.
 	if mjolnirTools && profile.Kind == core.HarnessKindClaude {
-		if err := workerstaging.ConfigureClaudeMailboxHook(profileStage, workerRoot); err != nil {
+		if err := workerstaging.ConfigureClaudeMailboxHook(profileStage, workerRoot, targetOS); err != nil {
 			return fail(err)
 		}
 	}

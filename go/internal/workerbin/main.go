@@ -623,6 +623,12 @@ func envMap() map[string]string {
 // standard error; any other error is logged, recorded in a worker run's exit
 // record, printed as Rust's main prints an error, and exits 1.
 func Main() int {
+	// A Windows session's `gh`, `git`, `git-ssh` and `slopcop` are links of
+	// this executable (worker.LauncherName); started under one of those names
+	// it is that launcher and nothing else.
+	if name, ok := worker.LauncherName(os.Args[0]); ok {
+		return worker.RunLauncher(name, os.Args[1:])
+	}
 	args := os.Args
 	if len(args) >= 3 && args[1] == "worker" && args[2] == "--hel-run" {
 		fmt.Fprintln(os.Stderr, "hel-run-start")

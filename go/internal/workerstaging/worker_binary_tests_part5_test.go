@@ -421,7 +421,7 @@ func TestRemoteUpgradePreparesManagedHarnessWithoutTouchingRunningWorker(t *test
 }
 
 func TestLocalUpgradePreflightUsesCurrentBinaryAndPreservesLaunchPolicy(t *testing.T) {
-	if !core.LocalSessionsAvailable {
+	if runtime.GOOS == "windows" {
 		t.Skip("#1291: prepares a local bare worker's managed harness; a Windows host runs the harness it provides")
 	}
 	var recorded *core.CommandSpec
@@ -772,11 +772,11 @@ func TestStagedClaudeMailboxHookMergesAndRestagesWithoutDuplicates(t *testing.T)
 	writeFixture(t, path, settings)
 
 	const remoteRoot = ".local/share/hel/workers/session"
-	if err := ConfigureClaudeMailboxHook(stage, remoteRoot); err != nil {
+	if err := ConfigureClaudeMailboxHook(stage, remoteRoot, core.SshHostOsPosix); err != nil {
 		t.Fatal(err)
 	}
 	first := readFixture(t, path)
-	if err := ConfigureClaudeMailboxHook(stage, remoteRoot); err != nil {
+	if err := ConfigureClaudeMailboxHook(stage, remoteRoot, core.SshHostOsPosix); err != nil {
 		t.Fatal(err)
 	}
 	if readFixture(t, path) != first {
@@ -821,12 +821,39 @@ func TestStagedClaudeMailboxHookMergesAndRestagesWithoutDuplicates(t *testing.T)
 		t.Fatalf("%v", hooks[0]["timeout"])
 	}
 
-	if err := ConfigureClaudeMailboxHook(stage, "/worker path/session"); err != nil {
+	if err := ConfigureClaudeMailboxHook(stage, "/worker path/session", core.SshHostOsPosix); err != nil {
 		t.Fatal(err)
 	}
 	updated := mailboxHooks(readJSONFile(t, path))
 	if len(updated) != 1 || !strings.Contains(updated[0]["command"].(string), "'/worker path/session/control.sock'") {
 		t.Fatalf("%v", updated)
+	}
+}
+
+func TestWindowsStagedClaudeMailboxKeepsUserHelHook(t *testing.T) {
+	stage := t.TempDir()
+	path := filepath.Join(stage, "settings.json")
+	settings := `{"hooks":{"PostToolBatch":[{"hooks":[{"type":"command","command":"C:\\Users\\person\\hel.exe","args":["worker","mailbox-hook"]}]}]}}`
+	if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := `.local\share\hel\workers\session`
+	for range 2 {
+		if err := ConfigureClaudeMailboxHook(stage, root, core.SshHostOsWindows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	groups := jsonAt(readJSONFile(t, path), "hooks", "PostToolBatch").([]any)
+	if len(groups) != 2 {
+		t.Fatalf("groups = %v", groups)
+	}
+	userHook := jsonAt(groups[0], "hooks").([]any)[0].(map[string]any)
+	if userHook["command"] != `C:\Users\person\hel.exe` {
+		t.Fatalf("user hook changed: %v", userHook)
+	}
+	hook := jsonAt(groups[1], "hooks").([]any)[0].(map[string]any)
+	if hook["command"] != root+`\hel.exe` || !jsonEquals(t, hook["args"], `["worker","mailbox-hook","--socket",".local\\share\\hel\\workers\\session\\control.sock","--event","PostToolBatch"]`) {
+		t.Fatalf("Mjolnir hook = %v", hook)
 	}
 }
 

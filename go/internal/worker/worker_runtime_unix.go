@@ -3004,9 +3004,13 @@ type profileCapabilities struct {
 	reviewTools     bool
 }
 
-// GitHub CLI and slopcop credential wrappers are shell scripts. A Windows
-// implementation belongs to #1796.
-func supportsPOSIXCredentialWrappers() bool { return runtime.GOOS != "windows" }
+// Codex's Windows bridge has no direct hook yet, so wake at turn boundaries.
+func codexMailboxDeliveryMode(provider *core.CodexProvider) core.MailboxDeliveryMode {
+	if runtime.GOOS == "windows" {
+		return core.MailboxDeliveryModeTurnBoundary
+	}
+	return core.MailboxDeliveryModeForCodexProvider(provider)
+}
 
 // applyProfileConfiguration runs the profile configurators that write the
 // live harness home (Phase B of a staged reload, after the old bridge is
@@ -3142,7 +3146,7 @@ func applyProfileConfiguration(
 			if err != nil {
 				return codexProfile{}, fmt.Errorf("resolve the Codex provider for mailbox delivery: %w", err)
 			}
-			return codexProfile{registered, environment, core.MailboxDeliveryModeForCodexProvider(provider)}, nil
+			return codexProfile{registered, environment, codexMailboxDeliveryMode(provider)}, nil
 		})
 		if err != nil {
 			return false, false, nil, err
@@ -3562,12 +3566,10 @@ func prepareHarnessPrivate(
 				return nil, err
 			}
 		}
-		if supportsPOSIXCredentialWrappers() {
-			if slopcopErr != nil {
-				slog.Warn("slopcop wrapper not installed", "error", slopcopErr)
-			} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome); err != nil {
-				return nil, err
-			}
+		if slopcopErr != nil {
+			slog.Warn("slopcop wrapper not installed", "error", slopcopErr)
+		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome); err != nil {
+			return nil, err
 		}
 		retainChangedEnvironment(gitEnvironment, explicitEnvironment, baseEnvironment)
 		return gitEnvironment, nil
