@@ -1382,7 +1382,7 @@ func removeCodexMailboxHook(environment map[string]string) error {
 		handlers map[int]int
 	}
 	positions := make(map[int]hookPositions, len(groups))
-	var keptGroups []any
+	keptGroups := make([]any, 0, len(groups))
 	changed := false
 	for oldGroup, group := range groups {
 		position := hookPositions{group: len(keptGroups)}

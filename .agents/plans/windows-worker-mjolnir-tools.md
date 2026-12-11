@@ -12,6 +12,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Review fixes keep an empty Codex hook list as an array through repeated cleanup and update shared assertions for the Windows hook and worker forms. All 1,397 native worker tests were exercised in isolated groups after the full run hit existing Windows-lane failures; the changed mailbox and registration tests passed. Live harness proofs remain pending.
 - [ ] (2026-12-11) Prepared target-aware Claude hooks and Claude, Codex and Kimi worker-root registrations, with native Windows tests. Codex removes a retained Mjolnir shell hook and keeps mailbox delivery at turn boundaries; relay tests cover a child report and a session message queued mid-turn. Windows integration gates stay closed; the unique-message proofs against pinned harnesses and live tool checks remain pending.
 - [x] (2026-12-11) Switched the Windows case-sensitive authorization fixture to the shared long-path, share-delete opener after it landed on master.
 - [ ] (2026-12-11) Memory replica and baseline paths use target OS syntax; direct seeding and live memory checks remain pending.
@@ -47,6 +48,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 ## Decision Log
 
 - Decision: on Windows, Claude uses a direct worker command and argument list. Codex does not install a per-thread mailbox hook; its messages arrive at the turn boundary until the codex-acp fork launches the worker directly. Codex-acp 1.15.1 forwards hooks as TOML; Codex 0.170.0 invokes command hooks through its selected Windows shell, PowerShell, while Claude 2.1.326's SDK accepts a command and args. The notice must explain the Codex timing.
+  The shared worker_runtime_subagents_test.go assertions were otherwise unassigned and now verify both platform forms under the standing ownership rule.
   Date/Author: 2026-12-10, parent.
 
 - Decision: defer mj-memory staging and its live tool check to Milestone 5. Milestone 2 checks mj-agents, mj-review and mj-util and proves unique Claude and Codex mailbox messages reach the pinned harnesses.

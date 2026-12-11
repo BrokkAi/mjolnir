@@ -98,6 +98,19 @@ func TestWindowsCodexMailboxWaitsForTurnBoundary(t *testing.T) {
 	if _, ok := env[subagentsCodexConfigEnv]; ok {
 		t.Fatal("Windows configured a shell hook")
 	}
+	env[subagentsCodexConfigEnv] = `{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"MJOLNIR_MAILBOX_HOOK=1 old"}]}]}}`
+	for range 2 {
+		if err := configureCodexMailboxHook(t.TempDir(), env); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var emptyConfig map[string]any
+	if err := json.Unmarshal([]byte(env[subagentsCodexConfigEnv]), &emptyConfig); err != nil {
+		t.Fatal(err)
+	}
+	if groups, ok := emptyConfig["hooks"].(map[string]any)["PostToolUse"].([]any); !ok || len(groups) != 0 {
+		t.Fatalf("removed hook must leave an empty array: %v", emptyConfig)
+	}
 	// A session moved from POSIX may already carry our generated hook. User
 	// hooks and their trust entries survive removing it and reindexing.
 	env[subagentsCodexConfigEnv] = `{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"MJOLNIR_MAILBOX_HOOK=1 old"}]},{"hooks":[{"type":"command","command":"user one"},{"type":"command","command":"MJOLNIR_MAILBOX_HOOK=1 old"},{"type":"command","command":"user two"}]}],"state":{"/<session-flags>/config.toml:post_tool_use:0:0":{"id":"old"},"/<session-flags>/config.toml:post_tool_use:1:0":{"id":"one"},"/<session-flags>/config.toml:post_tool_use:1:1":{"id":"old"},"/<session-flags>/config.toml:post_tool_use:1:2":{"id":"two"},"other":{"id":"other"}}}}`
