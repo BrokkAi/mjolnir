@@ -361,6 +361,9 @@ func NewGuardianEvalScorer(ctx context.Context, dataDirectory, model, provider s
 		metadata := GuardianEvalMetadata{Provider: engine.provider.String(), Target: choice.target, CoreVersion: platform.Version, OS: runtime.GOOS, Digests: map[string]string{}, Backend: "CPU"}
 		if engine.provider == providerWebGPU {
 			metadata.Backend = "Vulkan"
+			if runtime.GOOS == "darwin" {
+				metadata.Backend = "Metal"
+			}
 		}
 		if engine.provider == providerDirectML {
 			metadata.Backend = "DirectML"
