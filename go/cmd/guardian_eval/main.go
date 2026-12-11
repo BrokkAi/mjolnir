@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,9 +120,15 @@ func requests(args []string) error {
 		if *pattern == "" {
 			return errors.New("--glob is required when --corpus is a directory")
 		}
-		files, err = filepath.Glob(filepath.Join(*corpus, *pattern))
+		// Match inside the corpus directory so only --glob is a pattern;
+		// the directory's own path may contain glob metacharacters.
+		matches, err := fs.Glob(os.DirFS(*corpus), *pattern)
 		if err != nil {
 			return err
+		}
+		files = files[:0]
+		for _, match := range matches {
+			files = append(files, filepath.Join(*corpus, filepath.FromSlash(match)))
 		}
 		if len(files) == 0 {
 			return errors.New("no corpus files match --glob")
