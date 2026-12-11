@@ -289,21 +289,21 @@ type mailboxRecipients interface {
 	UnparkSubagent(ctx context.Context, sessionID string) error
 }
 
-// The event each session's delivery last stopped at, and why. This only
+// The reason each event is waiting. This only
 // keeps a held event from being logged on every sweep; a new daemon logs
 // each waiting event once more.
 type waitingNotice struct {
-	eventKey string
-	reason   string
+	sessionID string
+	eventKey  string
 }
 
-func waitingNotices() *async.Mutex[map[string]waitingNotice] {
+func waitingNotices() *async.Mutex[map[waitingNotice]string] {
 	return waitingNoticesNotices()
 }
 
 // Nested in `waiting_notices` in Rust.
-var waitingNoticesNotices = sync.OnceValue(func() *async.Mutex[map[string]waitingNotice] {
-	return async.NewMutex(map[string]waitingNotice{})
+var waitingNoticesNotices = sync.OnceValue(func() *async.Mutex[map[waitingNotice]string] {
+	return async.NewMutex(map[waitingNotice]string{})
 })
 
 func waitedMs(createdAtMs uint64) int64 {
@@ -318,13 +318,13 @@ func waitedMs(createdAtMs uint64) int64 {
 // changes. The outbox retries every few seconds, so repeating an unchanged
 // reason would bury the log.
 func noteWaiting(sessionID string, eventKey string, createdAtMs uint64, reason string, errorArg *string) {
-	notice := waitingNotice{eventKey: eventKey, reason: reason}
+	notice := waitingNotice{sessionID: sessionID, eventKey: eventKey}
 	notices := waitingNotices().Lock()
-	if current, ok := (*notices)[sessionID]; ok && current == notice {
+	if current, ok := (*notices)[notice]; ok && current == reason {
 		waitingNotices().Unlock()
 		return
 	}
-	(*notices)[sessionID] = notice
+	(*notices)[notice] = reason
 	waitingNotices().Unlock()
 	waited := waitedMs(createdAtMs)
 	if errorArg != nil {
@@ -349,11 +349,12 @@ func noteWaiting(sessionID string, eventKey string, createdAtMs uint64, reason s
 // say how long an event that had been logged as waiting was held.
 func noteSettled(sessionID string, eventKey string, createdAtMs uint64, outcome string) {
 	notices := waitingNotices().Lock()
-	if current, ok := (*notices)[sessionID]; !ok || current.eventKey != eventKey {
+	notice := waitingNotice{sessionID: sessionID, eventKey: eventKey}
+	if _, ok := (*notices)[notice]; !ok {
 		waitingNotices().Unlock()
 		return
 	}
-	delete(*notices, sessionID)
+	delete(*notices, notice)
 	waitingNotices().Unlock()
 	slog.Info("mailbox event stopped waiting",
 		"session_id", sessionID,
@@ -369,17 +370,23 @@ func noteSettled(sessionID string, eventKey string, createdAtMs uint64, outcome 
 func retainWaitingNotices(queriedTargets []string, pending map[string][]store.MailboxOutboxEntry) {
 	notices := waitingNotices().Lock()
 	defer waitingNotices().Unlock()
-	if queriedTargets == nil {
-		for sessionID := range *notices {
-			if _, ok := pending[sessionID]; !ok {
-				delete(*notices, sessionID)
+	queried := make(map[string]bool, len(queriedTargets))
+	for _, sessionID := range queriedTargets {
+		queried[sessionID] = true
+	}
+	for notice := range *notices {
+		if queriedTargets != nil && !queried[notice.sessionID] {
+			continue
+		}
+		found := false
+		for _, event := range pending[notice.sessionID] {
+			if event.EventKey == notice.eventKey {
+				found = true
+				break
 			}
 		}
-		return
-	}
-	for _, sessionID := range queriedTargets {
-		if _, ok := pending[sessionID]; !ok {
-			delete(*notices, sessionID)
+		if !found {
+			delete(*notices, notice)
 		}
 	}
 }
