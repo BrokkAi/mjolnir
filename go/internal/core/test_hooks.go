@@ -277,8 +277,8 @@ func replaceFakeFile(path, program string) {
 }
 
 // POSIXShellPath is a path on this machine as POSIXShell spells it, for a
-// script that plays a POSIX target here: the same on Unix, the shell's own
-// `cygpath -u` on Windows.
+// script that plays a POSIX target here: the same on Unix; on Windows the
+// shell's own physical spelling of it.
 func POSIXShellPath(path string) (string, error) {
 	if runtime.GOOS != "windows" {
 		return path, nil
@@ -287,14 +287,34 @@ func POSIXShellPath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	output, err := Capture(context.Background(), exec.Command(shell, "-c", `cygpath -u -- "$1"`, "shell-path", path))
+	// The physical spelling, as `cd -P` and `pwd -P` give it: the product
+	// resolves a host path that way (the mbx probes, a host's home), and
+	// cygpath alone follows Git's /tmp mount, so the two would name one
+	// directory differently. The deepest existing directory is resolved and
+	// a missing tail kept. The path travels in the environment, as Git's
+	// shell rewrites a Windows command line's backslashes.
+	command := exec.Command(shell, "-c", `p=$(cygpath -u -- "$MJ_SHELL_PATH") || exit 1
+d=$p rest=
+while [ ! -d "$d" ]; do
+    rest="/${d##*/}$rest"
+    d=${d%/*}
+    [ -n "$d" ] || d=/
+done
+resolved=$(cd -P -- "$d" && pwd -P) || exit 1
+printf '%s%s' "${resolved%/}" "$rest"`)
+	command.Env = append(os.Environ(), "MJ_SHELL_PATH="+path)
+	output, err := Capture(context.Background(), command)
 	if err != nil {
 		return "", err
 	}
 	if !output.Status.Success() {
-		return "", fmt.Errorf("cygpath %q: %s", path, output.Stderr)
+		return "", fmt.Errorf("spell %q for the POSIX shell: %s", path, output.Stderr)
 	}
-	return strings.TrimSpace(string(output.Stdout)), nil
+	spelled := string(output.Stdout)
+	if spelled == "" {
+		spelled = "/"
+	}
+	return spelled, nil
 }
 
 // POSIXShellKeepingPATH is a POSIX shell that runs with exactly the PATH it
