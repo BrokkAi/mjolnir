@@ -1154,7 +1154,7 @@ func (l syncLog) record(profileID string, sessionID string, reason string) {
 		attributes = append(attributes, "cause_ordinal", l.cause.Ordinal)
 	}
 	attributes = append(attributes, "reason", reason)
-	slog.Info("credential sync session disposition", attributes...)
+	slog.Debug("credential sync session disposition", attributes...)
 }
 
 func logMissingTargets(runtime CredentialSyncRuntime, profileID string, targets []core.CredentialSyncTarget, log syncLog) {

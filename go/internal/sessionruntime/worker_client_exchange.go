@@ -504,7 +504,7 @@ func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, fra
 			warning := relayWarningAttributes(sessionID, operation, envelope.RequestID, action, hasAction, warningAfter, timeout)
 			timer = time.AfterFunc(warningAfter, func() {
 				defer close(warned)
-				slog.Warn("relay operation is still waiting for its response", warning...)
+				slog.Info("relay operation is still waiting for its response", warning...)
 			})
 		}
 		line, ok, err := ReadBoundedFrame(ctx, output, kind)
@@ -517,7 +517,7 @@ func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, fra
 				finished = append(finished, "action", action)
 			}
 			finished = append(finished, "elapsed_seconds", time.Since(started).Seconds(), "answered", err == nil)
-			slog.Warn("slow relay operation finished", finished...)
+			slog.Info("slow relay operation finished", finished...)
 		}
 		if err != nil {
 			return "", fmt.Errorf("read relay %s response: %w", operation, err)

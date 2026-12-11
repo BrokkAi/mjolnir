@@ -396,7 +396,7 @@ func CopyProfileEntryWithin(source string, destination string, entered map[strin
 		return fmt.Errorf("resolve staged profile directory %s: %w", source, rustIOError(err))
 	}
 	if _, ok := entered[canonical]; ok {
-		slog.Warn("skipping staged profile directory that links back into itself", "source", source, "target", canonical)
+		slog.Warn("skipping staged profile directory that links back into itself", "source", source, "resolved_path", canonical)
 		return nil
 	}
 	branch := make(map[string]struct{}, len(entered)+1)

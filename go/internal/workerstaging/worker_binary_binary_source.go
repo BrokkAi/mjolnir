@@ -1164,7 +1164,7 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 	if local.Source != workerBinaryOverrideSource && local.Source != pinnedWorkerCacheSource {
 		recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, path)
 	}
-	slog.Info("re-resolved a worker source the daemon could not pin at startup",
+	slog.Debug("re-resolved a worker source the daemon could not pin at startup",
 		"arch", arch, "requirement", string(requirement), "source", local.Source)
 	return WorkerBinaryAvailabilityLocal{Path: path, Source: local.Source}, nil
 }
@@ -1194,7 +1194,7 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 			return false
 		}
 		if err := verify(path); err != nil {
-			slog.Warn("skipping incompatible worker source", "path", path, "error", err.Error())
+			slog.Debug("skipping incompatible worker source", "path", path, "error", err.Error())
 			rejected = append(rejected, err.Error())
 			return false
 		}

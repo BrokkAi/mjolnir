@@ -1547,6 +1547,8 @@ func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventP
 		case err == nil:
 		case errors.As(err, &superseded):
 			return core.RelayCursor{}, err
+		case errors.Is(err, context.Canceled):
+			slog.Debug("tool detail spill cancelled", "session_id", s.Materialized.SessionID, "error", err)
 		default:
 			slog.Warn("could not spill settled tool details at committed relay frontier",
 				"session_id", s.Materialized.SessionID, "error", err.Error())

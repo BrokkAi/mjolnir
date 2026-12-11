@@ -2117,8 +2117,6 @@ var keptDaemonNoticeSaid atomic.Bool
 func keptDaemonNotice(message string) {
 	if !keptDaemonNoticeSaid.Swap(true) {
 		startupNotice(message)
-	} else {
-		slog.Info(message)
 	}
 }
 

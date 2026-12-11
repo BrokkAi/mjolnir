@@ -1828,7 +1828,7 @@ func (a *sessionActor) handleSyncCommand(command ActorCommandSync) {
 
 func (a *sessionActor) handleReviewer(command ActorCommandReviewer) {
 	id := a.target.SessionID
-	slog.Info("review actor queue completed", "session_id", id, "elapsed_ms", time.Since(command.QueuedAt).Milliseconds())
+	slog.Debug("review actor queue completed", "session_id", id, "elapsed_ms", time.Since(command.QueuedAt).Milliseconds())
 	if a.lifecycle.IsLeased() || MoveOwnsSession(id) {
 		// A lifecycle operation owns the connection, and a reviewer action
 		// is not worth deferring: the user is waiting on its answer now.
@@ -1864,7 +1864,7 @@ func (a *sessionActor) handleReviewer(command ActorCommandReviewer) {
 			// The previous operation of this role ends by dropping its sender.
 			_, _ = previous.Recv(operation)
 		}
-		slog.Info("review role queue completed", "session_id", target.SessionID, "elapsed_ms", time.Since(queuedAt).Milliseconds())
+		slog.Debug("review role queue completed", "session_id", target.SessionID, "elapsed_ms", time.Since(queuedAt).Milliseconds())
 		RunReviewerOperation(operation, target, command.Role, command.Action, command.Reply, cached)
 		return struct{}{}
 	})
@@ -2924,10 +2924,10 @@ func RunReviewerOperation(ctx context.Context, target sessiontypes.RelaySessionT
 			}
 			relay = connected
 		}
-		slog.Info("review connection ready", "session_id", target.SessionID, "elapsed_ms", time.Since(started).Milliseconds())
+		slog.Debug("review connection ready", "session_id", target.SessionID, "elapsed_ms", time.Since(started).Milliseconds())
 		started = time.Now()
 		outcome, err := DriveReviewer(runContext, relay, role, action)
-		slog.Info("review worker request completed", "session_id", target.SessionID, "operation", operation,
+		slog.Debug("review worker request completed", "session_id", target.SessionID, "operation", operation,
 			"elapsed_ms", time.Since(started).Milliseconds(), "success", err == nil)
 		if err == nil || IsFinalRejection(err) {
 			cached.client = relay
