@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Ported utility service lifecycle, local RPC, cron and subscription validation tests to Windows; live tool checks remain pending.
+
 - [ ] (2026-12-11) Ported utility MCP advertisement and local-transport tests to native Windows using the shared local listener, and removed the stale Unix-only request guard; live utility-tool proof remains pending.
 
 - [ ] (2026-12-11) Fixed the shared seed consumer (#2019) to build the baseline from the private replica copy, so replacing the live seed cannot make the initial trees differ. Live memory proof remains pending.
