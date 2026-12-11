@@ -350,7 +350,7 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 				pinned = WorkerBinarySourceResult{Availability: WorkerBinaryAvailabilityLocal{Path: outcome.cached, Source: availability.Source}}
 			} else {
 				message := fmt.Sprintf("pin worker source %s for %s (%s): %s", availability.Path, arch, requirement, outcome.err)
-				slog.Warn(message, "arch", arch, "requirement", string(requirement), "error", message)
+				slog.Warn("worker source unavailable", "arch", arch, "requirement", string(requirement), "error", message)
 				pinned = WorkerBinarySourceResult{Error: message}
 			}
 		case WorkerBinaryAvailabilityRemote:
@@ -1164,7 +1164,7 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 	if local.Source != workerBinaryOverrideSource && local.Source != pinnedWorkerCacheSource {
 		recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, path)
 	}
-	slog.Info("re-resolved a worker source the daemon could not pin at startup",
+	slog.Debug("re-resolved a worker source the daemon could not pin at startup",
 		"arch", arch, "requirement", string(requirement), "source", local.Source)
 	return WorkerBinaryAvailabilityLocal{Path: path, Source: local.Source}, nil
 }
@@ -1194,7 +1194,7 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 			return false
 		}
 		if err := verify(path); err != nil {
-			slog.Warn("skipping incompatible worker source", "path", path, "error", err.Error())
+			slog.Debug("skipping incompatible worker source", "path", path, "error", err.Error())
 			rejected = append(rejected, err.Error())
 			return false
 		}

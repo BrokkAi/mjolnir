@@ -1009,6 +1009,7 @@ func TestAntigravityHooklessRunningSummaryRefusesIdleReservation(t *testing.T) {
 }
 
 func TestAntigravityMissingNativeDatabasesFailClosedAfterActivation(t *testing.T) {
+	skipOnWindows(t, windowsLacksNativeAntigravity)
 	temp := antigravityDispatchTempDir(t)
 	relay := antigravityDispatchRelay(t, filepath.Join(temp, "relay"))
 	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
@@ -1170,6 +1171,7 @@ func isRelayAccepted(payload core.RelayResponsePayload) bool {
 }
 
 func TestAntigravityBrokenDatabaseRefusesIdleReservationUntilRecovery(t *testing.T) {
+	skipOnWindows(t, windowsLacksNativeAntigravity)
 	temp := antigravityDispatchTempDir(t)
 	root := filepath.Join(temp, "antigravity-cli")
 	if err := os.Mkdir(root, 0o755); err != nil {

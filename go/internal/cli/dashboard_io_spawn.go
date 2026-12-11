@@ -1238,7 +1238,7 @@ func superviseSpawned(ctx context.Context, task *dashboardTask, failure string) 
 		return
 	}
 	if err != nil {
-		slog.Error(failure, "error", err.Error())
+		slog.Error("dashboard task failed", "detail", failure, "error", err.Error())
 	}
 }
 

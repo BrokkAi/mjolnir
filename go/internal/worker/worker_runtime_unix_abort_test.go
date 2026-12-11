@@ -75,22 +75,6 @@ func awaitGoroutineParkedIn(t *testing.T, what string, function string, within .
 	})
 }
 
-// awaitNoGoroutineIn waits until no goroutine has function (a
-// "package.name(" fragment) on its stack: the work abandoned inside it has
-// ended.
-func awaitNoGoroutineIn(t *testing.T, what string, function string) {
-	t.Helper()
-	buffer := make([]byte, 1<<20)
-	awaitAbortCondition(t, what, func() bool {
-		for _, stack := range goroutineStacks(&buffer) {
-			if strings.Contains(stack, function) {
-				return false
-			}
-		}
-		return true
-	})
-}
-
 // joinAbortedAcceptLoop waits for the aborted accept loop to return, which
 // it does once every connection it served has stopped.
 func joinAbortedAcceptLoop(t *testing.T, server preparationControlServer) {

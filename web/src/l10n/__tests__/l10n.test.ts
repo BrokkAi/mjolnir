@@ -57,8 +57,15 @@ describe('language choice', () => {
     expect(t('Settings')).toBe('Configuración');
     expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('es');
 
-    // French is not a detected language yet, so auto is English here.
+    // Auto follows the browser: French here, English once the browser prefers
+    // a language Mjolnir has no catalog for.
     await configureLanguage(undefined);
+    expect(activeLanguage()).toBe('fr');
+    expect(t('Settings')).toBe('Paramètres');
+    expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('fr');
+
+    preferLanguages(['de-DE', 'en-GB']);
+    await configureLanguage('auto');
     expect(activeLanguage()).toBe('en');
     expect(activeLocale()).toBe('en-GB');
     expect(t('Settings')).toBe('Settings');

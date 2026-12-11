@@ -329,7 +329,7 @@ func finishReviewerAnswer(chat *ChatState, draft *ChatElicitationDraft, result e
 	message := result.Error()
 	if strings.Contains(message, "is no longer pending") {
 		if draft != nil {
-			chat.conversationNotice(l10n.T("The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered."))
+			chat.conversationNotice(l10n.Msg("The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered."))
 		}
 		return
 	}
@@ -352,8 +352,9 @@ type chatRemoteOperation interface{ isChatRemoteOperation() }
 type chatRemoteOperationSync struct{}
 
 type chatRemoteOperationRecordNotice struct {
-	ID   string
-	Text string
+	ID    string
+	Text  string
+	Words *l10n.Message
 }
 
 type chatRemoteOperationPrompt struct {
@@ -1002,7 +1003,11 @@ func enqueueChatRemoteOperation(
 		})
 	case chatRemoteOperationRecordNotice:
 		pending.spawn(func() {
-			_, err := session.Submit(ctx, operation.ID, core.RelayCommandRecordNotice{Text: operation.Text})
+			command := core.RelayCommandRecordNotice{Text: operation.Text}
+			if operation.Words != nil {
+				command = core.RecordNoticeOf(*operation.Words)
+			}
+			_, err := session.Submit(ctx, operation.ID, command)
 			publish(chatRemoteResultNoticeRecorded{ID: operation.ID, Err: err})
 		})
 	case chatRemoteOperationSync:
@@ -1257,11 +1262,17 @@ func restoreUnsentPrompt(chat *ChatState, payload PromptPayload) {
 // retry; the notice names it for someone who was away when it failed, since
 // its echoed row is gone.
 func reportRefusedSubmission(chat *ChatState, kind SubmissionKind, text, err string) {
-	notice := kind.notSentHeadline() + ": " + err
-	if preview := queuedPromptPreview(text); preview != "" {
-		notice += "\n" + preview
+	preview := queuedPromptPreview(text)
+	switch {
+	case kind == SubmissionKindShell && preview != "":
+		chat.conversationNotice(noticeMessage("Shell command was not sent: %s\n%s", err, preview))
+	case kind == SubmissionKindShell:
+		chat.conversationNotice(noticeMessage("Shell command was not sent: %s", err))
+	case preview != "":
+		chat.conversationNotice(noticeMessage("Prompt was not sent: %s\n%s", err, preview))
+	default:
+		chat.conversationNotice(noticeMessage("Prompt was not sent: %s", err))
 	}
-	chat.conversationNotice(notice)
 }
 
 // refusedSlashCommand is the command word of a one-line slash command such
@@ -1389,7 +1400,7 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 		// holds the text for a retry. It becomes a dated notice in time
 		// order instead of a row pinned below every later turn (I1-12).
 		if isCommand {
-			chat.conversationNotice(command + " was not run: " + result.Err.Error())
+			chat.conversationNotice(noticeMessage("%s was not run: %s", command, result.Err.Error()))
 			return
 		}
 		reportRefusedSubmission(chat, SubmissionKindPrompt, result.Text, result.Err.Error())
@@ -1406,7 +1417,7 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 	case chatRemoteResultRemoveQueuedPrompt:
 		if result.Err != nil {
 			chat.failQueuedPromptRemoval(result.ID, result.Text, result.Kind)
-			chat.conversationNotice("Queued prompt was not removed: " + result.Err.Error())
+			chat.conversationNotice(noticeMessage("Queued prompt was not removed: %s", result.Err.Error()))
 		}
 	case chatRemoteResultStopBackgroundTask:
 		// The provider's acknowledgement only means it accepted the stop
@@ -1418,12 +1429,12 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 	case chatRemoteResultGoalControl:
 		if result.Err != nil {
 			restoreUnsentInput(chat, "/goal "+result.Action.AsStr())
-			chat.conversationNotice(l10n.F("/goal %s failed: %s", result.Action.AsStr(), result.Err.Error()))
+			chat.conversationNotice(noticeMessage("/goal %s failed: %s", result.Action.AsStr(), result.Err.Error()))
 		}
 	case chatRemoteResultSetConfig:
 		if result.Err != nil {
 			restoreUnsentInput(chat, core.ConfigCommandText(result.Key, result.Value))
-			chat.conversationNotice("Configuration was not changed: " + result.Err.Error())
+			chat.conversationNotice(noticeMessage("Configuration was not changed: %s", result.Err.Error()))
 		}
 	case chatRemoteResultPlanCommand:
 		if result.Err == nil {
@@ -1438,7 +1449,7 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 		if unsent {
 			restoreUnsentInput(chat, result.Original)
 		}
-		chat.conversationNotice("Plan command was not completed: " + result.Err.Error())
+		chat.conversationNotice(noticeMessage("Plan command was not completed: %s", result.Err.Error()))
 	case chatRemoteResultCancel:
 		chat.turnControlSubmitting = false
 		if result.Err != nil {
@@ -1449,10 +1460,11 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 			delete(chat.operationFeedback, "turn-control")
 		}
 		if result.Err != nil {
-			notice := result.Intent.failureNotice(l10n.Current(), result.Err.Error())
+			failure := result.Intent.failureMessage(result.Err.Error())
+			notice := failure.In(l10n.Current())
 			chat.turnControlError = &notice
 			chat.turnControlDialogOpen = result.Intent != TurnControlIntentCancel
-			chat.conversationNotice(result.Intent.failureNotice(l10n.For(l10n.English), result.Err.Error()))
+			chat.conversationNotice(failure)
 		}
 	case chatRemoteResultReviewerAnswer:
 		finishReviewerAnswer(chat, result.Draft, result.Err)
@@ -1470,9 +1482,9 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 			chat.restoreFailedElicitation(result.Request, l10n.F("Answer was not sent: %s", result.Err.Error()))
 		}
 		if result.Answered {
-			chat.conversationNotice("Answer sent; follow-up failed: " + result.Err.Error())
+			chat.conversationNotice(noticeMessage("Answer sent; follow-up failed: %s", result.Err.Error()))
 		} else {
-			chat.conversationNotice("Answer was not sent: " + result.Err.Error())
+			chat.conversationNotice(noticeMessage("Answer was not sent: %s", result.Err.Error()))
 		}
 	case chatRemoteResultFollowupUnconfirmed:
 		if result.PlanCommand {
@@ -1488,9 +1500,9 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 		chat.unconfirmAllSubmissions(result.Error)
 		clear(chat.operationFeedback)
 		if chat.failAllBackgroundStops() {
-			chat.conversationNotice("Background task could not be stopped: " + result.Error)
+			chat.conversationNotice(noticeMessage("Background task could not be stopped: %s", result.Error))
 		} else {
-			chat.conversationNotice(result.Error)
+			chat.conversationNoticeText(result.Error)
 		}
 	}
 }
@@ -1584,7 +1596,7 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 	case chatRemoteOperationCancel:
 		chat.turnControlSubmitting = false
 		chat.turnControlAwaitingState = nil
-		notice := operation.Intent.failureNotice(l10n.Current(), queueFull)
+		notice := operation.Intent.failureMessage(queueFull).In(l10n.Current())
 		chat.turnControlError = &notice
 		chat.turnControlDialogOpen = operation.Intent == TurnControlIntentSteer
 	case chatRemoteOperationSync, chatRemoteOperationRecordNotice:

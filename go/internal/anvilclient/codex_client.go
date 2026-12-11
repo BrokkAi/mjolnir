@@ -239,7 +239,7 @@ func (c *CodexClient) loadCredentials(ctx context.Context) (chatgptCredentials, 
 	}
 	if isStale(auth) {
 		if _, err := refreshIfStaleAt(ctx, c.authPath, auth); err != nil {
-			slog.Warn(fmt.Sprintf("proactive token refresh failed (will retry on 401): %v", err))
+			slog.Warn("proactive token refresh failed; will retry on 401", "error", err)
 		}
 	}
 	return chatgptCredentialsFromAuth(auth)
@@ -317,16 +317,16 @@ func (c *CodexClient) ListModelMetadata(ctx context.Context) ([]ModelMetadata, e
 	fallback := []ModelMetadata{ModelMetadataIDOnly(fallbackChatgptModel)}
 	credentials, err := c.loadCredentials(ctx)
 	if err != nil {
-		slog.Warn(fmt.Sprintf("skipping ChatGPT model discovery (credentials not ready): %v", err))
+		slog.Warn("skipping ChatGPT model discovery; credentials not ready", "error", err)
 		return fallback, nil
 	}
 	models, notice, err := fetchChatgptModels(ctx, c.http, &credentials)
 	switch {
 	case err != nil:
-		slog.Warn(fmt.Sprintf("ChatGPT model discovery failed (%s): %v; falling back to %s", chatgptModelsURL, err, fallbackChatgptModel))
+		slog.Warn("ChatGPT model discovery failed; using fallback", "url", chatgptModelsURL, "error", err, "fallback", fallbackChatgptModel)
 		return fallback, nil
 	case len(models) == 0:
-		slog.Warn(fmt.Sprintf("ChatGPT /models endpoint returned no slugs; falling back to %s", fallbackChatgptModel))
+		slog.Warn("ChatGPT /models endpoint returned no slugs; using fallback", "fallback", fallbackChatgptModel)
 		return fallback, nil
 	}
 	if notice != nil {
@@ -582,7 +582,7 @@ func fetchChatgptModels(ctx context.Context, client *http.Client, credentials *c
 	for _, model := range models {
 		slugs = append(slugs, model.Slug)
 	}
-	slog.Info(fmt.Sprintf("ChatGPT /models returned %d slugs after filtering: %q", len(models), slugs))
+	slog.Info("ChatGPT /models returned slugs after filtering", "count", len(models), "slugs", slugs)
 	metadata := make([]ModelMetadata, 0, len(models))
 	for _, model := range models {
 		levels := []ReasoningLevelPreset{}
@@ -662,13 +662,13 @@ func resolveCodexCompatClientVersion(ctx context.Context, client *http.Client) (
 		return fallbackCodexCompatClientVersionFor("Timed out fetching Codex models manifest")
 	}
 	slog.Warn("failed to fetch Codex models manifest; using fallback client_version",
-		"e", err, "fallback", fallbackCodexCompatClientVersion)
+		"error", err, "fallback", fallbackCodexCompatClientVersion)
 	return fallbackCodexCompatClientVersionFor("Could not fetch Codex models manifest")
 }
 
 func fallbackCodexCompatClientVersionFor(reason string) (string, *string) {
 	message := fmt.Sprintf("%s; using fallback client_version %s.", reason, fallbackCodexCompatClientVersion)
-	slog.Warn(message)
+	slog.Warn("using fallback client version", "reason", reason, "fallback", fallbackCodexCompatClientVersion)
 	return fallbackCodexCompatClientVersion, &message
 }
 
@@ -940,7 +940,7 @@ func codexBuildResponsesRequest(
 						return nil, err
 					}
 				} else {
-					slog.Debug(fmt.Sprintf("dropping codex reasoning item at message index %d: outside the matched prefix (edited or compacted history), so the server never produced it from the context we're about to send", index))
+					slog.Debug("dropping codex reasoning item outside the matched prefix", "index", index)
 				}
 			}
 			switch {
@@ -968,8 +968,7 @@ func codexBuildResponsesRequest(
 			}
 		case "tool":
 			if message.ToolCallID == nil {
-				slog.Warn(fmt.Sprintf("dropping malformed tool message when building Responses input: tool_call_id_present=%v content_present=%v",
-					message.ToolCallID != nil, len(message.Content) != 0))
+				slog.Warn("dropping malformed tool message when building Responses input", "tool_call_id_present", message.ToolCallID != nil, "content_present", len(message.Content) != 0)
 				continue
 			}
 			if err := push(jsonvalue.Object{
@@ -980,7 +979,7 @@ func codexBuildResponsesRequest(
 				return nil, err
 			}
 		default:
-			slog.Debug(fmt.Sprintf("dropping unknown role %q when building Responses input", message.Role))
+			slog.Debug("dropping unknown role when building Responses input", "role", message.Role)
 		}
 	}
 	encodedTools, err := responsesTools(tools)
@@ -1268,7 +1267,7 @@ loop:
 				}
 				var event responsesStreamEvent
 				if err := json.Unmarshal([]byte(data), &event); err != nil || event.Kind == nil {
-					slog.Debug("skipping unparseable Responses SSE chunk: " + data)
+					slog.Debug("skipping unparseable Responses SSE chunk", "data", data)
 					continue
 				}
 				switch *event.Kind {

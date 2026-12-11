@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -106,19 +107,29 @@ func writeExecutable(path string, contents string) error {
 	}
 	defer os.RemoveAll(staging)
 	temporary := filepath.Join(staging, "launcher")
-	// Never open an executable for writing in this multithreaded process.
-	// An unrelated fork can inherit even a CLOEXEC writer until it execs,
-	// making the published launcher fail with ETXTBSY after our own close.
-	// This single-threaded shell uses only builtins, so it cannot pass the
-	// writer to another process. Reaping it ends every writable description
-	// before we publish the inode. Keep the body on stdin, without ARG_MAX.
-	script := fmt.Sprintf("umask 077\nprintf '%%s' %s > \"$1\"\n", core.PosixQuote(contents))
-	output, err := core.RunWithInput(exec.Command("/bin/sh", "-s", "--", temporary), []byte(script))
-	if err != nil {
-		return fmt.Errorf("write launcher %s: %w", path, err)
-	}
-	if !output.Status.Success() {
-		return fmt.Errorf("write launcher %s: %s", path, fromUTF8Lossy(output.Stderr))
+	if runtime.GOOS == "windows" {
+		// Windows has no fork: a child inherits only the handles its start
+		// names, so no other process can hold this writer, and a Windows
+		// host has no /bin/sh to write through.
+		if err := os.WriteFile(temporary, []byte(contents), 0o700); err != nil {
+			return fmt.Errorf("write launcher %s: %w", path, err)
+		}
+	} else {
+		// Never open an executable for writing in this multithreaded
+		// process. An unrelated fork can inherit even a CLOEXEC writer
+		// until it execs, making the published launcher fail with ETXTBSY
+		// after our own close. This single-threaded shell uses only
+		// builtins, so it cannot pass the writer to another process.
+		// Reaping it ends every writable description before we publish the
+		// inode. Keep the body on stdin, without ARG_MAX.
+		script := fmt.Sprintf("umask 077\nprintf '%%s' %s > \"$1\"\n", core.PosixQuote(contents))
+		output, err := core.RunWithInput(exec.Command("/bin/sh", "-s", "--", temporary), []byte(script))
+		if err != nil {
+			return fmt.Errorf("write launcher %s: %w", path, err)
+		}
+		if !output.Status.Success() {
+			return fmt.Errorf("write launcher %s: %s", path, fromUTF8Lossy(output.Stderr))
+		}
 	}
 	if err := os.Chmod(temporary, 0o700); err != nil {
 		return err

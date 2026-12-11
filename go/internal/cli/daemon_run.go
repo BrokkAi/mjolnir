@@ -29,10 +29,12 @@ func limitDaemonRuntimeThreads() {
 }
 
 // At GOGC=100, the live daemon held 754.4 MiB in Go heap mappings for a
-// 307.42 MiB live heap (zero browser SSE viewers, GOMAXPROCS=8). Lowering the
-// default GC target percentage trims steady-state heap headroom proportionally
-// to live memory while honoring any explicit GOGC setting.
-const daemonGCPercent = 30
+// 307.42 MiB live heap (zero browser SSE viewers, GOMAXPROCS=8, 1.072 avg
+// cores). GOGC=30 cut peak startup VmHWM from 1,833.2 to 1,124.1 MiB but pushed
+// startup CPU to 4.130 avg cores over the first 247 s, so default to 50 to trim
+// heap headroom proportionally while keeping GC churn moderate and honoring any
+// explicit GOGC setting.
+const daemonGCPercent = 50
 
 func limitDaemonGCPercent() {
 	if value, explicit := os.LookupEnv("GOGC"); !explicit || strings.TrimSpace(value) == "" {

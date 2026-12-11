@@ -13,6 +13,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -32,6 +33,22 @@ func makeAbortTestFifo(t *testing.T, path string) {
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// awaitNoGoroutineIn waits until no goroutine has function (a
+// "package.name(" fragment) on its stack: the work abandoned inside it has
+// ended.
+func awaitNoGoroutineIn(t *testing.T, what string, function string) {
+	t.Helper()
+	buffer := make([]byte, 1<<20)
+	awaitAbortCondition(t, what, func() bool {
+		for _, stack := range goroutineStacks(&buffer) {
+			if strings.Contains(stack, function) {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // releaseFifoReader lets the reader blocked in its open of the FIFO at path

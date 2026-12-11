@@ -842,20 +842,11 @@ func (r *RuntimeState) pushNoticeMsg(sessionID string, words l10n.Message) {
 	r.pushSurfaceNoticeWords(sessionID, words, nil)
 }
 
-// pushPublicNoticeMsg is pushPublicNoticef for a message made beforehand.
-func (r *RuntimeState) pushPublicNoticeMsg(sessionID string, words l10n.Message) {
-	r.pushSurfaceNoticeWords(sessionID, words, &words)
-}
-
-// pushNoticeWithPublicTextf is pushNoticeWithPublicText for sentences each
-// client's language words: words is the notice and public the text a browser
-// may see in its place.
+// pushNoticeWithPublicTextf pushes a notice that belongs to no session, in
+// the words each client's language gives it: words is the notice and public
+// the text a browser may see in its place.
 func (r *RuntimeState) pushNoticeWithPublicTextf(words l10n.Message, public l10n.Message) {
 	r.pushSurfaceNoticeWords("", words, &public)
-}
-
-func (r *RuntimeState) pushNoticeWithPublicText(text string, publicText string) {
-	r.pushSurfaceNotice("", text, &publicText)
 }
 
 func (r *RuntimeState) pushSurfaceNotice(sessionID string, text string, publicText *string) {

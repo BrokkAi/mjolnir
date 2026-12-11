@@ -46,6 +46,7 @@ func TestQuiescenceTerminalCreateRefusesBeforeRegistrationAndFork(t *testing.T) 
 }
 
 func TestQuiescenceTerminalSpawnCrossingCutWaitsThenSpoilsIt(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	gate := &terminalSpawnTestGate{reached: make(chan struct{}), release: make(chan struct{})}
 	terminalSpawnTestGateMu.Lock()
 	terminalSpawnGate = gate

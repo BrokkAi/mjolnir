@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// LaunchPhaseTimer logs the start of a launch phase when created and its end,
+// LaunchPhaseTimer logs the end of a launch phase,
 // with the elapsed time, when End runs. End is Rust's Drop: defer it where
 // the Rust guard is bound (`let _timing = LaunchPhaseTimer::new(...)`), or
 // call it where the Rust code drops the guard early.
@@ -20,7 +20,6 @@ type LaunchPhaseTimer struct {
 }
 
 func NewLaunchPhaseTimer(sessionID string, phase string) *LaunchPhaseTimer {
-	slog.Info("session launch phase started", "session_id", sessionID, "phase", phase)
 	return &LaunchPhaseTimer{sessionID: sessionID, phase: phase, started: time.Now()}
 }
 
@@ -31,7 +30,7 @@ func (t *LaunchPhaseTimer) SetSessionID(sessionID string) {
 
 // End logs the end of the phase (Rust's Drop).
 func (t *LaunchPhaseTimer) End() {
-	slog.Info(
+	slog.Debug(
 		"session launch phase ended",
 		"session_id", t.sessionID,
 		"phase", t.phase,

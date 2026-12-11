@@ -800,6 +800,7 @@ func runtimeRelayEnvironList(environment map[string]string) []string {
 }
 
 func TestGithubCliWrapperReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.T) {
+	skipOnWindows(t, windowsLacksSessionWrappers)
 	worker := t.TempDir()
 	real := t.TempDir()
 	realBin := filepath.Join(real, "bin")
@@ -842,6 +843,7 @@ func TestGithubCliWrapperReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.
 
 // Hard-won: a4c6fe269: URL-specific repository auth outranked a host-level reset.
 func TestCredentialFreeGitAndGhDoNotRecoverHostOrRefreshedCredentials(t *testing.T) {
+	skipOnWindows(t, windowsLacksSessionWrappers)
 	directory := t.TempDir()
 	worker := filepath.Join(directory, "worker")
 	home := filepath.Join(directory, "home")
@@ -995,6 +997,7 @@ func runtimeRelayLookPath(program, searchPath string) (string, error) {
 }
 
 func TestSlopcopWrapperExportsEachLiveLogin(t *testing.T) {
+	skipOnWindows(t, windowsLacksSessionWrappers)
 	worker := t.TempDir()
 	home := t.TempDir()
 	real := t.TempDir()
@@ -1051,6 +1054,7 @@ func TestSlopcopWrapperExportsEachLiveLogin(t *testing.T) {
 // looks for its stored login on Linux. The wrapper gives slopcop the
 // person's own, or none, so a localhost session finds the host's login.
 func TestSlopcopWrapperRunsWithThePersonsConfigHome(t *testing.T) {
+	skipOnWindows(t, windowsLacksSessionWrappers)
 	real := t.TempDir()
 	realBin := filepath.Join(real, "bin")
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
@@ -1083,6 +1087,7 @@ func TestSlopcopWrapperRunsWithThePersonsConfigHome(t *testing.T) {
 
 // Hard-won: ac7ada0c: a fake git that ran the credential-free wrapper again forked without end and exhausted host memory.
 func TestCredentialFreeGitWrapperStopsWhenTheGitOnPathRunsItAgain(t *testing.T) {
+	skipOnWindows(t, windowsLacksSessionWrappers)
 	worker := t.TempDir()
 	home := t.TempDir()
 	environment := map[string]string{"PATH": os.Getenv("PATH"), "HOME": home}
@@ -1112,6 +1117,7 @@ FAKE_GIT_DEPTH=$((depth + 1)) exec %s "$@"
 
 // Hard-won: 50963cae: a harness scrubbed credential-shaped Git config names and broke every Git command.
 func TestGitHelpersSurviveHarnessLoginShellsAndCredentialShapedNameScrubs(t *testing.T) {
+	skipOnWindows(t, windowsLacksSessionWrappers)
 	worker := t.TempDir()
 	home := t.TempDir()
 	real := t.TempDir()
@@ -1377,7 +1383,7 @@ func TestCredentialExchangeStaysOnTheConnectionAndOutOfRelayState(t *testing.T) 
 		if got := runtimeRelayReadFile(t, path); !bytes.Equal(got, awsBytes) {
 			t.Fatal("the shared credentials file does not hold the installed credentials")
 		}
-		if mode := runtimeRelayFileMode(t, path); mode != 0o600 {
+		if mode := runtimeRelayFileMode(t, path); testHasOwnerOnlyModes() && mode != 0o600 {
 			t.Fatalf("shared credentials mode = %o", mode)
 		}
 
@@ -1529,7 +1535,7 @@ func TestCredentialExchangeStaysOnTheConnectionAndOutOfRelayState(t *testing.T) 
 	if got := runtimeRelayReadFile(t, loginPath); !bytes.Equal(got, login.Encode()) {
 		t.Fatalf("login file = %q", got)
 	}
-	if mode := runtimeRelayFileMode(t, loginPath); mode != 0o600 {
+	if mode := runtimeRelayFileMode(t, loginPath); testHasOwnerOnlyModes() && mode != 0o600 {
 		t.Fatalf("login mode = %o", mode)
 	}
 	removed = delegationExchange(t, lines, client, core.RelayRequestRemoveSlopcopLogin{})
@@ -1660,6 +1666,7 @@ func TestIncompatibleProtocolCannotReadOrMutateCredentials(t *testing.T) {
 }
 
 func TestInstalledCredentialsAreOwnerOnly(t *testing.T) {
+	skipOnWindows(t, windowsLacksOwnerOnlyModes)
 	home := t.TempDir()
 	config := launchConfig(home)
 	endpoint, err := credentialEndpoint(&config)
@@ -1781,16 +1788,18 @@ func TestMuseRelativeRootsResolveBeforeCredentialAndHistoryAccess(t *testing.T) 
 	config.Environment = map[string]string{}
 	config.HarnessHome = "profiles/session/muse"
 	config.Harness.ConfigureHomeEnvironment("profiles/session/muse", config.Environment)
-	resolveRelativeHarnessHome(&config, "/home/remote")
+	// The worker's startup directory, a path on its own host.
+	startup := filepath.FromSlash("/home/remote")
+	resolveRelativeHarnessHome(&config, startup)
 	endpoint, err := credentialEndpoint(&config)
 	runtimeRelayMust(t, err)
-	if endpoint.Home != "/home/remote/profiles/session/muse" {
+	if endpoint.Home != filepath.Join(startup, "profiles", "session", "muse") {
 		t.Fatalf("home = %q", endpoint.Home)
 	}
 	if endpoint.Marker != filepath.Join(endpoint.Home, "auth.json") {
 		t.Fatalf("marker = %q", endpoint.Marker)
 	}
-	if got := config.Environment["XDG_DATA_HOME"]; got != "/home/remote/profiles/session/muse/.data" {
+	if got := config.Environment["XDG_DATA_HOME"]; got != filepath.Join(startup, "profiles", "session", "muse", ".data") {
 		t.Fatalf("XDG_DATA_HOME = %q", got)
 	}
 }
@@ -4873,6 +4882,7 @@ func TestCheckpointFreezesEffectfulCommandsSubmittedAfterTheBarrier(t *testing.T
 // worker root has to stop the daemon; answering on from memory would keep
 // a closed session apparently alive.
 func TestARemovedWorkerRootReportsAFatalFailureToTheDaemon(t *testing.T) {
+	skipOnWindows(t, windowsKeepsOpenFiles)
 	temp := t.TempDir()
 	root := filepath.Join(temp, "worker-root")
 	durable := runtimeRelayOpen(t, root, "1.0.0")
@@ -5473,7 +5483,7 @@ func TestClosedRelayStaysAttachableAfterTheAcpRuntimeStops(t *testing.T) {
 		t.Fatalf("execution = %q", attached.State.Execution)
 	}
 
-	runtimeRelayMust(t, stream.(*net.UnixConn).CloseWrite())
+	runtimeRelayMust(t, closeLocalStreamWrite(stream))
 	select {
 	case <-terminal.Done():
 		t.Fatal("the terminal relay stopped serving before it was aborted")
@@ -5488,9 +5498,9 @@ func runtimeRelayConnectWhileRunning[T any](t *testing.T, root string, daemon *c
 	t.Helper()
 	deadline := time.Now().Add(limit)
 	for {
-		// ConnectUnixStream shortens a path past sun_path, which a long test
+		// ConnectLocalStream shortens a path past sun_path, which a long test
 		// name under t.TempDir() reaches.
-		stream, err := core.ConnectUnixStream(filepath.Join(root, "control.sock"))
+		stream, err := core.ConnectLocalStream(filepath.Join(root, "control.sock"))
 		if err == nil {
 			return stream
 		}
@@ -5572,7 +5582,7 @@ func TestDaemonRestartServesAClosedRelayWithoutStartingAcp(t *testing.T) {
 		t.Fatalf("pidfile = %q, want %d", pid, os.Getpid())
 	}
 
-	runtimeRelayMust(t, stream.(*net.UnixConn).CloseWrite())
+	runtimeRelayMust(t, closeLocalStreamWrite(stream))
 	select {
 	case <-daemon.Done():
 		t.Fatal("the daemon stopped before it was aborted")
@@ -5992,9 +6002,10 @@ func TestTheAcpBridgeNeverSeesAnExcludedVariable(t *testing.T) {
 	observed := filepath.Join(temp, "observed")
 	script := fmt.Sprintf("printf '%%s|%%s|%%s\\n' \"${OPENAI_API_KEY-unset}\" \"${CODEX_API_KEY-unset}\" \"${KEPT-unset}\" > %s",
 		core.PosixQuote(observed))
+	shell, args, shellEnvironment := testShellCommand(t, script)
 	spec := AcpSupervisorSpec{
-		Command: "/bin/sh",
-		Args:    []string{"-c", script},
+		Command: shell,
+		Args:    args,
 		Environment: map[string]string{
 			"OPENAI_API_KEY": "sk-svcacct-test",
 			"CODEX_API_KEY":  "sk-test",
@@ -6005,6 +6016,7 @@ func TestTheAcpBridgeNeverSeesAnExcludedVariable(t *testing.T) {
 		HarnessLease:        nil,
 		NodeLease:           nil,
 	}
+	maps.Copy(spec.Environment, shellEnvironment)
 	supervisorStdin, _ := runtimeRelayHeldStdin(t)
 
 	runtimeRelayMust(t, runACPSupervisorWithStreams(context.Background(), spec, supervisorStdin, io.Discard))
@@ -6021,17 +6033,17 @@ func TestSupervisorExcludesPrivateKeysAfterEnvironmentComposition(t *testing.T) 
 	config := launchConfig(filepath.Join(temp, "profile"))
 	config.NoGithubCredentials = true
 	config.Cwd = temp
-	config.BridgeCommand = "/bin/sh"
-	config.BridgeArgs = []string{
-		"-c",
+	shell, args, shellEnvironment := testShellCommand(t,
 		fmt.Sprintf("printf '%%s|%%s|%%s|%%s|%%s' \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\" \"${GH_ENTERPRISE_TOKEN-unset}\" \"${GITHUB_ENTERPRISE_TOKEN-unset}\" \"${MJ_JEV_FASTINO_KEY-unset}\" > %s",
-			core.PosixQuote(observed)),
-	}
+			core.PosixQuote(observed)))
+	config.BridgeCommand = shell
+	config.BridgeArgs = args
 	spec := AcpSupervisorSpecFrom(&config)
 	path := filepath.Join(temp, "supervisor.json")
 	runtimeRelayMust(t, spec.writeSpec(path))
 	spec, err := AcpSupervisorSpecRead(path)
 	runtimeRelayMust(t, err)
+	maps.Copy(spec.Environment, shellEnvironment)
 	// The supervisor composes this with the login environment before applying
 	// its exclusions; tokens from either source must be absent from the child.
 	for _, name := range core.GithubAuthenticationEnvironment {
@@ -6047,10 +6059,11 @@ func TestSupervisorExcludesPrivateKeysAfterEnvironmentComposition(t *testing.T) 
 
 func TestAcpSupervisorNoticesChildExitWhileADescendantHoldsStdoutOpen(t *testing.T) {
 	temp := t.TempDir()
+	shell, args, shellEnvironment := testShellCommand(t, "sleep 30 & exit 17")
 	spec := AcpSupervisorSpec{
-		Command:             "/bin/sh",
-		Args:                []string{"-c", "sleep 30 & exit 17"},
-		Environment:         map[string]string{},
+		Command:             shell,
+		Args:                args,
+		Environment:         shellEnvironment,
 		ExcludedEnvironment: []string{},
 		Cwd:                 temp,
 		HarnessLease:        nil,
@@ -6084,11 +6097,17 @@ func TestAcpBridgeKeepsTheConfiguredGithubWrapperAndDropsInheritedTokens(t *test
 	observed := filepath.Join(temp, "observed")
 	script := fmt.Sprintf("printf '%%s\\n%%s|%%s\\n' \"$(command -v gh)\" \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\" > %s",
 		core.PosixQuote(observed))
+	shell, args, shellEnvironment := testShellCommand(t, script)
+	path := bin + ":/usr/bin:/bin"
+	if runtime.GOOS == "windows" {
+		// The rest of the host's PATH has what Windows itself needs.
+		path = bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	}
 	spec := AcpSupervisorSpec{
-		Command: "/bin/sh",
-		Args:    []string{"-c", script},
+		Command: shell,
+		Args:    args,
 		Environment: map[string]string{
-			"PATH":         bin + ":/usr/bin:/bin",
+			"PATH":         path,
 			"GH_TOKEN":     "stale-token",
 			"GITHUB_TOKEN": "also-stale",
 		},
@@ -6097,12 +6116,19 @@ func TestAcpBridgeKeepsTheConfiguredGithubWrapperAndDropsInheritedTokens(t *test
 		HarnessLease:        nil,
 		NodeLease:           nil,
 	}
+	maps.Copy(spec.Environment, shellEnvironment)
 	supervisorStdin, _ := runtimeRelayHeldStdin(t)
 
 	runtimeRelayMust(t, runACPSupervisorWithStreams(context.Background(), spec, supervisorStdin, io.Discard))
 
-	if got, want := string(runtimeRelayReadFile(t, observed)), wrapper+"\nunset|unset\n"; got != want {
-		t.Fatalf("observed = %q, want %q", got, want)
+	found, tokens, _ := strings.Cut(string(runtimeRelayReadFile(t, observed)), "\n")
+	// Git's shell on Windows names the program in its own spelling, and
+	// Windows compares paths without regard to case.
+	found, err := core.POSIXShellPathOnHost(found)
+	runtimeRelayMust(t, err)
+	same := found == wrapper || (runtime.GOOS == "windows" && strings.EqualFold(found, wrapper))
+	if !same || tokens != "unset|unset\n" {
+		t.Fatalf("observed %q and %q, want %q and unset tokens", found, tokens, wrapper)
 	}
 }
 
@@ -6139,9 +6165,18 @@ func TestALiveWorkerStopsASecondDaemonBeforeItTouchesDurableState(t *testing.T) 
 	before := snapshotFiles()
 	exitRecord := filepath.Join(root, "worker-exit.json")
 	runtimeRelayWriteFile(t, exitRecord, []byte("{\"reason\":\"earlier life\"}"))
-	live, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(root, "control.sock"), Net: "unix"})
-	runtimeRelayMust(t, err)
+	live := testListenLocal(t, filepath.Join(root, "control.sock"))
 	defer live.Close()
+	// A live worker completes the connection a probe opens.
+	go func() {
+		for {
+			probe, err := live.Accept()
+			if err != nil {
+				return
+			}
+			probe.Close()
+		}
+	}()
 
 	err = RunDaemon(context.Background(), root, launchConfig("/profile"))
 
@@ -6842,14 +6877,16 @@ func TestRelativePathsAreResolvedBeforeTheBridgeChangesDirectory(t *testing.T) {
 		RepositoryRoots: map[string]string{},
 		MCPDelivery:     core.ProjectMemoryMcpDeliveryAcp,
 	}
-	resolveRelativeHarnessHome(&config, "/home/ubuntu")
-	if got := config.Environment["CODEX_HOME"]; got != "/home/ubuntu/.local/share/hel/profiles/session" {
+	// The worker's startup directory, a path on its own host.
+	startup := filepath.FromSlash("/home/ubuntu")
+	resolveRelativeHarnessHome(&config, startup)
+	if got := config.Environment["CODEX_HOME"]; got != filepath.Join(startup, ".local/share/hel/profiles/session") {
 		t.Fatalf("CODEX_HOME = %q", got)
 	}
-	if want := []string{"/home/ubuntu/.local/share/hel/profiles/session/projects/project/memory"}; !slices.Equal(config.AdditionalDirectories, want) {
+	if want := []string{filepath.Join(startup, relativeMemory)}; !slices.Equal(config.AdditionalDirectories, want) {
 		t.Fatalf("additional directories = %q", config.AdditionalDirectories)
 	}
-	if got := resolveRelativeWorkerRoot(".local/share/hel/workers/session", "/home/ubuntu"); got != "/home/ubuntu/.local/share/hel/workers/session" {
+	if got := resolveRelativeWorkerRoot(".local/share/hel/workers/session", startup); got != filepath.Join(startup, ".local/share/hel/workers/session") {
 		t.Fatalf("worker root = %q", got)
 	}
 }
@@ -6916,7 +6953,7 @@ func TestABorrowedChildsPreservedOwnerRootsReachTheSandboxButNotReviewDiscovery(
 	owner := "/workspace/owner"
 	workspace := "/workspace/api"
 	cwd := "/workspace/owner/crates/foo"
-	toolCache := "/cache/tools"
+	toolCache := testHostPath("/cache/tools")
 	for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMuse} {
 		config := launchConfig("/profile")
 		config.Harness = harness
@@ -6955,11 +6992,11 @@ func TestTheHarnessSandboxTakesItsDirectoriesFromTheLaunchEnvironment(t *testing
 	config.Harness = core.HarnessKindCodex
 	// The configuration still names a tool cache that the launch removed as
 	// excluded; the sandbox must not grant it back.
-	config.Environment["MJ_TOOL_CACHE_DIR"] = "/cache/excluded"
+	config.Environment["MJ_TOOL_CACHE_DIR"] = testHostPath("/cache/excluded")
 	config.ExcludedEnvironment = append(config.ExcludedEnvironment, "MJ_TOOL_CACHE_DIR")
-	launchEnvironment := map[string]string{"MJ_NX_HOME_DIR": "/cache/nx"}
+	launchEnvironment := map[string]string{"MJ_NX_HOME_DIR": testHostPath("/cache/nx")}
 
-	if got := harnessSandbox(&config, launchEnvironment).directories; !slices.Equal(got, []string{"/cache/nx"}) {
+	if got := harnessSandbox(&config, launchEnvironment).directories; !slices.Equal(got, []string{testHostPath("/cache/nx")}) {
 		t.Fatalf("%q", got)
 	}
 }
@@ -7809,7 +7846,7 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	if runtimeRelayExists(shellMarker) {
 		t.Fatal("a checkpoint-only worker ran a queued shell command")
 	}
-	runtimeRelayMust(t, stream.(*net.UnixConn).CloseWrite())
+	runtimeRelayMust(t, closeLocalStreamWrite(stream))
 	select {
 	case <-daemon.Done():
 		t.Fatal("the daemon stopped before it was aborted")
@@ -7989,31 +8026,10 @@ func runtimeRelayClosedWriter() io.Writer {
 }
 
 // Hard-won: 630dee318: File polling imposed a five-second startup budget on a correct process tree.
-func TestAcpSupervisorTerminatesDescendantsWhenParentInputEnds(t *testing.T) {
-	// Own fixture orphans instead of relying on the test host's PID 1 reaper.
-	relayTestsOwnOrphans(t)
-	for _, c := range []struct{ brokenOutput, leaderExits bool }{{false, false}, {true, false}, {false, true}} {
-		brokenOutput, leaderExits := c.brokenOutput, c.leaderExits
-		func() {
-			root := core.ShortTempDir(t)
-			marker := filepath.Join(root, "descendant-writes")
-			readyPath := filepath.Join(root, "ready.sock")
-			ready, err := net.ListenUnix("unix", &net.UnixAddr{Name: readyPath, Net: "unix"})
-			runtimeRelayMust(t, err)
-			defer ready.Close()
-			defer func() {
-				if text, err := os.ReadFile(filepath.Join(root, "descendant-writes.pid")); err == nil {
-					var pid int
-					if _, err := fmt.Sscanf(string(text), "%d", &pid); err == nil {
-						core.TerminateProcessGroup(pid, syscall.SIGKILL)
-					}
-				}
-			}()
-			spec := AcpSupervisorSpec{
-				Command: "python3",
-				Args: []string{
-					"-c",
-					`
+// relayTestsForkingBridge is a bridge that forks a descendant ignoring
+// SIGTERM, which keeps writing to the marker at argv[1] and signals readiness
+// on the Unix socket at argv[2]; with argv[3] "exit" the bridge then exits.
+const relayTestsForkingBridge = `
 import os, signal, socket, sys, time
 with open(sys.argv[1] + '.pid', 'w') as f: f.write(str(os.getpid()))
 read_ready, write_ready = os.pipe()
@@ -8037,7 +8053,86 @@ os.close(read_ready)
 if sys.argv[3] == 'exit': sys.exit(0)
 print('x' * 100000, flush=True)
 while True: time.sleep(1)
-`,
+`
+
+// relayTestsSpawningBridge is relayTestsForkingBridge for Windows, which has
+// no fork: the descendant is a subprocess, and its readiness is the file at
+// argv[2].
+const relayTestsSpawningBridge = `
+import os, subprocess, sys, time
+with open(sys.argv[1] + '.pid', 'w') as f: f.write(str(os.getpid()))
+subprocess.Popen([sys.executable, '-c', '''
+import os, sys, time
+with open(sys.argv[1] + '.child-pid', 'w') as f: f.write(str(os.getpid()))
+with open(sys.argv[1], 'a') as f: f.write('x')
+open(sys.argv[2], 'w').close()
+while True:
+    with open(sys.argv[1], 'a') as f: f.write('x')
+    time.sleep(.01)
+''', sys.argv[1], sys.argv[2]])
+# Do not trigger broken-output cleanup before the child has signalled readiness.
+while not os.path.exists(sys.argv[2]): time.sleep(.01)
+if sys.argv[3] == 'exit': sys.exit(0)
+print('x' * 100000, flush=True)
+while True: time.sleep(1)
+`
+
+func TestAcpSupervisorTerminatesDescendantsWhenParentInputEnds(t *testing.T) {
+	// Own fixture orphans instead of relying on the test host's PID 1 reaper.
+	relayTestsOwnOrphans(t)
+	for _, c := range []struct{ brokenOutput, leaderExits bool }{{false, false}, {true, false}, {false, true}} {
+		brokenOutput, leaderExits := c.brokenOutput, c.leaderExits
+		func() {
+			root := core.ShortTempDir(t)
+			marker := filepath.Join(root, "descendant-writes")
+			readyPath := filepath.Join(root, "ready.sock")
+			program := relayTestsForkingBridge
+			var awaitReady func() error
+			if runtime.GOOS == "windows" {
+				// Windows has no fork: the descendant is a subprocess in
+				// the bridge's job, and it signals readiness with a file.
+				readyPath = filepath.Join(root, "ready")
+				program = relayTestsSpawningBridge
+				awaitReady = func() error {
+					deadline := time.Now().Add(ioTimeout)
+					for !runtimeRelayExists(readyPath) {
+						if time.Now().After(deadline) {
+							return errors.New("the descendant did not signal readiness")
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					return nil
+				}
+			} else {
+				ready, err := net.ListenUnix("unix", &net.UnixAddr{Name: readyPath, Net: "unix"})
+				runtimeRelayMust(t, err)
+				defer ready.Close()
+				awaitReady = func() error {
+					child, err := ready.Accept()
+					if err != nil {
+						return err
+					}
+					defer child.Close()
+					signal := make([]byte, 1)
+					if _, err := io.ReadFull(child, signal); err != nil || signal[0] != 'x' {
+						return fmt.Errorf("readiness signal %q: %v", signal, err)
+					}
+					return nil
+				}
+			}
+			defer func() {
+				if text, err := os.ReadFile(filepath.Join(root, "descendant-writes.pid")); err == nil {
+					var pid int
+					if _, err := fmt.Sscanf(string(text), "%d", &pid); err == nil {
+						core.TerminateProcessGroup(pid, syscall.SIGKILL)
+					}
+				}
+			}()
+			spec := AcpSupervisorSpec{
+				Command: "python3",
+				Args: []string{
+					"-c",
+					program,
 					marker,
 					readyPath,
 					map[bool]string{true: "exit", false: "stay"}[leaderExits],
@@ -8058,20 +8153,7 @@ while True: time.sleep(1)
 				return runACPSupervisorWithStreams(context.Background(), spec, input, output)
 			})
 			readiness := make(chan error, 1)
-			go func() {
-				child, err := ready.Accept()
-				if err != nil {
-					readiness <- err
-					return
-				}
-				defer child.Close()
-				signal := make([]byte, 1)
-				if _, err := io.ReadFull(child, signal); err != nil || signal[0] != 'x' {
-					readiness <- fmt.Errorf("readiness signal %q: %v", signal, err)
-					return
-				}
-				readiness <- nil
-			}()
+			go func() { readiness <- awaitReady() }()
 			select {
 			case err := <-readiness:
 				runtimeRelayMust(t, err)
@@ -8155,10 +8237,10 @@ func TestAWorkerBindsItsSocketsUnderARootLongerThanSunPath(t *testing.T) {
 	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, config) })
 
 	socket := filepath.Join(root, "control.sock")
-	var stream *net.UnixConn
+	var stream net.Conn
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		connected, err := core.ConnectUnixStream(socket)
+		connected, err := core.ConnectLocalStream(socket)
 		if err == nil {
 			stream = connected
 			break
@@ -8184,7 +8266,7 @@ func TestAWorkerBindsItsSocketsUnderARootLongerThanSunPath(t *testing.T) {
 		t.Fatalf("a worker on a long root did not serve status: %#v", response.Body)
 	}
 
-	runtimeRelayMust(t, stream.CloseWrite())
+	runtimeRelayMust(t, closeLocalStreamWrite(stream))
 	select {
 	case <-daemon.Done():
 		t.Fatal("the daemon must still have been serving when the test aborted it")
@@ -8784,7 +8866,6 @@ func promptOutcomeFacts(relay *RelayCell) (facts *core.WorkFacts, published bool
 // the capture open.
 func gatedGit(t *testing.T, directory string, release bool) string {
 	t.Helper()
-	git := filepath.Join(directory, "gated-git")
 	wait := `while true; do sleep 0.05; done`
 	if release {
 		wait = `while [ ! -f "$dir/release" ]; do sleep 0.01; done`
@@ -8799,9 +8880,8 @@ case "$command" in
   *) exit 2 ;;
 esac
 `, wait)
-	runtimeRelayWriteFile(t, git, []byte(script))
-	runtimeRelayMust(t, os.Chmod(git, 0o755))
-	return git
+	core.InstallFakeCommand(directory, "gated-git", script)
+	return filepath.Join(directory, "gated-git")
 }
 
 func captureObserver(relay *RelayCell, directory string, git string) WorkObserver {
@@ -8888,7 +8968,9 @@ func TestASubAgentsPromptOutcomeCarriesItsFactsAndTheNextPromptWaitsForThem(t *t
 	if !slices.ContainsFunc(tree.Shown, func(path core.ChangedPath) bool { return path.Path == "notes.txt" }) {
 		t.Fatalf("shown = %#v", tree.Shown)
 	}
-	if facts.Processes.Known() == nil {
+	// A Windows worker reads no process table, so its process facts say
+	// they are unavailable (#1797).
+	if (facts.Processes.Known() == nil) != (runtime.GOOS == "windows") {
 		t.Fatalf("%#v", facts.Processes)
 	}
 	events.close()
@@ -9059,6 +9141,7 @@ func runtimeRelayAwait[T any](t *testing.T, task *core.JoinHandle[T]) {
 }
 
 func TestPushGateStartupAndEnvironmentFollowHarnessAndPrimaryOwnership(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMuse} {
 		temp := t.TempDir()
 		repository := gitRepository(t, temp)
@@ -9114,6 +9197,7 @@ func TestPushGateStartupAndEnvironmentFollowHarnessAndPrimaryOwnership(t *testin
 }
 
 func TestAnOwningOrchestratorPinsTheStartAndInstallsThePushGate(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	temp := t.TempDir()
 	repository := gitRepository(t, temp)
 	launch := launchConfig("/test/profile")
@@ -9159,6 +9243,7 @@ func TestAnOwningOrchestratorPinsTheStartAndInstallsThePushGate(t *testing.T) {
 }
 
 func TestPushGateStartupReportsARefusedHookInstallOnce(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	temp := t.TempDir()
 	repository := gitRepository(t, temp)
 	hooks := filepath.Join(repository, ".git/hooks")
@@ -10531,6 +10616,7 @@ func runtimeRelayUploadStarted(t *testing.T, response core.RelayResponseEnvelope
 
 // Hard-won: 0d930fcd3: checkpoint capture raced a delivery after its reply was lost.
 func TestCheckpointSnapshotFenceWaitsForDisconnectedDeliveryApply(t *testing.T) {
+	skipOnWindows(t, windowsLacksCheckpointAndMove)
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home")
 	relayRoot := filepath.Join(temp, "relay")

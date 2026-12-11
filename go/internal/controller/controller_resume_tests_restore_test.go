@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -287,7 +288,7 @@ exit 0
 	controller.Config.Profiles[profileID] = disabled
 	profile := controller.Config.Profiles[profileID]
 
-	var moveNotice []string
+	var moveNotice []l10n.Message
 	if os.Getenv("MJ_TEST_MOVE_DROP_NOTICE") == "1" {
 		source := store.CheckpointTestSession(sessionID)
 		allocation := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 1024 * 1024 * 1024}

@@ -2763,7 +2763,7 @@ func (h *HarnessProfile) resolveDshKey() {
 		key = usable(dshDotenv(home, envKey))
 	}
 	if len(problems) > 0 {
-		slog.Warn("DSH credentials: "+strings.Join(problems, "; "), "home", home)
+		slog.Warn("DSH credentials have problems", "problems", strings.Join(problems, "; "), "home", home)
 	}
 	if key != nil {
 		h.Environment.supply(envKey, *key)

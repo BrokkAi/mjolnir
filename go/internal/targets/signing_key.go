@@ -62,11 +62,11 @@ func LoadOrCreateCookieKey(path string) ([]byte, error) {
 	case err == nil && len(key) >= CookieKeyBytes:
 		return key, nil
 	case err == nil:
-		slog.Warn(fmt.Sprintf("phone cookie key is shorter than %d bytes; generating a new key signs every phone out", CookieKeyBytes),
+		slog.Warn("phone cookie key is too short; generating a new key signs every phone out", "minimum_bytes", CookieKeyBytes,
 			"path", path, "bytes", len(key))
 	case errors.Is(err, fs.ErrNotExist):
 	default:
-		slog.Warn(fmt.Sprintf("could not read the phone cookie key (%v); generating a new key signs every phone out", err),
+		slog.Warn("could not read the phone cookie key; generating a new key signs every phone out", "error", err,
 			"path", path)
 	}
 	generated, err := GenerateCookieKey()
