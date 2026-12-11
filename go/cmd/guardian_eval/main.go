@@ -2,6 +2,7 @@
 // Requests intentionally omit session-history state for per-packet comparisons;
 // see the recalibration plan Decision Log. Scoring does not resume.
 // Results include SHA-256 digests of the model and the exact input line without its newline.
+// The tool assumes no other process replaces its input files during a run; it hashes the model before and after loading, and calibration keeps verified models at never-overwritten paths named by digest.
 package main
 
 import (
@@ -94,7 +95,7 @@ func eachLine(path string, fn func([]byte) error) error {
 func requests(args []string) error {
 	f := flag.NewFlagSet("requests", flag.ContinueOnError)
 	corpus := f.String("corpus", "", "corpus root or JSONL file")
-	pattern := f.String("glob", "data/codex/*.jsonl", "corpus-relative glob selecting one population")
+	pattern := f.String("glob", "", "required for a corpus directory; selects input files relative to it")
 	output := f.String("out", "", "output JSONL file; requests omit session history for per-packet comparison")
 	split := f.String("split", "", "required corpus split to export")
 	if err := f.Parse(args); err != nil {
@@ -107,8 +108,17 @@ func requests(args []string) error {
 	if err != nil {
 		return err
 	}
+	globSupplied := false
+	f.Visit(func(flag *flag.Flag) {
+		if flag.Name == "glob" {
+			globSupplied = true
+		}
+	})
 	files := []string{*corpus}
 	if info.IsDir() {
+		if *pattern == "" {
+			return errors.New("--glob is required when --corpus is a directory")
+		}
 		files, err = filepath.Glob(filepath.Join(*corpus, *pattern))
 		if err != nil {
 			return err
@@ -116,6 +126,8 @@ func requests(args []string) error {
 		if len(files) == 0 {
 			return errors.New("no corpus files match --glob")
 		}
+	} else if globSupplied {
+		return errors.New("--glob is not allowed when --corpus is a file")
 	}
 	var rows []corpusRow
 	seen := map[string]bool{}
@@ -201,17 +213,10 @@ func score(args []string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	modelFile, err := os.Open(*model)
+	modelDigest, err := core.FileSHA256(*model)
 	if err != nil {
-		return fmt.Errorf("open model for SHA-256: %w", err)
+		return fmt.Errorf("hash model before loading: %w", err)
 	}
-	modelHash := sha256.New()
-	_, hashErr := io.Copy(modelHash, modelFile)
-	closeErr := modelFile.Close()
-	if err := errors.Join(hashErr, closeErr); err != nil {
-		return fmt.Errorf("hash model: %w", err)
-	}
-	modelDigest := fmt.Sprintf("%x", modelHash.Sum(nil))
 	return writeNew(*output, func(out io.Writer) error {
 		var pending []requestRow
 		seen := map[string]bool{}
@@ -242,6 +247,13 @@ func score(args []string) error {
 			if err != nil {
 				return fmt.Errorf("load model: %w", err)
 			}
+		}
+		afterDigest, err := core.FileSHA256(*model)
+		if err != nil {
+			return fmt.Errorf("hash model after loading: %w", err)
+		}
+		if afterDigest != modelDigest {
+			return fmt.Errorf("model SHA-256 changed during preparation or loading: before %s, after %s", modelDigest, afterDigest)
 		}
 		type scoredRow struct {
 			result resultRow
