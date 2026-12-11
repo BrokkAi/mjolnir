@@ -77,7 +77,6 @@ func TestNewPreflightRejectsABareProjectWithoutAGitHead(t *testing.T) {
 }
 
 func TestGoldenPhoneNewSessionPreflight(t *testing.T) {
-	skipLocalBareOnWindows(t)
 	var out strings.Builder
 
 	// A fresh primary checkout: the source tree may itself be a linked
@@ -175,7 +174,13 @@ func TestGoldenPhoneNewSessionPreflight(t *testing.T) {
 	fmt.Fprintln(&out, "result: rejected")
 	fmt.Fprintf(&out, "reason: %s\n", strings.ReplaceAll(detail, "/definitely/not/a/repository", "<local repository>"))
 
-	core.AssertGolden(t, "testdata", "phone-new-session-preflight", out.String())
+	// A Windows target runs in the selected checkout only (#1791), so the
+	// raw local project offers no managed worktree there.
+	golden := "phone-new-session-preflight"
+	if bareProjectConfig().Targets["raw"].HostOS().IsWindows() {
+		golden += "-windows"
+	}
+	core.AssertGolden(t, "testdata", golden, out.String())
 }
 
 // prettyJSON is `serde_json::to_string_pretty(&value)`.

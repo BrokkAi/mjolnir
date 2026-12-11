@@ -272,7 +272,7 @@ func dshReadNativeID(key string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	defer source.Close()
+	defer source.Close() //nolint:errcheck // read-only handle
 	reader := bufio.NewReader(io.LimitReader(source, 256*1024))
 	for {
 		line, err := reader.ReadBytes('\n')

@@ -499,7 +499,7 @@ func appendStateEntry(builder *tar.Writer, entry *stateEntry) error {
 		if err != nil {
 			return fmt.Errorf("open Git operation state %s: %w", *entry.source, err)
 		}
-		defer file.Close()
+		defer file.Close() //nolint:errcheck // read-only handle
 		source, size = file, entry.metadata.Size()
 	}
 	// HeaderMode::Deterministic: a fixed time, no owner, and 0755 or 0644

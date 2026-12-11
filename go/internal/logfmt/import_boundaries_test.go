@@ -29,6 +29,10 @@ type forbiddenImport struct {
 }
 
 var forbiddenImports = []forbiddenImport{
+	{
+		from: "cmd/mj-worker", to: "internal/workerstaging",
+		why: "the worker uses the target-side workerstore, not daemon-side staging",
+	},
 	{from: "internal/setup", to: "internal/controller", direct: true, why: "setup uses targets directly and must not depend on controller"},
 	{
 		from: "internal/client", to: "internal/workerbin",

@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Rust's `cfg!(test)` in recover_worker_admitted holds for this package's
@@ -281,7 +284,7 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 			// root, and the exit record does not say which one was full.
 			Workspace: "/home/jonathan/Projects/app",
 		},
-		ExitRecord:    ptrTo(recoverySpec("printf", "read test worker exit record", "%s", exitRecord)),
+		ExitRecord:    &targets.WorkerExitRecordRead{Command: ptrTo(recoverySpec("printf", "read test worker exit record", "%s", exitRecord))},
 		LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", "dead\n")),
 		Restart:       recoveryRestartPlan("restart test worker", touchSpec(restarted, "restart test worker")),
 	}
@@ -471,4 +474,363 @@ func TestRecoveryReportsAMissingTargetWithoutRunningWorkerCommands(t *testing.T)
 		Restart:       recoveryRestartPlan("must not restart", recoverySpec("false", "")),
 	}
 	expectOutcome(t, plan, true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing})
+}
+
+type blockedWindowsRecoveryUpload struct {
+	core.CancellableProcessExecutor
+	started, release chan struct{}
+}
+
+func (e blockedWindowsRecoveryUpload) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "probe Mjolnir worker daemon liveness":
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	case "detect target platform":
+		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+	case "verify shared Mjolnir worker":
+		return core.CommandOutput{Status: 1}, nil
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected command %s", command.Purpose)
+	}
+}
+
+func (e blockedWindowsRecoveryUpload) ExecuteWithStdinWithoutDeadline(_ *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+	close(e.started)
+	<-e.release
+	return core.CommandOutput{}, errors.New("test upload stopped")
+}
+
+func TestWindowsRecoveryUploadDoesNotHoldAdmission(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+	gate := core.NewRecoveryGate()
+	session := "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	result := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_, err := recoverWorkerForSession(ctx, gate, plan, false, &session, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+			return blockedWindowsRecoveryUpload{executor, started, release}
+		})
+		result <- err
+	}()
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("preparation stopped before upload: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("upload did not start")
+	}
+	attempt, refusal := gate.TryStart(session, core.BackgroundWorkRelayRecovery)
+	if refusal != nil {
+		unblock()
+		t.Fatalf("upload held recovery admission: %+v", refusal)
+	}
+	attempt.Release()
+	cancel()
+	unblock()
+	if err := <-result; err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("upload result: %v", err)
+	}
+}
+
+func TestWindowsRecoveryFullStorageSkipsPublication(t *testing.T) {
+	const host = "windows-full-recovery-host"
+	target := core.TargetLocatorSshBare{Host: host, Workspace: `workspace\test`}
+	paths := core.SessionStoragePathsOf(target, "", nil)
+	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+	var probes atomic.Int32
+	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		return liveWindowsRecoveryExecutor{executor, "dead", &probes}
+	})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindStorageFull || probes.Load() != 2 {
+		t.Fatalf("outcome=%+v probes=%d err=%v", outcome, probes.Load(), err)
+	}
+}
+
+type deadThenAliveFullExecutor struct {
+	core.CancellableProcessExecutor
+	calls int
+}
+
+func (e *deadThenAliveFullExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose != "probe Mjolnir worker daemon liveness" {
+		return core.CommandOutput{}, fmt.Errorf("unexpected write: %s", command.Purpose)
+	}
+	e.calls++
+	if e.calls == 1 {
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	}
+	return core.CommandOutput{Stdout: []byte("alive\n")}, nil
+}
+func TestWindowsRecoveryDeadPreflightAliveOnFullStorage(t *testing.T) {
+	const host = "preflight-dead-full-host"
+	target := core.TargetLocatorSshBare{Host: host, Workspace: "workspace/test"}
+	paths := core.SessionStoragePathsOf(target, "", nil)
+	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
+	fixture := &deadThenAliveFullExecutor{}
+	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		fixture.CancellableProcessExecutor = executor
+		return fixture
+	})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindAlive || fixture.calls != 2 {
+		t.Fatalf("outcome=%+v calls=%d err=%v", outcome, fixture.calls, err)
+	}
+}
+
+type unknownFullStorageExecutor struct {
+	core.CancellableProcessExecutor
+	answer string
+	probes int
+}
+
+func (e *unknownFullStorageExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "probe Mjolnir worker daemon liveness":
+		e.probes++
+		if e.probes == 1 || e.answer == "unknown" {
+			return core.CommandOutput{Status: 1}, nil
+		}
+		return core.CommandOutput{Stdout: []byte(e.answer + "\n")}, nil
+	case "detect target platform":
+		return core.CommandOutput{}, errors.New("SSH unavailable")
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected publication or command %q", command.Purpose)
+	}
+}
+
+func TestWindowsRecoveryUnknownLivenessOnFullStorage(t *testing.T) {
+	for _, answer := range []string{"alive", "unknown", "dead"} {
+		t.Run(answer, func(t *testing.T) {
+			host := "unknown-full-" + answer
+			target := core.TargetLocatorSshBare{Host: host, Workspace: "workspace/test"}
+			paths := core.SessionStoragePathsOf(target, "", nil)
+			targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
+			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
+			fixture := &unknownFullStorageExecutor{answer: answer}
+			outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+				fixture.CancellableProcessExecutor = executor
+				return fixture
+			})
+			wantProbes := 2
+			if fixture.probes != wantProbes {
+				t.Fatalf("probes=%d err=%v", fixture.probes, err)
+			}
+			switch answer {
+			case "alive":
+				if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindAlive {
+					t.Fatalf("outcome=%+v err=%v", outcome, err)
+				}
+			case "unknown":
+				if err == nil || outcome.Kind == WorkerRecoveryOutcomeKindStorageFull {
+					t.Fatalf("outcome=%+v err=%v", outcome, err)
+				}
+			case "dead":
+				if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindStorageFull {
+					t.Fatalf("outcome=%+v err=%v", outcome, err)
+				}
+			}
+		})
+	}
+}
+
+type missingWindowsEvidenceExecutor struct {
+	core.ProcessExecutor
+	restarted bool
+}
+
+func (e *missingWindowsEvidenceExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "probe Mjolnir worker daemon liveness":
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	case "detect target platform":
+		return core.CommandOutput{}, errors.New("host store evidence unavailable")
+	case "restart test worker":
+		e.restarted = true
+		return core.CommandOutput{}, nil
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
+	}
+}
+func TestWindowsRecoveryReportsUnavailableExitEvidence(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("test", nil).WithPurpose("restart test worker"))}
+	executor := &missingWindowsEvidenceExecutor{}
+	outcome, err := RecoverWorkerControlled(context.Background(), plan, false, nil, executor)
+	if !strings.Contains(err.Error(), "host store evidence unavailable") || executor.restarted {
+		t.Fatalf("outcome=%+v restarted=%v err=%v", outcome, executor.restarted, err)
+	}
+}
+
+type missingWindowsRecoverySource struct {
+	core.CancellableProcessExecutor
+}
+
+func (missingWindowsRecoverySource) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		return core.CommandOutput{Status: 1}, nil
+	}
+	return core.CommandOutput{}, errors.New("worker source unavailable")
+}
+
+func TestWindowsRecoveryMissingSourceReportsActions(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+	_, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		return missingWindowsRecoverySource{executor}
+	})
+	if err == nil || !strings.Contains(err.Error(), "restart the daemon or destroy the session") || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("guidance: %v", err)
+	}
+}
+
+type liveWindowsRecoveryExecutor struct {
+	core.CancellableProcessExecutor
+	answer string
+	probes *atomic.Int32
+}
+
+func (e liveWindowsRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose != "probe Mjolnir worker daemon liveness" {
+		return core.CommandOutput{}, fmt.Errorf("unexpected publication or command %q", command.Purpose)
+	}
+	e.probes.Add(1)
+	return core.CommandOutput{Stdout: []byte(e.answer + "\n")}, nil
+}
+func TestWindowsRecoveryLiveWorkerDoesNotPublish(t *testing.T) {
+	for _, answer := range []string{"alive", "starting"} {
+		t.Run(answer, func(t *testing.T) {
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+			var probes atomic.Int32
+			result, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+				return liveWindowsRecoveryExecutor{executor, answer, &probes}
+			})
+			expected := WorkerRecoveryOutcomeKindAlive
+			if answer == "starting" {
+				expected = WorkerRecoveryOutcomeKindStarting
+			}
+			if err != nil || result.Kind != expected || probes.Load() != 2 {
+				t.Fatalf("result=%+v probes=%d err=%v", result, probes.Load(), err)
+			}
+		})
+	}
+}
+
+type missingWindowsControlExecutor struct {
+	core.CancellableProcessExecutor
+	published, staged, fallback, restarted *bool
+}
+
+func (e missingWindowsControlExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "probe Mjolnir worker daemon liveness":
+		return core.CommandOutput{Status: 1}, nil
+	case "detect target platform":
+		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+	case "verify shared Mjolnir worker":
+		return core.CommandOutput{Status: 1}, nil
+	case "publish and link Mjolnir worker":
+		*e.published = true
+		return core.CommandOutput{}, nil
+	case "remove completed worker upload", "collect unused worker builds":
+		return core.CommandOutput{}, nil
+	case "test restart":
+		*e.restarted = true
+		return core.CommandOutput{}, nil
+	case "":
+		if !*e.published {
+			return core.CommandOutput{Status: 1, Stderr: []byte("missing helper")}, nil
+		}
+		args := strings.Join(command.Args, " ")
+		if strings.Contains(args, "missing-control") {
+			*e.fallback = true
+			return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}
+		if strings.Contains(args, "exit") {
+			return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}
+	}
+	return core.CommandOutput{}, fmt.Errorf("unexpected command %q: %v", command.Purpose, command.Args)
+}
+
+func (e missingWindowsControlExecutor) ExecuteWithStdinWithoutDeadline(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	_, err := io.Copy(io.Discard, input)
+	*e.staged = err == nil
+	return core.CommandOutput{}, err
+}
+
+func TestWindowsRecoveryPublishesMissingControlFallback(t *testing.T) {
+	const marker = "MJ_TEST_RECOVERY_MISSING_CONTROL_PIN"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
+
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("test", nil).WithPurpose("test restart"))}
+	var published, staged, fallback, restarted bool
+	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		return missingWindowsControlExecutor{executor, &published, &staged, &fallback, &restarted}
+	})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !published || !staged || !fallback || !restarted {
+		t.Fatalf("outcome=%+v published=%v staged=%v fallback=%v restarted=%v err=%v", outcome, published, staged, fallback, restarted, err)
+	}
+}
+
+type truncatedRecoveryExecutor struct {
+	core.CancellableProcessExecutor
+	restarted *bool
+}
+
+func (e truncatedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "test liveness":
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	case "test exit record":
+		return core.CommandOutput{Stdout: []byte(`{"reason":"truncated`)}, nil
+	case "test restart":
+		*e.restarted = true
+		return core.CommandOutput{}, nil
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected recovery command %q", command.Purpose)
+	}
+}
+
+func TestRecoveryRestartsDeadWorkerWithTruncatedExit(t *testing.T) {
+	exit := recoverySpec("unused", "test exit record")
+	plan := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget:  smRecoverySourceTarget(),
+		LivenessProbe: smControlPlan(recoverySpec("unused", "test liveness")),
+		ExitRecord:    &targets.WorkerExitRecordRead{Command: &exit},
+		Restart:       recoveryRestartPlan("test restart", recoverySpec("unused", "test restart")),
+	}
+	restarted := false
+	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil,
+		func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+			return truncatedRecoveryExecutor{executor, &restarted}
+		})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !restarted {
+		t.Fatalf("outcome=%+v restarted=%v err=%v", outcome, restarted, err)
+	}
 }

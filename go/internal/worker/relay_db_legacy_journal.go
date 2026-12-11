@@ -112,7 +112,7 @@ func visitRelayJournalFile(path string, visitor relayJournalVisitor) error {
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	var reader *bufio.Reader
 	if relayJournalIsGz(path) {
 		// flate2's GzDecoder reports a bad header on the first read; Go's
@@ -123,7 +123,7 @@ func visitRelayJournalFile(path string, visitor relayJournalVisitor) error {
 		}
 		// flate2's GzDecoder reads a single gzip member.
 		decoder.Multistream(false)
-		defer decoder.Close()
+		defer decoder.Close() //nolint:errcheck // read-only handle
 		reader = bufio.NewReader(decoder)
 	} else {
 		reader = bufio.NewReader(file)

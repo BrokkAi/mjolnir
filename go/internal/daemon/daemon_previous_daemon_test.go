@@ -268,6 +268,11 @@ func TestCrashRecoverySelectsLaunchSegments(t *testing.T) {
 				}
 				guard.Close()
 				slog.SetDefault(previous)
+				// The log worker keeps the file open until the process exits,
+				// and Windows will not remove the directory around it.
+				if err := guard.CloseFileForTest(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			paths := selectedLogs(root, 999999998, &logName{name: &tc.anchor}, nil)
 			if last, ok := lastLoggedAt(client.LatestDaemonLog(paths)); !ok || !last.Equal(time.Unix(tc.latest, 0)) {

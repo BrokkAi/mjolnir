@@ -105,7 +105,7 @@ func writeExecutable(path string, contents string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	temporary := filepath.Join(staging, "launcher")
 	if runtime.GOOS == "windows" {
 		// Windows has no fork: a child inherits only the handles its start

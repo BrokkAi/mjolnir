@@ -104,6 +104,15 @@ type utilMCPCacheState struct {
 	entries    map[utilMCPFetchKey]*utilMCPKeyState
 }
 
+// nextGeneration orders cache decisions even when the platform clock ties.
+func (s *utilMCPCacheState) nextGeneration() uint64 {
+	if s.generation == math.MaxUint64 {
+		panic("fetch generation exhausted")
+	}
+	s.generation++
+	return s.generation
+}
+
 type utilMCPKeyState struct {
 	latest   uint64
 	inFlight int
@@ -149,17 +158,17 @@ func (s *utilMCPCacheState) enforceLimits(protected utilMCPFetchKey, maxEntries,
 		if count <= maxEntries && bytes <= maxBytes {
 			return
 		}
-		// min_by_key keeps the first of equal minima, in key order.
+		// The lock-owned sequence orders use even if clock readings tie.
 		var oldest utilMCPFetchKey
-		var oldestUsed time.Time
+		var oldestUsed uint64
 		found := false
 		for _, key := range s.sortedKeys() {
 			entry := s.entries[key]
 			if key == protected || entry.document == nil {
 				continue
 			}
-			if !found || entry.document.lastUsed.Before(oldestUsed) {
-				oldest, oldestUsed, found = key, entry.document.lastUsed, true
+			if !found || entry.document.lastUsedOrder < oldestUsed {
+				oldest, oldestUsed, found = key, entry.document.lastUsedOrder, true
 			}
 		}
 		if !found {
@@ -192,6 +201,7 @@ func (g *utilMCPFetchGuard) complete(document *utilMCPCachedFetch) {
 	if state.latest == g.generation {
 		state.document = nil
 		if document != nil && len(document.content) <= g.cache.maxBytes {
+			document.lastUsedOrder = g.cache.state.nextGeneration()
 			state.document = document
 		}
 		g.cache.state.enforceLimits(g.key, g.cache.maxEntries, g.cache.maxBytes)
@@ -209,15 +219,16 @@ func (g *utilMCPFetchGuard) release() {
 }
 
 type utilMCPCachedFetch struct {
-	finalURL    string
-	status      int
-	statusText  string
-	contentType string
-	bytes       int
-	content     string
-	notice      string
-	hasNotice   bool
-	lastUsed    time.Time
+	finalURL      string
+	status        int
+	statusText    string
+	contentType   string
+	bytes         int
+	content       string
+	notice        string
+	hasNotice     bool
+	lastUsed      time.Time
+	lastUsedOrder uint64
 }
 
 // page returns one page of the document and whether more remains.
@@ -494,6 +505,7 @@ func (c *utilMCPFetchCache) begin(key utilMCPFetchKey, address, format string, o
 	c.state.expire(started, c.ttl)
 	if entry := c.state.entries[key]; offset > 0 && entry != nil && entry.document != nil {
 		entry.document.lastUsed = started
+		entry.document.lastUsedOrder = c.state.nextGeneration()
 		page, truncated := entry.document.page(address, format, offset, maxChars, true, started)
 		if !truncated {
 			entry.document = nil
@@ -503,11 +515,7 @@ func (c *utilMCPFetchCache) begin(key utilMCPFetchKey, address, format string, o
 		}
 		return nil, true, page
 	}
-	if c.state.generation == math.MaxUint64 {
-		panic("fetch generation exhausted")
-	}
-	c.state.generation++
-	generation := c.state.generation
+	generation := c.state.nextGeneration()
 	entry := c.state.entries[key]
 	if entry == nil {
 		entry = &utilMCPKeyState{}

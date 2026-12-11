@@ -96,7 +96,7 @@ func AppendToolDetailsBatch(dataDir, sessionID string, bodies []ToolDetailBody) 
 	} else if err != nil {
 		return nil, fmt.Errorf("open tool details %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // closed and checked on the success path
 	if created {
 		if err := core.SyncDirectory(directory); err != nil {
 			return nil, err
@@ -140,6 +140,9 @@ func AppendToolDetailsBatch(dataDir, sessionID string, bodies []ToolDetailBody) 
 	if err := file.Sync(); err != nil {
 		return nil, fmt.Errorf("sync tool details %s: %w", path, err)
 	}
+	if err := file.Close(); err != nil {
+		return nil, fmt.Errorf("close tool details %s: %w", path, err)
+	}
 	return frames, nil
 }
 
@@ -152,7 +155,7 @@ func ReadToolDetail(dataDir, sessionID, expectedStableID string, offset uint64, 
 	if err != nil {
 		return nil, fmt.Errorf("open tool details %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	if int(length) < toolDetailsHeaderLen {
 		return nil, errors.New("tool detail frame is shorter than its header")
 	}

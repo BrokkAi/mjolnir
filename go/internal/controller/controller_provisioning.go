@@ -199,7 +199,7 @@ func subagentStartIsRetryable(errorArg error) bool {
 		return false
 	}
 	var failure sessionruntime.WorkerStartupFailure
-	return errors.As(errorArg, &failure) && !failure.ReachedSocket
+	return errors.As(errorArg, &failure) && !failure.ReachedSocket && !failure.OwnershipUnknown
 }
 
 type provisioningFailureDisposition int
@@ -844,14 +844,6 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	selected, ok := c.Config.Targets[session.TargetTemplateID]
 	if !ok {
 		return nil, errors.New("target template disappeared before provisioning")
-	}
-	// A local bare target configured where local sessions are not available
-	// yet (a Windows controller) is refused before any preflight runs one of
-	// its POSIX commands.
-	if _, local := selected.(core.TargetTemplateLocalBare); local {
-		if notice, refused := core.LocalSessionsUnavailableNotice(); refused {
-			return nil, core.RefusalUnusable(notice)
-		}
 	}
 	// Before the runtime is recorded, so a container never starts
 	// without an entry whose secret is missing.

@@ -147,9 +147,7 @@ func (r *RuntimeState) MachineDiscoverSetup(ctx context.Context, request client.
 					})
 				}
 			}
-			if core.LocalSessionsAvailable {
-				config.Targets["localhost"] = core.TargetTemplateLocalBare{}
-			}
+			config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 		default:
 			panic(fmt.Sprintf("unknown detect scope %q", request.Scope))
 		}

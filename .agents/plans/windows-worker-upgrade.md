@@ -14,11 +14,11 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/dc1610af6c8272441fd72818fd25d790/recon.md`, not checked in) and the parent's probe of running-executable replacement on `minastirith`; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1e8ff0be769e597877cdebe4179a8156/findings.md` of that session's clone).
-- [ ] Milestone 1: the Windows promotion and store-collection functions, with a native Windows test proving atomic replacement of `<root>\hel.exe` while the old worker runs, collection that leaves a running image alone, and the store lock. The `go-windows.yml` lane must run this test green on `windows-latest`.
-- [ ] Milestone 2: Windows forms of every target-side step of staging, sweep, cleanup, promotion, configuration refresh, recovery digest and prompt-discard repair; a Windows compatibility test for stopping an older worker. Tell the managed-harness implementer when this is on `master`.
+- [x] (2026-12-10) Milestone 1: Go store, promotion, verified repair and collection pushed as ca7edfc2d; native tests and Windows CI lane 48670271420 passed.
+- [x] (2026-12-11) Milestone 2 landed on master as 678e21e7b, including the host-store runner, Windows control contract and ownership probe. The worker-store filesystem boundary was extracted after the Windows CI import-closure failure; native store tests and the import guard passed.
+- [ ] Follow-up #2012: port the prepared-store lifecycle and missing-executable ownership rule to local Windows before enabling local sessions.
 - [ ] Milestone 3: remove the daemon's Windows skip, after the managed-harness track's Milestone 4 is on `master`; live proof on `minastirith`, including deferral while busy or with a live shell, recovery after interruption, and the store race on a separate Windows host.
 
-- [ ] (2026-12-10) Milestone 1 in progress: reworking store primitives after the user selected a single Go store; native and CI validation pending. A copy-based promotion failed the hard-link assertion before the staging-pin revision. Review found the link-count metadata handle could block promotion and did not support long paths; it now shares deletion and uses an extended-length path. Native tests cover both cases.
 
 
 ## Surprises & Discoveries
@@ -42,9 +42,104 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - Observation: the target-side digest lock covers publication into the store only (`worker_binary_windows_host.go:233-243`), not linking the entry to a worker root (`:104-105`, `:137-142`), and the in-process `StoreGateFor` (`worker_binary_store.go:90-118`) is per daemon data directory, so it does not cover other daemon instances using the same Windows host.
 
 
+- Observation: after the upstream merge, the old-worker compatibility fixture seeded relay state with the new test binary. Its newly added `finished_key_pins` field is unknown to the old worker, which correctly refused state from a newer build. The fixture lets the old executable create its own relay before the new probe reads it; no downgrade compatibility is required.
+
+
 ## Decision Log
 
-- Decision: one Go store owns all Windows worker-binary mutations, including verified publication, repair, linking and collection under a store-wide lock. Scan only digest directories and aged upload directories. PowerShell extracts and verifies the upload before its executable runs and supplies the recovery digest check; the existing PowerShell publisher and link command are removed. Stale prepared links are swept by PowerShell before the new executable is available. No store format version is added; an older daemon racing a newer collector is unsupported.
+- Decision: move the Windows store filesystem implementation and its white-box tests into `internal/workerstore`, shared by worker dispatch and daemon staging without importing daemon-side `workerstaging` into the worker. The worker identity input list and the log package mapping include the new package; staging integration tests stay in place. This fixes the native CI import-closure regression.
+  Date/Author: 2026-12-11, parent after Windows CI comparison.
+
+- Decision: the Windows store uses the shared `core.OpenWindowsFile` for link metadata, digest reads and timestamp updates, with read/write/delete sharing and long-path handling.
+  Date/Author: 2026-12-11, parent after Milestone 2.
+
+- Decision: preserve upstream local Windows behavior in the master merge; #2012 tracks applying this store lifecycle and missing-executable ownership rule before local Windows sessions are enabled.
+  Date/Author: 2026-12-11, parent after upstream merge review.
+
+- Decision: Windows store checks use the runner start marker; transport errors and started failures are reported, while an unlaunched helper or digest mismatch permits one upload. An existing helper refused by Windows may cause one unhelpful upload, whose publication reports the actual error and whose upload is later collected.
+  Date/Author: 2026-12-11, parent after round 22 review.
+
+- Decision: the daemon's startup pin is the sole build identity for locked recovery and failed-wake evidence. Remote pin digests and content-addressed local pin paths identify the host helper without a download; a missing pin is a configuration error, and missing host helpers remain unknown until preparation. Manual changes to builds after startup are unsupported.
+  Date/Author: 2026-12-11, repository owner after round 21 review.
+
+- Decision: failed Windows wake settlement probes liveness first and, only for a dead worker, reads exit evidence through the already published build without publishing or waiting for the store lock under the worker permit.
+  Date/Author: 2026-12-11, parent after round 20 review.
+
+- Decision: deleting a unique Windows prepared pin or a completed unique upload directory does not take the store lock; concurrent collection sees either the still-pinned entry or one ready for collection, while link creation remains serialized. Cache-hit linking collects in its existing locked section, with no separate collection command. Missing entries during sweep or collection are harmless.
+  Date/Author: 2026-12-11, parent after store cleanup audit.
+
+- Decision: preparation is the sole owner of the installed-build comparison, returning not prepared, current, or a prepared pin; admitted recovery uses that result without a second digest read. Prepared-pin cleanup uses the shutdown-only executor so cancellation of preparation cannot strand the link.
+  Date/Author: 2026-12-11, parent after round 19 review.
+
+- Proposed (awaiting repository owner decision): recovery prepares and pins the candidate beneath an existing root outside its swap admission and worker permit, under cancellable worker-preparation admission. The admitted decision uses only read-only evidence and lock-free promotion, with its own executor; pin cleanup belongs to preparation after the swap releases ownership. Full storage skips preparation but is reported only by an admitted restart decision. This supersedes the no-wait store-link and pre-admission storage decisions below.
+  Date/Author: 2026-12-10, parent recommendation after round 18 review.
+
+- Decision: permit-held Windows store links use a nonblocking store lock and request preparation on contention. Collection is housekeeping: admitted links omit it, and collection failures after publication or linking are logged without failing the work.
+  Date/Author: 2026-12-10, parent after round 17 review.
+
+- Decision: permit-held Windows staging tries per-session and per-digest gates without waiting; contention requests preparation outside admission. Full storage blocks publication but establishes no liveness, so an unknown first probe proceeds to the admitted observation and is never labeled a dead worker on that evidence alone.
+  Date/Author: 2026-12-10, parent after round 16 review.
+
+- Decision: admitted recovery alone may request one preparation when its exit read or frozen-liveness fallback needs the host-store helper. Preparation releases admission and the worker permit, checks storage, and retries the complete observation; a helper that ran and reported an access, I/O or ownership error remains unknown. Other read-only consumers and stop/start recovery do not acquire this retry.
+  Date/Author: 2026-12-10, repository owner after round 15 review.
+
+- Decision: each failed-exit-read path follows its existing POSIX behavior on both platforms: relay recovery reports the error and retries, while failed unpark logs it and rolls a dead worker back to parked. Windows prepares its unpark evidence build after the wake intent is durable and outside daemon admission. Prepared recovery staging is closed on every outcome and its registration is released when Windows promotion consumes the pin.
+  Date/Author: 2026-12-10, parent after round 13 review.
+
+- Decision: recovery checks measured storage before publishing and stages only from a published Windows entry while holding its permit. A missing entry releases admission and permit, prepares once, then retries; a second miss fails for the next scheduled recovery. Other existing cross-platform permit-held staging paths are tracked by #1991.
+  Date/Author: 2026-12-10, parent after round 14 review.
+
+- Decision: accept that a missing Windows root executable may leave ownership unknown for the lifetime of the daemon when its pinned build cannot be read; restarting the daemon recaptures its sources, and destroying the session is also available. The repeated source resolution is tracked by #1988, and the runner's retry after a lost SSH reply by #1987. Runner invocations use an explicit dispatch mode that emits start and exit markers for every operation; ordinary controls remain unchanged.
+  Date/Author: 2026-12-10, repository owner after round 12 review.
+
+- Decision: Windows recovery asks the installed worker for liveness before preparing any store evidence. Alive or starting workers reconnect without uploading; dead or unknown triggers pre-admission preparation for the exit-only read or the missing-control fallback. A failed recovery exit-record read is unknown and cannot authorize recovery; failed unpark follows the later decision above. A successfully read but malformed record is logged and treated as unusable evidence, as before this change.
+  Date/Author: 2026-12-10, parent after rounds 10 and 11 review.
+
+- Decision: the pre-lock relaunch window exists on Unix too (`StartWorkerCommand`, `worker_binary_process.go:582-607`; liveness via `WorkerRootOwnerIsHeld`) and is tracked by #1981. Windows matches Unix recovery: frozen liveness, exit-only read and existing relaunch branches, with no Windows-only pending-intent guard.
+  Date/Author: 2026-12-10, parent after cross-platform review.
+
+- Decision: Windows readiness and read-only suspension diagnosis use one host-store process to inspect ownership and records coherently under the root lock. Held is occupied even without an identified PID; absent ownership, lock or record errors are unknown. Stale records do not prove the present launch. Recovery retains the frozen liveness and independent exit-only read. Frozen controls execute directly; a read-only Go fallback distinguishes a missing executable from denied access without installing a newer build.
+  Windows readiness records are diagnostic only, and suspension reopening is withheld until launch-bound evidence exists; follow-up #1981 tracks the launch ID. The person sees why and can destroy the session; Windows Resume remains gated.
+  Date/Author: 2026-12-10, repository owner via review check-in.
+
+- Decision: refine the Go-probe decision after round 8: the installed session executable's frozen `holder` and `liveness` controls own every Windows liveness decision. A missing executable means no worker ran from it; nonzero, invalid or unloadable controls are unknown. These commands never stage a new build or compose a record-reading script. The Go host-store probe supplies startup and exit evidence only; its absence cannot change a liveness decision. Recovery retains pre-admission ensure for evidence, and read-only diagnostics never install.
+  Rationale: the repository requires stopping and checking an older worker without staging a newer daemon build.
+  Date/Author: 2026-12-10, parent after round 8 review.
+
+- Decision: Windows recovery prepares the daemon build before taking recovery admission or a worker permit. Once admission or a permit is held, record reads use a read-only store handle; after the round 8 refinement, liveness decisions use the installed worker control and need no store build. An evicted or unavailable evidence build is reported without an upload while holding admission. Direct tools without admission may still use the runner's ensure and safe retry. The platform probe is master’s direct `cmd.exe` environment probe, not PowerShell.
+  Date/Author: 2026-12-10, parent after round 7 review.
+
+- Decision: a native host-store worker subcommand reads Windows worker records and root ownership, with explicit held, free and unknown outcomes. The shared host-store runner uses start/exit markers to distinguish a safe retry; admission-held readiness and read-only diagnosis never install. Exit-only reads remain independent. Recovery and readiness never treat unknown ownership as death or proof of a never-started worker. This supersedes the cmd-based probe and missing-executable liveness decisions below.
+  The parent authorized narrow supporting changes to the suspension reopen check in `controller_lifecycle.go` and the failed-unpark exit-only read in `controller_subagent_park.go`; `sessiontypes/lib.go`, `controller_provisioning.go` and `sessionruntime/readiness.go` carry the same ownership result through unowned consumers.
+  Date/Author: 2026-12-10, user after the round 6 check-in.
+
+
+- Decision: read Windows startup and exit records with cmd's `type` even when the root worker is missing or cannot load; a missing or empty record becomes JSON null. Holder is attempted only when the executable exists. Run `%SystemRoot%\System32\tar.exe` directly so a different tar on PATH cannot change archive behavior; the Windows installation directory is not hard-coded.
+  Date/Author: 2026-12-10, parent after review.
+
+- Decision: the direct Windows control path checks the fixed worker executable with cmd's built-in `if exist`. A missing root answers dead for liveness and success with no output for holder or stop; an existing root runs the requested control command. This keeps failed-create cleanup from requiring a staged binary.
+  Date/Author: 2026-12-10, parent after review.
+
+- Decision: candidate self-verification addresses transport corruption, not an attacker who can already write the user's Windows home. The worker executes before its self-check; same-account tampering is outside this boundary. Tar extraction errors, self-digest verification and atomic store publication detect corruption.
+  Date/Author: 2026-12-10, user after the no-PowerShell decision; review override recorded by parent.
+
+- Decision: `EnsureWindowsWorkerPublished` publishes or verifies the daemon's worker on a Windows host without a session or pin, refreshing the entry's timestamp under the store lock. Its consumer's subcommands write `hel-run-start` before any work and `hel-run-exit: <n>` at completion; the runner retries once only if no start line exists, never if a start has no trailer, and removes both markers without changing stdout.
+  Date/Author: 2026-12-10, parent after advisor review.
+
+- Decision: the suspend/resume track replaces `WindowsCleanupCommand` with its pinned-store runner after this track's pin API lands, including the failed-create case. The shared `PowershellHomePath` remains temporarily for other tracks' callers; the no-PowerShell track removes it after the last caller is gone. This sequence unblocks the pinned cleanup while the user’s no-PowerShell decision remains the final requirement.
+  Date/Author: 2026-12-10, parent after coordinating ownership.
+
+- Decision: Mjolnir runs no PowerShell on Windows targets; direct worker subcommands own verification, publication, cleanup, digest and record reads, and tar.exe transfers executables and profile trees. The candidate hashes its running image before touching the store and exits 77 on mismatch. A cache verify failure triggers a fresh upload and store repair. Go publication and staging sweeps use the store lock. This supersedes every PowerShell decision below. The separate suspend/resume track owns pinned root cleanup, including a failed create with no root executable.
+  Date/Author: 2026-12-10, user after review check-in.
+
+- Decision: supersede tar-based private configuration staging with a native worker subcommand that takes raw stdin, verifies its expected length, flushes a private temporary file and atomically renames it over the destination. Windows first launch links the executable before writing launch.json, ownership.json and peer.json; the existing profile-tree tar transfer remains. Upgrade, recovery and profile refresh use the same writer. A pre-release Windows worker lacking the subcommand reports that the session must be destroyed and recreated. The Windows retained-worker probe in `workerlaunch/worker_launch.go`, first-launch ordering in `workerstaging/worker_binary_install.go`, and recovery error context in `sessionruntime/session_manager_recovery.go` support this design; the other tracks do not own those sections.
+  Rationale: system tar.exe cannot change into long paths, and PowerShell 5.1 coerces a null File.Replace backup path. Native stdin carries raw data; a 131072-byte SSH transfer matched SHA-256 59f410ae5e17962412e2aed4f815918f634932f2abf084f00bb638c4db017850.
+  Date/Author: 2026-12-10, parent after review.
+
+- Decision: expose `InstallWindowsWorkerAt` for a verified daemon worker pinned at an arbitrary target destination, and `targets.WindowsWorkerSubcommand` to run it. A `remove-pin` worker store operation unlinks that pin under the store lock. The suspend/resume track uses these to run raw-launch cleanup while the pin holds the image.
+  Date/Author: 2026-12-10, user via parent session.
+
+- Decision (superseded): the earlier one-Go-store design retained script-based verification and sweeping. The user's no-PowerShell decision above replaces those forms with direct worker commands. No store format version is added; an older daemon racing a newer collector is unsupported.
   Date/Author: 2026-12-10, user after round 3 design check-in.
 
 - Decision: Windows uses the existing restart state machine in `go/internal/controller/controller_worker_restart.go` unchanged in shape: atomic idle admission, durable restart intent, promotion while the old worker runs, stop, configuration refresh, launch, reconnect. Only the target-side file operations get Windows forms.
@@ -56,9 +151,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - Decision: after promotion, the old worker is stopped by running the newly promoted `<worker-root>\hel.exe worker stop ...`, as on POSIX, where the installed control executable after promotion is the new one.
   Rationale: Windows `worker stop` terminates the worker's named Job Object, whose name it derives from the startup record's process ID and birth time (`go/internal/worker/worker_stop_windows.go:45-98`); any build can do that while the record format and naming stay the same. Milestone 2 adds the Windows compatibility test `AGENTS.md` requires (stop, liveness and holder of an older worker).
   Date/Author: 2026-12-10, parent session.
-- Decision: which program runs each target-side step on a Windows target. The stale-staging sweep (it runs before the upload, `worker_binary_upgrade.go:224` before `:240`), the cleanup after a failed or partial upload (`:171-177`, `:228-242`) and the recovery comparison of the installed digest (`:180-202`, `:638-679`) use the existing PowerShell builder with an encoded command (`go/internal/core/targets_windows_ssh.go`), because no new executable is guaranteed to be present then; each script checks every error explicitly and needs no standard input. Rewriting `launch.json` and other private configuration files uses the existing `tar.exe` staging that first launch already uses for private files, because their content can exceed `cmd.exe`'s 8,191-character limit. Publishing into the store, linking to the root, promotion and store collection run as subcommands of the new staged executable, started directly with the Windows direct-command builder.
-  Rationale: the reviewer showed that "every step runs in the new executable" did not match the sequence; this assignment gives each step a program that exists when the step runs. Store mutations run in Go so they can share one lock and get exact Windows semantics, which Milestone 1 tests natively.
-  Date/Author: 2026-12-10, parent session after advisor review.
+- Decision (superseded): the original platform-specific target command assignment is replaced by the no-PowerShell design above.
+  Date/Author: 2026-12-10, parent after advisor review; superseded by user.
+
 - Decision: one target-side lock serializes all store mutations: a `LockFileEx` lock on `worker-binaries\.lock`, held by the publish-and-link subcommand and by the collection subcommand. The first-launch staging path is changed to call the same publish-and-link subcommand after `tar.exe` extracts the executable, so every link to a store entry is made under the lock.
   Rationale: without it, collection can see a link count of one, another session or daemon instance can link the entry to its root, and collection then deletes the store name, leaving that root as the image's only link, which promotion refuses. POSIX tolerates this race by republishing; Windows cannot.
   Date/Author: 2026-12-10, parent session after advisor review.
@@ -112,7 +207,8 @@ Merge conflicts in shared files are resolved by whoever pushes second.
 
 Milestone 1 provides the Windows Go store: one LockFileEx lock covers digest-verified publication, replacement of corrupt entries, linking and collection. Promotion renames a private prepared hard link over the root without holding that lock. Collection visits only 64-character lowercase hex digest directories and aged `.upload-*` directories; it uses the upload directory's age, not its contents' file times. Native tests cover repair while retaining a damaged linked image under a retired store name, publication retries, mismatch refusal, concurrent publication and collection, long paths, running image replacement, and fresh versus crashed uploads.
 
-Milestone 2 replaces the PowerShell publisher and link command with tar extraction and a pre-execution PowerShell digest check, followed by the uploaded executable's Go store commands. Staging creates the private prepared link before idle admission. Windows command forms cover cleanup, configuration refresh, recovery digest and prompt-discard repair. The stale prepared-name sweep uses PowerShell before any new worker exists. The control contract has a checked-in Windows golden and an older-executable live check.
+Milestone 2 removes PowerShell from the Windows upgrade path. A candidate verifies its own digest before publishing, and a failed store verification triggers a fresh upload. Native worker subcommands own store mutation, stale staging cleanup, private configuration writes, recovery digest and record reads. Direct tar.exe transfers the executable and harness profile. Staging pins the prepared worker before idle admission; a session gate and the target store lock protect the stale-name sweep. The control contract has a checked-in Windows golden and an older-executable live check. Installed worker controls report ownership; a native host-store probe provides independent record evidence. Recovery ensures the evidence build before admission, and direct runner callers may retry only when the start marker is absent. Exit-only reads are independent and read-only diagnoses never install. Unknown ownership never authorizes a restart. The suspend/resume track owns pinned cleanup of session roots, including a failed create without a worker executable.
+
 
 Milestone 3 removes the daemon skip only after managed-harness Milestone 4 lands, and runs the live acceptance scenarios and the two-daemon store race on the separate Windows host.
 
@@ -173,7 +269,7 @@ Milestone 1 is accepted when the promotion, collection and lock tests pass nativ
 
 Milestone 2 is accepted when the Windows command tests in `go/internal/targets` and `go/internal/workerstaging` pass on Linux and natively on Windows, the Windows compatibility test passes against an older worker on `minastirith`, and every hit of `rg -n '"/hel"|"sh"|sha256sum' go/internal/workerstaging/worker_binary_upgrade.go go/internal/controller/controller_worker_restart.go` is shown to be unreachable for a Windows target.
 
-Milestone 3 is accepted with these live runs. Start the old build's daemon in `win-upgrade`, create a Windows session in a scratch Git repository on `minastirith`, send one prompt, and note the worker's process ID and build (`mj --instance win-upgrade show <session>` or the daemon log). Start a long-running turn and open the session's terminal shell. Stop the old daemon and start the new build's daemon. Observe that the upgrade waits and the daemon log names the reason (busy turn, then live shell). End the turn and close the shell. Observe exactly one replacement: the managed harness prepared before the old worker stopped, a new process ID, the new build identity, the conversation intact (send "Reply with the word UPGRADED-OK" and see it), the checkout unchanged, and no leftover old worker process (`tasklist /fi "imagename eq hel.exe"` lists only the new PID for that session). Repeat with the daemon stopped right after promotion and right after the old worker's stop, and confirm the next daemon settles the restart and the session works. Confirm that a second new session uses the uploaded build without uploading again. On the second Windows host, run two isolated daemon instances against the same Windows account, upgrade and create sessions in both at the same time while collection runs (with the clock rule shortened through the test hook or by aging entries), and confirm no worker root is left as the only link of its image and no session fails to upgrade.
+Milestone 3 is accepted with these live runs. Start the old build's daemon in `win-upgrade`, create a Windows session in a scratch Git repository on `minastirith`, send one prompt, and note the worker's process ID and build (`mj --instance win-upgrade show <session>` or the daemon log). Start a long-running turn and open the session's terminal shell. Stop the old daemon and start the new build's daemon. Observe that the upgrade waits and the daemon log names the reason (busy turn, then live shell). End the turn and close the shell. Observe exactly one replacement: the managed harness prepared before the old worker stopped, a new process ID, the new build identity, the conversation intact (send "Reply with the word UPGRADED-OK" and see it), the checkout unchanged, and no leftover old worker process (`tasklist /fi "imagename eq hel.exe"` lists only the new PID for that session). Repeat with the daemon stopped right after promotion and right after the old worker's stop, and confirm the next daemon settles the restart and the session works. Also reproduce a persisted pending replacement on a host whose daemon build is absent from the host store: confirm the installed worker control proves death and the intent settles without uploading. Confirm that a second new session uses the uploaded build without uploading again. On the second Windows host, run two isolated daemon instances against the same Windows account, upgrade and create sessions in both at the same time while collection runs (with entries aged by setting file times), and confirm no worker root is left as the only link of its image and no session fails to upgrade.
 
 
 ## Idempotence and Recovery
@@ -183,12 +279,12 @@ Every promotion step is a rename or link that can be retried; the restart intent
 
 ## Artifacts and Notes
 
-Record here the promotion test output from `minastirith` and from the CI lane, and short transcripts of the live upgrade, including the daemon log lines that name a deferral reason.
+Native `minastirith`: promotion, collection, running-upload, pin removal, long-path, command-form, old-worker control, host-store runner, Go ownership probe and atomic private-file writer tests passed on 2026-12-10. The coherent probe tests cover a retained old worker, a paused pre-lock launch with previous records, denied executable and lock access, and a two-launch race that retains exactly one owner and its records. A 131072-byte binary SSH stdin transfer matched its local SHA-256. The old worker was built at 61c700a0c. Native lane https://github.com/BrokkAi/mjolnir/actions/runs/48670271420 passed for Milestone 1. Live upgrade transcripts and deferral lines remain to be recorded.
 
 
 ## Interfaces and Dependencies
 
-One Go store owns Windows publication, linking and collection under its store-wide lock. The uploader verifies its extracted executable before running it, and the Go publisher verifies both upload and existing store entry before linking. Promotion is a lock-free rename of the staged link. A generic Windows worker-subcommand command builder is shared with the managed-harness track. The daemon skip remains until that track's Milestone 4 reaches master. No store format version is introduced: an older daemon's PowerShell publisher racing a newer collector is unsupported under the repository's no-downgrade policy.
+One Go store owns Windows publication, linking and collection under its store-wide lock. The uploaded candidate verifies its own running image before it touches the store; the Go publisher also verifies the upload and existing store entry before linking. Promotion is a lock-free rename of the staged link. A generic Windows worker-subcommand builder, sessionless `EnsureWindowsWorkerPublished`, and `NewWindowsStoreRunner`, `RunWindowsStore`, and `RunWindowsStoreReadOnly` serve the managed-harness, no-PowerShell, and suspend/resume tracks. `WindowsStoreRunner.Run` preserves program output and status when the start and exit markers are present, rejects an incomplete execution, and re-ensures once only if the start marker is absent. The read-only variant never ensures. The daemon skip remains until that track's Milestone 4 reaches master. No store format version is introduced: an older daemon's PowerShell publisher racing a newer collector is unsupported under the repository's no-downgrade policy.
 
 
 Revision note (2026-12-10, first version): written by the parent session from the Track D reconnaissance and the parent's probe of running-executable replacement.

@@ -650,10 +650,14 @@ func ConnectStartedWorkerWithTimeout(ctx context.Context, spec *core.CommandSpec
 // caller that wants to retry a failed start needs exactly this fact, and only
 // this wait knows it.
 type WorkerStartupFailure struct {
-	ReachedSocket bool
+	ReachedSocket    bool
+	OwnershipUnknown bool
 }
 
 func (f WorkerStartupFailure) Error() string {
+	if f.OwnershipUnknown && !f.ReachedSocket {
+		return "whether the worker published its control socket is unknown"
+	}
 	if f.ReachedSocket {
 		return "the worker had published its control socket"
 	}
@@ -680,9 +684,15 @@ type startupVerdict struct {
 }
 
 func verdict(probe *workerstaging.WorkerProbe) startupVerdict {
+	// A free Windows root can still contain a previous launch's records,
+	// or a newly detached process that has not taken its lock yet.
+	// Until this launch is identified those records cannot end the wait.
+	if probe.Holder != "" {
+		return startupVerdict{}
+	}
 	// A worker that wrote its exit record, or whose process is gone, will never
 	// accept a connection, so report what it did instead of waiting it out.
-	if probe.Exit != nil {
+	if probe.Exit != nil && !probe.Alive() {
 		return startupVerdict{Hopeless: true, Reason: probe.String(), Refusal: probe.Exit.Refusal}
 	}
 	// The worker clears the previous startup record after claiming its root;
@@ -909,6 +919,7 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 	// workerAlive is whether the latest successful probe found the
 	// worker's process; a later probe that finds none clears it.
 	workerAlive := false
+	launchUnidentified := false
 	reachedSocket := false
 	// Both groups wake the loop once a result is queued.
 	wake := make(chan struct{}, 1)
@@ -967,11 +978,19 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 			nextProbe = now.Add(workerStartupProbeInterval)
 			if inspected.err == nil {
 				found := inspected.found
+				if found.Holder != "" {
+					launchUnidentified = true
+				}
 				probeError = nil
+				if found.EvidenceError != "" {
+					probeError = fmt.Errorf("worker records unavailable: %s", found.EvidenceError)
+				}
 				began := probeBegan
 				lastProbeBegan = &began
-				accepting = accepting || found.Accepting()
-				reachedSocket = reachedSocket || found.ReachedSocket()
+				if found.Holder == "" {
+					accepting = accepting || found.Accepting()
+					reachedSocket = reachedSocket || found.ReachedSocket()
+				}
 				judged := verdict(&found)
 				if judged.Hopeless {
 					failure := lastError
@@ -1097,7 +1116,10 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 	default:
 		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; it recorded no startup step", waited)
 	}
-	marker := WorkerStartupFailure{ReachedSocket: reachedSocket}
+	if launchUnidentified {
+		gaveUp += "; cannot tell this launch's records from a previous launch's"
+	}
+	marker := WorkerStartupFailure{ReachedSocket: reachedSocket, OwnershipUnknown: probeError != nil || lastProbeBegan == nil || workerAlive || launchUnidentified}
 	if lastError != nil {
 		return none, fmt.Errorf("%w: %s: %w", marker, gaveUp, lastError)
 	}

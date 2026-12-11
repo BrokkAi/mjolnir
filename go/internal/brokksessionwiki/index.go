@@ -1116,7 +1116,7 @@ func firstLineOf(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	line, err := bufio.NewReader(file).ReadBytes('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", false

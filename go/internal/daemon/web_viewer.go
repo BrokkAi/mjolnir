@@ -433,7 +433,7 @@ func stopListenerBlocking(address netip.AddrPort, expected client.WebListenerPro
 		return err
 	}
 	if handle != nil {
-		defer handle.Close()
+		defer handle.Close() //nolint:errcheck // process handle: closing it cannot lose data
 	}
 	processes, err := InspectListener(address)
 	if err != nil {

@@ -1264,11 +1264,6 @@
       ],
       "other": " (%d started turns without a completion report)"
     },
-    " A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.": {
-      "in": [
-        "internal/cli/api_commands.go"
-      ]
-    },
     " AFK ": {
       "in": [
         "internal/tui/operator_away.go"
@@ -5473,6 +5468,11 @@
     "Continue? [y/N] ": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Continuing requested work automatically · %d of 3": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP.": {
@@ -10563,6 +10563,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Not shown because you were away: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "Nothing has been reported yet.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -14231,11 +14236,6 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Sessions on this Windows computer itself are not available yet. Until they are, run the session in a container target, such as docker, or on an SSH host.": {
-      "in": [
-        "internal/core/session_host.go"
-      ]
-    },
     "Sessions pane": {
       "in": [
         "internal/tui/actions.go"
@@ -17284,6 +17284,11 @@
         "internal/cli/root.go"
       ]
     },
+    "Work interrupted: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "Work was interrupted": {
       "in": [
         "internal/tui/notify.go"
@@ -19254,6 +19259,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "harness session started": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "history": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -19973,12 +19983,12 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q.%s Pass --target with one of: %s": {
+    "mj new: there is no target named %q. Pass --target with one of: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).": {
+    "mj new: there is no target named %q. This instance has no targets (see `mj hosts`).": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -20835,6 +20845,11 @@
     "per-type sub-agent overrides require --subagents mjolnir or an omitted --subagents": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "permission auto-approved: %s (%s)": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "pinned": {
@@ -23497,7 +23512,8 @@
     "warning: %s": {
       "in": [
         "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/transcript/projection_observation.go"
       ]
     },
     "warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.": {

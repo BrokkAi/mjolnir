@@ -33,7 +33,7 @@ func processTableList() ([]processEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer directory.Close()
+	defer directory.Close() //nolint:errcheck // directory handle: nothing is written through it
 	names, err := directory.Readdirnames(-1)
 	if err != nil {
 		return nil, err

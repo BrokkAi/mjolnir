@@ -142,7 +142,7 @@ func (d DaemonConfig) ReplacePlacement(path string, expected *DaemonConfig) erro
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer lock.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	if err := configEnsureWritable(path); err != nil {
 		return err
 	}

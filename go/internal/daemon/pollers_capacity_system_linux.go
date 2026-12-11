@@ -82,7 +82,7 @@ func readCPUStat(path string) (aggregate cpuTimes, cores int, err error) {
 	if err != nil {
 		return cpuTimes{}, 0, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	found := false
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
@@ -127,7 +127,7 @@ func readMemory(path string) (total uint64, available uint64, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	values := map[string]uint64{}
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {

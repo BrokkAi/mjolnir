@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -292,7 +293,6 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 }
 
 func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t *testing.T) {
-	skipLocalBareOnWindows(t)
 	// The suspend preflight reads the session's Move from the store.
 	if !inIsolatedStore(t) {
 		return
@@ -403,8 +403,11 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	requireNoError(t, controller.removeRawLaunchRecord(&rawSession, core.ProcessExecutor{}))
 	record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repo, "raw-session")
 	requireNoError(t, err)
-	if record != nil {
-		t.Fatalf("the raw session's launch record remains: %+v", record)
+	// A Windows session runs in the attached checkout and never wrote a
+	// launch record, so destroying it removes none.
+	windows := (core.TargetTemplateLocalBare{}).HostOS().IsWindows()
+	if removed := record == nil; removed == windows {
+		t.Fatalf("the raw session's launch record %+v was removed = %v, on a Windows host = %v", record, removed, windows)
 	}
 	record, err = checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repo, "sibling-session")
 	requireNoError(t, err)
@@ -461,6 +464,17 @@ func TestSuspendWithoutCheckpointRespectsCancellationWithoutSettlingStopped(t *t
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + sessionID)}
 	config := core.DefaultConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	if runtime.GOOS == "windows" {
+		// A Windows controller suspends its own machine's worker directly, not
+		// through the executor that cancels here, so the session sits on a POSIX
+		// SSH host.
+		session.Target = core.TargetLocatorSshBare{Host: "box.example.test", Workspace: "/workspace/" + sessionID}
+		config.Targets["local"] = core.TargetTemplateSshBare{
+			SSH:             core.SshConnection{Host: "box.example.test"},
+			Permissions:     core.PermissionModeYolo,
+			WorkspacePrefix: ".local/share/hel/workspaces",
+		}
+	}
 	state := core.NewStateState()
 	state.Sessions.Insert(sessionID, session)
 	controller := Controller{Config: config, State: state}

@@ -7,16 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
-
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
-
-// LocalSessionsAvailable is whether this controller offers sessions on its
-// own machine: the `localhost` target, a local bare session. A Windows
-// controller does not yet: its local worker cannot be staged or launched
-// until .agents/plans/windows-local-sessions.md turns this on, with the
-// end-to-end proof that a local Windows session works.
-const LocalSessionsAvailable = runtime.GOOS != "windows"
 
 // LocalProfileProbes is whether the daemon may describe a profile by running
 // a worker on this machine (`discover-config`). A Windows controller may not:
@@ -27,11 +18,6 @@ const LocalProfileProbes = runtime.GOOS != "windows"
 // link to the profile's own login file rather than a copy. Windows copies: a
 // symbolic link there needs Developer Mode or an elevated token.
 const StagedLoginMayLink = runtime.GOOS != "windows"
-
-// NativeWorkerRunsHere is whether this controller runs a worker of its own
-// platform on its own machine, for a local session or a profile probe, and
-// so whether `mj doctor` checks that worker.
-const NativeWorkerRunsHere = LocalSessionsAvailable || LocalProfileProbes
 
 // sessionHost is where a session's worker runs, as far as its host's
 // operating system goes.
@@ -84,14 +70,4 @@ func ValidateLocalBareProjectPath(path string) error {
 		return errors.New("bare project directory must be an absolute safe path")
 	}
 	return nil
-}
-
-// LocalSessionsUnavailableNotice is why a local bare target cannot launch on
-// this controller, with the targets to use meanwhile; false where local
-// sessions are available.
-func LocalSessionsUnavailableNotice() (string, bool) {
-	if LocalSessionsAvailable {
-		return "", false
-	}
-	return l10n.T("Sessions on this Windows computer itself are not available yet. Until they are, run the session in a container target, such as docker, or on an SSH host."), true
 }

@@ -372,7 +372,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 						if err != nil {
 							return err
 						}
-						defer os.RemoveAll(neutral)
+						defer core.RemoveAllLeftover(neutral, core.LeftoverScratch)
 						command := gitCommand([]string{"ls-remote", "--get-url", resolved})
 						output, err := runner.Run(neutral, &command)
 						if err != nil {

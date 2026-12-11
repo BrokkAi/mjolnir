@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 // Port of the tests in mj-cli/src/daemon.rs (a module Rust compiles on
 // Linux and macOS only). The container_tests module is in
 // daemon_container_lifecycle_test.go and the Linux-only tests in
@@ -29,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1104,7 +1103,11 @@ func TestHostDaemonCommandRemovesSessionEnvironmentEvenFromLogin(t *testing.T) {
 func TestHostDaemonEnvironmentRestoresLoginAndPreservesInstance(t *testing.T) {
 	const child = "MJ_TEST_DAEMON_ENVIRONMENT_CHILD"
 	if mode, ok := os.LookupEnv(child); ok {
+		// A program that prints its environment, one NAME=value per line.
 		command := exec.Command("/usr/bin/env")
+		if runtime.GOOS == "windows" {
+			command = exec.Command("cmd", "/c", "set")
+		}
 		environment, found, err := hostDaemonLoginEnvironment()
 		check(t, err)
 		check(t, configureHostDaemonEnvironment(command, environment, found))
@@ -1115,7 +1118,7 @@ func TestHostDaemonEnvironmentRestoresLoginAndPreservesInstance(t *testing.T) {
 		}
 		seen := map[string]string{}
 		for _, line := range strings.Split(string(output.Stdout), "\n") {
-			if name, value, found := strings.Cut(line, "="); found {
+			if name, value, found := strings.Cut(strings.TrimSuffix(line, "\r"), "="); found {
 				seen[name] = value
 			}
 		}

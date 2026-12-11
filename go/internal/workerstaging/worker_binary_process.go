@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -43,10 +44,26 @@ func runOwnedWorkerStop(owner *store.WorkerPermit, executor core.CommandExecutor
 	if root != workerRoot {
 		return errors.New("worker owner does not cover the selected root")
 	}
+
 	spec := command(locator, workerRoot).UnstagedCommand()
-	output, err := RunControlCommand(executor, locator, owner.SessionID(), &spec)
-	if err != nil {
-		return err
+	var output core.CommandOutput
+	if WindowsHost(locator) != nil {
+		output, err = executor.Execute(&spec)
+	} else {
+		output, err = targets.RunControl(executor, ControlWorker{}, locator, owner.SessionID(), command(locator, workerRoot))
+	}
+	if err != nil || output.Status != 0 {
+		if WindowsHost(locator) != nil {
+			missing, fallbackErr := windowsMissingControl(executor, locator, workerRoot)
+			if fallbackErr == nil && missing {
+				return nil
+			}
+			return fmt.Errorf("worker stop unknown: %v (status %d); fallback: %v", err, output.Status, fallbackErr)
+		}
+		if err != nil {
+			return err
+		}
+
 	}
 	_, err = core.CheckedCommandOutput(&spec, output)
 	return err
@@ -82,6 +99,17 @@ func RunControlCommand(caller core.CommandExecutor, locator *core.TargetsTargetL
 // worker. Every targets.WorkerControlPlan is executed with this.
 type ControlWorker struct{}
 
+func (ControlWorker) ResolveWindowsControlFailure(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, subcommand string, original core.CommandOutput, controlErr error) (core.CommandOutput, error) {
+	missing, err := windowsMissingControl(executor, locator, root)
+	if err != nil || !missing {
+		return original, fmt.Errorf("Windows %s control unknown: %v (status %d); fallback: %v", subcommand, controlErr, original.Status, err)
+	}
+	if subcommand == "liveness" {
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	}
+	return core.CommandOutput{}, nil
+}
+
 func (ControlWorker) StageControlWorker(caller core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, root string) error {
 	return stageControlWorker(caller, locator, sessionID, root)
 }
@@ -99,11 +127,43 @@ func stageControlWorker(caller core.CommandExecutor, locator *core.TargetsTarget
 	return nil
 }
 
-// ProbeWorkerLiveness probes worker liveness, staging the control worker if
-// the root needs it.
+// ProbeWorkerLiveness asks the installed control on Windows. POSIX may stage
+// a control worker if the root cannot serve the command.
 func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
+
+	return probeWorkerLiveness(executor, locator, sessionID, workerRoot, false)
+}
+
+// ProbeWorkerLivenessForRecovery requests preparation only for its fallback.
+func ProbeWorkerLivenessForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
+	return probeWorkerLiveness(executor, locator, sessionID, workerRoot, true)
+}
+
+func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, recovery bool) (core.CommandOutput, error) {
 	command := WorkerLivenessCommand(locator, workerRoot).UnstagedCommand()
-	return RunControlCommand(executor, locator, sessionID, &command)
+	if WindowsHost(locator) != nil {
+		output, err := executor.Execute(&command)
+		if err != nil || output.Status != 0 {
+			var missing bool
+			var fallbackErr error
+			if recovery && err == nil && output.Status != 255 {
+				missing, fallbackErr = windowsMissingControlForRecovery(executor, locator, workerRoot)
+			} else {
+				missing, fallbackErr = windowsMissingControl(executor, locator, workerRoot)
+			}
+			if fallbackErr == nil && missing {
+				return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+			}
+			return output, fmt.Errorf("worker liveness unknown: control error %v (status %d); fallback: %w; if the worker executable is missing, restart the daemon or destroy the session", err, output.Status, fallbackErr)
+		}
+		switch strings.TrimSpace(lossyText(output.Stdout)) {
+		case "alive", "starting", "dead":
+			return output, nil
+		default:
+			return output, fmt.Errorf("invalid worker liveness %q", output.Stdout)
+		}
+	}
+	return targets.RunControl(executor, ControlWorker{}, locator, sessionID, WorkerLivenessCommand(locator, workerRoot))
 }
 
 // InspectWorkerReceipts reads command receipts with the root's own current
@@ -341,13 +401,23 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 	}
 }
 
-// WorkerExitRecordCommand prints the worker's exit record, or JSON null
-// when it left none. Reads only, so it works on a target whose disk is
-// full.
-func WorkerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
-	if ssh := WindowsHost(locator); ssh != nil {
-		return targets.WindowsWorkerExitRecordCommand(ssh, workerRoot)
+// WorkerExitRecordReadOf reads the worker's exit record, or JSON null when
+// it left none. Reads only, so it works on a target whose disk is full.
+func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot string) targets.WorkerExitRecordRead {
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		if windows.Local() {
+			return targets.WorkerExitRecordRead{LocalRoot: workerRoot}
+		}
+		// Remote Windows uses its coherent store probe instead.
+		return targets.WorkerExitRecordRead{}
 	}
+	command := workerExitRecordCommand(locator, workerRoot)
+	return targets.WorkerExitRecordRead{Command: &command}
+}
+
+// workerExitRecordCommand prints the exit record of a POSIX root.
+func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+
 	path := workerRoot + "/" + core.WorkerExitFile
 	missing := provePathAbsent(path, "null")
 	script := "path=" + core.PosixQuote(path) + "; " + findListedEntry + " " +
@@ -358,9 +428,9 @@ func WorkerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot stri
 }
 
 // RecordedExitReason is the reason a worker recorded for its exit, and when
-// (epoch seconds, nil when unknown), from the output of
-// WorkerExitRecordCommand. False when there is no readable record: a
-// reserved record that says `null` means the worker left no reason.
+// (epoch seconds, nil when unknown), from what WorkerExitRecordReadOf read.
+// False when there is no readable record: a reserved record that says `null`
+// means the worker left no reason.
 func RecordedExitReason(output []byte) (reason string, at *uint64, ok bool) {
 	record, err := ReadWorkerExitRecord(output)
 	if err != nil || record == nil {
@@ -541,8 +611,8 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 }
 
 func StartWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
-	if ssh := WindowsHost(locator); ssh != nil {
-		return targets.WindowsWorkerLaunchCommand(ssh, workerRoot)
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		return windows.LaunchCommand(workerRoot)
 	}
 	binary := workerRoot + "/hel"
 	config := workerRoot + "/launch.json"
@@ -625,9 +695,13 @@ func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTa
 func WorkerBinaryProbeFailure(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (string, bool) {
 	var binary string
 	var command core.CommandSpec
-	if ssh := WindowsHost(locator); ssh != nil {
-		binary = targets.WindowsWorkerBinary(workerRoot)
-		command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, ssh, []string{binary, "--version"})
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		binary = windows.WorkerBinary(workerRoot)
+		if windows.Local() {
+			command = core.NewCommandSpec(binary, []string{"--version"})
+		} else {
+			command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, []string{binary, "--version"})
+		}
 	} else {
 		binary = workerRoot + "/hel"
 		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{binary, "--version"})
@@ -668,16 +742,21 @@ type WorkerProbe struct {
 	Exit *WorkerExitRecord `json:"exit"`
 	// Pids are the live worker processes for this root, the recorded one
 	// first.
-	Pids []uint32 `json:"pids"`
+	Pids          []uint32 `json:"pids"`
+	Holder        string   `json:"holder,omitempty"`
+	HolderError   string   `json:"holder_error,omitempty"`
+	EvidenceError string   `json:"-"`
 }
 
 // UnmarshalJSON decodes as serde's derived Deserialize does: `pids` is
 // required, the records may be missing or null.
 func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 	var wire struct {
-		Startup *WorkerStartupRecord `json:"startup"`
-		Exit    *WorkerExitRecord    `json:"exit"`
-		Pids    *[]uint32            `json:"pids"`
+		Startup     *WorkerStartupRecord `json:"startup"`
+		Exit        *WorkerExitRecord    `json:"exit"`
+		Pids        *[]uint32            `json:"pids"`
+		Holder      string               `json:"holder"`
+		HolderError string               `json:"holder_error"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
@@ -685,7 +764,7 @@ func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 	if wire.Pids == nil {
 		return errors.New("missing field `pids`")
 	}
-	*p = WorkerProbe{Startup: wire.Startup, Exit: wire.Exit, Pids: *wire.Pids}
+	*p = WorkerProbe{Startup: wire.Startup, Exit: wire.Exit, Pids: *wire.Pids, Holder: wire.Holder, HolderError: wire.HolderError}
 	return nil
 }
 
@@ -814,7 +893,7 @@ func (p *WorkerProbe) ReachedSocket() bool {
 }
 
 func (p *WorkerProbe) Alive() bool {
-	return len(p.Pids) != 0
+	return p.Holder == "held" || p.Holder == "unknown" || len(p.Pids) != 0
 }
 
 // Step is the latest startup step; false when the worker recorded none.
@@ -829,7 +908,10 @@ func (p *WorkerProbe) Step() (string, bool) {
 // reason, or whether it is running and the step it last reached (Rust:
 // Display).
 func (p *WorkerProbe) String() string {
-	if p.Exit != nil {
+	if p.Holder == "unknown" {
+		return "the worker ownership is unknown: " + p.HolderError
+	}
+	if p.Exit != nil && !p.Alive() {
 		return "the worker exited: " + p.Exit.Reason
 	}
 	step, stepped := p.Step()
@@ -855,11 +937,16 @@ func (p *WorkerProbe) String() string {
 // error: the caller must not mistake it for a worker with nothing to
 // report.
 //
-// For decisions (the readiness wait). The probe reads the lock holder
-// through the control worker, so like every command that embeds it, it is a
-// targets.WorkerControlPlan and installs that worker first. A diagnosis that
-// only reports uses DiagnoseWorkerReadOnly.
+// Windows decisions come from the installed worker control; store records are
+// independent evidence. POSIX probes may stage a control worker.
 func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
+
+	if localWindows(locator) {
+		return localWindowsWorkerProbe(executor, workerRoot)
+	}
+	if WindowsHost(locator) != nil {
+		return windowsProbeEvidence(executor, locator, workerRoot)
+	}
 	plan, err := targets.NewWorkerControlPlan("probe worker state",
 		[]targets.ControlCommand{workerProbeCommand(locator, workerRoot)}, locator, sessionID)
 	if err != nil {
@@ -879,6 +966,13 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 // it never installs and never waits on the worker store. When nothing in
 // the root serves the probe, the diagnosis says so as its finding.
 func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (*WorkerProbe, error) {
+
+	if localWindows(locator) {
+		return localWindowsWorkerProbe(executor, workerRoot)
+	}
+	if WindowsHost(locator) != nil {
+		return windowsProbeEvidence(executor, locator, workerRoot)
+	}
 	command := workerProbeCommand(locator, workerRoot).UnstagedCommand()
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -893,10 +987,71 @@ func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.Targets
 	return parseWorkerProbe(&output)
 }
 
-func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string) targets.ControlCommand {
-	if ssh := WindowsHost(locator); ssh != nil {
-		return targets.ControlCommandFromCommandSpec(targets.WindowsWorkerProbeCommand(ssh, workerRoot))
+// windowsProbeEvidence returns one coherent ownership and record observation.
+func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (*WorkerProbe, error) {
+	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "probe")
+	if err != nil {
+		return nil, err
 	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("worker evidence exited %d: %s", output.Status, output.Stderr)
+	}
+	return parseWindowsProbe(output.Stdout)
+}
+
+func parseWindowsProbe(data []byte) (*WorkerProbe, error) {
+	var evidence WorkerProbe
+	if err := json.Unmarshal(data, &evidence); err != nil {
+		return nil, fmt.Errorf("decode worker evidence: %w", err)
+	}
+	switch evidence.Holder {
+	case "held":
+		for _, pid := range evidence.Pids {
+			if pid == 0 {
+				return nil, errors.New("worker evidence contains invalid pid")
+			}
+		}
+	case "free", "missing":
+		if len(evidence.Pids) != 0 {
+			return nil, errors.New("unheld worker evidence contains pids")
+		}
+	default:
+		return nil, fmt.Errorf("worker evidence lacks a valid ownership result: %q", evidence.Holder)
+	}
+	return &evidence, nil
+}
+
+// windowsMissingControl proves both an absent executable and an unheld root.
+// It never publishes a build; lack of a runnable helper remains unknown.
+func windowsMissingControl(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (bool, error) {
+	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "missing-control")
+	return interpretWindowsMissingControl(output, err)
+}
+
+func windowsMissingControlForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (bool, error) {
+	output, err := runWindowsWorkerProbe(executor, locator, root, "missing-control", true)
+	return interpretWindowsMissingControl(output, err)
+}
+
+func interpretWindowsMissingControl(output core.CommandOutput, err error) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	if output.Status != 0 {
+		return false, fmt.Errorf("missing-control failed: %s", output.Stderr)
+	}
+	switch strings.TrimSpace(string(output.Stdout)) {
+	case "missing":
+		return true, nil
+	case "occupied":
+		return false, errors.New("worker root is occupied")
+	default:
+		return false, fmt.Errorf("invalid missing-control response %q", output.Stdout)
+	}
+}
+
+func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string) targets.ControlCommand {
+
 	return workerProbeScript(workerRoot).IntoCommand(func(script string) core.CommandSpec {
 		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 			WithPurpose("probe worker state")
@@ -966,4 +1121,48 @@ func failureChain(err error) []string {
 		err = next
 	}
 	return causes
+}
+
+// RunWindowsWorkerProbeOperation reads evidence without publication or downloads.
+func RunWindowsWorkerProbeOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string) (core.CommandOutput, error) {
+	return runWindowsWorkerProbe(executor, locator, root, mode, false)
+}
+
+// RunWindowsWorkerProbeForRecovery requests preparation only when the host helper is missing.
+func RunWindowsWorkerProbeForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string) (core.CommandOutput, error) {
+	return runWindowsWorkerProbe(executor, locator, root, mode, true)
+}
+
+func runWindowsWorkerProbe(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string, recovery bool) (core.CommandOutput, error) {
+	platform, err := TargetPlatform(locator, executor)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	snapshot := PinnedWorkerBinarySources.Get()
+	if snapshot == nil {
+		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
+	}
+	source := snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}].Availability
+	var digest string
+	switch value := source.(type) {
+	case WorkerBinaryAvailabilityRemote:
+		if err := ValidateWorkerSHA256(value.SHA256); err != nil {
+			return core.CommandOutput{}, err
+		}
+		digest = strings.ToLower(value.SHA256)
+	case WorkerBinaryAvailabilityLocal:
+		parent := filepath.Dir(value.Path)
+		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == "hel" && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
+			digest = strings.ToLower(filepath.Base(parent))
+		} else {
+			digest, err = core.WorkerExecutableDigest(value.Path)
+			if err != nil {
+				return core.CommandOutput{}, err
+			}
+		}
+	default:
+		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
+	}
+	runner := newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest)
+	return runner.run([]string{"windows-probe", "--root", root, "--mode", mode}, false, recovery)
 }

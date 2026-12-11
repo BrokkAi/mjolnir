@@ -1,6 +1,12 @@
 //go:build unix
 
 // Port of the Unix tests in mj-cli/src/daemon/wait_exit.rs.
+//
+// These need Unix file locks and file identity: a child inherits the
+// waiter's lock, and the waiter notices that its open lock file was unlinked
+// or replaced. A Windows lock is not inherited, an open file cannot be
+// replaced, and lockFileMatchesPath compares only existence there
+// (daemon_wait_exit_windows.go), so a Windows version needs its own tests.
 
 package cli
 

@@ -384,7 +384,7 @@ func readLiveSync(prepared *preparedSync, id string, file string, offset uint64,
 	if err != nil {
 		return nil, err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	end := offset + length
 	if end < offset {
 		return nil, errors.New("range overflow")
