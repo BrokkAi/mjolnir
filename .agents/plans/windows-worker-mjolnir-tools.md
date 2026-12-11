@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Prepared Windows MCP registration, Claude tool-boundary mailbox, Codex turn-end mailbox, monitor and project-memory gates after isolated live proofs. Review gate remains closed until Windows child cleanup lands and a clean review permits a push; Kimi history registration remains closed. Native endpoint and profile tests and cross-target staging tests pass.
+
 - [ ] (2026-12-11) Windows harness launch uses the account environment rather than the SSH process environment (#2043). Native and isolated Codex/Claude checks confirm Git Bash loads its hook, Git runs, and review-enabled launches retain MJ_REVIEW_GATE. The native fixture locates Git through the test process PATH but runs Bash with the account block; remaining integration gates await their live checks and review.
 
 - [ ] (2026-12-11) The target-aware setter writes the overriding spelling, so the Windows launch environment has canonical BASH_ENV names. Native coverage checks those values; Git Bash sourcing with inherited SSH variables remains a separate issue, and live integration acceptance is pending.
@@ -70,13 +72,15 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/9f349803de056c639c9da6c792711633/recon.md`, not checked in); plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/dba2eb3b72e9353b7820ed909f8a6de9/windows-tools-review.md` of that session's clone).
 - [ ] Milestone 1: transport clients and native path helpers updated; Windows integrations remain gated pending Milestone 2; Linux and Windows MCP, mailbox and path tests pass. Remaining: port applicable worker endpoint fixtures and finish milestone validation. One local transport on every platform for the MCP stdio client, the history client, the mailbox hook and the root-owner probe; `supportsWorkerIntegrations()` removed; endpoint and mailbox test fixtures ported so they run natively on Windows.
-- [ ] Milestone 2: live check pending managed-harness Milestone 2 on master; target-aware staging of MCP registrations and hooks for Windows (root `hel.exe` path, Windows paths, no POSIX shell); the launch gates removed. Live check waits for the managed-harness track's Milestone 2 on `master`.
+- [ ] Milestone 2: managed-harness M2 is on master; target-aware registrations and the Claude and Codex mailbox delivery paths passed isolated live checks. The pre-push review gate and Kimi history remain gated pending their separate live proofs.
 - [ ] Milestone 3: children (create, park, wake, close and clean up), session messages, `mj-util` including its monitor, and mailbox delivery, end to end on `minastirith`.
 - [ ] Milestone 4: implement Windows GitHub CLI credential handling for harnesses (#1796); reviewer capture, pre-push review gate, and our own Windows path matching for the Git sandbox and `gh` rules; enforcement checked against the pinned harnesses; hook tests ported to Windows.
 - [ ] Milestone 5: project memory for new Windows sessions (the initial seed over Windows commands).
 
 
 ## Surprises & Discoveries
+
+- Opening the integration path also reached Claude home exclusion and Unix-only tool-cache setup. The existing account-home selector preserves USERPROFILE on Windows, and the independent tool-cache predicate keeps its cache link disabled there; native tests cover both.
 
 - Observation: Windows can give consecutive utility cache accesses equal clock readings, so timestamp-only eviction can remove the entry just used. One lock-owned sequence now orders cache accesses; wall time still determines expiry.
 - Observation: Git for Windows passes a local drive-path push destination to a hook with doubled backslashes. The hook normalizes drive and UNC separators on Windows before comparing destinations, and hashes the configured fetch URL for existing stacked-review identity; different destinations remain distinct.
@@ -99,6 +103,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (tools implementer, 2026-12-11): keep Windows Git sandbox and gh approvals gated while opening verified tool, mailbox and memory integrations. Keep the independent Windows tool-cache gate, use the existing account-home choice for Claude instruction exclusion, and leave Kimi history staging closed pending its own proof.
 
 - Decision (parent, 2026-12-11): align Windows harness launch with the Unix account environment, using the existing non-inheriting Windows account environment rather than filtering SSH variables individually (#2043).
 

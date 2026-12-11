@@ -752,10 +752,10 @@ func (*windowsLaunchHost) CancellationRequestedWithoutDeadline() bool { return f
 func (*windowsLaunchHost) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
 // A Windows worker binds no helper sockets, so a staged profile must not name
-// any: the mailbox hook, the review MCP and the Kimi history MCP would each
-// point the harness at a server that is not there.
-func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testing.T) {
-	const test = "TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi"
+// the Claude mailbox hook and Windows launch integration grants. Kimi history
+// registration remains gated until its live validation.
+func TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi(t *testing.T) {
+	const test = "TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi"
 	const marker = "MJ_TEST_WINDOWS_STAGING"
 	if _, ok := os.LookupEnv(marker); !ok {
 		dir := t.TempDir()
@@ -792,6 +792,8 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 			WorkspacePrefix: ".local/share/hel/workspaces",
 		}, id))
 		session := store.CheckpointTestSession(id)
+		// Memory seeding is exercised separately; this fixture has no store runner.
+		session.NoProjectMemory = true
 		session.LastProfile = "agent"
 		session.HarnessKind = kind
 		session.NativeSessionID = nil
@@ -830,11 +832,10 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 			body, _ := io.ReadAll(entries)
 			unpacked[strings.TrimSuffix(strings.TrimPrefix(header.Name, "./"), "/")] = string(body)
 		}
-		for _, text := range []string{unpacked["settings.json"], unpacked["mcp.json"]} {
-			for _, helper := range []string{"mailbox-hook", "memory-mcp", "MJOLNIR_MAILBOX_HOOK", "hel.exe", "control.sock"} {
-				if strings.Contains(text, helper) {
-					t.Fatalf("%v staged %s: %s", kind, helper, text)
-				}
+		if kind == core.HarnessKindClaude {
+			settings := unpacked["settings.json"]
+			if !strings.Contains(settings, "mailbox-hook") || !strings.Contains(settings, "hel.exe") {
+				t.Fatalf("Claude mailbox hook missing from staged settings: %s", settings)
 			}
 		}
 		own := unpacked["mcp.json"]
@@ -852,8 +853,8 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 		launchPath := filepath.Join(dir, "launch.json")
 		workerLaunchMust(t, os.WriteFile(launchPath, launchBody, 0o666))
 		launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(launchPath))
-		if launch.AgentMailboxesEnabled || launch.ReviewerLaunch != nil {
-			t.Fatalf("%v: mailboxes or a reviewer launch", kind)
+		if !launch.AgentMailboxesEnabled || launch.ReviewerLaunch != nil {
+			t.Fatalf("%v: mailboxes=%v reviewer=%v", kind, launch.AgentMailboxesEnabled, launch.ReviewerLaunch)
 		}
 		if launch.ProjectMemory != nil {
 			t.Fatalf("%v: project memory", kind)
@@ -866,8 +867,11 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 		if !slices.Equal(launch.BridgeArgs, args) {
 			t.Fatalf("%v: bridge args %q", kind, launch.BridgeArgs)
 		}
-		// No Mjolnir MCP server or launch record exists to mark.
-		for _, name := range []string{core.SessionMessageMCPEnv, core.SessionRawLaunchRecordEnv} {
+		// The message grant is present; keep the independently owned raw-record assertion.
+		if launch.Environment[core.SessionMessageMCPEnv] != "1" {
+			t.Fatal("message MCP grant missing")
+		}
+		for _, name := range []string{core.SessionRawLaunchRecordEnv} {
 			if _, present := launch.Environment[name]; present {
 				t.Fatalf("%s is set", name)
 			}

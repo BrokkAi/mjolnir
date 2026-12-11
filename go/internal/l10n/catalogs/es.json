@@ -3648,6 +3648,7 @@
     "This ACP harness does not expose compatible plan/default modes.": "Este harness ACP no expone modos plan/default compatibles.",
     "This Codex ACP version does not expose collaboration_mode with plan/default values.": "Esta versión de Codex ACP no expone collaboration_mode con los valores plan/default.",
     "This Grok Build version does not expose compatible plan/default modes.": "Esta versión de Grok Build no expone modos plan/default compatibles.",
+    "This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The pre-push review gate, Git sandbox, and gh approval rules are not yet available.": "Esta sesión de Windows se ejecuta directamente en el repositorio seleccionado, no en un clon administrado. Las herramientas de Mjolnir y la memoria del proyecto están disponibles para los agentes compatibles. Codex recibe los mensajes del buzón al final del turno. La revisión antes de push, el aislamiento de Git y las reglas de aprobación de gh aún no están disponibles.",
     "This action is available in the web viewer.": "Esta acción está disponible en el visor web.",
     "This action is unavailable here.": "Esta acción no está disponible aquí.",
     "This agent does not accept images; only text can be pasted": "Este agente no acepta imágenes; solo se puede pegar texto",

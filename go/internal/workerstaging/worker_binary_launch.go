@@ -467,9 +467,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		}
 	}
 	var memory *core.ProjectMemoryLaunchConfig
-	// A Windows worker binds no helper sockets, so it has no project memory
-	// replica or history server to point at.
-	if !session.NoProjectMemory && !backend.HostOS().IsWindows() {
+	if !session.NoProjectMemory {
 		memory = &projectMemory
 	}
 	ApplyClaudeSetupTokenForTarget(environment, profile.Kind, core.ClaudeOauthTokenPath(session.LastProfile), backend.HostOS())
