@@ -1569,6 +1569,12 @@ func (c *RelayClient) AttachmentPresence(ctx context.Context, images []core.Atta
 }
 
 func (c *RelayClient) Submit(ctx context.Context, commandID string, command core.RelayCommand) (uint64, error) {
+	// A worker older than RelayNoticeWordsProtocol refuses a recorded notice
+	// with a field it does not know: it is sent the English text alone.
+	if notice, ok := command.(core.RelayCommandRecordNotice); ok && notice.Words != nil && c.protocolVersion < core.RelayNoticeWordsProtocol {
+		notice.Words = nil
+		command = notice
+	}
 	if prompt, ok := command.(core.RelayCommandPrompt); ok {
 		// The attachment module reads the unstable ACP schema; the two share
 		// the wire form, so the prompt crosses by its JSON.

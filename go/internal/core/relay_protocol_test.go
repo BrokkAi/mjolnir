@@ -1264,8 +1264,8 @@ func TestDesynchronizedDetailUnreadableHistoryFlag(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != 117 || RelayRetireFinishedKeysProtocol != 117 {
-		t.Fatalf("protocol version = %d, retirement gate = %d; want 117", RelayProtocolVersion, RelayRetireFinishedKeysProtocol)
+	if RelayProtocolVersion != 118 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, retirement gate = %d, notice words = %d; want 118, 117, 118", RelayProtocolVersion, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {
