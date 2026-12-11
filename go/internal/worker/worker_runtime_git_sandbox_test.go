@@ -36,7 +36,7 @@ type gitSandboxRepositories struct {
 // worktree, built by real Git.
 func gitSandboxTestRepositories(t *testing.T) gitSandboxRepositories {
 	t.Helper()
-	base, err := filepath.EvalSymlinks(t.TempDir())
+	base, err := core.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1117,7 +1117,7 @@ func TestPreparingGitAdminDirsLeavesWhateverIsAlreadyThere(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("bubblewrap materializes the missing paths on Linux only")
 	}
-	commonDir, err := filepath.EvalSymlinks(t.TempDir())
+	commonDir, err := core.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

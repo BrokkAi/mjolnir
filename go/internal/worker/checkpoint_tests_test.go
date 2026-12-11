@@ -805,7 +805,7 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 	assertParentOnly()
 
 	checkpointTestsMust(t, os.RemoveAll(module))
-	checkpointTestsMust(t, os.Symlink(repo, module))
+	checkpointTestsMust(t, core.InstallDirectoryLink(repo, module))
 	assertParentOnly()
 }
 

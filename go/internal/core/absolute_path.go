@@ -6,7 +6,6 @@ package core
 import (
 	"errors"
 	"io/fs"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -74,9 +73,11 @@ func Canonicalize(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return "", err
-	}
-	return resolveJunctions(resolved)
+	return resolveLinks(absolute)
 }
+
+// EvalSymlinks is filepath.EvalSymlinks with Windows junctions resolved too:
+// the path with every link in it replaced by what it leads to. Code outside
+// this package calls this, never filepath's, which fails on Windows for any
+// path that passes through a junction (see that platform's resolveLinks).
+func EvalSymlinks(path string) (string, error) { return resolveLinks(path) }

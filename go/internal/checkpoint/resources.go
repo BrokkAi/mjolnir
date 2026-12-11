@@ -18,6 +18,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // maxEntries is the most entries a resource archive may hold.
@@ -144,7 +146,7 @@ func isSafeArchivePath(path string) bool {
 
 // ensureNotSymlink refuses a destination path that is a symbolic link.
 func ensureNotSymlink(path string) error {
-	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if info, err := os.Lstat(path); err == nil && core.ModeIsLink(info.Mode()) {
 		return fmt.Errorf("resource destination is a symbolic link: %s", path)
 	}
 	return nil
@@ -191,7 +193,7 @@ func ensureSafeParent(root, parent string) error {
 	current := root
 	for _, name := range pathNames(relative) {
 		current = filepath.Join(current, name)
-		if info, err := os.Lstat(current); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if info, err := os.Lstat(current); err == nil && core.ModeIsLink(info.Mode()) {
 			return fmt.Errorf("resource destination traverses symbolic link: %s", current)
 		}
 	}

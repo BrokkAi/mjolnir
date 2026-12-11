@@ -293,7 +293,7 @@ func LinkSharedLogin(home string, login *SharedLogin) error {
 }
 
 func removeLink(path string) error {
-	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if info, err := os.Lstat(path); err == nil && core.ModeIsLink(info.Mode()) {
 		if err := installRemoveFile(path); err != nil {
 			return fmt.Errorf("remove the earlier link %s: %w", path, rustIOError(err))
 		}
@@ -1128,7 +1128,7 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 			// session an earlier release started there, is replaced by a
 			// directory of its own. Copying through it would write this
 			// stage over the person's own configuration.
-			if info, err := os.Lstat(profileHome); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			if info, err := os.Lstat(profileHome); err == nil && core.ModeIsLink(info.Mode()) {
 				if err := installRemoveFile(profileHome); err != nil {
 					return fmt.Errorf("unlink the earlier session's profile home link %s: %w", profileHome, rustIOError(err))
 				}

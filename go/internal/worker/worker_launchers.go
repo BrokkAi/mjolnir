@@ -141,7 +141,7 @@ func installLaunchers(bin string, names ...string) error {
 
 func linkLauncher(self, target string) error {
 	if info, err := os.Lstat(target); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
+		if core.ModeIsLink(info.Mode()) {
 			return fmt.Errorf("session launcher %s is a symbolic link", target)
 		}
 		if executable, err := os.Stat(self); err == nil && os.SameFile(info, executable) {

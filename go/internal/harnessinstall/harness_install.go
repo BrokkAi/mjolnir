@@ -133,7 +133,7 @@ type ManagedHarness struct {
 // no root is recorded and the provenance proof stays inactive rather
 // than judging against a path the kernel never reports.
 func resolvedInstallRoot(install string) string {
-	resolved, err := filepath.EvalSymlinks(install)
+	resolved, err := core.EvalSymlinks(install)
 	if err != nil {
 		slog.Warn("could not resolve the harness install root; lazy-helper provenance is off for this launch", "path", install, "error", err)
 		return ""
@@ -2400,8 +2400,8 @@ func nodePathIsInCache(node, root string) bool {
 	if core.IsWithin(absolute, root) {
 		return true
 	}
-	resolvedNode, nodeErr := filepath.EvalSymlinks(absolute)
-	resolvedRoot, rootErr := filepath.EvalSymlinks(root)
+	resolvedNode, nodeErr := core.EvalSymlinks(absolute)
+	resolvedRoot, rootErr := core.EvalSymlinks(root)
 	return nodeErr == nil && rootErr == nil && core.IsWithin(resolvedNode, resolvedRoot)
 }
 

@@ -272,7 +272,7 @@ func TestReloadCommitNeverCapturesSharedOrStrippedLogins(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "credentials"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(dir, "credentials"), filepath.Join(home, "credentials")); err != nil {
+	if err := core.InstallDirectoryLink(filepath.Join(dir, "credentials"), filepath.Join(home, "credentials")); err != nil {
 		t.Fatal(err)
 	}
 	expectNone(core.HarnessKindKimi)
@@ -1117,7 +1117,7 @@ func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *tes
 	if err := os.RemoveAll(filepath.Join(root, "home")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(external, filepath.Join(root, "home")); err != nil {
+	if err := core.InstallDirectoryLink(external, filepath.Join(root, "home")); err != nil {
 		t.Fatal(err)
 	}
 	if err := commitPendingReload(root, &pending); err != nil {
@@ -1406,7 +1406,7 @@ func TestReloadCommitOrphanSweepRefusesALinkedCandidatesRoot(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
 	reloadCommitWrite(t, filepath.Join(outside, "keep"), "outside data")
-	if err := os.Symlink(outside, filepath.Join(root, core.ReloadCandidatesDir)); err != nil {
+	if err := core.InstallDirectoryLink(outside, filepath.Join(root, core.ReloadCandidatesDir)); err != nil {
 		t.Fatal(err)
 	}
 	// The sweep is garbage collection; refusing to follow the link must

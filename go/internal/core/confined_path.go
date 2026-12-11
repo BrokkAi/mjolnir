@@ -19,19 +19,8 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"runtime"
 	"unicode/utf8"
 )
-
-// ModeIsLink reports whether mode, as Lstat or a directory entry gives it,
-// is a link that an operation on the name would follow: a symbolic link, or
-// on Windows a junction or volume mount point. Go reports those as irregular
-// rather than as symbolic links, and unlike a symbolic link they need no
-// privilege to create (#2026), so every check that refuses to follow a link
-// asks here instead of testing fs.ModeSymlink itself.
-func ModeIsLink(mode fs.FileMode) bool {
-	return mode&fs.ModeSymlink != 0 || (runtime.GOOS == "windows" && mode&fs.ModeIrregular != 0)
-}
 
 // RejectSymlinks refuses `relative` below `root` when `root`, or any part of
 // `relative` under it, is a symbolic link. With `missingAllowed`, the check

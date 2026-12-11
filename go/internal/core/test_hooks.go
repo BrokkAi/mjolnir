@@ -276,39 +276,6 @@ func replaceFakeFile(path, program string) {
 	}
 }
 
-// InstallDirectoryLink makes link a second name for the directory target, for
-// a test that plants a link the code under test must refuse or resolve. It is
-// a symbolic link on Unix and a junction on Windows: a junction needs no
-// privilege, where a Windows symbolic link needs Developer Mode or elevation,
-// so it is also the link an ordinary Windows user can plant (#2026).
-func InstallDirectoryLink(target, link string) error {
-	if runtime.GOOS != "windows" {
-		return os.Symlink(target, link)
-	}
-	output, err := Capture(context.Background(), exec.Command("cmd", "/c", "mklink", "/J", link, target))
-	if err != nil {
-		return fmt.Errorf("create junction %s: %w", link, err)
-	}
-	if !output.Status.Success() {
-		return fmt.Errorf("create junction %s: %s%s", link, output.Stdout, output.Stderr)
-	}
-	return nil
-}
-
-// InstallFileLink plants link as a second name for the file target, for a test
-// of code that must not write, edit or delete through to another file. On Unix
-// it is a symbolic link, which the code can see and must refuse: refusable is
-// true. An ordinary Windows user cannot create a file symbolic link, only a
-// hard link, which nothing can tell from the file itself, so refusable is
-// false there and the test checks the property that matters either way: the
-// other file is as it was.
-func InstallFileLink(target, link string) (refusable bool, err error) {
-	if runtime.GOOS != "windows" {
-		return true, os.Symlink(target, link)
-	}
-	return false, os.Link(target, link)
-}
-
 // POSIXShellPath is a path on this machine as POSIXShell spells it, for a
 // script that plays a POSIX target here: the same on Unix; on Windows the
 // shell's own physical spelling of it.

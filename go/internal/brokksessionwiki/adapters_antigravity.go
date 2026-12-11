@@ -106,7 +106,7 @@ func antigravitySources(dir string) ([]string, error) {
 		case err == nil:
 		case errors.Is(err, fs.ErrNotExist):
 			for node := path; !cdaSamePath(node, dir); {
-				if linkInfo, err := os.Lstat(node); err == nil && linkInfo.Mode()&fs.ModeSymlink != 0 {
+				if linkInfo, err := os.Lstat(node); err == nil && core.ModeIsLink(linkInfo.Mode()) {
 					return nil, fmt.Errorf("unreadable transcript symlink in %s", path)
 				}
 				parent, ok := cdaParent(node)

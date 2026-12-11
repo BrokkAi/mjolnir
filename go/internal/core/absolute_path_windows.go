@@ -25,53 +25,78 @@ func absolutePathWindows(path string) (string, error) {
 	return syscall.FullPath(path)
 }
 
-// resolveJunctions replaces each junction in path, a path
-// filepath.EvalSymlinks has already resolved, with the directory it leads
-// to. EvalSymlinks stops at a junction: Go reports one as irregular, not as
-// a symbolic link. Canonicalize must resolve it all the same, because a
-// junction is the directory link an ordinary Windows user can create, and
-// two spellings of one directory have to compare equal (#2026).
+// resolveLinks is absolute with every symbolic link and junction in it
+// replaced by what it leads to, as realpath gives it.
 //
-// A volume mounted on a directory is a mount point with no drive letter
-// path to substitute, so it stays as written: it is that volume's only name.
-func resolveJunctions(path string) (string, error) {
+// filepath.EvalSymlinks cannot do this on Windows. Go reports a junction as
+// irregular, not as a symbolic link, so EvalSymlinks does not resolve one,
+// and it fails with ERROR_PATH_NOT_FOUND for any path that passes through
+// one. A junction is the directory link an ordinary Windows user can create,
+// and it is common on real machines (a profile folder moved to another
+// drive), so the walk here resolves both kinds itself (#2026).
+//
+// A volume mounted on a directory is a mount point with no drive letter path
+// to substitute, so it stays as written: it is that volume's only name.
+//
+// A relative path is resolved from the working directory, so the answer is
+// always absolute.
+func resolveLinks(path string) (string, error) {
+	absolute, err := AbsolutePath(path)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(absolute, `\\?\`) {
+		return filepath.EvalSymlinks(absolute)
+	}
 	// The bound filepath.EvalSymlinks itself puts on a chain of links.
 	const maxLinks = 255
-	for range maxLinks {
-		volume := filepath.VolumeName(path)
-		names := strings.Split(strings.Trim(path[len(volume):], `\`), `\`)
-		current := volume + `\`
-		resolved := false
-		for index, name := range names {
-			if name == "" {
-				continue
-			}
-			current = filepath.Join(current, name)
-			info, err := os.Lstat(current)
-			if err != nil {
-				return "", err
-			}
-			if info.Mode()&fs.ModeIrregular == 0 {
-				continue
-			}
-			target, err := os.Readlink(current)
-			if err != nil {
-				// A reparse point that is no link (it has no target to read).
-				continue
-			}
-			if drive := filepath.VolumeName(target); len(drive) != 2 || drive[1] != ':' {
-				continue
-			}
-			next, err := filepath.EvalSymlinks(filepath.Join(append([]string{target}, names[index+1:]...)...))
-			if err != nil {
-				return "", err
-			}
-			path, resolved = next, true
-			break
+	links := 0
+	path = absolute
+restart:
+	volume := filepath.VolumeName(path)
+	names := strings.FieldsFunc(path[len(volume):], func(r rune) bool { return r == '\\' || r == '/' })
+	resolved := volume + `\`
+	mounted := false
+	for index, name := range names {
+		switch name {
+		case ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
 		}
-		if !resolved {
-			return path, nil
+		candidate := filepath.Join(resolved, name)
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			return "", err
 		}
+		if !ModeIsLink(info.Mode()) {
+			resolved = candidate
+			continue
+		}
+		target, err := os.Readlink(candidate)
+		if err != nil {
+			// A reparse point with no target to read is no link.
+			resolved = candidate
+			continue
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(resolved, target)
+		}
+		if drive := filepath.VolumeName(target); info.Mode()&fs.ModeSymlink == 0 && (len(drive) != 2 || drive[1] != ':') {
+			resolved, mounted = candidate, true
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", &fs.PathError{Op: "canonicalize", Path: absolute, Err: errors.New("too many links")}
+		}
+		path = filepath.Join(append([]string{target}, names[index+1:]...)...)
+		goto restart
 	}
-	return "", &fs.PathError{Op: "canonicalize", Path: path, Err: errors.New("too many links")}
+	if mounted {
+		return resolved, nil
+	}
+	// No link is left, so this only gives each name its stored spelling
+	// (letter case, long names), as it does off Windows.
+	return filepath.EvalSymlinks(resolved)
 }

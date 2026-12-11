@@ -1039,7 +1039,7 @@ func checkpointExists(path string) bool {
 
 // checkpointIsSymlink reports a symbolic link in Lstat information.
 func checkpointIsSymlink(info fs.FileInfo) bool {
-	return info.Mode()&fs.ModeSymlink != 0
+	return core.ModeIsLink(info.Mode())
 }
 
 // checkpointDebugString renders text as Rust's `{:?}` does for a str.

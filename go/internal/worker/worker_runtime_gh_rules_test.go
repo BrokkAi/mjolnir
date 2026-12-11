@@ -269,7 +269,7 @@ func TestProfileAndConfigSymlinksAreNeverModified(t *testing.T) {
 	sourceConfig := filepath.Join(source, "config.toml")
 	original := "[permission]\ndeny = [\"Bash(rm *)\"]\n"
 	ghRulesWrite(t, sourceConfig, original)
-	if err := os.Symlink(source, filepath.Join(root, "profile")); err != nil {
+	if err := core.InstallDirectoryLink(source, filepath.Join(root, "profile")); err != nil {
 		t.Fatal(err)
 	}
 	environment := map[string]string{}

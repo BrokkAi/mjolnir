@@ -1021,7 +1021,7 @@ func openWireFile(path string) (*os.File, error) {
 }
 
 func ensureRegularFile(metadata os.FileInfo, path string, label string) error {
-	if metadata.Mode()&os.ModeSymlink != 0 || !metadata.Mode().IsRegular() {
+	if core.ModeIsLink(metadata.Mode()) || !metadata.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file: %s", label, path)
 	}
 	return nil

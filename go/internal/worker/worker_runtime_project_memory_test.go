@@ -403,7 +403,7 @@ func TestASymlinkedRetiredSeedDirectoryIsNotFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	memoryRecordWrite(t, filepath.Join(outside, "keep.md"), "keep")
-	if err := os.Symlink(outside, filepath.Join(temp, ".retired-memory-seeds")); err != nil {
+	if err := core.InstallDirectoryLink(outside, filepath.Join(temp, ".retired-memory-seeds")); err != nil {
 		t.Fatal(err)
 	}
 	if err := prepareProjectMemory(&memory, "session"); err != nil {

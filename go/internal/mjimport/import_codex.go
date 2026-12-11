@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -181,7 +180,7 @@ func (w *namedCodexWalk) walk(directory string, depth int, viaSymlink *string) e
 		rolloutID, hasRolloutID := codexRolloutIDFromPath(path)
 		namesSession := hasRolloutID && rolloutID == w.sessionID
 		maySession := !hasRolloutID || rolloutID == w.sessionID
-		if metadata.Mode()&fs.ModeSymlink != 0 {
+		if core.ModeIsLink(metadata.Mode()) {
 			if target, err := os.Stat(path); err == nil && target.IsDir() {
 				if depth < codexRolloutDepth {
 					via := viaSymlink
@@ -512,7 +511,7 @@ func collectCodexCandidatePaths(
 		if err != nil {
 			return importIOError(err)
 		}
-		if metadata.Mode()&fs.ModeSymlink != 0 {
+		if core.ModeIsLink(metadata.Mode()) {
 			continue
 		}
 		if metadata.IsDir() {

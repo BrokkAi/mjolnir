@@ -35,11 +35,11 @@ func TestAmbientPathOverrideIsCaseInsensitiveAndResolvesBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer prepared.Release()
-	got, err := filepath.EvalSymlinks(prepared.Spec.Command)
+	got, err := core.EvalSymlinks(prepared.Spec.Command)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := filepath.EvalSymlinks(executable)
+	want, err := core.EvalSymlinks(executable)
 	if err != nil {
 		t.Fatal(err)
 	}

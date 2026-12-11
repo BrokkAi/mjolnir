@@ -168,7 +168,7 @@ enabled = false
 	if !ok {
 		t.Fatal("set MJ_WORKER_BINARY to the portable worker")
 	}
-	worker, err := filepath.EvalSymlinks(workerPath)
+	worker, err := core.EvalSymlinks(workerPath)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -304,7 +304,7 @@ func kimiIndexedCandidates(home string, sessions string) ([]kimiScanCandidate, e
 		if err != nil {
 			continue
 		}
-		if metadata.Mode()&fs.ModeSymlink != 0 || !metadata.IsDir() {
+		if core.ModeIsLink(metadata.Mode()) || !metadata.IsDir() {
 			continue
 		}
 		canonicalSessionPath, err := importCanonicalize(session.sessionPath)

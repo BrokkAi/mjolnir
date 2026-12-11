@@ -3000,10 +3000,10 @@ func TestResolvedInstallRootFollowsSymlinksAndRefusesMissingPaths(t *testing.T) 
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "cache-link")
-	if err := os.Symlink(real, link); err != nil {
+	if err := core.InstallDirectoryLink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	want, err := filepath.EvalSymlinks(real)
+	want, err := core.EvalSymlinks(real)
 	if err != nil {
 		t.Fatal(err)
 	}

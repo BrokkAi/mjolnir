@@ -194,7 +194,7 @@ func TestAFailedRawConversionPreservesBundleContextAndCheckpoint(t *testing.T) {
 	// checkout that converts has to have one, with its base pushed.
 	NetworkRemoteFor(t, repository)
 	session := ManagedWorktreeSession(repository, sessionID)
-	canonicalRepository, err := filepath.EvalSymlinks(repository)
+	canonicalRepository, err := core.EvalSymlinks(repository)
 	requireNoError(t, err)
 	bundle := core.ProjectBundle{
 		PrimaryRepo: "bifrost-source",

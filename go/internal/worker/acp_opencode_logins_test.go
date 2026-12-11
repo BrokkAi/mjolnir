@@ -191,13 +191,23 @@ func TestASessionDatabaseReachedThroughALinkIsRefusedAndLeftAlone(t *testing.T) 
 		if err := os.MkdirAll(filepath.Dir(planted), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(filepath.Join(root, "other", link), planted); err != nil {
+		// The database itself is a file link, which on Windows is a hard
+		// link nothing can tell from the file; the directories above it are
+		// links the preparation can see on every platform. Either way the
+		// other database keeps its one login.
+		refusable := true
+		if linked := filepath.Join(root, "other", link); link == ".data/opencode/opencode.db" {
+			refusable, err = core.InstallFileLink(linked, planted)
+		} else {
+			err = core.InstallDirectoryLink(linked, planted)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 
 		_, err = importedLoginsPrepare(environment)
 
-		if err == nil || !strings.Contains(err.Error(), "refusing to change OpenCode logins") {
+		if refusable && (err == nil || !strings.Contains(err.Error(), "refusing to change OpenCode logins")) {
 			t.Fatalf("%s: %v", link, err)
 		}
 		var rows int64
