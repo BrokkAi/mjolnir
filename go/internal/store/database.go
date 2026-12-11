@@ -40,7 +40,8 @@ const subagentReportMarksRevision int64 = 191
 const agentTextWatermarkRevision int64 = 192
 const finishedPinRevision int64 = 193
 const sessionNoticeWordsRevision int64 = 194
-const schemaVersion int64 = sessionNoticeWordsRevision
+const sessionFailureFactsRevision int64 = 195
+const schemaVersion int64 = sessionFailureFactsRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

@@ -473,6 +473,10 @@ func ViewerSnapshotFromConfigRecords(
 				launchError = &publicError
 			}
 		}
+		var launchErrorKind core.SessionFailureKind
+		if launchError != nil {
+			launchErrorKind = session.FailureKind()
+		}
 		var reviewUnavailable *string
 		if reason, ok := session.ReviewUnavailable(); ok {
 			reviewUnavailable = &reason
@@ -535,6 +539,7 @@ func ViewerSnapshotFromConfigRecords(
 			// owes the person a reason, so the controller's safe sentence is
 			// published whatever state the session is in (#1081).
 			LaunchError:               launchError,
+			LaunchErrorKind:           launchErrorKind,
 			ReviewTrigger:             review.Trigger(),
 			ReviewCount:               len(review.Reviewers),
 			ReviewUnavailable:         reviewUnavailable,
@@ -827,6 +832,9 @@ type ViewerSession struct {
 	// sessions`/`mj wait` can show the reason instead of a bare "failed to
 	// launch".
 	LaunchError *string `json:"launch_error,omitempty" serde:"default"`
+	// LaunchErrorKind is what kind of failure LaunchError is, when the
+	// controller recorded one: readers decide by it, never by the text.
+	LaunchErrorKind core.SessionFailureKind `json:"launch_error_kind,omitempty" serde:"default"`
 	// StorageProblem is "disk full: precision-3260 has 0 B free on / ..."
 	// while the disk this session's target writes to is full. The daemon's
 	// storage owner decides; automatic recovery waits on the same fact.

@@ -726,7 +726,7 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 		}
 
 		public := fmt.Sprintf("%s: %s Reference lifecycle-test.", core.CloseFailurePrefix, failure.String())
-		_, err := controller.RecordFailedClose(sessionID, public, &failure)
+		_, err := controller.RecordFailedClose(sessionID, core.SessionFailureClose, public, &failure)
 		requireNoError(t, err)
 		retained, err := store.ReadDurableSessionRecord(sessionID)
 		requireNoError(t, err)

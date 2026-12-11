@@ -5898,6 +5898,49 @@ PRAGMA user_version=%[1]d;`, sessionNoticeWordsRevision))
 		}
 	}
 
+	// Compatible: a new narrow table. An older daemon never reads it, and
+	// when it writes sessions.last_error the row here no longer names that
+	// text, so readers ignore it (a fact counts only while its text is the
+	// session's last_error). The backfill is the one reader of the sentences
+	// earlier builds wrote: it gives their rows the kind those builds told
+	// by prefix. sessions is a small table (one row per session), and the
+	// scan reads no blob column.
+	if version < sessionFailureFactsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_failure_facts (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL
+);
+INSERT OR REPLACE INTO session_failure_facts(session_id, kind, text)
+SELECT session_id, kind, last_error FROM (
+    SELECT session_id, last_error, CASE
+        WHEN substr(last_error, 1, 29) = 'the suspension did not finish' THEN 'close'
+        WHEN substr(last_error, 1, 24) = 'the close did not finish' THEN 'close'
+        WHEN substr(last_error, 1, 14) = 'Restart failed' THEN 'restart'
+        WHEN substr(last_error, 1, 23) = 'the move did not finish' THEN 'move'
+        WHEN substr(last_error, 1, 87) = 'the container upgrade did not finish; its environment and recovery intent were retained' THEN 'container_upgrade'
+        WHEN substr(last_error, 1, 30) = 'the destruction did not finish' THEN 'destruction'
+        WHEN substr(last_error, 1, 31) = 'deferred target cleanup failed:' THEN 'deferred_cleanup'
+    END AS kind
+    FROM sessions WHERE last_error IS NOT NULL
+) WHERE kind IS NOT NULL;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, sessionFailureFactsRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

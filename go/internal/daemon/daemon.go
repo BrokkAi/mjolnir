@@ -441,21 +441,30 @@ const (
 	lifecycleKindStartupCleanup
 )
 
-func (l lifecycleKind) failurePrefix() string {
+// failureKind is the kind of failure this operation records on its session
+// when it does not finish, or empty for an operation that records none.
+func (l lifecycleKind) failureKind() core.SessionFailureKind {
 	switch l {
 	case lifecycleKindRestart:
-		return core.RestartFailurePrefix
+		return core.SessionFailureRestart
 	case lifecycleKindSuspend:
-		return core.CloseFailurePrefix
+		return core.SessionFailureClose
 	case lifecycleKindMove:
-		return core.MoveFailurePrefix
+		return core.SessionFailureMove
 	case lifecycleKindUpgradeContainer:
-		return core.ContainerUpgradeFailurePrefix
+		return core.SessionFailureContainerUpgrade
 	case lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
-		return core.DestructionFailurePrefix
+		return core.SessionFailureDestruction
 	default:
-		return l.label() + " failed"
+		return ""
 	}
+}
+
+func (l lifecycleKind) failurePrefix() string {
+	if kind := l.failureKind(); kind != "" {
+		return kind.Prefix()
+	}
+	return l.label() + " failed"
 }
 
 // Whether this operation is a destroy's teardown of the session, which a

@@ -142,6 +142,7 @@ func TestInterruptedParkedSuspendWithRawExportRestoresParkedOnCancel(t *testing.
 	lifecycleCRequireReceiptError(t, lifecycleCReadReceipt(t, workerRoot, core.WorkerSuspendRestart), accepted, "operation cancelled before parked capture")
 	_, recordErr := controller.RecordFailedClose(
 		sessionID,
+		core.SessionFailureClose,
 		"Suspend was interrupted during capture startup.",
 		lifecycleCReasonPointer(err),
 	)
@@ -603,7 +604,7 @@ func TestInterruptedSuspendHonorsDeadWorkersRefusalReceipt(t *testing.T) {
 	}
 	lifecycleCRequireReceiptError(t, lifecycleCReadReceipt(t, workerRoot, core.WorkerSuspendRestart), operation, "suspend was cancelled")
 	lifecycleCRequireAbsent(t, filepath.Join(workerRoot, core.WorkerSuspendRequest), "the suspend request")
-	_, err = controller.RecordFailedClose(sessionID, "cancelled suspend is pending", reason)
+	_, err = controller.RecordFailedClose(sessionID, core.SessionFailureClose, "cancelled suspend is pending", reason)
 	requireNoError(t, err)
 	lifecycleCRequireDurableState(t, sessionID, core.SessionStateClosing, "")
 	closingConsent, err := store.LoadClosingConsent(sessionID)

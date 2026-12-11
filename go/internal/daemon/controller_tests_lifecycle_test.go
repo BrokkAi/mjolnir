@@ -305,7 +305,7 @@ func TestFailedSuspensionReplacesStaleInternalErrorAndPreservesRecoveryData(t *t
 	}
 	target := core.DeepClone(record.Target)
 	reason := core.CloseFailurePrefix + "; see reference suspension-test"
-	recorded, err := ctl.RecordFailedClose(id, reason, nil)
+	recorded, err := ctl.RecordFailedClose(id, core.SessionFailureClose, reason, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
