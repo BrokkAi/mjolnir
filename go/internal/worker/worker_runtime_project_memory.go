@@ -117,7 +117,7 @@ func (r *memoryRecord) prepareSave(memory *core.ProjectMemoryLaunchConfig) (stri
 		err = closeErr
 	}
 	if err != nil {
-		os.Remove(temporary.Name())
+		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		return "", err
 	}
 	return temporary.Name(), nil
@@ -135,7 +135,7 @@ func (r *memoryRecord) save(memory *core.ProjectMemoryLaunchConfig) error {
 // temporary file is removed when that fails.
 func persistRecord(temporary string, memory *core.ProjectMemoryLaunchConfig) error {
 	if err := os.Rename(temporary, filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)); err != nil {
-		os.Remove(temporary)
+		core.RemoveLeftover(temporary, core.LeftoverScratch)
 		return err
 	}
 	return core.SyncDirectory(memory.BaselineRoot)
@@ -266,16 +266,16 @@ func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id st
 		return "", err
 	}
 	if !tools.IsEmpty() {
-		os.Remove(pending)
+		core.RemoveLeftover(pending, core.LeftoverScratch)
 		return core.ProjectMemoryDeliveryOutcomeBusy, nil
 	}
 	replica, err := snapshotMemoryDocuments(memory.Root)
 	if err != nil {
-		os.Remove(pending)
+		core.RemoveLeftover(pending, core.LeftoverScratch)
 		return "", err
 	}
 	if !maps.Equal(replica.Files, handoutTree.Files) {
-		os.Remove(pending)
+		core.RemoveLeftover(pending, core.LeftoverScratch)
 		record.Base = handoutTree
 		record.BaseVersion = nil
 		record.Handout = nil
@@ -351,7 +351,7 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 		if err != nil {
 			return err
 		}
-		defer os.RemoveAll(temporary)
+		defer core.RemoveAllLeftover(temporary, core.LeftoverScratch)
 		if info, err := os.Stat(seed); err == nil && info.IsDir() {
 			if projectMemoryPathExists(memory.BaselineRoot) {
 				if err := core.RemoveDirAllChecked(memory.BaselineRoot); err != nil {
@@ -362,7 +362,7 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 			if err != nil {
 				return err
 			}
-			defer os.RemoveAll(baseline)
+			defer core.RemoveAllLeftover(baseline, core.LeftoverScratch)
 			if err := copyReloadOverlay(seed, temporary); err != nil {
 				return err
 			}
@@ -399,7 +399,7 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 		if err != nil {
 			return err
 		}
-		defer os.RemoveAll(baseline)
+		defer core.RemoveAllLeftover(baseline, core.LeftoverScratch)
 		tree, err := snapshotMemoryDocuments(memory.Root)
 		if err != nil {
 			return err

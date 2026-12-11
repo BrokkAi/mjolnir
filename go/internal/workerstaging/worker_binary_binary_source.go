@@ -774,7 +774,7 @@ func recordBuildPin(cacheRoot, buildID, arch string, requirement WorkerBinaryReq
 		if err != nil {
 			return err
 		}
-		defer os.Remove(staged.Name())
+		defer core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		if _, err := staged.WriteString(digest); err != nil {
 			staged.Close()
 			return err
@@ -908,7 +908,7 @@ func recordIndexedPin(cacheRoot, source, digest string) {
 		if err != nil {
 			return err
 		}
-		defer os.Remove(staged.Name())
+		defer core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		if _, err := staged.WriteString(digest); err != nil {
 			staged.Close()
 			return err
@@ -956,7 +956,7 @@ func CopyWorkerSourceToCache(source, cacheRoot string) (string, error) {
 	}
 	discard := func() {
 		temporary.Close()
-		os.Remove(temporary.Name())
+		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 	}
 	digest := sha256.New()
 	buffer := make([]byte, 128*1024)
@@ -1008,7 +1008,7 @@ func PublishCachedWorker(temporary *os.File, cacheRoot, digest string) (string, 
 	temporary.Close()
 	// The temporary name never becomes the artifact: publication links it
 	// under the artifact's name, as persist_noclobber does.
-	defer os.Remove(name)
+	defer core.RemoveLeftover(name, core.LeftoverScratch)
 	if err := core.VerifyUnpublishedWorkerBuild(name); err != nil {
 		return "", err
 	}

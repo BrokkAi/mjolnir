@@ -49,11 +49,19 @@ linters:
         - -QF*
   exclusions:
     rules:
-      # Cleanup whose failure the caller cannot act on: closing, rolling
-      # back a transaction that already failed, removing a temporary file.
-      # Check Close where it can lose data (a file being written) by hand.
+      # Cleanup whose failure the caller cannot act on: closing, and rolling
+      # back a transaction that already failed (Rollback after Commit
+      # returns sql.ErrTxDone). Check Close where it can lose data (a file
+      # being written) by hand.
       - linters: [errcheck]
-        text: "Error return value of .(\\S+\\.(Close|Rollback)|os\\.Remove(All)?). is not checked"
+        text: "Error return value of .\\S+\\.(Close|Rollback). is not checked"
+      # Production code reports a failed removal through
+      # core.RemoveLeftover, because nothing sweeps temporary files later.
+      # A test's files live in its own temporary directory, which is
+      # removed after it, so a leftover there means nothing.
+      - linters: [errcheck]
+        path: _test\.go
+        text: "Error return value of .os\\.Remove(All)?. is not checked"
       - linters: [errcheck]
         path: _test\.go
         text: "Error return value of .\\S+\\.Shutdown. is not checked"

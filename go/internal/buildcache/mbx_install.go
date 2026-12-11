@@ -733,7 +733,7 @@ func stageLocalBinary(parent, binary string, executor core.CommandExecutor) (sta
 			err = fmt.Errorf("retain staged mbx binary: %w", closeErr)
 		}
 		if err != nil {
-			os.Remove(path)
+			core.RemoveLeftover(path, core.LeftoverScratch)
 			staged = ""
 		}
 	}()
@@ -1131,7 +1131,7 @@ func PinnedLinuxBinary(triple string, executor core.CommandExecutor) (string, er
 	if err != nil {
 		return "", fmt.Errorf("create mbx download staging directory: %w", err)
 	}
-	defer os.RemoveAll(directory)
+	defer core.RemoveAllLeftover(directory, core.LeftoverScratch)
 	url := releaseURL(triple)
 	// The download runs in its own goroutine; this one watches the
 	// executor's cancellation and abandons it, as Rust drops the future.
@@ -1200,7 +1200,7 @@ func retainVerifiedDownload(destination string, binary []byte) (published string
 	path := temporary.Name()
 	// The temporary name never outlives this call: it is removed once linked
 	// to the destination, or on failure (Rust: the NamedTempFile dropped).
-	defer os.Remove(path)
+	defer core.RemoveLeftover(path, core.LeftoverScratch)
 	if _, err := temporary.Write(binary); err != nil {
 		temporary.Close()
 		return "", err

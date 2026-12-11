@@ -256,7 +256,7 @@ func microvmMbxStageEngine(bootDir string, engine string) error {
 	defer func() {
 		if !published {
 			staged.Close()
-			os.Remove(staged.Name())
+			core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		}
 	}()
 	if _, err := io.Copy(staged, source); err != nil {
@@ -639,13 +639,13 @@ func microvmMbxStagingFile(directory string) (*microvmMbxStaged, error) {
 // discard closes and removes the staging file.
 func (s *microvmMbxStaged) discard() {
 	s.file.Close()
-	os.Remove(s.path)
+	core.RemoveLeftover(s.path, core.LeftoverScratch)
 }
 
 // intoFile removes the staging file's name and keeps it open, as an
 // unnamed temporary file.
 func (s *microvmMbxStaged) intoFile() *os.File {
-	os.Remove(s.path)
+	core.RemoveLeftover(s.path, core.LeftoverScratch)
 	return s.file
 }
 

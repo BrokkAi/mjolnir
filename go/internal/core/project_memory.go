@@ -1061,7 +1061,7 @@ func writeCanonicalBeforeRename(root string, state *CanonicalMemory, beforeRenam
 	defer func() {
 		if !persisted {
 			temporary.Close()
-			os.Remove(temporary.Name())
+			RemoveLeftover(temporary.Name(), LeftoverScratch)
 		}
 	}()
 	encoded, err := projectMemoryMarshalJSON(state)
