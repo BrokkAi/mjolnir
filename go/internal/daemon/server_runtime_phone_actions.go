@@ -88,7 +88,7 @@ func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, action
 		case phoneNoticeAnswer:
 			return l10n.Msg("Answer failed: %s", detail)
 		case phoneNoticeNone:
-			// An action that leaves no line gets the empty message.
+			// An action that records no notice.
 		}
 		return l10n.Message{}
 	}
@@ -105,7 +105,7 @@ func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, action
 	case phoneNoticeAnswer:
 		return l10n.Msg("Answer failed: see daemon log reference %s", reference)
 	case phoneNoticeNone:
-		// An action that leaves no line gets the empty message.
+		// An action that records no notice.
 	}
 	return l10n.Message{}
 }
