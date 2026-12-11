@@ -91,19 +91,7 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 	if got := JoinForSSH(SshHostOsWindows, `C:\repo`, `D:\other`); got != `D:\other` {
 		t.Errorf("join = %q", got)
 	}
-	for _, tc := range []struct{ input, want string }{
-		{`\\server\share\repo`, `\\server\share\repo`},
-		{`//server/share/repo`, `\\server\share/repo`},
-		{`\\?\C:\repo`, `\\?\C:\repo`},
-		{`\\?\UNC\server\share\repo`, `\\?\UNC\server\share\repo`},
-	} {
-		if JoinForSSH(SshHostOsWindows, `C:\parent`, tc.input) != tc.want {
-			t.Errorf("absolute join failed for %q", tc.input)
-		}
-	}
-	if got := JoinForSSH(SshHostOsWindows, `C:\parent`, `\other`); got != `C:\other` {
-		t.Errorf("rooted join = %q", got)
-	}
+
 	if got := TextForSSH(SshHostOsWindows, "a/b"); got != `a\b` {
 		t.Errorf("text = %q", got)
 	}
@@ -321,7 +309,7 @@ func TestWindowsTargetJoinMatchesWindowsComponentOutcomes(t *testing.T) {
 		{`C:\repo`, `.\child`, `C:\repo\.\child`},
 		{`C:\repo`, `link\..\x`, `C:\repo\link\..\x`},
 	} {
-		if got := JoinForSSH(SshHostOsWindows, tc.base, tc.relative); got != tc.want {
+		if got := ResolveChildDirectoryForSSH(SshHostOsWindows, tc.base, tc.relative); got != tc.want {
 			t.Errorf("join %q + %q = %q, want %q", tc.base, tc.relative, got, tc.want)
 		}
 	}

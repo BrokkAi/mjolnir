@@ -27,7 +27,7 @@ func TestWindowsTargetVolumeAndAbsolutenessMatchFilepath(t *testing.T) {
 		})
 	}
 	for _, relative := range []string{`x`, `folder\child`, `folder/child`} {
-		if got, want := JoinForSSH(SshHostOsWindows, `C:\repo`, relative), filepath.Join(`C:\repo`, relative); got != want {
+		if got, want := ResolveChildDirectoryForSSH(SshHostOsWindows, `C:\repo`, relative), filepath.Join(`C:\repo`, relative); got != want {
 			t.Errorf("join %q = %q, want %q", relative, got, want)
 		}
 	}
@@ -45,7 +45,7 @@ func TestWindowsDriveRelativeChoosesRootedChild(t *testing.T) {
 		}
 	}
 	requested := drive + relativeBase + `\target`
-	got := JoinForSSH(SshHostOsWindows, base, requested)
+	got := ResolveChildDirectoryForSSH(SshHostOsWindows, base, requested)
 	if got != rootChild || got == shadowChild {
 		t.Fatalf("drive-relative child = %q, want %q (not %q)", got, rootChild, shadowChild)
 	}
@@ -63,7 +63,7 @@ func TestWindowsTargetJoinMatchesHostComponentRules(t *testing.T) {
 		{`C:\repo`, `\\?\C:\x`}, {`C:\repo`, `.\child`}, {`C:\repo`, `link\..\x`},
 		{`C:/repo`, `x`}, {`C:/repo`, `\other`},
 	} {
-		if got, want := JoinForSSH(SshHostOsWindows, tc.base, tc.relative), Join(tc.base, tc.relative); got != want {
+		if got, want := ResolveChildDirectoryForSSH(SshHostOsWindows, tc.base, tc.relative), Join(tc.base, tc.relative); got != want {
 			t.Errorf("join %q + %q = %q, host Join = %q", tc.base, tc.relative, got, want)
 		}
 	}

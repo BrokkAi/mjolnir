@@ -663,7 +663,7 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 			}
 			parent = directory
 		}
-		resolved := core.JoinForSSH(targetOS, parent, args.WorkingDirectory)
+		resolved := core.ResolveChildDirectoryForSSH(targetOS, parent, args.WorkingDirectory)
 		if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
 			return nil, false, fmt.Errorf("spawn working directory %s does not exist or is not a directory; pass an existing directory (relative paths resolve against the parent's working directory)", resolved)
 		}

@@ -361,16 +361,33 @@ func JoinForSSH(os SshHostOs, base, relative string) string {
 		}
 		return base + relative
 	case SshHostOsWindows:
-		joined := base
-		if !windowsPathIsAbsolute(base) {
-			joined = TextForSSH(os, base)
+		relative = TextForSSH(os, relative)
+		if IsWindowsAbsolute(relative) {
+			return relative
 		}
-		for _, component := range pathComponentsForOS(relative, true) {
-			joined = rustPathPushForOS(joined, component.text, true)
+		joined := TextForSSH(os, base)
+		if joined != "" && relative != "" && !strings.HasSuffix(joined, `\`) {
+			joined += `\`
 		}
-		return joined
+		return joined + relative
 	}
 	panic("unclassified SSH host os " + string(os))
+}
+
+// ResolveChildDirectoryForSSH folds a borrowed child's working directory using
+// the target machine's component rules without cleaning dot components.
+func ResolveChildDirectoryForSSH(os SshHostOs, base, relative string) string {
+	if os != SshHostOsWindows {
+		return JoinForSSH(os, base, relative)
+	}
+	joined := base
+	if !windowsPathIsAbsolute(base) {
+		joined = TextForSSH(os, base)
+	}
+	for _, component := range pathComponentsForOS(relative, true) {
+		joined = rustPathPushForOS(joined, component.text, true)
+	}
+	return joined
 }
 
 // Normalize is `path` with `.` removed and `..` resolved lexically, without
@@ -494,16 +511,54 @@ type pathComponent struct {
 }
 
 func isPathSeparator(b byte) bool {
-	return isPathSeparatorForOS(b, runtime.GOOS == "windows")
+	return b == '/' || (runtime.GOOS == "windows" && b == '\\')
+}
+
+// pathComponents is Rust's `Path::components`: repeated separators and `.`
+// after the first component are dropped, a leading `.` of a relative path is
+// kept as CurDir, and `..` is ParentDir. On Windows a drive or UNC prefix
+// comes first and both separators count.
+func pathComponents(path string) []pathComponent {
+	var components []pathComponent
+	position := 0
+	if runtime.GOOS == "windows" {
+		if volume := filepath.VolumeName(path); volume != "" {
+			components = append(components, pathComponent{kind: pathComponentPrefix, text: volume, start: 0, end: len(volume)})
+			position = len(volume)
+		}
+	}
+	hasRoot := position < len(path) && isPathSeparator(path[position])
+	if hasRoot {
+		components = append(components, pathComponent{kind: pathComponentRootDir, text: path[position : position+1], start: position, end: position + 1})
+		position++
+	}
+	first := true
+	for position <= len(path) {
+		end := position
+		for end < len(path) && !isPathSeparator(path[end]) {
+			end++
+		}
+		part := path[position:end]
+		switch {
+		case part == "":
+		case part == ".":
+			// Only a relative path without a prefix keeps a leading `.`.
+			if first && len(components) == 0 {
+				components = append(components, pathComponent{kind: pathComponentCurDir, text: part, start: position, end: end})
+			}
+		case part == "..":
+			components = append(components, pathComponent{kind: pathComponentParentDir, text: part, start: position, end: end})
+		default:
+			components = append(components, pathComponent{kind: pathComponentNormal, text: part, start: position, end: end})
+		}
+		first = false
+		position = end + 1
+	}
+	return components
 }
 
 func isPathSeparatorForOS(b byte, windows bool) bool {
 	return b == '/' || (windows && b == '\\')
-}
-
-// pathComponents is Rust's Path::components on this host.
-func pathComponents(path string) []pathComponent {
-	return pathComponentsForOS(path, runtime.GOOS == "windows")
 }
 
 // pathComponentsForOS applies the same component rules to a target path.
@@ -547,9 +602,29 @@ func pathComponentsForOS(path string, windows bool) []pathComponent {
 	return components
 }
 
-// rustPathPush is Rust's PathBuf::push on this host.
+// rustPathPush is Rust's `PathBuf::push` (and so `Path::join`): an absolute
+// part replaces the base, otherwise a separator is added unless the base is
+// empty or already ends in one. It does not clean the result.
 func rustPathPush(base, part string) string {
-	return rustPathPushForOS(base, part, runtime.GOOS == "windows")
+	if runtime.GOOS == "windows" {
+		if filepath.IsAbs(part) || filepath.VolumeName(part) != "" {
+			return part
+		}
+		if part != "" && isPathSeparator(part[0]) {
+			return filepath.VolumeName(base) + part
+		}
+		if base != "" && !isPathSeparator(base[len(base)-1]) {
+			base += `\`
+		}
+		return base + part
+	}
+	if strings.HasPrefix(part, "/") {
+		return part
+	}
+	if base != "" && !strings.HasSuffix(base, "/") {
+		base += "/"
+	}
+	return base + part
 }
 
 func rustPathPushForOS(base, part string, windows bool) string {
