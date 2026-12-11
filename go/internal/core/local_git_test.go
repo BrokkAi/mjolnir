@@ -41,6 +41,18 @@ func TestGitCommonDirectoryResolvesRelativeOutputAndRejectsEchoedOptions(t *test
 	}
 }
 
+func TestResolveGitPathKeepsColonNameRelativeOnPOSIX(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a numeric drive prefix has different host path semantics on Windows")
+	}
+	for _, value := range []string{"1:/exclude", `\\server\share`} {
+		got, err := ResolveGitPath("/projects/app", value+"\n")
+		if err != nil || got != "/projects/app/"+value {
+			t.Fatalf("%q resolved = %q, %v", value, got, err)
+		}
+	}
+}
+
 // runTestGit runs git in `path` and fails the test when git does.
 func runTestGit(t *testing.T, path string, args ...string) {
 	t.Helper()

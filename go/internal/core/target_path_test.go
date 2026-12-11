@@ -58,11 +58,13 @@ func TestDotDotCannotMakeAnOutsidePathLookInside(t *testing.T) {
 
 func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 	for path, want := range map[string]bool{
-		`C:\Users\dev`:   true,
-		"d:/work":        true,
-		"/work":          false,
-		`C:work`:         false,
-		`\\server\share`: false,
+		`C:\Users\dev`:        true,
+		"d:/work":             true,
+		"/work":               false,
+		`C:work`:              false,
+		`\\server\share`:      false,
+		`//server/share/repo`: false,
+		`\\?\C:\repo`:         false,
 	} {
 		if got := IsWindowsAbsolute(path); got != want {
 			t.Errorf("IsWindowsAbsolute(%q) = %v, want %v", path, got, want)
@@ -89,6 +91,7 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 	if got := JoinForSSH(SshHostOsWindows, `C:\repo`, `D:\other`); got != `D:\other` {
 		t.Errorf("join = %q", got)
 	}
+
 	if got := TextForSSH(SshHostOsWindows, "a/b"); got != `a\b` {
 		t.Errorf("text = %q", got)
 	}
@@ -153,6 +156,7 @@ func TestADrivePathKeepsItsRootAndReadsBothSeparators(t *testing.T) {
 		{"D:/repo", "D:/", true, "repo", true},
 		{"D:/", "", false, "", false},
 		{`D:\`, "", false, "", false},
+		{`D:\x`, `D:\`, true, "x", true},
 		{"D://", "", false, "", false},
 		{"/srv/repo/.git", "/srv/repo", true, ".git", true},
 	} {
@@ -259,6 +263,8 @@ func TestParentForSSHUsesTargetSeparators(t *testing.T) {
 		{SshHostOsWindows, `C:\work\.\muse`, `C:\work\.`},
 		{SshHostOsWindows, `C:\`, `C:\`},
 		{SshHostOsWindows, `\\server\share\`, `\\server\share\`},
+		{SshHostOsWindows, `\\server\share\repo`, `\\server\share\`},
+		{SshHostOsWindows, `//server/share/repo`, `\\server\share\`},
 		{SshHostOsWindows, `\\?\C:\`, `\\?\C:\`},
 		{SshHostOsWindows, `\\?\Volume{abc}\muse`, `\\?\Volume{abc}\`},
 		{SshHostOsWindows, `\\?\UNC\server\share\folder\muse`, `\\?\UNC\server\share\folder`},
@@ -276,12 +282,35 @@ func TestJoinAndStripForSSHPreserveComponents(t *testing.T) {
 	}{
 		{SshHostOsPosix, `/work/link/..`, `./muse/.data`, `/work/link/.././muse/.data`, `./muse/.data`},
 		{SshHostOsWindows, `C:\work\link\..`, `.\muse\.data`, `C:\work\link\..\.\muse\.data`, `./muse/.data`},
+		{SshHostOsWindows, `\\server\share`, `repo`, `\\server\share\repo`, `repo`},
+		{SshHostOsWindows, `\\?\C:\work`, `repo`, `\\?\C:\work\repo`, `repo`},
+		{SshHostOsWindows, `\\?\UNC\server\share`, `repo`, `\\?\UNC\server\share\repo`, `repo`},
 	} {
 		if got := JoinForSSH(tc.os, tc.base, tc.relative); got != tc.joined {
 			t.Errorf("JoinForSSH(%q, %q) = %q, want %q", tc.base, tc.relative, got, tc.joined)
 		}
 		if got, ok := StripPrefixForSSH(tc.os, tc.joined, tc.base); !ok || got != tc.suffix {
 			t.Errorf("StripPrefixForSSH(%q, %q) = %q, %v", tc.joined, tc.base, got, ok)
+		}
+	}
+}
+
+// These outcomes are also compared with a Windows build's Join below.
+func TestWindowsTargetJoinMatchesWindowsComponentOutcomes(t *testing.T) {
+	for _, tc := range []struct{ base, relative, want string }{
+		{`C:\repo`, `x`, `C:\repo\x`},
+		{`C:\repo`, `\other`, `C:\other`},
+		{`C:\repo`, `C:child`, `C:\child`},
+		{`C:\repo`, `D:\other`, `D:\other`},
+		{`C:\repo`, `\\server\share\x`, `\\server\share\x`},
+		{`C:\repo`, `//server/share/x`, `\\server\share/x`},
+		{`C:\parent`, `//server/share/repo`, `\\server\share/repo`},
+		{`C:\repo`, `\\?\C:\x`, `\\?\C:\x`},
+		{`C:\repo`, `.\child`, `C:\repo\.\child`},
+		{`C:\repo`, `link\..\x`, `C:\repo\link\..\x`},
+	} {
+		if got := ResolveChildDirectoryForSSH(SshHostOsWindows, tc.base, tc.relative); got != tc.want {
+			t.Errorf("join %q + %q = %q, want %q", tc.base, tc.relative, got, tc.want)
 		}
 	}
 }
