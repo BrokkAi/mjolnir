@@ -97,7 +97,7 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 	}
 	for _, tc := range []struct{ input, want string }{
 		{`\\server\share\repo`, `\\server\share\repo`},
-		{`//server/share/repo`, `\\server\share\repo`},
+		{`//server/share/repo`, `\\server\share/repo`},
 		{`\\?\C:\repo`, `\\?\C:\repo`},
 		{`\\?\UNC\server\share\repo`, `\\?\UNC\server\share\repo`},
 	} {
@@ -311,6 +311,25 @@ func TestJoinAndStripForSSHPreserveComponents(t *testing.T) {
 		}
 		if got, ok := StripPrefixForSSH(tc.os, tc.joined, tc.base); !ok || got != tc.suffix {
 			t.Errorf("StripPrefixForSSH(%q, %q) = %q, %v", tc.joined, tc.base, got, ok)
+		}
+	}
+}
+
+// These outcomes are also compared with a Windows build's Join below.
+func TestWindowsTargetJoinMatchesWindowsComponentOutcomes(t *testing.T) {
+	for _, tc := range []struct{ base, relative, want string }{
+		{`C:\repo`, `x`, `C:\repo\x`},
+		{`C:\repo`, `\other`, `C:\other`},
+		{`C:\repo`, `C:child`, `C:\child`},
+		{`C:\repo`, `D:\other`, `D:\other`},
+		{`C:\repo`, `\\server\share\x`, `\\server\share\x`},
+		{`C:\repo`, `//server/share/x`, `\\server\share/x`},
+		{`C:\repo`, `\\?\C:\x`, `\\?\C:\x`},
+		{`C:\repo`, `.\child`, `C:\repo\.\child`},
+		{`C:\repo`, `link\..\x`, `C:\repo\link\..\x`},
+	} {
+		if got := JoinForSSH(SshHostOsWindows, tc.base, tc.relative); got != tc.want {
+			t.Errorf("join %q + %q = %q, want %q", tc.base, tc.relative, got, tc.want)
 		}
 	}
 }
