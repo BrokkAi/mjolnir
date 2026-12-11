@@ -971,7 +971,7 @@ func restoreRepositoriesFromArchive(
 			return nil, inRepository(err)
 		}
 		for _, notice := range notices {
-			slog.Info(notice, "repository_id", id)
+			slog.Info("repository restore notice", "notice", notice, "repository_id", id)
 		}
 		allNotices = append(allNotices, notices...)
 	}
@@ -1027,7 +1027,7 @@ func restoreOriginDeltaRepository(
 		return nil, inRepository(err)
 	}
 	for _, notice := range notices {
-		slog.Info(notice, "repository_id", id)
+		slog.Info("repository restore notice", "notice", notice, "repository_id", id)
 	}
 	if err := RepairWorkspaceSnapshot(git, snapshot, path); err != nil {
 		return nil, fmt.Errorf("repair repository %s: %w", checkpointDebugString(id), err)

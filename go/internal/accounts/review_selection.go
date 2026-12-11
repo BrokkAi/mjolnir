@@ -248,13 +248,13 @@ func AutoconfigureWithEfforts(ctx context.Context, available []AvailableProfile,
 			switch {
 			case err == errReviewProbeTimedOut && probeCtx.Err() != nil:
 				slog.Warn("reviewer effort discovery timed out during legacy Auto configuration",
-					"profile", candidate.profile, "model", candidate.model)
+					"profile_id", candidate.profile, "model", candidate.model)
 			case err != nil:
 				slog.Warn("reviewer effort discovery failed during legacy Auto configuration",
-					"profile", candidate.profile, "model", candidate.model, "error", err)
+					"profile_id", candidate.profile, "model", candidate.model, "error", err)
 			case !slices.ContainsFunc(choices.Models, func(choice core.SessionConfigChoice) bool { return choice.Value == candidate.value }):
 				slog.Warn("model-specific reviewer discovery omitted the requested model",
-					"profile", candidate.profile, "model", candidate.model)
+					"profile_id", candidate.profile, "model", candidate.model)
 			default:
 				discovered[index] = discovery{efforts: choices.Efforts, known: true}
 			}

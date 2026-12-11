@@ -1046,9 +1046,11 @@ func (c *OpenAiClient) fetchModelsResponse(ctx context.Context) (*modelsResponse
 		}
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
+		// The body is the provider's or proxy's explanation, in whatever
+		// format it chose; the returned error carries only the status.
 		body, _ := io.ReadAll(response.Body)
 		status := httpStatusText(response.StatusCode)
-		slog.Warn(fmt.Sprintf("model discovery failed (HTTP %s): %s", status, body))
+		slog.Warn("model discovery failed", "status", status, "body", string(body))
 		return nil, fmt.Errorf("model discovery failed (HTTP %s)", status)
 	}
 	var parsed modelsResponse
@@ -1562,7 +1564,7 @@ loop:
 				}
 				chunk, err := parseChatCompletionChunk(data)
 				if err != nil {
-					slog.Debug(fmt.Sprintf("skipping unparseable SSE chunk: %v", err))
+					slog.Debug("skipping unparseable SSE chunk", "error", err)
 					continue
 				}
 				for index := range chunk.Choices {

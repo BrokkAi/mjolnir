@@ -343,7 +343,7 @@ func refreshIfStaleAt(ctx context.Context, path string, auth *AuthDotJSON) (bool
 	if key, err := tokenExchangeIDToken(ctx, client, idToken); err == nil {
 		apiKey = &key
 	} else {
-		slog.Debug(fmt.Sprintf("token-exchange skipped during refresh: %v", err))
+		slog.Debug("token-exchange skipped during refresh", "error", err)
 	}
 	accountID, err := ExtractChatgptAccountID(refreshed.AccessToken)
 	if err != nil {
