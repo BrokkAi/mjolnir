@@ -483,7 +483,7 @@ func SilentForMs(facts *ActivityFacts, nowMs int64) (uint64, bool) {
 //
 // A bound shortened for a test trips in seconds, and reporting that as
 // "about 1 minute" makes the message read like a bug in itself.
-func DescribeDuration(millis uint64) string {
+func DescribeDuration(millis uint64) string { //l10n:ignore English for the worker's notices and the text the agent is told
 	seconds := millis / 1_000
 	if seconds < 90 {
 		return Counted(seconds, "second", "seconds")

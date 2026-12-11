@@ -29,7 +29,7 @@ const (
 	GithubTokenSourceGhCli
 )
 
-func (s GithubTokenSource) String() string {
+func (s GithubTokenSource) String() string { //l10n:ignore an environment variable or command name
 	switch s {
 	case GithubTokenSourceGhTokenEnv:
 		return "GH_TOKEN"
@@ -58,7 +58,7 @@ type GithubCredential struct {
 }
 
 // String is Rust's Debug: it never prints the token.
-func (c GithubCredential) String() string {
+func (c GithubCredential) String() string { //l10n:ignore debug form for logs and test failures
 	return fmt.Sprintf("GithubCredential { token: \"<redacted>\", source: %s }", c.Source.debug())
 }
 

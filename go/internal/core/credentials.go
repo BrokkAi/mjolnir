@@ -2687,7 +2687,7 @@ func serdeStructMember(members map[string]json.RawMessage, name string, into any
 }
 
 // String is Rust's Debug, which leaves the login out.
-func (s RetiredLoginSnapshot) String() string {
+func (s RetiredLoginSnapshot) String() string { //l10n:ignore debug form for logs and test failures
 	return fmt.Sprintf("RetiredLoginSnapshot { id: %s, profile_id: %s, harness: %s, .. }",
 		RustDebugString(s.ID), RustDebugString(s.ProfileID), HarnessKindDebug(s.Harness))
 }

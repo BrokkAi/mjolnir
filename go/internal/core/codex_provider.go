@@ -140,17 +140,17 @@ type CodexProviderKeyInline string
 func (CodexProviderKeyEnvKey) isCodexProviderKey() {}
 func (CodexProviderKeyInline) isCodexProviderKey() {}
 
-func (k CodexProviderKeyEnvKey) String() string { return fmt.Sprintf("EnvKey(%q)", string(k)) }
+func (k CodexProviderKeyEnvKey) String() string { return fmt.Sprintf("EnvKey(%q)", string(k)) } //l10n:ignore debug form for logs and test failures
 
 // String: an inline key must never reach a log or an error, so it is
 // redacted.
-func (k CodexProviderKeyInline) String() string { return `Inline("<redacted>")` }
+func (k CodexProviderKeyInline) String() string { return `Inline("<redacted>")` } //l10n:ignore debug form for logs and test failures
 
 func (k CodexProviderKeyInline) GoString() string { return k.String() }
 
 // String: a provider's inline key must never reach a log or an error, so it
 // is redacted.
-func (p CustomCodexProvider) String() string {
+func (p CustomCodexProvider) String() string { //l10n:ignore debug form for logs and test failures
 	envKey := "None"
 	if p.EnvKey != nil {
 		envKey = fmt.Sprintf("Some(%q)", *p.EnvKey)
@@ -338,7 +338,7 @@ func OverlayNames(home string) []string {
 
 // DescribeConfig is how the configuration of home with overlay is named in
 // messages.
-func DescribeConfig(home string, overlay *string) string {
+func DescribeConfig(home string, overlay *string) string { //l10n:ignore names configuration files in errors and logs
 	base := filepath.Join(home, "config.toml")
 	if overlay == nil {
 		return base

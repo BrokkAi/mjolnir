@@ -127,7 +127,7 @@ const (
 )
 
 // Label is the operation named in admission wait notices.
-func (w BackgroundWork) Label() string {
+func (w BackgroundWork) Label() string { //l10n:ignore names daemon work in logs, errors and the holders the wire carries in English
 	switch w {
 	case BackgroundWorkWorkerReplacement:
 		return "worker upgrade"

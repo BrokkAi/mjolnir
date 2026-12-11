@@ -2632,7 +2632,7 @@ func (BuildCacheOffTurnedOff) isBuildCacheOff()           {}
 func (BuildCacheOffUnavailable) isBuildCacheOff()         {}
 func (BuildCacheOffUnsupportedPlatform) isBuildCacheOff() {}
 
-func (BuildCacheOffTurnedOff) String() string             { return "turned off for this machine" }
+func (BuildCacheOffTurnedOff) String() string             { return "turned off for this machine" } //l10n:ignore debug form for logs and test failures
 func (v BuildCacheOffUnavailable) String() string         { return v.Value }
 func (v BuildCacheOffUnsupportedPlatform) String() string { return v.Value }
 
