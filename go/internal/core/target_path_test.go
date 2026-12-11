@@ -58,17 +58,13 @@ func TestDotDotCannotMakeAnOutsidePathLookInside(t *testing.T) {
 
 func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 	for path, want := range map[string]bool{
-		`C:\Users\dev`:           true,
-		"d:/work":                true,
-		"/work":                  false,
-		`C:work`:                 false,
-		`\\server\share`:         true,
-		`//server/share/repo`:    true,
-		`\\?\C:\repo`:            true,
-		`\\?\UNC\server\share\x`: true,
-		`\\server`:               true,
-		`\\server\`:              true,
-		`\\?\C:relative`:         true,
+		`C:\Users\dev`:        true,
+		"d:/work":             true,
+		"/work":               false,
+		`C:work`:              false,
+		`\\server\share`:      false,
+		`//server/share/repo`: false,
+		`\\?\C:\repo`:         false,
 	} {
 		if got := IsWindowsAbsolute(path); got != want {
 			t.Errorf("IsWindowsAbsolute(%q) = %v, want %v", path, got, want)
@@ -172,11 +168,7 @@ func TestADrivePathKeepsItsRootAndReadsBothSeparators(t *testing.T) {
 		{"D:/repo", "D:/", true, "repo", true},
 		{"D:/", "", false, "", false},
 		{`D:\`, "", false, "", false},
-		{`\\server\share`, "", false, "", false},
-		{`\\server\share\repo`, `\\server\share\`, true, "repo", true},
 		{`D:\x`, `D:\`, true, "x", true},
-		{`\\server\share\x`, `\\server\share\`, true, "x", true},
-		{`\\?\C:\repo`, `\\?\C:\`, true, "repo", true},
 		{"D://", "", false, "", false},
 		{"/srv/repo/.git", "/srv/repo", true, ".git", true},
 	} {
@@ -324,6 +316,7 @@ func TestWindowsTargetJoinMatchesWindowsComponentOutcomes(t *testing.T) {
 		{`C:\repo`, `D:\other`, `D:\other`},
 		{`C:\repo`, `\\server\share\x`, `\\server\share\x`},
 		{`C:\repo`, `//server/share/x`, `\\server\share/x`},
+		{`C:\parent`, `//server/share/repo`, `\\server\share/repo`},
 		{`C:\repo`, `\\?\C:\x`, `\\?\C:\x`},
 		{`C:\repo`, `.\child`, `C:\repo\.\child`},
 		{`C:\repo`, `link\..\x`, `C:\repo\link\..\x`},

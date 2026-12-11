@@ -59,6 +59,7 @@ func TestWindowsTargetJoinMatchesHostComponentRules(t *testing.T) {
 		{`C:\repo`, `x`}, {`C:\repo`, `one\child`}, {`C:\repo`, `\other`},
 		{`C:\repo`, `C:child`}, {`C:\repo`, `D:\other`},
 		{`C:\repo`, `\\server\share\x`}, {`C:\repo`, `//server/share/x`},
+		{`C:\parent`, `//server/share/repo`},
 		{`C:\repo`, `\\?\C:\x`}, {`C:\repo`, `.\child`}, {`C:\repo`, `link\..\x`},
 		{`C:/repo`, `x`}, {`C:/repo`, `\other`},
 	} {

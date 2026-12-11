@@ -45,9 +45,11 @@ func TestResolveGitPathKeepsColonNameRelativeOnPOSIX(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a numeric drive prefix has different host path semantics on Windows")
 	}
-	got, err := ResolveGitPath("/projects/app", "1:/exclude\n")
-	if err != nil || got != "/projects/app/1:/exclude" {
-		t.Fatalf("resolved = %q, %v", got, err)
+	for _, value := range []string{"1:/exclude", `\\server\share`} {
+		got, err := ResolveGitPath("/projects/app", value+"\n")
+		if err != nil || got != "/projects/app/"+value {
+			t.Fatalf("%q resolved = %q, %v", value, got, err)
+		}
 	}
 }
 
