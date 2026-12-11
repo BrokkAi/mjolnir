@@ -226,6 +226,19 @@ describe('resume and session history', () => {
     expect(screen.getByText('0 suspended sessions')).toBeInTheDocument();
   });
 
+  it('stops showing the catalog row once the selected session turns out to be gone', async () => {
+    seedStore([]);
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+    });
+
+    render(<SuspendedSessions workspaceId="w1" sessionId="s1" />);
+    expect(await screen.findByText('This session no longer exists.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Loading session details…')).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Resume session' })).not.toBeInTheDocument();
+  });
+
   it('runs the resume preflight, shows a raw-checkout conversion, and acknowledges before resuming', async () => {
     seedStore([suspendedSummary()]);
     const bodies: Record<string, unknown>[] = [];

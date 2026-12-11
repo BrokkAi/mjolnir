@@ -808,6 +808,13 @@ export function selectSessionRow(state: Pick<SessionState, 'sessionsById' | 'det
 export const selectDetailLoading = (state: SessionState, id: string): boolean => Boolean(state.details[id]?.request);
 export const selectDetailError = (state: SessionState, id: string): string | undefined => state.details[id]?.error;
 export const selectSessionGone = (state: SessionState, id: string): boolean => !state.sessionsById[id] && state.details[id]?.gone === true;
+/**
+ * The row to show for `id`: the store's, else one the caller got elsewhere (a catalog
+ * page, the row a menu opened with), but never once the store knows the session is gone.
+ */
+export function selectSessionRowOr(state: SessionState, id: string, fallback: SessionRow | undefined): SessionRow | undefined {
+  return selectSessionRow(state, id) ?? (selectSessionGone(state, id) ? undefined : fallback);
+}
 export const selectDetailStale = (state: SessionState, id: string): boolean => state.details[id]?.stale === true;
 export const selectDetailEpoch = (state: SessionState, id: string): number => state.details[id]?.epoch ?? 0;
 

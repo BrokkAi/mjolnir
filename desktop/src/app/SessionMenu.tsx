@@ -17,7 +17,7 @@ import { copySessionId } from '@/components/copySessionId';
 import { describeError } from '@/features/conversation/format';
 import { useLifecycleModal } from '@/features/lifecycle/useLifecycleModal';
 import { notificationsIgnored } from '@/features/notifications/notificationsLogic';
-import { selectDetailLoading, selectDetailError, selectSessionGone, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectSessionRow, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -371,14 +371,13 @@ function PendingPopup({ menu, error }: { menu: SessionMenuAnchor; error?: string
 export function SessionMenuHost() {
   const menu = useDesktop(state => state.sessionMenu);
   const pushId = useDesktop(state => state.pushBranchFor);
-  const storeSession = useSessionStore(state => (menu ? selectSessionRow(state, menu.sessionId) : undefined));
   const pushing = useSessionStore(state => (pushId ? selectSessionRow(state, pushId) : undefined));
   const menuId = menu?.sessionId;
   const menuLoading = useSessionStore(state => (menuId ? selectDetailLoading(state, menuId) : false));
   const menuError = useSessionStore(state => (menuId ? selectDetailError(state, menuId) : undefined));
-  const menuGone = useSessionStore(state => (menuId ? selectSessionGone(state, menuId) : false));
-  // The row captured when the menu opened stands in only until the store says otherwise.
-  const session = storeSession ?? (menuError || menuGone ? undefined : menu?.row);
+  // The row captured when the menu opened stands in only until the store has its own, an error or a gone session.
+  const fallback = menuError ? undefined : menu?.row;
+  const session = useSessionStore(state => (menu ? selectSessionRowOr(state, menu.sessionId, fallback) : undefined));
   useRetainedSessionDetail(menuId);
   useRetainedSessionDetail(pushId);
   // A session that goes away takes its menu and its dialog with it.

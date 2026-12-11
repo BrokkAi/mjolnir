@@ -13,7 +13,7 @@ import {
   type ViewerProfile,
   type ViewerTarget,
 } from '../../api/types';
-import { selectSessionGone, selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionGone, selectDetailLoading, selectDetailError, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
@@ -149,7 +149,8 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     return [live ?? row];
   });
   const visibleTotal = Math.max(0, page.total - (suspended.length - visibleSuspended.length));
-  const selected = useSessionStore(state => selectedId ? selectSessionRow(state, selectedId) : undefined) ?? suspended.find(row => row.id === selectedId);
+  const catalogRow = suspended.find(row => row.id === selectedId);
+  const selected = useSessionStore(state => (selectedId ? selectSessionRowOr(state, selectedId, catalogRow) : undefined));
   const detail = selected && !isSummaryRow(selected) ? selected : undefined;
   const detailLoading = useSessionStore(state =>
     selectedId ? selectDetailLoading(state, selectedId) : false,
