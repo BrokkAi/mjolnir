@@ -22,9 +22,9 @@ The checks pass only if the staged file, not a Keychain item, is what Claude
 Code sends.
 
 No credentials or paid calls: tokens are synthetic, the API is a local fake, and
-the whole run happens with only loopback reachable (a private network namespace
-from `unshare -rn` on Linux, a `sandbox-exec` profile on macOS), so nothing can
-reach a real endpoint. Opt-in, like the other tests/e2e scripts:
+Linux and macOS runs restrict the whole process to loopback. On Windows the
+synthetic token endpoint is reached through a local refusing proxy; a positive
+control checks that the pinned binary honors it. Opt-in, like the other tests/e2e scripts:
 
     python3 tests/e2e/claude_stripped_credentials.py [--bundle <managed claude install>]
 
@@ -36,7 +36,6 @@ go/internal/harnessinstall/assets/harnesses/claude/package.json.
 """
 
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -52,6 +51,12 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+if os.name != "nt":
+    import fcntl
+else:
+    import ctypes
+    from ctypes import wintypes
 
 REPO = Path(__file__).resolve().parents[2]
 TOKEN_HOST = "platform.claude.com"  # TOKEN_URL in the pinned Claude Code bundle
@@ -69,6 +74,10 @@ MACOS_LOOPBACK_ONLY = """(version 1)
 
 def enter_private_network():
     """Re-execute where only loopback is reachable."""
+    if os.name == "nt":
+        # Synthetic credentials and the local refusing proxy isolate the token
+        # endpoint. The refresh-token control verifies this binary honors it.
+        return
     if os.environ.get("CLAUDE_STRIPPED_NETNS") != "1":
         os.environ["CLAUDE_STRIPPED_NETNS"] = "1"
         if sys.platform == "linux" and shutil.which("unshare"):
@@ -104,13 +113,25 @@ def pinned_bundle(explicit):
     else:
         install_id = re.search(r'"(claude-agent-acp-[\d.]+_claude-[\d.]+_pkg\d+)"',
                                (REPO / "go/internal/core/harness_runtime.go").read_text()).group(1)
-        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        cache = (Path(os.environ["LOCALAPPDATA"]) if os.name == "nt" else
+                 Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
         root = cache / "mjolnir/harnesses/claude" / install_id
     modules = root / "node_modules"
     for name, version in expected.items():
         have = json.loads((modules / name / "package.json").read_text())["version"]
         assert have == version, f"{name} is {have} in {root}, pinned {version}"
-    return modules / ".bin/claude", modules / ".bin/claude-agent-acp"
+    if os.name == "nt":
+        pin = re.search(r'const NodeVersion = "([^"]+)"', (REPO / "go/internal/core/harness_runtime.go").read_text()).group(1)
+        node = Path(os.environ["LOCALAPPDATA"]) / "mjolnir/node" / f"node-v{pin}-win-x64" / "node.exe"
+        return modules / "@anthropic-ai/claude-code/bin/claude.exe", modules / "@agentclientprotocol/claude-agent-acp/dist/index.js", node
+    return modules / ".bin/claude", modules / ".bin/claude-agent-acp", "node"
+
+
+class FakeAPIServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class Lab:
@@ -174,7 +195,7 @@ class Lab:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = FakeAPIServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.proxy = socket.socket()
         self.proxy.bind(("127.0.0.1", 0))
@@ -217,6 +238,9 @@ class Lab:
             "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
         })
+        if os.name == "nt":
+            env.update({"USERPROFILE": str(home), "APPDATA": str(home), "LOCALAPPDATA": str(home),
+                        "TEMP": str(home), "TMP": str(home)})
         return env
 
 
@@ -231,7 +255,7 @@ def install_credentials(home, access, expires_in, refresh=None):
     temporary = target.with_name(".credentials.json.tmp")
     temporary.write_text(json.dumps({"claudeAiOauth": oauth}))
     temporary.chmod(0o600)
-    os.rename(temporary, target)
+    os.replace(temporary, target)
 
 
 def credentials_bytes(home):
@@ -242,12 +266,56 @@ def credentials_bytes(home):
 CHILDREN = []
 
 
+def windows_job_for(process):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel.TerminateJobObject.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.AssignProcessToJobObject(job, int(process._handle)):
+        error = ctypes.WinError(ctypes.get_last_error())
+        kernel.CloseHandle(job)
+        raise error
+    return kernel, job
+
+
+def resume_windows_process(process):
+    ntdll = ctypes.WinDLL("ntdll")
+    ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    status = ntdll.NtResumeProcess(int(process._handle))
+    if status:
+        raise OSError(f"NtResumeProcess failed with NTSTATUS {status:#x}")
+
+
+def stop_windows_process_tree(child):
+    if child.job is None:
+        return
+    kernel, job = child.job
+    if not kernel.TerminateJobObject(job, 1):
+        raise ctypes.WinError(ctypes.get_last_error())
+    child.process.wait(timeout=10)
+    if not kernel.CloseHandle(job):
+        raise ctypes.WinError(ctypes.get_last_error())
+    child.job = None
+
+
 def terminate_children():
-    """Kill and reap every started process group; callers delete files only afterwards."""
+    """Stop and reap every process tree before deleting the temporary home."""
     while CHILDREN:
         child = CHILDREN.pop()
         try:
-            os.killpg(child.process.pid, signal.SIGKILL)
+            if os.name == "nt":
+                stop_windows_process_tree(child)
+            else:
+                os.killpg(child.process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         child.process.wait()
@@ -259,7 +327,20 @@ class Jsonl:
     def __init__(self, command, cwd, env):
         self.process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                        start_new_session=True)
+                                        **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 0x4} if os.name == "nt" else
+                                           {"start_new_session": True}))
+        self.job = None
+        if os.name == "nt":
+            try:
+                self.job = windows_job_for(self.process)
+                resume_windows_process(self.process)
+            except OSError:
+                if self.job is None:
+                    self.process.kill()
+                    self.process.wait()
+                else:
+                    stop_windows_process_tree(self)
+                raise
         CHILDREN.append(self)
         self.lines = queue.Queue()
         self.stderr = []
@@ -288,6 +369,9 @@ class Jsonl:
         raise AssertionError(f"no matching message; stderr: {''.join(self.stderr)[-800:]}")
 
     def close(self):
+        if os.name == "nt":
+            stop_windows_process_tree(self)
+            return
         try:
             self.process.stdin.close()
             self.process.wait(10)
@@ -310,11 +394,11 @@ class ClaudeCode(Jsonl):
 
 
 class Acp(Jsonl):
-    def __init__(self, acp, claude, lab, home):
+    def __init__(self, acp, claude, node, lab, home):
         # Managed launches select the separately pinned Claude Code over the SDK's bundled one
         # (go/internal/harnessinstall/harness_install.go, CLAUDE_CODE_EXECUTABLE).
         env = {**lab.environment(home), "CLAUDE_CODE_EXECUTABLE": str(claude)}
-        super().__init__(["node", str(acp.resolve())], home, env)
+        super().__init__([str(node), str(acp.resolve())], home, env)
         self.ids = 0
         self.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
         self.session = self.request("session/new", {"cwd": str(home), "mcpServers": []})["result"]["sessionId"]
@@ -401,12 +485,12 @@ def rejection_and_replacement(claude):
     with_home(body)
 
 
-def through_the_bridge(acp, claude):
+def through_the_bridge(acp, claude, node):
     """Section 3 through claude-agent-acp, one long-lived session, several prompts."""
     def body(lab, home):
         lab.accepted = {"SYNTH-A", "SYNTH-B", "SYNTH-C"}
         install_credentials(home, "SYNTH-A", 3600)
-        bridge = Acp(acp, claude, lab, home)
+        bridge = Acp(acp, claude, node, lab, home)
         mark = lab.mark()
         assert bridge.turn()["stopReason"] == "end_turn"
         assert set(lab.api_auth_since(mark)) == {"Bearer SYNTH-A"}
@@ -431,10 +515,10 @@ def main():
     parser.add_argument("--bundle", help="managed claude harness install directory (default: the pin in the cache)")
     args = parser.parse_args()
     enter_private_network()
-    claude, acp = pinned_bundle(args.bundle)
+    claude, acp, node = pinned_bundle(args.bundle)
     refresh_window(claude)
     rejection_and_replacement(claude)
-    through_the_bridge(acp, claude)
+    through_the_bridge(acp, claude, node)
     print("ok: pinned Claude Code and claude-agent-acp honour refresh-token-less credentials")
 
 

@@ -14,6 +14,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) Milestone 5: the stripped-credentials check passes against pinned managed Claude and its ACP bridge on minastirith and on Linux, including its refresh-token positive control.
+
 - [x] (2026-12-11) M2 round 6: target parent and join preserve textual dot components; shared memory-path tests, POSIX symlink resolution and native Windows Muse home coverage pass.
 
 - [x] (2026-12-11) M2 round 5: Claude instruction exclusion uses the worker's home resolver over the merged launch environment, including Windows USERPROFILE precedence.
@@ -45,6 +47,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Surprises & Discoveries
+
+- The pinned Windows Claude executable honors the proxy for its refresh endpoint: the synthetic refresh-token control reaches the local refusing proxy. No real credentials are used.
 
 - Master gained native Windows credential launchers (#1994). The merge keeps those launchers with M2's inherited-variable exclusions and local managed-cache fixture. A native comparison found Git Bash can bypass the launcher through PATH; #2018 tracks it. The cold-cache recovery review finding is deferred to M4 under #2015.
 
@@ -79,6 +83,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: on Windows, the stripped-credentials test uses a local refusing HTTP proxy for the token endpoint and verifies it with a synthetic refresh-token positive control. Child processes start suspended and enter a Windows job before resuming, so cleanup stops their whole tree before removing test homes. Milestone 5 implementation, 2026-12-11.
 
 - Decision: keep target paths textual through the shared SSH parent and join helpers so symlinks are resolved before `..` by the target filesystem. POSIX target text also keeps backslashes as filename characters on a Windows controller. Both Muse XDG roots derive from the same staged home. Parent, M2 round 5 review, 2026-12-11; the tools track's memory paths share these helpers.
 
@@ -260,6 +266,8 @@ The installer is designed to be rerun: a failed or cancelled install leaves no p
 
 
 ## Artifacts and Notes
+
+- The full stripped-credentials test passed on minastirith using managed Claude Code 2.1.326, its pinned ACP bridge and managed Node, and on Linux using the private network namespace. It checked no-refresh-token preservation, synthetic 401 and replacement behavior through both the CLI and long-lived bridge, and the refresh-token positive control. Logs: `m5-final-windows.log` and `m5-final-linux.log` in the agent report directory.
 
 - Windows artifact SHA-256: Kimi Code 2.6.3 zip `8bde198845d238c32b5e682cf1dac881f766b1aa8cafa60154b329682bdfad1f`; Grok 1.0.89 compressed executable `abe852a2771ed2dc51ec4517897696a2db116f85b592e11274565c38f56a1082`.
 
