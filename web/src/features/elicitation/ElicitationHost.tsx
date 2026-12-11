@@ -126,7 +126,7 @@ export function ElicitationHost({
     key={requestKey} session={session} request={active} pendingIndex={pendingIndex} pendingTotal={visible.length}
     variant={variant} autoFocus={variant === 'modal' || autoFocusInline}
     onPeek={() => setExpandedKey(null)} onExpand={() => setExpandedKey(requestKey)}
-    onSelectPending={index => { const next = visible[index]; if (!next) return; setActiveId(next.id); if (expanded) setExpandedKey(elicitationSubmissionKey(session.id, next.id)); }} onSubmitted={onSubmitted} />;
+    onSubmitted={onSubmitted} />;
   return <div className="min-w-0">
     {isPhone && <ElicitationDock request={active} pendingIndex={pendingIndex} pendingTotal={visible.length} onAnswer={() => setExpandedKey(requestKey)} />}
     {expanded ? card('modal') : !isPhone ? card('conversation') : null}

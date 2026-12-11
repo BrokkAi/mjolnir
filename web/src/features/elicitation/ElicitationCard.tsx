@@ -44,7 +44,6 @@ export interface ElicitationCardProps {
   active?: boolean;
   headerMeta?: ReactNode;
   footerExtra?: ReactNode;
-  onSelectPending?: (index: number) => void;
   'data-testid'?: string;
   /** Whether a mounted alternative free-text companion autofocuses. Defaults to true. */
   autoFocus?: boolean;
@@ -77,7 +76,7 @@ export function ElicitationCard({
   autoFocus = true,
   onPeek,
   onExpand,
-  onSubmitted, active, headerMeta, footerExtra, onSelectPending, 'data-testid': testId,
+  onSubmitted, active, headerMeta, footerExtra, 'data-testid': testId,
 }: ElicitationCardProps) {
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const submissionKey = elicitationSubmissionKey(session.id, request.id);
@@ -226,7 +225,7 @@ export function ElicitationCard({
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
           <ActionCardBadge tone={request.tool_permission ? 'warn' : 'accent'}>{request.tool_permission ? t('Permission') : t('Question')}</ActionCardBadge>
           {headerMeta}
-          {pendingTotal > 1 && onSelectPending && <><ActionCardBadge tone="muted">{tf('%d of %d', pendingIndex + 1, pendingTotal)}</ActionCardBadge><button type="button" aria-label={t('Previous request')} className="min-h-8 rounded-md border border-line px-2 text-xs font-medium" onClick={() => onSelectPending((pendingIndex + pendingTotal - 1) % pendingTotal)}>‹</button><button type="button" aria-label={t('Next request')} className="min-h-8 rounded-md border border-line px-2 text-xs font-medium" onClick={() => onSelectPending((pendingIndex + 1) % pendingTotal)}>›</button></>}
+          {pendingTotal > 1 && <ActionCardBadge tone="muted">{tf('%d of %d', pendingIndex + 1, pendingTotal)}</ActionCardBadge>}
 
         </div>
         <h2 id={titleId} className={`${variant === 'inline' ? 'mt-3' : 'mt-1'} break-words text-lg font-semibold leading-snug text-fg`}>

@@ -556,22 +556,22 @@ describe('unified card selection', () => {
 });
 
 describe('request queue', () => {
-  it('switches requests in the desktop card and keeps the modal open while switching', async () => {
+  it('shows the queue count and advances sequentially when the first request is answered', async () => {
     const first = request([{ id: 'c', title: 'Choice', kind: 'single_select', required: true, options: [{ value: 'a', title: 'Alpha' }] }], { id: 'first', message: 'First request' });
     const second = request([{ id: 'c', title: 'Choice', kind: 'single_select', required: true, options: [{ value: 'b', title: 'Beta' }] }], { id: 'second', message: 'Second request' });
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     render(<ElicitationHost session={liveRow('s1', { pending_elicitations: [first, second] })} />);
     expect(screen.getByText('1 of 2')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Next request' }));
-    expect(screen.getByText('Second request')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Next request' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Previous request' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
-    expect(screen.getByRole('dialog')).toHaveTextContent('Second request');
-    fireEvent.click(screen.getByRole('button', { name: 'Previous request' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('First request');
+    expect(screen.getByRole('dialog')).toHaveTextContent('1 of 2');
     fireEvent.keyDown(screen.getByRole('radio', { name: /Alpha/ }), { key: '1', metaKey: true });
     expect(screen.getByRole('radio', { name: /Alpha/ })).toBeChecked();
     fireEvent.keyDown(screen.getByRole('radio', { name: /Alpha/ }), { key: 'Enter', ctrlKey: true });
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText('Second request')).toBeInTheDocument());
   });
 });
 

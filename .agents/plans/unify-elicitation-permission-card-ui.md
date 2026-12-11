@@ -60,6 +60,10 @@ Concretely, a user sees:
   Rationale: Explicitly directed by the user ("leave Activity alone in both WUI and TUI").
   Date/Author: 2026-12-10 / Parent orchestrator.
 
+- Decision: Keep Conversation's pending elicitation queue sequential (displaying the `1 of N` count badge and keeping `activeId` stable across incoming queue reorders, without `‹`/`›` out-of-order request switcher buttons).
+  Rationale: Approved by the user (`drop_switcher`) at the Milestone 1 Round 3 review check-in. Eliminates out-of-order modal/async-submit handoff races structurally while preserving the unified Card UI, select-then-Confirm interaction, `1 of N` count badge, and sequential phone auto-open handoff.
+  Date/Author: 2026-12-10 / User decision (`dec_aafc7abe10332bac8ab60c8f46cbf37a`).
+
 ## Outcomes & Retrospective
 
 To be updated at the completion of each milestone and at task completion.
@@ -115,7 +119,7 @@ To be updated at the completion of each milestone and at task completion.
    - **Header strip:**
      - `ActionCardBadge` with `Permission` (`warn`) when `request.tool_permission != null`, or `Question` (`accent`) when `request.tool_permission == null`.
      - Optional `headerMeta` (supplied by `InlineElicitationCard` in Priority → Decisions: workspace name, session title, relative age, live working/idle/suspended status) so Priority → Decisions has **one** header strip on **one** card shell.
-     - Queue badge `1 of N` with compact `‹` / `›` switcher buttons when `pendingTotal > 1` and `onSelectPending` is provided (in Conversation, allowing concurrent pending elicitations/permissions to be inspected and answered in any order).
+     - Queue badge `1 of N` when `pendingTotal > 1` (sequential queue, keeping `activeId` stable across incoming reorders).
      - Step badge (`Step X of Y` + `N unanswered`) when `questions.length > 1`.
      - Right-aligned `Expand` button in `variant="conversation"`, or `Peek transcript` button in `variant="modal"` (omitted in Priority → Decisions `variant="inline"`).
    - **Headline & body:**
@@ -141,7 +145,7 @@ To be updated at the completion of each milestone and at task completion.
 
 5. **Simplify `ElicitationHost.tsx` and `InlineElicitationCard.tsx`:**
    - `ElicitationHost.tsx` (used in `ConversationView.tsx`):
-     - Keeps `visible` queue, `activeId` + `setActiveId` switcher (`onSelectPending`), canonical `requestKey = elicitationSubmissionKey(session.id, active.id)`, `pruneElicitationSubmissionsForSessions`, phone auto-open once per unseen `requestKey`, and Back/Escape layer registration.
+     - Keeps `visible` queue, stable `activeId` across incoming queue reorders, canonical `requestKey = elicitationSubmissionKey(session.id, active.id)`, `pruneElicitationSubmissionsForSessions`, phone auto-open once per unseen `requestKey`, and Back/Escape layer registration.
      - On **desktop (`!isPhone`)**: renders `<ElicitationCard variant="conversation" ... />` directly above the composer (no stacked `ElicitationDock` banner!) with `onExpand={() => setExpandedKey(requestKey)}`, or `<ElicitationCard variant="modal" ... />` when expanded.
      - On **phone (`isPhone`)**: renders `<ElicitationDock>` as the collapsed trigger and `<ElicitationCard variant="modal" ... />` when expanded (auto-opened once per unseen request when `autoOpenPhone` is true).
    - `InlineElicitationCard.tsx` (used in `NotificationsView.tsx` **Decisions tab only**):
@@ -156,7 +160,7 @@ To be updated at the completion of each milestone and at task completion.
    - Update existing tests in `web/src/features/elicitation/__tests__/elicitation.test.tsx`, `web/src/features/notifications/__tests__/priority.test.tsx`, `web/src/features/notifications/__tests__/decisions.test.tsx`, and add focused regressions covering:
      - Permission card starts unselected, clicking/Cmd+N selects without submitting, Confirm selection submits `{ action: 'accept', content: { choice } }`, Decline submits `{ action: 'decline' }` (and is disabled when `skip: false`), Cancel submits `{ action: 'cancel' }`.
      - Single-select Question card uses numbered options, `Recommended` badge, `Ctrl/Cmd+1–9`, companion `alternative`/`alongside`/`detail`, and Confirm selection.
-     - Multi-request switcher (`‹` / `›`, `1 of 2`) in Conversation `ElicitationHost`.
+     - Sequential multi-request queue (`1 of 2` badge) in Conversation `ElicitationHost`.
      - Priority → Decisions `InlineElicitationCard` renders a single unified card shell (no nested `elicitation-dock` / double card), retains reviewer parent fallback, stale refresh preservation, and shared submission guard across Priority and Conversation.
      - `ConversationView` renders the unified `ElicitationCard` above the composer on desktop and dock+modal on phone.
      - Activity tab contrast test in `notifications.test.tsx` continues passing untouched.
@@ -318,7 +322,7 @@ All commands run from `/home/jonathan/Projects/mjolnir/.mj/clones/2b8b86079aba42
   - `ActionCardOption({ index, label, recommended?, description?, preview?, selected, multiple?, disabled?, showShortcut?, onSelect })`
 - **Web unified elicitation card (`web/src/features/elicitation/ElicitationCard.tsx`):**
   - Replaces `ElicitationSheet.tsx`.
-  - `ElicitationCardProps`: `{ session, request, pendingIndex, pendingTotal, variant: 'inline' | 'conversation' | 'modal', active?, autoFocus?, headerMeta?, footerExtra?, onPeek?, onExpand?, onSelectPending?, onSubmitted }`
+  - `ElicitationCardProps`: `{ session, request, pendingIndex, pendingTotal, variant: 'inline' | 'conversation' | 'modal', active?, autoFocus?, headerMeta?, footerExtra?, onPeek?, onExpand?, onSubmitted }`
 - **Go `chat` exported surface (`go/internal/chat/chat_active_surfaces.go`):**
   - Existing `ActiveChat.DrawIn`, `ActiveChat.DrawElicitationIn`, `ActiveChat.ElicitationHeight`, `ActiveChat.SelectElicitationRequest`, `ActiveChat.HandleElicitationEvent` remain intact.
   - Add `ActiveChat.DrawElicitationCardIn(frame *Frame, area uv.Rectangle, focused bool) FrameSurfaces` and `ActiveChat.ElicitationCardHeight(width int) (int, bool)` for borderless Card rendering inside TUI Priority → Decisions, plus `ActiveChat.ElicitationIsToolPermission() bool` (or expose the active request's permission flag) so `addElicitationCard` displays the exact `PERMISSION` vs `QUESTION` badge.

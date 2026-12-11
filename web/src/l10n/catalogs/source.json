@@ -3884,11 +3884,6 @@
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
-    "Next request": {
-      "in": [
-        "web/src/features/elicitation/ElicitationCard.tsx"
-      ]
-    },
     "Next session in the sidebar": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -4538,11 +4533,6 @@
     "Previous move %s: %s": {
       "in": [
         "web/src/features/move/MoveView.tsx"
-      ]
-    },
-    "Previous request": {
-      "in": [
-        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Previous session in the sidebar": {
