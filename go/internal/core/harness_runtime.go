@@ -148,8 +148,21 @@ func managedCacheBase(environment map[string]string) (string, error) {
 		}
 		return filepath.Join(base, managedRuntimesDir), nil
 	}
-	home := environment["HOME"]
-	base := environment["XDG_CACHE_HOME"]
+	return legacyManagedCacheBase(environment)
+}
+
+// SpeechRuntimeCacheRoot keeps speech installations at their original cache location.
+func SpeechRuntimeCacheRoot(environment map[string]string) (string, error) {
+	base, err := legacyManagedCacheBase(environment)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "speech"), nil
+}
+
+func legacyManagedCacheBase(environment map[string]string) (string, error) {
+	home, _ := LookupEnvironment(environment, "HOME")
+	base, _ := LookupEnvironment(environment, "XDG_CACHE_HOME")
 	if base == "" {
 		if home == "" {
 			return "", errors.New("managed harness installation needs HOME or XDG_CACHE_HOME")

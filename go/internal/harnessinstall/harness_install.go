@@ -611,7 +611,7 @@ func isNotFound(err error) bool {
 // targetNativeHarnessIsAvailable reports whether the target carries the
 // native harness its built-in launch script looks for.
 func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[string]string) (bool, error) {
-	home, hasHome := environment["HOME"]
+	home, hasHome := core.LookupEnvironment(environment, "HOME")
 	var command string
 	switch harness {
 	case core.HarnessKindKimi:
@@ -625,7 +625,7 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 	default:
 		return false, nil
 	}
-	if _, ok := environment["PATH"]; !ok {
+	if _, ok := core.LookupEnvironment(environment, "PATH"); !ok {
 		return false, nil
 	}
 	if _, found, err := FindCommand(command, environment); err != nil {
@@ -648,7 +648,7 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 	}
 	if harness == core.HarnessKindGrok {
 		var homes []string
-		if grokHome := environment["GROK_HOME"]; grokHome != "" {
+		if grokHome, _ := core.LookupEnvironment(environment, "GROK_HOME"); grokHome != "" {
 			homes = append(homes, grokHome)
 		}
 		if hasHome {
@@ -688,7 +688,7 @@ func FindCommandPath(command string, environment map[string]string) (string, boo
 		if harnessPathComponents(command) != 1 {
 			return "", false, errors.New("relative runtime command is ambiguous")
 		}
-		path, ok := environment["PATH"]
+		path, ok := core.LookupEnvironment(environment, "PATH")
 		if !ok {
 			return "", false, errors.New("runtime PATH is unavailable")
 		}
@@ -775,7 +775,7 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 	}()
 	selected := core.Pin(harness)
 	install := core.ManagedHarnessInstallDir(root, harness)
-	cachedComplete, err := completeInstall(install, harness, selected)
+	cachedComplete, err := completePublishedInstall(install, harness, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -805,7 +805,7 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 		return nil, err
 	}
 
-	complete, err := completeInstall(install, harness, selected)
+	complete, err := completePublishedInstall(install, harness, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -819,13 +819,17 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 			return baked, nil
 		}
 		if _, err := os.Lstat(install); err == nil {
-			if err := repairLocked(install, harnessRoot, "managed harness", func() error {
+			oldLease, err := repairLocked(install, harnessRoot, "managed harness", func() error {
 				return fmt.Errorf("managed harness repair deferred: %s is still in use", install)
-			}, "lock invalid managed harness for repair"); err != nil {
+			}, "lock invalid managed harness for repair")
+			if err != nil {
 				return nil, err
 			}
+			if oldLease != nil {
+				defer oldLease.Drop()
+			}
 		}
-		if err := installInto(ctx, harnessRoot, install, harness, selected, environment); err != nil {
+		if err := installInto(ctx, harnessRoot, install, harness, selected, environment, managedNode); err != nil {
 			return nil, err
 		}
 	}
@@ -834,7 +838,7 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 	}
 
 	leasePath := filepath.Join(install, core.LeaseFile)
-	leaseFile, err := openLock(leasePath)
+	leaseFile, err := openPublishedLease(leasePath)
 	if err != nil {
 		return nil, err
 	}
@@ -893,12 +897,12 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		maps.Copy(launchEnvironment, dshEnvironment)
 	}
 	if managedNode != nil {
-		path, ok := environment["PATH"]
+		key, path, ok := core.LookupEnvironmentKey(environment, "PATH")
 		if !ok {
 			dropLease()
 			return nil, errors.New("managed Node runtime did not produce PATH")
 		}
-		launchEnvironment["PATH"] = path
+		launchEnvironment[key] = path
 	}
 	// The managed Muse install provides only the native server; the adapter
 	// itself comes from its pinned npm package.
@@ -964,23 +968,32 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 
 // repairLocked takes the exclusive lease of the unusable installation at
 // install and sets it aside; busy explains a lease another process holds.
-func repairLocked(install, parent, what string, busy func() error, lockFailure string) error {
-	leaseFile, err := openLock(filepath.Join(install, core.LeaseFile))
+func repairLocked(install, parent, what string, busy func() error, lockFailure string) (*core.FileLock, error) {
+	leaseFile, err := openPublishedLease(filepath.Join(install, core.LeaseFile))
+	if runtime.GOOS == "windows" && errors.Is(err, fs.ErrNotExist) {
+		if err := core.RemoveDirAllChecked(install); err != nil {
+			return nil, fmt.Errorf("remove unpublished %s %s: %w", what, install, err)
+		}
+		return nil, nil
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	locked, err := harnessTryLock(leaseFile, false)
 	if err != nil {
 		leaseFile.Close()
-		return fmt.Errorf("%s: %w", lockFailure, err)
+		return nil, fmt.Errorf("%s: %w", lockFailure, err)
 	}
 	if !locked {
 		leaseFile.Close()
-		return busy()
+		return nil, busy()
 	}
 	lease := core.NewFileLock(leaseFile)
-	defer lease.Drop()
-	return setAsideIncomplete(parent, install, what)
+	if err := setAsideIncomplete(parent, install, what); err != nil {
+		lease.Drop()
+		return nil, err
+	}
+	return lease, nil
 }
 
 func lockFile(ctx context.Context, file *os.File, shared bool, purpose string) (*core.FileLock, error) {
@@ -1058,6 +1071,17 @@ func warnLeftoverTree(path, what string, outcome core.RemoveOutcome, err error) 
 // the tree being deleted. A directory that cannot be deleted now is left for
 // the next sweep.
 func setAsideIncomplete(parent, install, what string) error {
+	if runtime.GOOS == "windows" {
+		// Remove the published lease name first. A failed cleanup cannot leave
+		// a partially deleted installation available to a new supervisor.
+		if err := os.Remove(filepath.Join(install, core.LeaseFile)); err != nil {
+			return fmt.Errorf("unpublish incomplete %s lease: %w", what, err)
+		}
+		if err := core.RemoveDirAllChecked(install); err != nil {
+			return fmt.Errorf("remove incomplete %s %s: %w", what, install, err)
+		}
+		return nil
+	}
 	aside, err := os.MkdirTemp(parent, ".install-abandoned-")
 	if err != nil {
 		return fmt.Errorf("create set-aside directory in %s: %w", parent, err)
@@ -1070,7 +1094,7 @@ func setAsideIncomplete(parent, install, what string) error {
 	return nil
 }
 
-func installInto(ctx context.Context, harnessRoot, finalPath string, harness core.HarnessKind, selected core.HarnessPin, environment map[string]string) error {
+func installInto(ctx context.Context, harnessRoot, finalPath string, harness core.HarnessKind, selected core.HarnessPin, environment map[string]string, managedNode *ManagedNodeRuntime) error {
 	staging, err := os.MkdirTemp(harnessRoot, ".install-")
 	if err != nil {
 		return fmt.Errorf("create staging directory in %s: %w", harnessRoot, err)
@@ -1083,9 +1107,9 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	}()
 	switch harness {
 	case core.HarnessKindCodex:
-		err = installNpm(ctx, staging, codexPackageJSON, codexPackageLock, harness, environment)
+		err = installNpm(ctx, staging, codexPackageJSON, codexPackageLock, harness, environment, managedNode)
 	case core.HarnessKindClaude:
-		err = installNpm(ctx, staging, claudePackageJSON, claudePackageLock, harness, environment)
+		err = installNpm(ctx, staging, claudePackageJSON, claudePackageLock, harness, environment, managedNode)
 	case core.HarnessKindKimi:
 		err = installKimi(ctx, staging, environment)
 	case core.HarnessKindGrok:
@@ -1097,9 +1121,9 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	case core.HarnessKindAntigravity:
 		err = installAntigravity(ctx, staging, environment)
 	case core.HarnessKindMcode:
-		err = installNpm(ctx, staging, mcodePackageJSON, mcodePackageLock, harness, environment)
+		err = installNpm(ctx, staging, mcodePackageJSON, mcodePackageLock, harness, environment, managedNode)
 	case core.HarnessKindDsh:
-		err = installNpm(ctx, staging, dshPackageJSON, dshPackageLock, harness, environment)
+		err = installNpm(ctx, staging, dshPackageJSON, dshPackageLock, harness, environment, managedNode)
 	}
 	if err != nil {
 		return err
@@ -1147,7 +1171,7 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	if _, err := os.Lstat(finalPath); err == nil {
 		outcome, err := core.RemoveDirAll(staging)
 		warnLeftoverTree(staging, "losing harness staging", outcome, err)
-		complete, err := completeInstall(finalPath, harness, selected)
+		complete, err := completePublishedInstall(finalPath, harness, selected)
 		if err != nil {
 			return err
 		}
@@ -1233,7 +1257,17 @@ func harnessStripPrefix(path, prefix string) (string, bool) {
 	return filepath.Join(pathParts[len(prefixParts):]...), true
 }
 
-func installNpm(ctx context.Context, staging string, packageJSON, packageLock []byte, harness core.HarnessKind, environment map[string]string) error {
+func installNpm(ctx context.Context, staging string, packageJSON, packageLock []byte, harness core.HarnessKind, environment map[string]string, managedNode *ManagedNodeRuntime) error {
+	npm := "npm"
+	if managedNode != nil {
+		if runtime.GOOS == "windows" {
+			npm = filepath.Join(nodeBinDir(managedNode.Path()), nodeExecutableName())
+		} else {
+			npm = filepath.Join(nodeBinDir(managedNode.Path()), "npm")
+		}
+	} else if runtime.GOOS == "windows" {
+		return errors.New("managed Node.js is required to install an npm harness on Windows")
+	}
 	if err := os.WriteFile(filepath.Join(staging, "package.json"), packageJSON, 0o666); err != nil {
 		return fmt.Errorf("write managed harness package.json: %w", err)
 	}
@@ -1251,20 +1285,20 @@ func installNpm(ctx context.Context, staging string, packageJSON, packageLock []
 	defer os.RemoveAll(npmCache)
 	npmEnvironment := maps2Clone(environment)
 	npmEnvironment["npm_config_cache"] = npmCache
-	command := npmCommand([]string{"ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", npmCache}, npmEnvironment)
+	command := npmCommand([]string{"ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", npmCache}, npmEnvironment, npm)
 	command.Dir = staging
 	if err := runBoundedCommandChecked(ctx, command, "install exact managed npm harness", managedInstallTimeout); err != nil {
 		return err
 	}
-	return verifyInstallScriptsRan(ctx, staging, harness, npmEnvironment)
+	return verifyInstallScriptsRan(ctx, staging, harness, npmEnvironment, npm)
 }
 
 // verifyInstallScriptsRan: npm 12 and later refuse dependency install scripts
 // unless the package is listed in the root `allowScripts` field. A refused
 // script is only a warning, so report it before probing the CLI, which may
 // still be the package's "not installed" stub.
-func verifyInstallScriptsRan(ctx context.Context, staging string, harness core.HarnessKind, environment map[string]string) error {
-	command := npmCommand([]string{"install-scripts", "ls", "--json"}, environment)
+func verifyInstallScriptsRan(ctx context.Context, staging string, harness core.HarnessKind, environment map[string]string, npm string) error {
+	command := npmCommand([]string{"install-scripts", "ls", "--json"}, environment, npm)
 	command.Dir = staging
 	output, err := core.RunBounded(ctx, command, 1024*1024, harnessCommandTimeout)
 	if err != nil {
@@ -1681,16 +1715,16 @@ func downloadVerifiedInner(ctx context.Context, rawURL, destination string, envi
 		Proxy:               nil,
 	}
 	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
-		proxy := environment[name]
+		proxy, _ := core.LookupEnvironment(environment, name)
 		if proxy == "" {
 			continue
 		}
 		if _, err := url.Parse(proxy); err != nil {
 			return fmt.Errorf("configure artifact download proxy from %s: %w", name, err)
 		}
-		noProxy, ok := environment["NO_PROXY"]
+		noProxy, ok := core.LookupEnvironment(environment, "NO_PROXY")
 		if !ok {
-			noProxy = environment["no_proxy"]
+			noProxy, _ = core.LookupEnvironment(environment, "no_proxy")
 		}
 		config := httpproxy.Config{HTTPProxy: proxy, HTTPSProxy: proxy, NoProxy: noProxy}
 		proxyFor := config.ProxyFunc()
@@ -1900,7 +1934,7 @@ var bakedHarnessRootForTests bool
 // have none.
 func bakedHarnessStoreRoot(environment map[string]string) (string, bool) {
 	if bakedHarnessRootForTests {
-		root := environment["MJ_TEST_BAKED_HARNESS_ROOT"]
+		root, _ := core.LookupEnvironment(environment, "MJ_TEST_BAKED_HARNESS_ROOT")
 		return root, root != ""
 	}
 	return core.BakedHarnessRoot, true
@@ -1953,7 +1987,7 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 	baked, hasBaked := bakedNodeDir(environment, metadata)
 	if hasBaked {
 		first := ""
-		if path, ok := environment["PATH"]; ok {
+		if path, ok := core.LookupEnvironment(environment, "PATH"); ok {
 			if entries := filepath.SplitList(path); len(entries) > 0 {
 				first = entries[0]
 			}
@@ -1988,7 +2022,7 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 		return nil, cacheErr
 	}
 	if hasBaked {
-		cached, err := managedNodeHealth(ctx, filepath.Join(root, filepath.Base(baked)), environment, minimumVersion)
+		cached, err := managedNodePublishedHealth(ctx, filepath.Join(root, filepath.Base(baked)), environment, minimumVersion)
 		if err != nil {
 			return nil, err
 		}
@@ -2042,7 +2076,7 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 		return nil, err
 	}
 
-	cached, err := managedNodeHealth(ctx, install, environment, minimumVersion)
+	cached, err := managedNodePublishedHealth(ctx, install, environment, minimumVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -2065,10 +2099,14 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 			if !unusable {
 				reason = "the installation is missing or incomplete"
 			}
-			if err := repairLocked(install, root, "managed Node.js", func() error {
+			oldLease, err := repairLocked(install, root, "managed Node.js", func() error {
 				return fmt.Errorf("managed Node.js repair deferred: %s is still in use; the cached installation is unusable: %s", install, reason)
-			}, "lock invalid managed Node.js for repair"); err != nil {
+			}, "lock invalid managed Node.js for repair")
+			if err != nil {
 				return nil, err
+			}
+			if oldLease != nil {
+				defer oldLease.Drop()
 			}
 		}
 		if err := publishManagedNode(ctx, root, install, folder, artifact, environment, minimumVersion); err != nil {
@@ -2076,7 +2114,7 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 		}
 	}
 	leasePath := filepath.Join(install, core.LeaseFile)
-	leaseFile, err := openLock(leasePath)
+	leaseFile, err := openPublishedLease(leasePath)
 	if err != nil {
 		return nil, err
 	}
@@ -2144,7 +2182,7 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 		return nil
 	}
 	if _, err := os.Lstat(install); err == nil {
-		health, err := managedNodeHealth(ctx, install, environment, minimumVersion)
+		health, err := managedNodePublishedHealth(ctx, install, environment, minimumVersion)
 		if err != nil {
 			return err
 		}
@@ -2176,7 +2214,12 @@ func gcLeasedDirectories(root, keep, what string) error {
 			continue
 		}
 		path := filepath.Join(root, name)
-		leaseFile, err := openLock(filepath.Join(path, core.LeaseFile))
+		leaseFile, err := openPublishedLease(filepath.Join(path, core.LeaseFile))
+		if runtime.GOOS == "windows" && errors.Is(err, fs.ErrNotExist) {
+			outcome, removeErr := core.RemoveDirAll(path)
+			warnLeftoverTree(path, "unpublished "+what, outcome, removeErr)
+			continue
+		}
 		if err != nil {
 			slog.Warn("could not inspect obsolete "+what, "error", err, "path", path)
 			continue
@@ -2192,6 +2235,13 @@ func gcLeasedDirectories(root, keep, what string) error {
 			continue
 		}
 		lease := core.NewFileLock(leaseFile)
+		if runtime.GOOS == "windows" {
+			if err := os.Remove(filepath.Join(path, core.LeaseFile)); err != nil {
+				slog.Warn("could not unpublish obsolete "+what+" lease", "error", err, "path", path)
+				lease.Drop()
+				continue
+			}
+		}
 		outcome, err := core.RemoveDirAll(path)
 		warnLeftoverTree(path, "obsolete "+what, outcome, err)
 		lease.Drop()
@@ -2205,7 +2255,7 @@ func nodeDistributionURL(environment map[string]string, file string) (string, er
 	// NVM_NODEJS_ORG_MIRROR.
 	setting, base := "the default mirror", defaultNodeDistURL
 	for _, name := range []string{"NODEJS_ORG_MIRROR", "NVM_NODEJS_ORG_MIRROR"} {
-		if value, ok := environment[name]; ok {
+		if value, ok := core.LookupEnvironment(environment, name); ok {
 			if value != "" {
 				setting, base = name, value
 			}
@@ -2265,7 +2315,7 @@ func nodeMajorVersion(version string) (uint64, bool) {
 }
 
 func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[string]string, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) bool {
-	path, hasPath := environment["PATH"]
+	path, hasPath := core.LookupEnvironment(environment, "PATH")
 	if _, ok := FindProgramOnPath("node", path, hasPath); !ok {
 		return false
 	}
@@ -2305,6 +2355,19 @@ func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[stri
 		}
 	}
 	return true
+}
+
+func managedNodePublishedHealth(ctx context.Context, install string, environment map[string]string, minimumVersion string) (ManagedNodeHealth, error) {
+	if runtime.GOOS == "windows" {
+		published, err := hasPublishedLease(install)
+		if err != nil {
+			return ManagedNodeHealth{}, err
+		}
+		if !published {
+			return ManagedNodeHealth{Kind: ManagedNodeHealthMissing}, nil
+		}
+	}
+	return managedNodeHealth(ctx, install, environment, minimumVersion)
 }
 
 func managedNodeHealth(ctx context.Context, install string, environment map[string]string, minimumVersion string) (ManagedNodeHealth, error) {
@@ -2372,7 +2435,7 @@ func managedNodeHealth(ctx context.Context, install string, environment map[stri
 func harnessCommand(program string, args []string, environment map[string]string) *exec.Cmd {
 	resolved := program
 	if !strings.ContainsRune(program, os.PathSeparator) && !strings.ContainsRune(program, '/') {
-		if path, ok := environment["PATH"]; ok {
+		if path, ok := core.LookupEnvironment(environment, "PATH"); ok {
 			if found, ok := FindExecutableOnPath(program, path, true); ok {
 				resolved = found
 			}
@@ -2444,13 +2507,11 @@ func nodeRuntimeFileExists(path string) bool {
 	}
 	return EntrypointIsExecutable(path)
 }
-func npmCommand(args []string, environment map[string]string) *exec.Cmd {
+func npmCommand(args []string, environment map[string]string, npm string) *exec.Cmd {
 	if runtime.GOOS == "windows" {
-		path, _ := environmentPath(environment)
-		node, _ := FindExecutableOnPath("node.exe", path, true)
-		return harnessCommand(node, append([]string{filepath.Join(filepath.Dir(node), "node_modules", "npm", "bin", "npm-cli.js")}, args...), environment)
+		return harnessCommand(npm, append([]string{filepath.Join(filepath.Dir(npm), "node_modules", "npm", "bin", "npm-cli.js")}, args...), environment)
 	}
-	return harnessCommand("npm", args, environment)
+	return harnessCommand(npm, args, environment)
 }
 func environmentPath(environment map[string]string) (string, bool) {
 	return core.LookupEnvironment(environment, "PATH")
@@ -2462,11 +2523,18 @@ func prependPath(environment map[string]string, bin string) error {
 		if !ok {
 			key = "PATH"
 		}
-		first, _, _ := strings.Cut(path, ";")
-		if strings.EqualFold(first, bin) {
+		entry := bin
+		if strings.ContainsRune(bin, ';') {
+			entry = `"` + bin + `"`
+		}
+		first := path
+		if len(path) >= len(entry) && strings.EqualFold(path[:len(entry)], entry) && (len(path) == len(entry) || path[len(entry)] == ';') {
+			first = entry
+		}
+		if strings.EqualFold(first, entry) {
 			return nil
 		}
-		value := bin
+		value := entry
 		if path != "" {
 			value += ";" + path
 		}
@@ -2828,14 +2896,14 @@ func extractZstdFile(cancellation context.Context, archive, destination string) 
 }
 
 func kimiArtifactBase(environment map[string]string) string {
-	if base, ok := environment["MJ_TEST_KIMI_ARTIFACT_BASE"]; ok && testing.Testing() {
+	if base, ok := core.LookupEnvironment(environment, "MJ_TEST_KIMI_ARTIFACT_BASE"); ok && testing.Testing() {
 		return base
 	}
 	return KimiPrimaryBase
 }
 
 func grokArtifactBase(environment map[string]string) string {
-	if base, ok := environment["MJ_TEST_GROK_ARTIFACT_BASE"]; ok && testing.Testing() {
+	if base, ok := core.LookupEnvironment(environment, "MJ_TEST_GROK_ARTIFACT_BASE"); ok && testing.Testing() {
 		return base
 	}
 	return GrokPrimaryBase
@@ -2893,6 +2961,29 @@ func completeInstall(path string, harness core.HarnessKind, selected core.Harnes
 	return validateEntrypoint(path, selected, harness) == nil, nil
 }
 
+// On Windows the lease name is the publication marker. A failed deletion
+// leaves no marker, so a later resolver repairs instead of using partial files.
+func hasPublishedLease(install string) (bool, error) {
+	info, err := os.Stat(filepath.Join(install, core.LeaseFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular(), nil
+}
+
+func completePublishedInstall(path string, harness core.HarnessKind, selected core.HarnessPin) (bool, error) {
+	if runtime.GOOS == "windows" {
+		published, err := hasPublishedLease(path)
+		if err != nil || !published {
+			return false, err
+		}
+	}
+	return completeInstall(path, harness, selected)
+}
+
 func validateEntrypoint(path string, selected core.HarnessPin, harness core.HarnessKind) error {
 	entries := []string{selected.Entrypoint}
 	if selected.CLIEntrypoint != selected.Entrypoint {
@@ -2917,11 +3008,18 @@ func EntrypointIsExecutable(path string) bool {
 }
 
 func openLock(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := harnessOpenLock(path)
 	if err != nil {
 		return nil, fmt.Errorf("open managed harness lock %s: %w", path, err)
 	}
 	return file, nil
+}
+
+func openPublishedLease(path string) (*os.File, error) {
+	if runtime.GOOS == "windows" {
+		return harnessOpenExistingLock(path)
+	}
+	return openLock(path)
 }
 
 // collectObsoleteInstalls collects the obsolete installations in harnessRoot
@@ -2956,7 +3054,27 @@ func gcHarnessRoot(root, keepInstallID string) error {
 }
 
 func AcquireSupervisorLease(path string) (*core.FileLock, error) {
-	lease, err := openLock(path)
+	if runtime.GOOS == "windows" {
+		// Serialize with repair and collection from opening the published lease
+		// until its shared lock is held; a deleted directory cannot be leased.
+		installRoot := filepath.Dir(filepath.Dir(path))
+		file, err := openLock(filepath.Join(installRoot, installLockFile))
+		if err != nil {
+			return nil, err
+		}
+		lock, err := lockFile(context.Background(), file, false, "managed runtime installer")
+		if err != nil {
+			return nil, err
+		}
+		defer lock.Drop()
+	}
+	var lease *os.File
+	var err error
+	if runtime.GOOS == "windows" {
+		lease, err = harnessOpenExistingLock(path)
+	} else {
+		lease, err = openLock(path)
+	}
 	if err != nil {
 		return nil, err
 	}

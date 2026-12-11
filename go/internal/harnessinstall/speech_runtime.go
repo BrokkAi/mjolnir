@@ -133,11 +133,7 @@ func SpeechRuntimeDownloadBytes() (uint64, error) {
 }
 
 func speechRoot(environment map[string]string) (string, error) {
-	cacheRoot, err := core.ManagedHarnessCacheRoot(environment)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(cacheRoot), "speech"), nil
+	return core.SpeechRuntimeCacheRoot(environment)
 }
 
 // runtimeAt is the runtime an install directory holds, and whether every file

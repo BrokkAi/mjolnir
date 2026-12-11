@@ -64,7 +64,7 @@ func finalizeSessionBridge(launch *LaunchSpec) error {
 	}
 	directory := ""
 	for _, name := range names {
-		if value := environment[name]; value != "" {
+		if value, _ := core.LookupEnvironment(environment, name); value != "" {
 			directory = value
 			break
 		}
@@ -175,10 +175,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		removeEnvKey(environment, name)
 	}
 	// Resolve relative PATH entries against the same directory the bridge uses.
-	for name, path := range environment {
-		if !envKeyMatches(name, "PATH") {
-			continue
-		}
+	if name, path, ok := core.LookupEnvironmentKey(environment, "PATH"); ok {
 		cwd, err := filepath.Abs(spec.Cwd)
 		if err != nil {
 			return nil, err
@@ -191,7 +188,6 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		environment[name] = path
 		removeEnvKey(spec.Environment, name)
 		spec.Environment[name] = path
-		break
 	}
 	if runtime.GOOS == "windows" {
 		return prepareWindowsLaunch(spec, environment)
@@ -217,12 +213,13 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			if node != nil {
 				launch.managedNode = node
 				spec.NodeLease = node.LeasePath()
-				path, ok := environment["PATH"]
+				key, path, ok := core.LookupEnvironmentKey(environment, "PATH")
 				if !ok {
 					launch.Release()
 					return nil, errors.New("managed Node.js runtime did not produce PATH")
 				}
-				spec.Environment["PATH"] = path
+				removeEnvKey(spec.Environment, "PATH")
+				spec.Environment[key] = path
 			}
 		}
 	}
@@ -262,7 +259,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	}
 	spec.Command = resolved
 	// Freeze the explicit provider selection as well as the bridge.
-	if provider, ok := environment["CODEX_PATH"]; harness == core.HarnessKindCodex && ok && provider != "" {
+	if provider, ok := core.LookupEnvironment(environment, "CODEX_PATH"); harness == core.HarnessKindCodex && ok && provider != "" {
 		if !filepath.IsAbs(provider) && len(workerRuntimePathComponents(provider)) > 1 {
 			provider = core.Join(spec.Cwd, provider)
 		}
@@ -325,14 +322,7 @@ func findWindowsCommand(command string, environment map[string]string) (string, 
 	if filepath.IsAbs(command) || len(workerRuntimePathComponents(command)) > 1 {
 		return command, harnessinstall.IsExecutableFile(command)
 	}
-	var path string
-	pathOK := false
-	for name, value := range environment {
-		if strings.EqualFold(name, "PATH") {
-			path, pathOK = value, true
-			break
-		}
-	}
+	path, pathOK := core.LookupEnvironment(environment, "PATH")
 	return harnessinstall.FindExecutableOnPath(command, path, pathOK)
 }
 
@@ -373,7 +363,7 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	}
 	var providers []provider
 	for _, name := range []string{"CODEX_PATH", "CLAUDE_CODE_EXECUTABLE", "MUSE_CLI"} {
-		path, ok := launch.environment[name]
+		path, ok := core.LookupEnvironment(launch.environment, name)
 		if !ok {
 			continue
 		}
@@ -486,14 +476,14 @@ func needsNodeRuntime(_ context.Context, harness core.HarnessKind, _ map[string]
 // provisioning. Link their mbx lookup to machine policy too, without
 // changing XDG_CONFIG_HOME for any other program.
 func linkBuildCacheConfiguration(ctx context.Context, environment map[string]string) error {
-	sourceDirectory, ok := environment["MJ_MBX_CONFIG_DIR"]
+	sourceDirectory, ok := core.LookupEnvironment(environment, "MJ_MBX_CONFIG_DIR")
 	if !ok {
 		return nil
 	}
 	source := filepath.Join(sourceDirectory, "config.toml")
-	root := environment["XDG_CONFIG_HOME"]
+	root, _ := core.LookupEnvironment(environment, "XDG_CONFIG_HOME")
 	if root == "" {
-		home, ok := environment["HOME"]
+		home, ok := core.LookupEnvironment(environment, "HOME")
 		if !ok {
 			return errors.New("mbx configuration needs HOME")
 		}
