@@ -66,9 +66,9 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 		`//server/share/repo`:    true,
 		`\\?\C:\repo`:            true,
 		`\\?\UNC\server\share\x`: true,
-		`\\server`:               false,
-		`\\server\`:              false,
-		`\\?\C:relative`:         false,
+		`\\server`:               true,
+		`\\server\`:              true,
+		`\\?\C:relative`:         true,
 	} {
 		if got := IsWindowsAbsolute(path); got != want {
 			t.Errorf("IsWindowsAbsolute(%q) = %v, want %v", path, got, want)
@@ -104,6 +104,9 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 		if !IsAbsoluteForSSH(SshHostOsWindows, tc.input) || JoinForSSH(SshHostOsWindows, `C:\parent`, tc.input) != tc.want {
 			t.Errorf("absolute join failed for %q", tc.input)
 		}
+	}
+	if got := JoinForSSH(SshHostOsWindows, `C:\parent`, `\other`); got != `C:\other` {
+		t.Errorf("rooted join = %q", got)
 	}
 	if got := TextForSSH(SshHostOsWindows, "a/b"); got != `a\b` {
 		t.Errorf("text = %q", got)
@@ -171,6 +174,8 @@ func TestADrivePathKeepsItsRootAndReadsBothSeparators(t *testing.T) {
 		{`D:\`, "", false, "", false},
 		{`\\server\share`, "", false, "", false},
 		{`\\server\share\repo`, `\\server\share\`, true, "repo", true},
+		{`D:\x`, `D:\`, true, "x", true},
+		{`\\server\share\x`, `\\server\share\`, true, "x", true},
 		{`\\?\C:\repo`, `\\?\C:\`, true, "repo", true},
 		{"D://", "", false, "", false},
 		{"/srv/repo/.git", "/srv/repo", true, ".git", true},

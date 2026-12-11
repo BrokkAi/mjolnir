@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Windows target volume and absolute-path rules match native Go filepath; rooted paths retain the parent volume, absolute paths replace it, and spawn validation shares the staging resolver. Textual dot components remain intact.
+
 - [ ] (2026-12-11) Target-path validation and joining recognize Windows UNC and verbatim absolute paths; parent and prefix operations are covered alongside reviewer cwd staging.
 
 - [ ] (2026-12-11) Borrowed-child working directories are joined with target OS rules; the live reviewer exposed a doubled Windows absolute path. Review and live child cleanup remain pending.
@@ -89,6 +91,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): port Go's Windows volume and IsAbs rules, while retaining textual `.` and `..` for target-side symlink resolution. Absolute children replace the base, rooted children retain its volume, and relative children append. Spawn validation and staging call the same target-path resolver.
 
 - Decision (parent, 2026-12-11): recognize UNC and verbatim Windows absolute paths in the shared target-path owner, so validation, joining and staging agree on every controller.
 

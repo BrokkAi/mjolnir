@@ -112,37 +112,81 @@ func IsProjectAbsolute(path string) bool {
 	return IsAbsoluteOnHostOrTarget(path) || IsWindowsAbsolute(path)
 }
 
-// IsWindowsAbsolute recognizes fully qualified drive, UNC and device paths
-// on a Windows target, whatever this controller's operating system is.
-func IsWindowsAbsolute(path string) bool {
-	if windowsDriveAbsolute(path) {
-		return true
-	}
-	text := strings.ReplaceAll(path, "/", `\`)
-	if !strings.HasPrefix(text, `\\`) {
-		return false
-	}
-	rest := text[2:]
-	if strings.HasPrefix(rest, `?\`) || strings.HasPrefix(rest, `.\`) {
-		rest = rest[2:]
-		if len(rest) >= 4 && strings.EqualFold(rest[:4], `UNC\`) {
-			rest = rest[4:]
-		} else if len(rest) >= 2 && rest[1] == ':' {
-			return windowsDriveAbsolute(rest)
-		} else {
-			part, _, _ := strings.Cut(rest, `\`)
-			return part != "" && part != "." && part != ".."
+// windowsVolumeNameLen follows Go's Windows filepath volume rules without
+// using the controller's operating system. It does not clean components.
+func windowsVolumeNameLen(path string) int {
+	separator := func(c byte) bool { return c == '/' || c == '\\' }
+	prefix := func(path, want string) bool {
+		if len(path) < len(want) {
+			return false
 		}
+		for i := range want {
+			if separator(want[i]) {
+				if !separator(path[i]) {
+					return false
+				}
+			} else if !strings.EqualFold(path[i:i+1], want[i:i+1]) {
+				return false
+			}
+		}
+		return len(path) == len(want) || separator(path[len(want)])
 	}
-	server, rest, found := strings.Cut(rest, `\`)
-	share, _, _ := strings.Cut(rest, `\`)
-	return found && server != "" && server != "." && server != ".." && share != "" && share != "." && share != ".."
+	uncLen := func(start int) int {
+		count := 0
+		for i := start; i < len(path); i++ {
+			if separator(path[i]) {
+				count++
+				if count == 2 {
+					return i
+				}
+			}
+		}
+		return len(path)
+	}
+	valid := func(length int) int {
+		for _, part := range strings.FieldsFunc(path[:length], func(r rune) bool { return r == '/' || r == '\\' }) {
+			if part == ".." {
+				return 0
+			}
+		}
+		return length
+	}
+	switch {
+	case len(path) >= 2 && path[1] == ':':
+		return 2
+	case len(path) == 0 || !separator(path[0]):
+		return 0
+	case prefix(path, `\\.`) || prefix(path, `\\?`) || prefix(path, `\??`):
+		if len(path) == 3 {
+			return 3
+		}
+		if prefix(path[4:], `UNC`) {
+			return valid(uncLen(8))
+		}
+		for i := 4; i < len(path); i++ {
+			if separator(path[i]) {
+				return valid(i)
+			}
+		}
+		return valid(len(path))
+	case len(path) >= 2 && separator(path[1]):
+		return valid(uncLen(2))
+	default:
+		return 0
+	}
 }
 
-func windowsDriveAbsolute(path string) bool {
-	return len(path) >= 3 &&
-		(path[0] >= 'a' && path[0] <= 'z' || path[0] >= 'A' && path[0] <= 'Z') &&
-		path[1] == ':' && (path[2] == '\\' || path[2] == '/')
+// IsWindowsAbsolute applies Go's Windows filepath.IsAbs rules on every host.
+func IsWindowsAbsolute(path string) bool {
+	volume := windowsVolumeNameLen(path)
+	if volume == 0 {
+		return false
+	}
+	separator := func(c byte) bool { return c == '/' || c == '\\' }
+	if len(path) >= 2 && separator(path[0]) && separator(path[1]) {
+		return true
+	}
+	return len(path) > volume && separator(path[volume])
 }
 
 // HasParentDirForSSH is whether `path` has a `..` component when read as
@@ -231,39 +275,12 @@ func ParentForSSH(os SshHostOs, target string) string {
 
 // windowsTargetRootLength identifies roots without cleaning any path component.
 func windowsTargetRootLength(text string) int {
-	if windowsDriveAbsolute(text) {
-		return 3
+	volume := windowsVolumeNameLen(text)
+	if len(text) > volume && text[volume] == '\\' {
+		return volume + 1
 	}
-	if strings.HasPrefix(text, `\\`) {
-		start := 2
-		if strings.HasPrefix(text, `\\?\`) || strings.HasPrefix(text, `\\.\`) {
-			start = 4
-			if len(text) >= 7 && windowsDriveAbsolute(text[4:]) {
-				return 7
-			}
-			if len(text) >= 8 && strings.EqualFold(text[4:8], `UNC\`) {
-				start = 8
-			} else {
-				end := strings.IndexByte(text[start:], '\\')
-				if end < 0 {
-					return len(text)
-				}
-				return start + end + 1
-			}
-		}
-		serverEnd := strings.IndexByte(text[start:], '\\')
-		if serverEnd < 0 {
-			return len(text)
-		}
-		shareStart := start + serverEnd + 1
-		shareEnd := strings.IndexByte(text[shareStart:], '\\')
-		if shareEnd < 0 {
-			return len(text)
-		}
-		return shareStart + shareEnd + 1
-	}
-	if strings.HasPrefix(text, `\`) {
-		return 1
+	if volume > 0 && len(text) >= 2 && text[0] == '\\' && text[1] == '\\' {
+		return volume
 	}
 	return 0
 }
@@ -319,6 +336,9 @@ func JoinForSSH(os SshHostOs, base, relative string) string {
 			return relative
 		}
 		joined := TextForSSH(os, base)
+		if strings.HasPrefix(relative, `\`) {
+			return joined[:windowsVolumeNameLen(joined)] + relative
+		}
 		if joined != "" && relative != "" && !strings.HasSuffix(joined, `\`) {
 			joined += `\`
 		}
