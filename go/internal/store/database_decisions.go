@@ -398,7 +398,7 @@ func respondDecisionInTx(tx *Transaction, in RespondDecisionInput) (RespondDecis
 			return out, err
 		}
 		if archived {
-			return out, core.RefusalPrecondition("target session is archived and cannot receive messages")
+			return out, core.RefusalPreconditionf("target session is archived and cannot receive messages")
 		}
 	}
 	now := core.EpochMillis()

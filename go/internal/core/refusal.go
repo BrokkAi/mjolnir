@@ -69,14 +69,23 @@ func RefusalUnusable(message string) Refusal {
 // RefusalPreconditionf is RefusalPrecondition for a message the reader's
 // language words: format and args are what l10n.F takes.
 func RefusalPreconditionf(format l10n.Text, args ...any) Refusal {
-	words := l10n.Msg(format, args...)
+	return RefusalPreconditionMsg(l10n.Msg(format, args...))
+}
+
+// RefusalPreconditionMsg is RefusalPreconditionf for a message made
+// beforehand, when the code chooses between whole sentences.
+func RefusalPreconditionMsg(words l10n.Message) Refusal {
 	return Refusal{kind: RefusalKindPrecondition, message: words.English(), words: words}
 }
 
 // RefusalUnusablef is RefusalUnusable for a message the reader's language
 // words.
 func RefusalUnusablef(format l10n.Text, args ...any) Refusal {
-	words := l10n.Msg(format, args...)
+	return RefusalUnusableMsg(l10n.Msg(format, args...))
+}
+
+// RefusalUnusableMsg is RefusalUnusablef for a message made beforehand.
+func RefusalUnusableMsg(words l10n.Message) Refusal {
 	return Refusal{kind: RefusalKindUnusable, message: words.English(), words: words}
 }
 

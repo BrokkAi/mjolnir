@@ -1,6 +1,6 @@
 // Port of the tests of mj-worker/src/runtime_event_channel.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

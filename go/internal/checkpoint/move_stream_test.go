@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -267,16 +268,24 @@ func TestPreservesExecutableAndPrivatePermissionsOnRoundTrip(t *testing.T) {
 	}
 	script := filepath.Join(srcKeep, "run.sh")
 	secret := filepath.Join(srcKeep, "secret.key")
+	readOnly := filepath.Join(srcKeep, "read-only.txt")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho ok\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(secret, []byte("top-secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(readOnly, []byte("do not edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(script, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(secret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Windows' one mode bit, its read-only attribute.
+	if err := os.Chmod(readOnly, 0o444); err != nil {
 		t.Fatal(err)
 	}
 
@@ -295,6 +304,21 @@ func TestPreservesExecutableAndPrivatePermissionsOnRoundTrip(t *testing.T) {
 	secretInfo, err := os.Stat(filepath.Join(dstKeep, "secret.key"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	readOnlyInfo, err := os.Stat(filepath.Join(dstKeep, "read-only.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := readOnlyInfo.Mode().Perm(); mode != 0o444 {
+		t.Fatalf("read-only mode must be preserved, got %o", mode)
+	}
+	if mode := scriptInfo.Mode().Perm(); mode&0o200 == 0 {
+		t.Fatalf("a writable file must stay writable, got %o", mode)
+	}
+	// Windows has no executable bit (a file runs by its extension) and no
+	// group or other bits; an owner-only ACL there is #1788.
+	if runtime.GOOS == "windows" {
+		return
 	}
 	if mode := scriptInfo.Mode().Perm(); mode != 0o755 {
 		t.Fatalf("executable mode must be preserved, got %o", mode)

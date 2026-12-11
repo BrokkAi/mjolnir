@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -147,7 +148,7 @@ func run(ctx context.Context, state *RuntimeState, cancellation context.Context)
 				refreshRuntimeController(ctx, state)
 			}
 			var notice *string
-			failure := false
+			var failureNotice *l10n.Message
 			state.availabilityField.With(func(held *availability) {
 				if outcome.err == nil {
 					report := outcome.report
@@ -159,24 +160,23 @@ func run(ctx context.Context, state *RuntimeState, cancellation context.Context)
 				} else {
 					// A parse error chain can quote lines from the config.
 					text := errorChainText(outcome.err)
-					failure = true
 					if held.failure == nil || *held.failure != text {
-						message := "Could not check what is available: " + text
-						summary, _, _ := strings.Cut(message, "\n")
+						message := l10n.Msg("Could not check what is available: %s", text)
+						summary, _, _ := strings.Cut(message.English(), "\n")
 						slog.Warn("availability check failed", "summary", summary)
 						held.failure = &text
-						notice = &message
+						failureNotice = &message
 					}
 				}
 				held.complete()
 			})
 			switch {
-			case notice == nil:
-				state.publishRevision()
-			case failure:
-				state.pushNoticeWithPublicText(*notice, "Could not check what is available. Check the daemon configuration and try again.")
-			default:
+			case failureNotice != nil:
+				state.pushNoticeWithPublicTextf(*failureNotice, l10n.Msg("Could not check what is available. Check the daemon configuration and try again."))
+			case notice != nil:
 				state.pushPublicNotice("", *notice)
+			default:
+				state.publishRevision()
 			}
 		}
 	}

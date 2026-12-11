@@ -1,7 +1,7 @@
 // Port of mj-worker/src/acp/tests.rs: its #[cfg(unix)] Kimi native-turn
 // tests against a fake bridge and a real relay coordinator.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

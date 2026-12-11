@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 // Port of the #[cfg(unix)] items of mj-worker/src/acp/claude_result_tests.rs:
 // the runtime's events recorded into a real durable relay.

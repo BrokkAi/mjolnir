@@ -662,9 +662,9 @@ func RepositoryRemoteRepairs(bundle *ProjectBundle, executor CommandExecutor) ([
 		}
 		path := *repository.Local
 		if info, err := os.Stat(path); err != nil || !info.IsDir() {
-			return nil, RefusalPrecondition(fmt.Sprintf(
+			return nil, RefusalPreconditionf(
 				"Project %s: the directory %s does not exist.", debugString(repository.ID), path,
-			))
+			)
 		}
 		if _, err := ResolveLocalRepository(path, executor); err != nil {
 			var repair LocalRemoteRepair
@@ -754,7 +754,7 @@ func DiscoverProjectSource(path string, executor CommandExecutor) (source string
 func defaultFetchRemote(remotes []string) (string, error) {
 	switch {
 	case len(remotes) == 0:
-		return "", RefusalUnusable(noNetworkRemote)
+		return "", RefusalUnusablef(noNetworkRemote)
 	case len(remotes) == 1:
 		return remotes[0], nil
 	case containsString(remotes, "origin"):
@@ -862,7 +862,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	}
 	if err := ValidateNetworkURL(fetchURL); err != nil {
 		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		return NetworkGitSource{}, fmt.Errorf("%w: %w", RefusalUnusable(localRemoteURL), detail)
+		return NetworkGitSource{}, fmt.Errorf("%w: %w", RefusalUnusablef(localRemoteURL), detail)
 	}
 	for _, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {

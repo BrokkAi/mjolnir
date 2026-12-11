@@ -1958,14 +1958,18 @@ func failedEntryError(message string, refusal *core.Refusal, retryAt *time.Time,
 	if refusal == nil {
 		return errors.New(text)
 	}
-	var kept core.Refusal
-	switch refusal.Kind() {
-	case core.RefusalKindPrecondition:
-		kept = core.RefusalPrecondition(text)
-	case core.RefusalKindUnusable:
-		kept = core.RefusalUnusable(text)
-	default:
-		panic(fmt.Sprintf("unclassified refusal kind %d", refusal.Kind()))
+	// A refusal nothing was added to keeps its words, so each client reads it in
+	// its own language; one with the cached-failure note is English.
+	kept := *refusal
+	if text != base {
+		switch refusal.Kind() {
+		case core.RefusalKindPrecondition:
+			kept = core.RefusalPrecondition(text)
+		case core.RefusalKindUnusable:
+			kept = core.RefusalUnusable(text)
+		default:
+			panic(fmt.Sprintf("unclassified refusal kind %d", refusal.Kind()))
+		}
 	}
 	if code, ok := refusal.Code(); ok {
 		kept = kept.WithCode(code)

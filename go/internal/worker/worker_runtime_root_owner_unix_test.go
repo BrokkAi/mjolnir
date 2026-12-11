@@ -1,11 +1,17 @@
 // Port of the Unix tests in mj-worker/src/worker_runtime/root_owner.rs:
-// ForkedPreExecChild, acquired_worker_root_is_owner_only and process_tests.
+// ForkedPreExecChild, acquired_worker_root_is_owner_only and the re-exec
+// process test. Unix only for what Windows lacks: exec(2), which replaces a
+// process and keeps its descriptors (Windows has no such call), and
+// owner-only file modes (an owner-only ACL on Windows is #1788).
+// worker_runtime_root_owner_windows_test.go has the Windows forms of the
+// shared helpers.
 
 //go:build unix
 
 package worker
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,25 +20,25 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/unix"
 )
 
-// holdForkedLockCopy starts a process that holds a copy of the owner's lock
-// descriptor, as Rust's ForkedPreExecChild holds the forked copy until it
-// execs. The returned function ends it. Go cannot run code between fork and
-// exec, so the copy is passed to a child that keeps it until it is stopped.
-func holdForkedLockCopy(t *testing.T, owner *WorkerRootOwner) func() {
+// startLockCopyHolder starts a child that holds an inherited copy of file's
+// descriptor until its input ends, as Rust's ForkedPreExecChild holds the
+// forked copy until it execs. Go cannot run code between fork and exec, so
+// the copy is passed to a child that keeps it.
+func startLockCopyHolder(t *testing.T, file *os.File) (*exec.Cmd, io.WriteCloser) {
 	t.Helper()
-	child := exec.Command("/bin/sh", "-c", "exec sleep 60")
-	child.ExtraFiles = []*os.File{owner.file.File()}
+	child := exec.Command("/bin/sh", "-c", "cat >/dev/null")
+	child.ExtraFiles = []*os.File{file}
+	input, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
-	return func() {
-		_ = child.Process.Kill()
-		_, _ = child.Process.Wait()
-	}
+	return child, input
 }
 
 // The worker root holds the session transcript and harness homes; it must
@@ -54,21 +60,9 @@ func TestAcquiredWorkerRootIsOwnerOnly(t *testing.T) {
 	}
 }
 
-const rootOwnerChildEnv = "MJ_ROOT_OWNER_CHILD"
-
-// TestWorkerRootProcessChild is the child process the process tests run;
-// without the child variable it does nothing.
-func TestWorkerRootProcessChild(t *testing.T) {
-	root, ok := os.LookupEnv(rootOwnerChildEnv)
-	if !ok {
-		return
-	}
-	switch mode := os.Getenv("MJ_ROOT_OWNER_MODE"); mode {
-	case "contender":
-		if owner, err := WorkerRootOwnerAcquire(root); err == nil {
-			owner.Release()
-			t.Fatal("the contender must be refused")
-		}
+// rootOwnerPlatformChild runs the re-exec modes of TestWorkerRootProcessChild.
+func rootOwnerPlatformChild(t *testing.T, root, mode string) {
+	switch mode {
 	case "reexec":
 		owner, err := WorkerRootOwnerAcquire(root)
 		if err != nil {
@@ -89,15 +83,6 @@ func TestWorkerRootProcessChild(t *testing.T) {
 		environment = append(environment, "MJ_ROOT_OWNER_MODE=inherited", "MJ_ROOT_OWNER_FD="+strconv.Itoa(fd))
 		err = syscall.Exec(os.Args[0], []string{os.Args[0], "-test.run=^TestWorkerRootProcessChild$"}, environment)
 		t.Fatalf("re-exec failed: %v", err)
-	case "exit-without-drop":
-		owner, err := WorkerRootOwnerAcquire(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(owner.Root(), "unclean-exit"), []byte("owned"), 0o666); err != nil {
-			t.Fatal(err)
-		}
-		os.Exit(0)
 	case "inherited":
 		fd, err := strconv.Atoi(os.Getenv("MJ_ROOT_OWNER_FD"))
 		if err != nil {
@@ -126,53 +111,6 @@ func TestWorkerRootProcessChild(t *testing.T) {
 	default:
 		t.Fatalf("unknown root owner child mode %s", mode)
 	}
-}
-
-func rootOwnerChild(t *testing.T, root, mode string) {
-	t.Helper()
-	command := exec.Command(os.Args[0], "-test.run=^TestWorkerRootProcessChild$")
-	command.Env = append(os.Environ(), rootOwnerChildEnv+"="+root, "MJ_ROOT_OWNER_MODE="+mode)
-	output, err := core.RunCapturingStdout(command)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !output.Status.Success() {
-		t.Fatalf("child %s failed: %s", mode, output.Stdout)
-	}
-}
-
-func TestASeparateProcessCannotTouchTheIncumbentBeforeSocketBind(t *testing.T) {
-	root := t.TempDir()
-	owner, err := WorkerRootOwnerAcquire(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer owner.Release()
-	journal := filepath.Join(root, "relay-events.jsonl")
-	if err := os.WriteFile(journal, []byte("incumbent journal"), 0o666); err != nil {
-		t.Fatal(err)
-	}
-	rootOwnerChild(t, root, "contender")
-	body, err := os.ReadFile(journal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(body) != "incumbent journal" {
-		t.Fatalf("journal = %q", body)
-	}
-}
-
-func TestProcessExitReleasesOwnershipWithoutRustCleanup(t *testing.T) {
-	root := t.TempDir()
-	rootOwnerChild(t, root, "exit-without-drop")
-	if _, err := os.Stat(filepath.Join(root, "unclean-exit")); err != nil {
-		t.Fatal(err)
-	}
-	owner, err := WorkerRootOwnerAcquire(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner.Release()
 }
 
 func TestRootOwnershipSurvivesReexecAndIsReleasedWhenTheProcessExits(t *testing.T) {

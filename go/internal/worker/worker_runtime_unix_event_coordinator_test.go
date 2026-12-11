@@ -2,7 +2,7 @@
 // runtime event channel, as Rust's coordinator owns (and drops) the receiver
 // (mj-worker/src/worker_runtime/unix.rs, start_bridge).
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

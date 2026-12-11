@@ -1,7 +1,7 @@
 // Port of the quiescence tests and the MiniMax restart test of
 // mj-worker/src/acp/tests.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

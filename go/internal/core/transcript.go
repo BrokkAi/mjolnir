@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"log/slog"
 	"math"
 	"reflect"
@@ -771,6 +772,10 @@ type TranscriptBodyPlanProposal struct {
 
 type TranscriptBodySystem struct {
 	Text string `json:"text"`
+	// Words is Text in pieces, when the line was recorded with them: each
+	// reader words it in its own language, and one that does not know the
+	// field shows Text.
+	Words *l10n.Message `json:"words,omitempty"`
 }
 
 func (TranscriptBodyMessage) isTranscriptBody()        {}

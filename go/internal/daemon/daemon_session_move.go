@@ -285,8 +285,8 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		if source == nil {
 			// Say the id is unknown, not that a Move is in a bad state; a
 			// prefix is the usual cause (#1899).
-			return sourceFacts{}, core.RefusalUnusable(fmt.Sprintf(
-				"there is no session %s; Move takes a session's full id, which `mj sessions --all` shows", selection.SessionID))
+			return sourceFacts{}, core.RefusalUnusablef(
+				"there is no session %s; Move takes a session's full id, which `mj sessions --all` shows", selection.SessionID)
 		}
 		active := source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected
 		return sourceFacts{
@@ -476,8 +476,8 @@ func (r *RuntimeState) prepareQuotaMove(ctx context.Context, sessionID string, p
 		}
 	}
 	if len(blockers) > 0 {
-		return core.MoveSessionRequest{}, core.RefusalPrecondition(
-			fmt.Sprintf("Cannot switch profiles automatically: %s", strings.Join(blockers, "; ")),
+		return core.MoveSessionRequest{}, core.RefusalPreconditionf(
+			"Cannot switch profiles automatically: %s", strings.Join(blockers, "; "),
 		).WithCode(controller.QuotaMoveSafetyRefusal)
 	}
 	queue := core.ResumeQueueDispositionStart
@@ -789,7 +789,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 				defer channel.Close()
 				defer result.Close()
 				if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
-					state.pushNotice(sessionID, fmt.Sprintf("Legacy Move %s recovery failed: %s", operationID, errorChainText(err)))
+					state.pushNoticef(sessionID, "Legacy Move %s recovery failed: %s", operationID, errorChainText(err))
 				}
 				state.removeCompletedLifecycle(channel)
 			})
@@ -862,17 +862,17 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 			defer result.Close()
 			outcome, err := runtimeStateWaitLifecycleResult(context.Background(), result)
 			if err != nil {
-				state.pushNotice(id, fmt.Sprintf("Move recovery failed: %s", errorChainText(err)))
+				state.pushNoticef(id, "Move recovery failed: %s", errorChainText(err))
 			} else if moved, isMove := outcome.(daemonLifecycleResultMove); isMove {
 				switch {
 				case moved.value.Outcome == "interrupted" && !inPlace:
 					state.armSourceStopRecovery(id, moved.value.OperationID, true)
 				case moved.value.Outcome != "completed" && moved.value.Outcome != "interrupted":
-					notice := "Move recovery needs attention"
 					if moved.value.Error != nil {
-						notice = *moved.value.Error
+						state.pushNotice(id, *moved.value.Error)
+					} else {
+						state.pushNoticef(id, "Move recovery needs attention")
 					}
-					state.pushNotice(id, notice)
 				}
 			}
 			state.removeCompletedLifecycle(channel)
@@ -1092,11 +1092,11 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 			if moved, isMove := outcome.(daemonLifecycleResultMove); isMove &&
 				moved.value.Outcome != "completed" && moved.value.Outcome != "cancelled" &&
 				moved.value.Outcome != "interrupted" && moved.value.Outcome != "unchanged" {
-				notice := "Move recovery needs attention"
 				if moved.value.Error != nil {
-					notice = *moved.value.Error
+					state.pushNotice(id, *moved.value.Error)
+				} else {
+					state.pushNoticef(id, "Move recovery needs attention")
 				}
-				state.pushNotice(id, notice)
 			}
 		}
 		pending, pendingErr := blocking(context.Background(), func() (bool, error) {
@@ -1461,11 +1461,11 @@ func (r *RuntimeState) maybeRecoverFencedInPlaceMove(ctx context.Context, sessio
 		finishedState.finishFencedMoveRecovery(finishedID, operationID, completed, stillFenced)
 		if isMove && moved.value.Outcome != "completed" && moved.value.Outcome != "cancelled" &&
 			moved.value.Outcome != "interrupted" && moved.value.Outcome != "unchanged" {
-			notice := "Move recovery needs attention"
 			if moved.value.Error != nil {
-				notice = *moved.value.Error
+				finishedState.pushNotice(finishedID, *moved.value.Error)
+			} else {
+				finishedState.pushNoticef(finishedID, "Move recovery needs attention")
 			}
-			finishedState.pushNotice(finishedID, notice)
 		}
 		finishedState.removeCompletedLifecycle(channel)
 	})
@@ -1641,7 +1641,7 @@ func (r *RuntimeState) cancelLifecycleOrDormantMove(ctx context.Context, session
 			// left to cancel or complete.
 			return cancelLifecycleOutcomeNotRunning, nil
 		}
-		r.pushNotice(sessionID, "The in-place Move already released dispatch and is finishing; it is completing rather than cancelling.")
+		r.pushNoticef(sessionID, "The in-place Move already released dispatch and is finishing; it is completing rather than cancelling.")
 		return cancelLifecycleOutcomeCompletingDispatchReleased, nil
 	}
 	if operation.AwaitsWorkerReload() {
@@ -1773,7 +1773,7 @@ func (r *RuntimeState) cancelMoveLifecycle(ctx context.Context, sessionID string
 		if !admitted {
 			return cancelLifecycleOutcomeNotRunning, nil
 		}
-		r.pushNotice(sessionID, "The in-place Move already released dispatch and is finishing; it is completing rather than cancelling.")
+		r.pushNoticef(sessionID, "The in-place Move already released dispatch and is finishing; it is completing rather than cancelling.")
 		return cancelLifecycleOutcomeCompletingDispatchReleased, nil
 	}
 	if recovery == core.CancelRecoverySettleWorkerReload {
@@ -1883,7 +1883,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 			defer result.Close()
 			if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
 				slog.Warn("EC2 Move destination cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
-				state.pushNotice(sessionID, fmt.Sprintf("EC2 destination cleanup will retry automatically: %s", errorChainText(err)))
+				state.pushNoticef(sessionID, "EC2 destination cleanup will retry automatically: %s", errorChainText(err))
 			}
 			state.removeCompletedLifecycle(channel)
 		})

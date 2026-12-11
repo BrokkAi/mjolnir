@@ -526,7 +526,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					case accepted:
 						outcome = server.AcceptedOutcome()
 					case !known:
-						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusable(fmt.Sprintf("no target named %s is configured", targetID))}
+						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no target named %s is configured", targetID)}
 					default:
 						outcome = server.ActionOutcomeFailed{Reference: "capacity-poller"}
 					}
@@ -545,7 +545,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					if known {
 						outcome = server.AcceptedOutcome()
 					} else {
-						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusable(fmt.Sprintf("no enabled profile named %s is configured", profileID))}
+						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no enabled profile named %s is configured", profileID)}
 					}
 					if !request.Reply.Send(outcome) {
 						slog.Debug("phone quota refresh reply dropped after client disconnect", "profile_id", profileID)

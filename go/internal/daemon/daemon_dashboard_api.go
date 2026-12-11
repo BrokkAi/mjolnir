@@ -280,7 +280,7 @@ func (r *RuntimeState) SetSessionNotificationsIgnored(ctx context.Context, sessi
 // Rust: `DashboardBackend::set_session_workspace`.
 func (r *RuntimeState) SetSessionWorkspace(ctx context.Context, sessionID string, workspaceID string) error {
 	if sessionruntime.MoveOwnsSession(sessionID) {
-		return core.RefusalPrecondition("session is moving; change its workspace after Move finishes")
+		return core.RefusalPreconditionf("session is moving; change its workspace after Move finishes")
 	}
 	_, err := blocking(ctx, func() (struct{}, error) {
 		controllerArg, err := controller.ControllerLoad()

@@ -2554,8 +2554,8 @@ func (c Config) EnsureTargetEnabled(id string) (TargetTemplate, error) {
 		return nil, errors.New(notice)
 	}
 	if _, disabled := c.DisabledTargets[id]; disabled {
-		return nil, RefusalPrecondition(fmt.Sprintf(
-			"runtime %s is turned off; turn it on in Settings › Runtimes or choose another", debugString(id)))
+		return nil, RefusalPreconditionf(
+			"runtime %s is turned off; turn it on in Settings › Runtimes or choose another", debugString(id))
 	}
 	return target, nil
 }

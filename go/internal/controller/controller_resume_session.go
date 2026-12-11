@@ -654,13 +654,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return delta != nil && !delta.HistoryCutoff && delta.OriginURL == nil
 		})
 		if originless {
-			return none, core.RefusalPrecondition("This raw session has no Git origin remote and can only be resumed on its original target.")
+			return none, core.RefusalPreconditionf("This raw session has no Git origin remote and can only be resumed on its original target.")
 		}
 		if isHistoryCutoffOriginDelta && plan == client.ResumePlanWorkspaceToRaw {
-			return none, core.RefusalPrecondition("A history-cutoff session cannot be resumed into a bare checkout.")
+			return none, core.RefusalPreconditionf("A history-cutoff session cannot be resumed into a bare checkout.")
 		}
 		if _, localBare := targetTemplate.(core.TargetTemplateLocalBare); plan == client.ResumePlanWorkspaceToRaw && !localBare {
-			return none, core.RefusalPrecondition("Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.")
+			return none, core.RefusalPreconditionf("Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.")
 		}
 	}
 	if !originDelta && !historyOnlyArchive && !transferringWorkspace &&
@@ -671,7 +671,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, err
 			}
 			if exists {
-				return none, core.RefusalPrecondition("This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.")
+				return none, core.RefusalPreconditionf("This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.")
 			}
 		}
 		token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
