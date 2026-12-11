@@ -1094,7 +1094,7 @@ func (t *lifecycleTask) run() {
 			// raised before a lifecycle operation is started.
 			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		default:
-			slog.Warn("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
+			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		}
 	}
 	var failureNotice *string

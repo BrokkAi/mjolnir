@@ -242,19 +242,18 @@ const slowRequest = 250 * time.Millisecond
 // Info. A handler that fails internally is already logged at Warn
 // (logInternalFailure).
 func logRequest(trace *requestTrace, status int, took time.Duration) {
-	level := slog.LevelDebug
-	message := "HTTP API request"
-	if took >= slowRequest {
-		level = slog.LevelInfo
-		message = "slow HTTP API request"
-	}
 	attributes := []any{"method", trace.method, "path", trace.path, "status", status, "duration_ms", took.Milliseconds()}
 	trace.mu.Lock()
 	if trace.sessionID != nil {
 		attributes = append(attributes, "session_id", *trace.sessionID)
 	}
 	trace.mu.Unlock()
-	slog.Log(context.Background(), level, message, attributes...)
+	// Runtime changes intentionally waits for an update before responding.
+	if took >= slowRequest && trace.path != "/api/v1/runtime/changes" {
+		slog.Info("slow HTTP API request", attributes...)
+	} else {
+		slog.Debug("HTTP API request", attributes...)
+	}
 }
 
 // recordRequestSession is Rust's `record_request_session`: a handler that has

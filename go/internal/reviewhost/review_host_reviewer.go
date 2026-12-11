@@ -84,7 +84,7 @@ func (p *PreparationStages) enter(sessionID string, stage string) *preparationSt
 	p.mu.Lock()
 	p.current = &preparationStageEntry{stage: stage, started: started}
 	p.mu.Unlock()
-	slog.Info("review preparation stage started", "session_id", sessionID, "stage", stage)
+	slog.Debug("review preparation stage started", "session_id", sessionID, "stage", stage)
 	return &preparationStage{sessionID: sessionID, stage: stage, started: started}
 }
 
@@ -109,7 +109,7 @@ type preparationStage struct {
 
 // release is Rust's Drop: it logs that the stage ended.
 func (g *preparationStage) release() {
-	slog.Info("review preparation stage ended", "session_id", g.sessionID, "stage", g.stage, "elapsed_ms", time.Since(g.started).Milliseconds())
+	slog.Debug("review preparation stage ended", "session_id", g.sessionID, "stage", g.stage, "elapsed_ms", time.Since(g.started).Milliseconds())
 }
 
 // ReviewScope is which repositories a review covers, as its requester asked.
