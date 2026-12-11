@@ -3305,6 +3305,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "1 event (%d) could not be verified and was skipped": {
+      "in": [
+        "internal/sessionruntime/session_manager_standalone.go"
+      ]
+    },
     "5H": {
       "in": [
         "internal/tui/render_quota_pools.go",
@@ -3859,6 +3864,11 @@
     "An agent profile is enabled. No project bundle is configured; sessions start from a project directory, and a bundle is only needed to start from a saved set of repositories.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "An earlier pending question could not be recovered because its saved history was discarded. Ask the agent to repeat it.": {
+      "in": [
+        "internal/transcript/projection_live.go"
       ]
     },
     "An entry named %s already exists.": {
@@ -7180,6 +7190,11 @@
         "internal/chat/chat_active.go"
       ]
     },
+    "Earlier turns were compacted by the native harness.": {
+      "in": [
+        "internal/mjimport/import_adapter_transcript.go"
+      ]
+    },
     "Edit CPU, memory, and mounts for the next time the container is created.": {
       "in": [
         "internal/tui/actions.go"
@@ -8185,6 +8200,11 @@
     "History ID of a session to continue, whoever ran it: a Mjolnir session is resumed or restored, another tool's session is imported and then resumed": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "History before recovery unavailable. Earlier transcript, including events through %d, was not recovered; the agent's own conversation is intact.": {
+      "in": [
+        "internal/transcript/projection_live.go"
       ]
     },
     "History failed · Sync:": {
