@@ -326,7 +326,6 @@ type upgradeRegistration struct {
 	hold       uint64
 	destroying *string
 	handles    atomic.Int64
-	done       chan struct{}
 }
 
 // Clone is another handle on the same operation.
@@ -334,9 +333,6 @@ func (w *UpgradeWork) Clone() *UpgradeWork {
 	w.registration.handles.Add(1)
 	return &UpgradeWork{registration: w.registration}
 }
-
-// Done closes once the last handle releases this admission.
-func (w *UpgradeWork) Done() <-chan struct{} { return w.registration.done }
 
 // Release gives this handle up; the operation ends with its last handle.
 // Releasing a handle twice does nothing.
@@ -378,7 +374,6 @@ func (r *upgradeRegistration) drop() {
 		gate.notify = make(chan struct{})
 	}
 	gate.mu.Unlock()
-	close(r.done)
 }
 
 // publishLocked wakes every waiter. Call it with the gate locked.
@@ -616,7 +611,7 @@ func (g *Gate) registerAs(label string, destroying *string, describer Describe) 
 		g.state.active[label] = holds
 	}
 	holds[hold] = &upgradeHold{began: time.Now(), describer: describer}
-	registration := &upgradeRegistration{gate: g, label: label, hold: hold, destroying: destroying, done: make(chan struct{})}
+	registration := &upgradeRegistration{gate: g, label: label, hold: hold, destroying: destroying}
 	registration.handles.Store(1)
 	return &UpgradeWork{registration: registration}
 }

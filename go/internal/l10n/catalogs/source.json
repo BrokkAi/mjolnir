@@ -15587,11 +15587,6 @@
         "internal/cli/daemon.go"
       ]
     },
-    "The Windows host needs the current worker build. Mjolnir is preparing it; destroy this session again.": {
-      "in": [
-        "internal/workerstaging/windows_cleanup_prepare.go"
-      ]
-    },
     "The `container` command is not installed: %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -16203,6 +16198,11 @@
     "This Grok Build version does not expose compatible plan/default modes.": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "This Windows host needs the current worker build. Destroy the session from the desktop app or the command line, which prepare the host first.": {
+      "in": [
+        "internal/workerstaging/windows_cleanup_prepare.go"
       ]
     },
     "This action is available in the web viewer.": {

@@ -4,10 +4,8 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +54,7 @@ case "$*" in
      *windows-store*ensure*) touch "$MJ_TEST_STORE_ENTRY";;
      *missing-control*) printf 'missing\n';;
    esac
-   printf 'hel-run-start\nhel-run-exit: 0\n' >&2; exit 0;;
+   printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
  *stop*)
    : > "$MJ_TEST_COLLECTION"
    if [ "$MJ_TEST_STORE_ENTRY" -ot "$MJ_TEST_STORE_CUTOFF" ]; then rm "$MJ_TEST_STORE_ENTRY"; fi
@@ -101,7 +99,16 @@ esac
 	}
 }
 
-func TestPhoneDestroyMissingWindowsWorkerPreparesAfterAdmissionAndRetries(t *testing.T) {
+func TestPhoneDestroyMissingWindowsWorkerRefusesAndDirectDestroyPrepares(t *testing.T) {
+	runPhoneDestroyMissingWindowsWorker(t, false)
+}
+
+func TestPhoneDestroyMissingWindowsChildSettlesBothSessions(t *testing.T) {
+	runPhoneDestroyMissingWindowsWorker(t, true)
+}
+
+func runPhoneDestroyMissingWindowsWorker(t *testing.T, withChild bool) {
+	t.Helper()
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -120,7 +127,7 @@ case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; : > "$MJ_TEST_FAKE_UPLOAD"; while [ ! -e "$MJ_TEST_FAKE_ALLOW" ]; do sleep 0.01; done; exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_FAKE_PUBLISHED"; exit 0;;
- *--hel-run*) if [ ! -e "$MJ_TEST_FAKE_PUBLISHED" ]; then exit 1; fi; printf 'hel-run-start\nhel-run-exit: 0\n' >&2; case "$*" in *missing-control*) printf 'missing\n';; esac; exit 0;;
+ *--hel-run*) if [ ! -e "$MJ_TEST_FAKE_PUBLISHED" ]; then exit 1; fi; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; case "$*" in *missing-control*) printf 'missing\n';; esac; exit 0;;
  *windows-store*) exit 0;;
  *stop*) if [ -e "$MJ_TEST_FAKE_PUBLISHED" ]; then exit 0; else exit 1; fi;;
  *) exit 0;;
@@ -148,6 +155,13 @@ esac
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
+	childID := "phone-windows-child"
+	if withChild {
+		child := runtimeTestSession(childID, workspace.ID, core.SessionStateRunning)
+		child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + childID}
+		child.TargetRuntime = &settings
+		resumeRegisterSubagent(t, &child, runtimeTestSubagent(childID, session.ID), true)
+	}
 	environment, err := store.SessionEnvironment(session.ID)
 	if err != nil || environment == nil {
 		t.Fatalf("environment=%+v err=%v", environment, err)
@@ -168,10 +182,6 @@ esac
 	if _, ok := accepted.(server.ActionOutcomeAccepted); !ok {
 		t.Fatalf("phone acceptance = %#v", accepted)
 	}
-	// A joined retirement failure must still carry the missing-helper sentinel.
-	if !errors.Is(errors.Join(errors.New("another worker"), workerstaging.WindowsCleanupPreparationFailure(workerstaging.ErrWindowsWorkerNeedsPreparation)), workerstaging.ErrWindowsWorkerNeedsPreparation) {
-		t.Fatal("joined missing-helper sentinel was lost")
-	}
 	done := async.NewUnbounded[phoneActionDone]()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -183,24 +193,102 @@ esac
 		t.Fatalf("phone destroy outcome: %+v", outcome)
 	}
 	current, err := store.LoadSessionRecord(session.ID)
-	if err != nil || current == nil || current.State != core.SessionStateError || current.LastError == nil || !strings.Contains(*current.LastError, "current worker build") || !strings.Contains(*current.LastError, "destroy this session again") {
+	if err != nil || current == nil || current.State != core.SessionStateError {
 		t.Fatalf("failed destroy state: %+v, %v", current, err)
 	}
-	pollDaemonTest(t, daemonTestWait, "background upload", func() bool { _, err := os.Stat(upload); return err == nil })
-	labels := core.UpgradeGate().ActiveLabels()
-	if slices.Contains(labels, core.DestroyLabel) || slices.Contains(labels, "workspace close") || slices.Contains(labels, "session lifecycle") || slices.Contains(labels, "web action") {
-		t.Fatalf("upload started under cleanup admission: %v", labels)
+	messageRecord := current
+	if withChild {
+		messageRecord, err = store.LoadSessionRecord(childID)
+		if err != nil || messageRecord == nil || messageRecord.State != core.SessionStateError {
+			t.Fatalf("failed child destroy state: %+v, %v", messageRecord, err)
+		}
+	}
+	if messageRecord.LastError == nil || !strings.Contains(*messageRecord.LastError, "This Windows host needs the current worker build. Destroy the session from the desktop app or the command line, which prepare the host first.") {
+		t.Fatalf("missing cleanup guidance: %+v", messageRecord)
+	}
+	if _, err := os.Stat(upload); !os.IsNotExist(err) {
+		t.Fatalf("phone destroy published a worker: %v", err)
+	}
+	if _, err := os.Stat(published); !os.IsNotExist(err) {
+		t.Fatalf("phone destroy ran publication: %v", err)
 	}
 	if err := os.WriteFile(allow, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	pollDaemonTest(t, daemonTestWait, "worker publication", func() bool { _, err := os.Stat(published); return err == nil })
 	if err := state.ForceDestroySession(waitCtx, session.ID, controller.BranchDispositionKeep); err != nil {
 		t.Fatalf("retry destroy: %v", err)
+	}
+	if _, err := os.Stat(published); err != nil {
+		t.Fatalf("direct destroy did not publish the worker: %v", err)
 	}
 	current, err = store.LoadSessionRecord(session.ID)
 	if err != nil || current != nil {
 		t.Fatalf("session after retry: %+v, %v", current, err)
+	}
+	if withChild {
+		child, err := store.LoadSessionRecord(childID)
+		if err != nil || child != nil {
+			t.Fatalf("child after retry: %+v, %v", child, err)
+		}
+	}
+}
+
+func TestPhoneDestroyChildFailureSettlesParent(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Phone child destroy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("phone-parent-child-failure", workspace.ID, core.SessionStateRunning)
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), parent.ID)}
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("phone-failing-child", workspace.ID, core.SessionStateRunning)
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), child.ID)}
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
+	state := testRuntimeStateLoadingTheStore(t)
+	key, err := core.SerdeJSON([]any{lifecycleKindForceDestroy.label(), false, false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
+	release, ready := make(chan struct{}), make(chan struct{})
+	started, err := state.admitPreparedLifecycle(t.Context(), child.ID, lifecycleKindForceDestroy, destroyRequestAccepted.lifecycleStart(string(key)), acceptance,
+		func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			accepted.SendReplace(&async.Result[struct{}]{})
+			close(ready)
+			<-release
+			return nil, core.RefusalPreconditionf("child cleanup failed")
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer started.result.Close()
+	defer started.acceptance.Close()
+	defer started.dropDestroyAdmission()
+	<-ready
+	baseline := accepted.ReceiverCount()
+	hold, err := core.UpgradeDestroyActivity(parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := server.ControllerActionDestroy{SessionID: parent.ID}
+	done := async.NewUnbounded[phoneActionDone]()
+	spawnPhoneAction(t.Context(), phoneActionSpawn{action: action, actionID: 1, control: phoneActionControlForAction(action), sessionID: &parent.ID, upgradeWork: hold, lifecycleFailurePrefix: core.DestructionFailurePrefix, sessions: state.sessionManager, daemonRuntime: state, done: done})
+	pollDaemonTest(t, daemonTestWait, "phone destroy joins child", func() bool { return accepted.ReceiverCount() > baseline })
+	close(release)
+	waitCtx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	outcome, ok := done.Recv(waitCtx)
+	if !ok || outcome.failure == nil {
+		t.Fatalf("phone destroy outcome: %+v", outcome)
+	}
+	current, err := store.LoadSessionRecord(parent.ID)
+	if err != nil || current == nil || current.State != core.SessionStateError {
+		t.Fatalf("parent did not settle in Error: %+v, %v", current, err)
 	}
 }
 
@@ -295,5 +383,5 @@ func TestWindowsCleanupPreparationAcrossAdmissionEntryPoints(t *testing.T) {
 	t.Run("startup_cleanup", TestWindowsFailedCreateCleanupPreparesOnceAndLeavesDurableRetryOnHandoff)
 	t.Run("workspace_close", TestWorkspaceCloseRefusesWindowsMemberWithoutHostContact)
 	t.Run("phone_suspend", TestPhoneSuspendWindowsRefusesWithoutHostContact)
-	t.Run("phone_destroy", TestPhoneDestroyMissingWindowsWorkerPreparesAfterAdmissionAndRetries)
+	t.Run("phone_destroy", TestPhoneDestroyMissingWindowsWorkerRefusesAndDirectDestroyPrepares)
 }

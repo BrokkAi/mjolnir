@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 func TestWindowsPreparedCleanupSurvivesStoreCollection(t *testing.T) {
@@ -57,7 +58,7 @@ func TestWindowsPreparedCleanupSurvivesStoreCollection(t *testing.T) {
 		}
 		args := strings.Join(command.Args, " ")
 		if command.Purpose == "verify shared Mjolnir worker" && strings.Contains(args, "ensure") {
-			if err := EnsureWindowsStoreEntry(storePath, digest); err != nil {
+			if err := workerstore.EnsureWindowsStoreEntry(storePath, digest); err != nil {
 				return core.CommandOutput{}, err
 			}
 		} else if strings.Contains(args, "windows-cleanup") {
@@ -70,7 +71,7 @@ func TestWindowsPreparedCleanupSurvivesStoreCollection(t *testing.T) {
 		} else {
 			t.Fatalf("unexpected target command %s: %s", command.Purpose, args)
 		}
-		return core.CommandOutput{Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	}}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	if err := PrepareWindowsCleanupWorker(executor, locator); err != nil {
@@ -82,7 +83,7 @@ func TestWindowsPreparedCleanupSurvivesStoreCollection(t *testing.T) {
 	if err := os.WriteFile(upload, other, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := PublishAndLinkWindowsWorker(storePath, upload, otherDigest, ""); err != nil {
+	if err := workerstore.PublishAndLinkWindowsWorker(storePath, upload, otherDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RunWindowsWorkerOperationForRecovery(executor, locator, []string{"windows-cleanup", "--root", root, "--path", root}); err != nil {

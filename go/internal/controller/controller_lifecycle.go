@@ -4117,6 +4117,11 @@ func (c *Controller) settleFailedDestroy(sessionID string) {
 	}
 }
 
+// SettleFailedDestroy leaves a partially stopped session retryable.
+func (c *Controller) SettleFailedDestroy(sessionID string) {
+	c.settleFailedDestroy(sessionID)
+}
+
 func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, deleteArg func(string) error, cleanup destroyCleanup, loss *ConfirmedTargetLoss) (DestroyOutcome, error) {
 	return store.RunBlocking(ctx, sessionID, "force destroy session steps", executor, func(ctx context.Context) (DestroyOutcome, error) {
 		owner, err := store.Require(ctx, sessionID)

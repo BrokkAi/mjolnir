@@ -31,7 +31,7 @@ func (e *pausedWindowsCleanupProbe) Execute(command *core.CommandSpec) (core.Com
 	}
 	close(e.entered)
 	<-e.release
-	return core.CommandOutput{Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+	return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 }
 
 func TestWindowsCleanupPreparationDoesNotHoldAdmission(t *testing.T) {

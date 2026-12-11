@@ -5,32 +5,51 @@ import (
 	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 // PrepareWindowsCleanupWorker ensures the daemon's build is available for
 // subsequent read-only cleanup. Call before lifecycle admission or permits.
 func PrepareWindowsCleanupWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator) error {
-	install, err := WorkerInstallForTarget(locator, executor)
+	source, digest, err := windowsPinnedCleanupSource(executor, locator)
 	if err != nil {
 		return err
 	}
-	source, ok := install.HostBinary()
-	if !ok {
-		return fmt.Errorf("Windows cleanup requires a host worker binary")
+	ssh := WindowsHost(locator)
+	if ssh == nil {
+		return fmt.Errorf("Windows cleanup requires a Windows SSH target")
 	}
-	_, err = NewWindowsStoreRunner(executor, locator, source)
+	store := WindowsWorkerStoreRoot()
+	entry := windowsJoin(windowsJoin(store, digest), "hel.exe")
+	command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry,
+		[]string{"--hel-run", "windows-store", "--operation", "ensure", "--expected-digest", digest, "--store", store}).WithPurpose("verify shared Mjolnir worker")
+	missing := errors.New("worker did not start")
+	output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
+		return executor.Execute(&command)
+	}, func() error { return missing })
+	if err != nil && !errors.Is(err, missing) {
+		return err
+	}
+	if err == nil && output.Status == 0 {
+		return nil
+	}
+	if err == nil && output.Status != workerstore.WindowsStoreDigestMismatchExitCode {
+		return fmt.Errorf("verify shared Windows worker exited with status %d: %s", output.Status, output.Stderr)
+	}
+	path, err := materializeWorkerSource(source)
+	if err != nil {
+		return err
+	}
+	_, err = NewWindowsStoreRunner(executor, locator, path)
 	return err
 }
 
-// WindowsCleanupNeedsPreparationCode identifies a retryable cleanup whose
-// daemon build could not start on the host.
-const WindowsCleanupNeedsPreparationCode = "windows_cleanup_needs_preparation"
-
 // WindowsCleanupPreparationFailure adds user guidance while preserving the
-// no-start sentinel for the daemon's background preparation.
+// no-start sentinel for the caller.
 func WindowsCleanupPreparationFailure(err error) error {
 	if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
 		return err
 	}
-	return core.RefusalPreconditionf("The Windows host needs the current worker build. Mjolnir is preparing it; destroy this session again.").WithCode(WindowsCleanupNeedsPreparationCode).Wrap(err)
+	return core.RefusalPreconditionf("This Windows host needs the current worker build. Destroy the session from the desktop app or the command line, which prepare the host first.").Wrap(err)
 }

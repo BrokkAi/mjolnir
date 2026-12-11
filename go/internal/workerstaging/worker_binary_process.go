@@ -1161,20 +1161,36 @@ func RunWindowsWorkerOperationForRecovery(executor core.CommandExecutor, locator
 }
 
 func runWindowsWorkerOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string, recovery bool) (core.CommandOutput, error) {
-	platform, err := TargetPlatform(locator, executor)
+	_, digest, err := windowsPinnedCleanupSource(executor, locator)
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
+	runner := newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest)
+	return runner.run(args, false, recovery)
+}
+
+// windowsPinnedCleanupSource chooses the same startup-pinned source and digest
+// for preparation and read-only cleanup.
+func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (WorkerBinaryAvailability, string, error) {
+	platform, err := TargetPlatform(locator, executor)
+	if err != nil {
+		return nil, "", err
+	}
 	snapshot := PinnedWorkerBinarySources.Get()
 	if snapshot == nil {
-		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
+		return nil, "", errors.New("this daemon has no pinned Windows worker build; restart the daemon to pin it")
 	}
-	source := snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}].Availability
+	key := WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}
+	pinned, found := snapshot.Entries[key]
+	if !found || pinned.Availability == nil {
+		return nil, "", fmt.Errorf("Windows worker source unavailable at daemon startup: %s; restart the daemon to pin a Windows worker build", pinned.Error)
+	}
+	source := pinned.Availability
 	var digest string
 	switch value := source.(type) {
 	case WorkerBinaryAvailabilityRemote:
 		if err := ValidateWorkerSHA256(value.SHA256); err != nil {
-			return core.CommandOutput{}, err
+			return nil, "", err
 		}
 		digest = strings.ToLower(value.SHA256)
 	case WorkerBinaryAvailabilityLocal:
@@ -1184,12 +1200,11 @@ func runWindowsWorkerOperation(executor core.CommandExecutor, locator *core.Targ
 		} else {
 			digest, err = core.WorkerExecutableDigest(value.Path)
 			if err != nil {
-				return core.CommandOutput{}, err
+				return nil, "", err
 			}
 		}
 	default:
-		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
+		return nil, "", errors.New("this daemon has no pinned Windows worker build; restart the daemon to pin it")
 	}
-	runner := newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest)
-	return runner.run(args, false, recovery)
+	return source, digest, nil
 }

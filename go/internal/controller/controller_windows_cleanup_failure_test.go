@@ -18,7 +18,7 @@ func TestRetirementStopFailureKeepsMissingWindowsWorkerCause(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing worker guidance lost: %v", err)
 	}
-	if code, ok := refusal.Code(); !ok || code != workerstaging.WindowsCleanupNeedsPreparationCode {
-		t.Fatalf("code=%q found=%v", code, ok)
+	if refusal.Message() != "This Windows host needs the current worker build. Destroy the session from the desktop app or the command line, which prepare the host first." {
+		t.Fatalf("message=%q", refusal.Message())
 	}
 }

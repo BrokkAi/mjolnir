@@ -1325,6 +1325,17 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 					state.indexBeforeDestroy(ctx, sessionID)
 				}
 				if err := state.stopSubagentsWithLoss(ctx, children, kind, &requestedSessionID, loss); err != nil {
+					_, settleErr := blocking(ctx, func() (struct{}, error) {
+						loaded, loadErr := controller.ControllerLoad()
+						if loadErr != nil {
+							return struct{}{}, loadErr
+						}
+						loaded.SettleFailedDestroy(sessionID)
+						return struct{}{}, nil
+					})
+					if settleErr != nil {
+						slog.Warn("could not settle failed destroy after child cleanup", "session_id", sessionID, "error", settleErr)
+					}
 					return nil, err
 				}
 				if !retired {

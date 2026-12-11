@@ -442,22 +442,3 @@ func TestDrainPublicationWakesExistingAndLateWaiters(t *testing.T) {
 		}
 	})
 }
-
-func TestUpgradeWorkDoneClosesAfterTheLastHandle(t *testing.T) {
-	gate := NewGate()
-	first := upgradeEnter(t, gate, "test cleanup")
-	second := first.Clone()
-	done := first.Done()
-	first.Release()
-	select {
-	case <-done:
-		t.Fatal("completion closed while a clone held admission")
-	default:
-	}
-	second.Release()
-	select {
-	case <-done:
-	default:
-		t.Fatal("completion did not close after final release")
-	}
-}

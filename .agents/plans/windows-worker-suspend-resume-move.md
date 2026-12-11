@@ -38,8 +38,11 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 - Decision: every cleanup preparation uses the store's ensure operation before admission. It verifies and refreshes an existing entry under the store lock, so ordinary collection cannot remove an aged, unlinked build between preparation and cleanup. Publication follows a confirmed miss; no new pin is introduced.
   Date/Author: 2026-12-11, parent after review.
 
-- Decision: phone Destroy keeps immediate acceptance under its destroy hold and never prepares a worker under that hold. A confirmed missing helper fails the destroy into Error with translated retry guidance; after the phone and lifecycle holds finish, cancellable background preparation uses the per-session worker-preparation slot. A subsequent destroy can finish. The current workspace suspend paths refuse Windows members before contacting them and do not prepare a helper. Environment retirement keeps the original combined diagnostic and preserves its underlying causes; `core.UpgradeWork.Done` exposes when the last handle releases its hold so this preparation cannot race the admitted destroy.
-  Date/Author: 2026-12-11, parent after review.
+- Decision: phone Destroy keeps immediate acceptance and never prepares a worker. A confirmed missing helper settles the affected session into Error with translated guidance to destroy from the desktop app or command line, which prepare first. If child cleanup fails before the controller's destroy step, settle the parent with the existing failed-destroy mechanism too. Workspace suspend refuses Windows before host contact. The single daemon-owned destroy path remains tracked in #2016.
+  Date/Author: 2026-12-11, user at the round-6 review check-in.
+
+- Decision: cleanup preparation and read-only execution choose the same startup-pinned source and digest. Ensure the host entry by digest first; only a confirmed miss materializes that source. An absent pin reports the captured startup failure and restart guidance; it is not re-resolved later.
+  Date/Author: 2026-12-11, user and parent at the round-6 review check-in.
 
 - Decision: while Windows suspend is refused before cleanup, no suspend path prepares a Windows helper. Milestone 3 adds preparation before admission together with Windows suspend, including parent and workspace closes.
   Date/Author: 2026-12-11, parent after tracing workspace close.
@@ -200,7 +203,7 @@ Live tests use only the isolated instance and scratch directories under `%TEMP%`
 
 - On minastirith, an aged, unlinked store entry survives actual store collection after preparation and runs the owned-root cleanup. A daemon-level destroy regression drives collection between preparation and cleanup and confirms the session is removed.
 
-- A missing helper during phone destroy leaves the session in Error with retry guidance; background preparation starts only after the destroy admissions finish. The phone action validator accepts destroy for any existing session record, the viewer gives those records the destroy capability, and the TUI resume list permits destroy for any row with a session ID, including Error.
+- A missing helper during phone destroy leaves the affected session in Error with guidance to use desktop or CLI destroy; phone does not publish. Tests cover both a session and an owned Windows child, including the parent's settlement and a successful direct destroy. The phone action validator accepts destroy for any existing session record, the viewer gives those records the destroy capability, and the TUI resume list permits destroy for any row with a session ID, including Error.
 
 - Native minastirith: `TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles`, `TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging`, `TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot`, and `TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes` passed.
 
