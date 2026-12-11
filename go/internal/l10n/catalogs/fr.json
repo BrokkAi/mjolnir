@@ -22,6 +22,9 @@
     "attached directories": {
       "none": "aucun"
     },
+    "attached directory": {
+      "Source:": "Source :"
+    },
     "billing class": {
       "subscription": "abonnement",
       "unknown": "inconnue",
@@ -176,6 +179,9 @@
       "out of step with the worker's events": "désynchronisé des événements du worker",
       "unreachable": "injoignable",
       "worker events failed verification": "la vérification des événements du worker a échoué"
+    },
+    "repository origin": {
+      "Source:": "Source :"
     },
     "repository role": {
       "Also": "Aussi",
@@ -1285,8 +1291,8 @@
     "Client token: %s; discovery: %s": "Jeton client : %s ; découverte : %s",
     "Clipboard read already in progress…": "Lecture du presse-papiers déjà en cours…",
     "Clipboard: %s paste text/image (Ctrl-Alt-V if intercepted by your terminal) · Backspace/Delete remove image markers\n\nAvailable commands:\n!<command> — run a Bash command in this session [mj]\n%s": "Presse-papiers : %s coller du texte/une image (Ctrl-Alt-V si votre terminal l'intercepte) · Backspace/Delete retirer les marqueurs d'image\n\nCommandes disponibles :\n!<commande> — exécuter une commande Bash dans cette session [mj]\n%s",
+    "Clone %s (default branch %s) into %s on a detached head; push to %s.": "Cloner %s (branche par défaut %s) dans %s sur une HEAD détachée ; push vers %s.",
     "Clone %s (default branch %s) into %s on branch %s; push to %s.": "Cloner %s (branche par défaut %s) dans %s sur la branche %s ; push vers %s.",
-    "Clone %s (default branch %s) into %s on branch a detached head; push to %s.": "Cloner %s (branche par défaut %s) dans %s sur une HEAD détachée ; push vers %s.",
     "Clone of %s": "Clone de %s",
     "Close": "Fermer",
     "Close pane": "Fermer le volet",
@@ -3239,7 +3245,6 @@
     "Source host is gone. Restore from the checkpoint archive taken at %s; later work is not included.": "L'hôte source a disparu. Restauration depuis l'archive de point de contrôle prise à %s ; le travail postérieur n'est pas inclus.",
     "Source host is gone. Restore from the live checkpoint taken at %s; later work is not included.": "L'hôte source a disparu. Restauration depuis le point de contrôle à chaud pris à %s ; le travail postérieur n'est pas inclus.",
     "Source is unavailable; Move will recover its saved data without starting its old harness.": "La source est indisponible ; Déplacer récupérera ses données enregistrées sans démarrer son ancien harness.",
-    "Source:": "Source :",
     "Source: %s": "Source : %s",
     "Space folds the selected session's project; 1 to 9 fold by number.": "Space replie le projet de la session sélectionnée ; 1 à 9 replient par numéro.",
     "Space pick": "Space choisir",
@@ -3599,7 +3604,7 @@
     "This session moved out of %s and into the %s target, where its checkout is on a detached head. Its branch %s stays in %s.": "Cette session a quitté %s pour la cible %s, où sa copie de travail est sur une HEAD détachée. Sa branche %s reste dans %s.",
     "This session moved out of %s and into the %s target, where its checkout is on a detached head. The checkout on this machine stays where it is.": "Cette session a quitté %s pour la cible %s, où sa copie de travail est sur une HEAD détachée. La copie de travail de cette machine reste là où elle est.",
     "This session moved out of its %s target and into %s. Its branch %s is now %s.": "Cette session a quitté sa cible %s pour %s. Sa branche %s est maintenant %s.",
-    "This session moved out of its %s target and into %s. Its branch a detached head is now %s.": "Cette session a quitté sa cible %s pour %s. Sa HEAD détachée est maintenant la branche %s.",
+    "This session moved out of its %s target and into %s. Its detached head is now branch %s.": "Cette session a quitté sa cible %s pour %s. Sa HEAD détachée est maintenant la branche %s.",
     "This session was %s. Use Destroy to remove its record.": "Cette session a été %s. Utilisez Détruire pour supprimer son enregistrement.",
     "This session's attached directories %s don't apply on a bare target and were dropped.": "Les répertoires attachés de cette session (%s) ne s'appliquent pas à une cible bare et ont été retirés.",
     "This session's container size and attached directories %s don't apply on a bare target and were dropped.": "La taille du conteneur et les répertoires attachés de cette session (%s) ne s'appliquent pas à une cible bare et ont été retirés.",

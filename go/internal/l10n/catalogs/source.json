@@ -63,6 +63,13 @@
         ]
       }
     },
+    "attached directory": {
+      "Source:": {
+        "in": [
+          "internal/tui/wizards_render.go"
+        ]
+      }
+    },
     "billing class": {
       "subscription": {
         "in": [
@@ -587,6 +594,13 @@
       "worker events failed verification": {
         "in": [
           "internal/cli/api_commands.go"
+        ]
+      }
+    },
+    "repository origin": {
+      "Source:": {
+        "in": [
+          "internal/tui/dialogs_render.go"
         ]
       }
     },
@@ -5047,12 +5061,12 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
-    "Clone %s (default branch %s) into %s on branch %s; push to %s.": {
+    "Clone %s (default branch %s) into %s on a detached head; push to %s.": {
       "in": [
         "internal/core/state_session_move.go"
       ]
     },
-    "Clone %s (default branch %s) into %s on branch a detached head; push to %s.": {
+    "Clone %s (default branch %s) into %s on branch %s; push to %s.": {
       "in": [
         "internal/core/state_session_move.go"
       ]
@@ -14686,12 +14700,6 @@
         "internal/tui/wizards_render.go"
       ]
     },
-    "Source:": {
-      "in": [
-        "internal/tui/dialogs_render.go",
-        "internal/tui/wizards_render.go"
-      ]
-    },
     "Source: %s": {
       "in": [
         "internal/tui/go.go"
@@ -16389,7 +16397,7 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
-    "This session moved out of its %s target and into %s. Its branch a detached head is now %s.": {
+    "This session moved out of its %s target and into %s. Its detached head is now branch %s.": {
       "in": [
         "internal/controller/controller_resume_session.go"
       ]

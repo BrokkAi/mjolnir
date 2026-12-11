@@ -245,7 +245,7 @@ func (p *RawConversionPreview) SummaryLine() string {
 		push = strings.Join(p.PushURLs, ", ")
 	}
 	if p.Branch == nil {
-		return l10n.F("Clone %s (default branch %s) into %s on branch a detached head; push to %s.",
+		return l10n.F("Clone %s (default branch %s) into %s on a detached head; push to %s.",
 			p.FetchURL, p.DefaultBranch, p.Destination, push)
 	}
 	return l10n.F("Clone %s (default branch %s) into %s on branch %s; push to %s.",
