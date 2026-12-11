@@ -494,9 +494,6 @@ func TestKimiAlternateHomeSnapshotsAreCachedIndependentlyAndKeepDeletedCwdEviden
 }
 
 func TestKimiAtomicIndexReplacementRefreshesEvenWithPreservedLengthAndMtime(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust compiles this test under cfg(unix) only")
-	}
 	home := t.TempDir()
 	path := kimiFixture(t, home, "session-one", kimiMap{}, nil)
 	kimiIndex(t, home, []any{kimiEntry(path)})

@@ -2163,6 +2163,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "%s Enter returns to Settings.": {
+      "in": [
+        "internal/cli/dashboard_login_terminal.go"
+      ]
+    },
     "%s Every container takes a session keyring, so `podman run` fails with `crun: create keyring` once the quota is gone.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -2436,6 +2441,11 @@
         "internal/setup/setup_availability.go"
       ]
     },
+    "%s failed: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "%s from %s": {
       "in": [
         "internal/tui/palette.go"
@@ -2464,6 +2474,11 @@
     "%s hourly / %s recent": {
       "in": [
         "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "%s is %s's prefix too: press it twice, or set [keys] prefix.": {
+      "in": [
+        "internal/cli/dashboard_run.go"
       ]
     },
     "%s is a configured image: sessions run its worker when it is this Mjolnir's build (%s), and otherwise install the host worker. %s": {
@@ -2716,6 +2731,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "%s save task failed: %w": {
+      "in": [
+        "internal/cli/dashboard_workspace_settings.go"
+      ]
+    },
     "%s set the %s pane to %s.": {
       "in": [
         "internal/tui/ui_requests.go"
@@ -2744,6 +2764,11 @@
     "%s target: %s": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "%s task failed: %w": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "%s then ": {
@@ -2928,6 +2953,11 @@
     "%s: skipped (%s)": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "%s: the daemon did not acknowledge the save within %d seconds; it may still complete. Reconnect to verify the saved state": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "%s: would reclaim %d": {
@@ -4342,9 +4372,24 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "Cancelling %s for %s…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "Cancelling dictation…": {
       "in": [
         "internal/chat/chat_active_dispatch.go"
+      ]
+    },
+    "Cancelling the move for %s…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Cancelling upload…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Cannot import": {
@@ -4499,6 +4544,26 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Checking attached directories…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Checking attached directory…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Checking checkpoint repository history…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Checking container upgrade…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "Checking move destination…": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -4510,10 +4575,20 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Checking project directory…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "Checking quota": {
       "in": [
         "internal/client/usage_format.go",
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "Checking replacement origin…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Checking response": {
@@ -5066,6 +5141,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Container settings failed for %s: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Container settings now take resource_allocation (whole CPUs and memory bytes); reload the page or update the script.": {
       "in": [
         "internal/server/server_handlers.go"
@@ -5079,6 +5159,11 @@
     "Container settings replacement waits for accepted work. Omit --queue or clear the queue before confirming.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Container settings saved for %s; applies when it is next recreated.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Container size and mounts apply to container targets only.": {
@@ -5096,9 +5181,24 @@
         "internal/core/targets.go"
       ]
     },
+    "Container upgrade pending; waiting for accepted work. Cancel through the session operation.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Container upgrade reattaches the existing workspace and build cache mounts.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Container upgrade unavailable: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Container upgrade was not accepted: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Container worker binary": {
@@ -5185,9 +5285,25 @@
         "internal/tui/resume.go"
       ]
     },
+    "Copied %d line": {
+      "in": [
+        "internal/cli/dashboard_surface.go"
+      ],
+      "other": "Copied %d lines"
+    },
     "Copied %s · only http and https links open in the browser": {
       "in": [
         "internal/chat/chat_active_dispatch.go"
+      ]
+    },
+    "Copied session ID": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Copied session ID %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Copy a file, or a directory as a zip archive, from a session's target into this machine's temporary directory and print where it landed": {
@@ -5218,6 +5334,16 @@
         "internal/cli/migrate.go"
       ]
     },
+    "Copy to the system clipboard failed: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Copy to the terminal clipboard failed: %s": {
+      "in": [
+        "internal/cli/dashboard_surface.go"
+      ]
+    },
     "Correct or remove the entry in [profiles.%s] in config.toml. `mj models --profile %s --unrestricted` lists the exact values the profile advertises.": {
       "in": [
         "internal/setup/doctor_catalog.go"
@@ -5228,6 +5354,11 @@
         "internal/tui/setup_machine_check.go"
       ]
     },
+    "Could not answer a decision card: %s": {
+      "in": [
+        "internal/cli/dashboard_decisions.go"
+      ]
+    },
     "Could not build session search: %s": {
       "in": [
         "internal/tui/resume.go"
@@ -5236,6 +5367,21 @@
     "Could not calculate diff summary: %v": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "Could not cancel operation for %s: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not cancel the Move for %s: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not cancel workspace close: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Could not check %s on %s: %s": {
@@ -5253,9 +5399,24 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Could not check attached directories: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not check checkpoint repositories: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not check host mbx for targets %s: %s": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Could not check prerequisites: %s. Run `mj doctor` to check them.": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "Could not check the container engine on %s: %s": {
@@ -5273,10 +5434,25 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Could not check workspace for %s: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not clear: %s": {
       "in": [
         "internal/tui/priority_cards.go",
         "internal/tui/priority_view.go"
+      ]
+    },
+    "Could not complete the web viewer request: %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Could not confirm daemon acceptance for %s; check session status before retrying": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Could not confirm reviewer efforts for %s (discovery failed or timed out); using defaults.": {
@@ -5284,9 +5460,19 @@
         "internal/server/server_settings.go"
       ]
     },
+    "Could not confirm saved draft for %s: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not confirm the reply: %s; checking its status.": {
       "in": [
         "internal/tui/notifications_pane.go"
+      ]
+    },
+    "Could not confirm whether the prompt was queued: %s; checking its status.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Could not determine the Git version from %s; Git %s or newer is required.": {
@@ -5310,6 +5496,11 @@
         "internal/tui/operator_away.go"
       ]
     },
+    "Could not fix safe blockers: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not identify the command: %v": {
       "in": [
         "internal/chat/chat_active_dispatch.go"
@@ -5318,6 +5509,11 @@
     "Could not identify the prompt: %v": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Could not ignore notifications: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Could not inspect Docker image %s: %s": {
@@ -5356,6 +5552,11 @@
       ],
       "other": "Could not interrupt %d of %d turns; %s: %s"
     },
+    "Could not interrupt all: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not leave AFK mode: %v": {
       "in": [
         "internal/tui/operator_away.go"
@@ -5386,9 +5587,29 @@
         "internal/tui/native_agents.go"
       ]
     },
+    "Could not load the matching passages: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not load the session to resume: %s": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Could not load the transcript: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not load workspace layouts: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not load workspace pane sizes: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Could not measure free space: %s": {
@@ -5399,6 +5620,21 @@
     "Could not measure what sessions use: %s": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Could not merge recovered draft into %s: %v. Your composer and the detached draft were both kept.": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
+      ]
+    },
+    "Could not move %s to workspace \"%s\": %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not move the Mjolnir daemon: %w": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Could not open %s: %s": {
@@ -5416,6 +5652,11 @@
         "internal/tui/notify.go"
       ]
     },
+    "Could not persist Prompt state: %v": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
+      ]
+    },
     "Could not prepare the image refresh on %s: %s": {
       "in": [
         "internal/daemon/daemon_process_run.go"
@@ -5431,6 +5672,21 @@
         "internal/daemon/daemon_process_run.go"
       ]
     },
+    "Could not queue the prompt for session %s: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not queue the prompt for session %s: %s; restoring the draft failed: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not read checkpoint archive sizes: %s. Use Refresh to retry.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not read goal update: %v": {
       "in": [
         "internal/chat/chat_events.go"
@@ -5439,6 +5695,11 @@
     "Could not read launch notices: %s": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Could not read notification message: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Could not read the Git identity on this host: %s": {
@@ -5476,9 +5737,49 @@
         "internal/chat/chat_active_io.go"
       ]
     },
+    "Could not refresh %s's quota: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not refresh quota: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not refresh target capacity: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not reload completed operation: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not remember this conversation: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not remove project: %s": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Could not rename %s: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not report dashboard input: %v": {
+      "in": [
+        "internal/cli/dashboard_auto_afk.go"
+      ]
+    },
+    "Could not request an availability check: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Could not resolve the build cache defaults: %s": {
@@ -5486,9 +5787,24 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Could not restart the Mjolnir daemon: %w": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "Could not restore pending prompts: %v": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Could not restore the composer (%s); copy the unsent text from this notice.": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "Could not restore the queued prompt yet; it remains saved: %s": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "Could not run `git --version`: %s": {
@@ -5501,9 +5817,40 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Could not save %s before exit: %w": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
+    "Could not save %s for %s: %v": {
+      "in": [
+        "internal/cli/dashboard_workspace_settings.go"
+      ]
+    },
+    "Could not save %s: background saver stopped": {
+      "in": [
+        "internal/cli/dashboard_workspace_settings.go"
+      ]
+    },
     "Could not save Settings: %s": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Could not save read status for %s: %s": {
+      "in": [
+        "internal/cli/dashboard.go",
+        "internal/cli/dashboard_run.go"
+      ]
+    },
+    "Could not save recovered draft for %s: %s": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
+      ]
+    },
+    "Could not save spinner style: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Could not save the Git identity: %s": {
@@ -5521,6 +5868,11 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "Could not send cleanup request: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not send reply: %v": {
       "in": [
         "internal/tui/notifications_pane.go"
@@ -5536,9 +5888,29 @@
         "internal/tui/native_agents.go"
       ]
     },
+    "Could not take the prompt back (%s); it is still queued.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not tell which build daemon %d runs: %s": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Could not unignore notifications: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not update load-balancing preference: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not update session transcript: %s": {
+      "in": [
+        "internal/cli/dashboard_session_state.go"
       ]
     },
     "Could not upgrade mbx: %s": {
@@ -6209,6 +6581,12 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Discarded %d draft.": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ],
+      "other": "Discarded %d drafts."
+    },
     "Discarded pending build-cache edits for %s: this machine's mbx installation owns its budgets and directory. Mjolnir does not modify them.": {
       "in": [
         "internal/tui/setup_previews.go"
@@ -6417,6 +6795,11 @@
     "Downloading %s …": {
       "in": [
         "internal/cli/app_command.go"
+      ]
+    },
+    "Draft discarded.": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "Drafts": {
@@ -7311,6 +7694,11 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "Git tracking needs repair": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "GitHub accepted no SSH key (%s)": {
       "in": [
         "internal/setup/doctor_github.go"
@@ -7710,7 +8098,14 @@
     },
     "Import cancelled; no Mjolnir files were changed.": {
       "in": [
+        "internal/cli/dashboard_actions.go",
+        "internal/cli/dashboard_drains.go",
         "internal/cli/import.go"
+      ]
+    },
+    "Import confirmation expired.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Import the most recently modified session": {
@@ -7731,6 +8126,11 @@
     "Imported %s as Mjolnir session %s (bundle %s)": {
       "in": [
         "internal/cli/import.go"
+      ]
+    },
+    "Imported %s session %s.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Importing": {
@@ -8189,6 +8589,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "Launching %s…": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Leave every session as it is, for a consumer a person follows up on": {
       "in": [
         "internal/cli/acp.go"
@@ -8355,6 +8760,18 @@
         "internal/tui/review_settings.go"
       ]
     },
+    "Loading reviewers…": {
+      "in": [
+        "internal/cli/dashboard_chat_tasks.go",
+        "internal/cli/dashboard_drains.go"
+      ]
+    },
+    "Loading sub-agents…": {
+      "in": [
+        "internal/cli/dashboard_chat_tasks.go",
+        "internal/cli/dashboard_drains.go"
+      ]
+    },
     "Loading suspended sessions…": {
       "in": [
         "internal/tui/resume.go"
@@ -8424,6 +8841,11 @@
       "in": [
         "internal/cli/import_dashboard.go",
         "internal/tui/dialogs.go"
+      ]
+    },
+    "Login exited with code %d.": {
+      "in": [
+        "internal/cli/dashboard_login_terminal.go"
       ]
     },
     "Looking for installed agents…": {
@@ -8782,18 +9204,32 @@
         "internal/cli/main.go"
       ]
     },
+    "Mjolnir daemon is running again.": {
+      "in": [
+        "internal/cli/dashboard.go",
+        "internal/cli/dashboard_run.go"
+      ]
+    },
     "Mjolnir daemon is stopped (no %s).": {
       "in": [
         "internal/cli/main.go"
       ]
     },
+    "Mjolnir daemon is unavailable; waiting to reconnect.": {
+      "in": [
+        "internal/cli/dashboard.go",
+        "internal/cli/dashboard_run.go"
+      ]
+    },
     "Mjolnir daemon restarted as PID %d, running this build.": {
       "in": [
+        "internal/cli/dashboard_actions.go",
         "internal/cli/main.go"
       ]
     },
     "Mjolnir daemon restarted as PID %d.": {
       "in": [
+        "internal/cli/dashboard_actions.go",
         "internal/cli/main.go"
       ]
     },
@@ -8882,6 +9318,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "Mjolnir upgraded; reconnecting this terminal.": {
+      "in": [
+        "internal/cli/dashboard_upgrade.go"
+      ]
+    },
     "Mjolnir will permanently destroy the recovery archive and session record.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -8943,6 +9384,11 @@
         "internal/cli/root.go"
       ]
     },
+    "Move cancellation requested for %s.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Move cancellation requested for %s. If its dispatch release was already committed, the Move is finishing rather than cancelling.": {
       "in": [
         "internal/cli/main.go"
@@ -8951,6 +9397,11 @@
     "Move cancelled for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Move confirmation expired; prepare the move again.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Move each value into %s as `%s = \"...\"` (mode 600) and refer to it as `%s = { from_secret = \"%s\" }`, or use `{ from_env = \"%s\" }` to read the daemon's environment.": {
@@ -8991,6 +9442,11 @@
     "Move needs recovery at destination %s / %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Move of %s unchanged on %s (operation %s)": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Move preparation failed: %s": {
@@ -9073,9 +9529,19 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Moved %s to %s; ready and idle (operation %s)": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Moved %s to %s; ready and idle. (operation %s)": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Moved %s to workspace \"%s\".": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Move…": {
@@ -9093,9 +9559,24 @@
         "internal/cli/main.go"
       ]
     },
+    "Moving %s…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "Moving session": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Moving session…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Moving the Mjolnir daemon where Settings say...": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "NAME": {
@@ -9398,6 +9879,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "No conversation is open.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "No conversation open": {
       "in": [
         "internal/tui/combined.go"
@@ -9612,6 +10098,11 @@
     "No targets configured.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "No turn to interrupt.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "No unread sessions in this workspace.": {
@@ -9960,6 +10451,11 @@
         "internal/cli/root.go"
       ]
     },
+    "Open the conversation to interrupt its turn.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "Open the dashboard in this workspace, by name. Given before a command, it applies to that command when the command works in a workspace": {
       "in": [
         "internal/cli/root.go"
@@ -10054,6 +10550,31 @@
       "in": [
         "internal/tui/combined.go",
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Opening session%s Esc cancels; select another session to switch.": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
+      ]
+    },
+    "Opening session%s Esc cancels; select another session to switch; %s quits.": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
+      ]
+    },
+    "Opening session%s select another session to switch.": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
+      ]
+    },
+    "Opening session%s select another session to switch; %s quits.": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
+      ]
+    },
+    "Operation": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Operation ID of the retained source to delete": {
@@ -10289,6 +10810,11 @@
         "internal/cli/mcp.go"
       ]
     },
+    "Paste failed: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Paste failed: %v": {
       "in": [
         "internal/chat/chat_composer.go"
@@ -10297,6 +10823,11 @@
     "Paste failed: %v; this agent accepts only clipboard text": {
       "in": [
         "internal/chat/chat_composer.go"
+      ]
+    },
+    "Path completion failed: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Path to the mj executable on the destination": {
@@ -10322,6 +10853,16 @@
     "Permanently destroy this session, its environment, and its recovery archive?": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Permanently destroyed session %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Permanently destroyed suspended session %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Permanently remove the selected session, its target, and its recovery archive.": {
@@ -10444,6 +10985,11 @@
         "internal/core/targets.go"
       ]
     },
+    "Preparing %s: verifying checkpoint, provisioning %s, and restoring %s…": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
     "Preparing file %d/%d: %s": {
       "in": [
         "internal/cli/import_dashboard.go"
@@ -10461,6 +11007,7 @@
     },
     "Preparing project…": {
       "in": [
+        "internal/cli/dashboard_actions.go",
         "internal/tui/wizards_dashboard.go",
         "internal/tui/wizards_projects.go"
       ]
@@ -10468,6 +11015,16 @@
     "Preparing repository %d/%d: %s": {
       "in": [
         "internal/cli/import_dashboard.go"
+      ]
+    },
+    "Preparing session launch…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Preparing session…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Preparing the move before queueing the prompt…": {
@@ -10483,6 +11040,11 @@
     "Prerequisite check failed: %s": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Press %s ? for every key and %s : for every command.": {
+      "in": [
+        "internal/cli/dashboard_run.go"
       ]
     },
     "Press %s to create a session or %s to find one.": {
@@ -10853,6 +11415,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Project discovery failed: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Project root on daemon host:": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -11029,6 +11596,11 @@
     "Queued prompt has unsupported attachments and cannot be edited": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Queued prompt returned to the draft: %s": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "Queued prompts: %d": {
@@ -11209,7 +11781,8 @@
     },
     "Reading clipboard…": {
       "in": [
-        "internal/chat/chat_composer.go"
+        "internal/chat/chat_composer.go",
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Reading the checkout": {
@@ -11243,6 +11816,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Recent projects refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Recommendation:": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -11268,6 +11846,11 @@
     "Recover repairs the existing environment, or restores its recovery copy if absent.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Recovered draft into %s.": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
       ]
     },
     "Recovering draft · Esc closes this dialog": {
@@ -11309,6 +11892,22 @@
     "Refresh targets and quotas": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Refreshing %s's quota…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Refreshing recent projects…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Refreshing targets and quotas…": {
+      "in": [
+        "internal/cli/dashboard_actions.go",
+        "internal/cli/dashboard_drains.go"
       ]
     },
     "Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit.": {
@@ -11547,6 +12146,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Rename failed for %s: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Rename profile": {
       "in": [
         "internal/tui/actions.go"
@@ -11583,9 +12187,24 @@
         "internal/tui/actions.go"
       ]
     },
+    "Renamed %s.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Renamed session to %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Rename…": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Renaming session…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Repair Git tracking?": {
@@ -11601,6 +12220,11 @@
     "Repair the installation or reinstall the official signed package: %s": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Repairing Git tracking…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Replace an existing destination session history index": {
@@ -11805,6 +12429,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Restarting session…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Restarting the Mjolnir daemon...": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "Restore": {
       "in": [
         "internal/tui/resume.go",
@@ -11841,6 +12475,11 @@
     "Restoring needs a profile and a target template.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
+    "Restoring the archived session…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Restoring: %s": {
@@ -11893,6 +12532,11 @@
     "Resume with previous settings restores the source configuration instead.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Resumed %s with %s on %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Resuming": {
@@ -11972,6 +12616,11 @@
     "Retry suspension": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Retrying move for %s…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Return entries after this sequence number (one session only)": {
@@ -12489,6 +13138,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Saved; waiting for the runtime view…": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Saving %s spinner…": {
       "in": [
         "internal/tui/actions.go"
@@ -12499,9 +13153,25 @@
         "internal/tui/dialogs_git_identity.go"
       ]
     },
+    "Saving container size and mounts…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Saving drafts…": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
     "Saving imported session…": {
       "in": [
+        "internal/cli/dashboard_drains.go",
         "internal/cli/import_dashboard.go"
+      ]
+    },
+    "Saving read status…": {
+      "in": [
+        "internal/cli/dashboard.go"
       ]
     },
     "Saving settings…": {
@@ -12635,6 +13305,16 @@
     "Select a session to open its conversation.": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "Select a workspace before importing a session.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Select a workspace before starting a session.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Select another session to keep working.": {
@@ -12786,6 +13466,11 @@
       ],
       "other": "Sent an interrupt to %d turns."
     },
+    "Sent suspend-blocker cleanup request to %s.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Sent — waiting for the card to clear.": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -12821,6 +13506,11 @@
         "internal/tui/notify.go"
       ]
     },
+    "Session %s already has unsent text in its composer. Send or clear it first.": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
+      ]
+    },
     "Session %s cannot be reached. The log has the worker's details.": {
       "in": [
         "internal/tui/notify.go"
@@ -12834,6 +13524,11 @@
     "Session %s is reachable again.": {
       "in": [
         "internal/tui/notify.go"
+      ]
+    },
+    "Session %s is ready": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Session %s: %s": {
@@ -12897,9 +13592,29 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "Session no longer exists": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Session opening cancelled. Press Enter in Sessions to retry.": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
+    "Session opening did not respond within %d seconds": {
+      "in": [
+        "internal/cli/dashboard_attachment.go"
+      ]
+    },
     "Session order": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Session preparation failed in workspace %s: %s. Return to that workspace to retry.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Session settings": {
@@ -13139,6 +13854,11 @@
         "internal/client/settings_page.go"
       ]
     },
+    "Setup could not finish: %s. Run `mj doctor` to check the installation, and restart `mj` to retry.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and Bazel.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -13284,6 +14004,11 @@
         "internal/cli/root.go"
       ]
     },
+    "Sign in on the daemon. Browser localhost callbacks may need that computer.": {
+      "in": [
+        "internal/cli/dashboard_login_terminal.go"
+      ]
+    },
     "Sign-in failed for %s: %s": {
       "in": [
         "internal/tui/setup_results.go"
@@ -13297,6 +14022,11 @@
     "Signed in to %s. New and resumed sessions use the updated login.": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Signed in. Enter returns to Settings.": {
+      "in": [
+        "internal/cli/dashboard_login_terminal.go"
       ]
     },
     "Simple mode has no launch recipe; run `mj simple` again.": {
@@ -13406,6 +14136,16 @@
     "Space toggle": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "Spinner: %s. %s → Next spinner style to change it.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Spinner: %s. Next spinner style to change it.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Split down": {
@@ -13793,6 +14533,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Suspended %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Suspended %s.": {
       "in": [
         "internal/cli/main.go"
@@ -13834,6 +14579,11 @@
         "internal/cli/main.go"
       ],
       "other": "Suspending %d active sessions…"
+    },
+    "Suspending %s…": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
     },
     "Suspending also suspends %d children with their own environments and drops their untracked files.": {
       "in": [
@@ -14063,6 +14813,11 @@
         "internal/tui/ui_requests.go"
       ]
     },
+    "Targets and quotas refreshed.": {
+      "in": [
+        "internal/cli/dashboard_drains.go"
+      ]
+    },
     "Targets pane": {
       "in": [
         "internal/tui/actions.go"
@@ -14133,6 +14888,21 @@
     "That is not one of this setting's choices.": {
       "in": [
         "internal/client/settings_view.go"
+      ]
+    },
+    "That origin does not contain checkpoint base %s.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "That prompt had already been sent, so its unchanged copy was removed from the composer.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "That prompt had already been sent; Enter sends your edited draft as a new prompt.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "That session is no longer running.": {
@@ -14207,6 +14977,11 @@
         "internal/cli/main.go"
       ],
       "other": "The Mjolnir daemon is still running, and %d active sessions keep working; Mjolnir reattaches to them on your next invocation."
+    },
+    "The Mjolnir daemon runs where Settings say.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
     },
     "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w": {
       "in": [
@@ -14304,6 +15079,21 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The daemon accepted the operation for %s; check session status for its result": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The daemon connection ended during login or harness preparation; retry Login.": {
+      "in": [
+        "internal/cli/dashboard_login_terminal.go"
+      ]
+    },
+    "The daemon connection ended during login or harness preparation; retry Login. %s": {
+      "in": [
+        "internal/cli/dashboard_login_terminal.go"
+      ]
+    },
     "The daemon connection was interrupted during fetch; reconnecting and retrying the download.": {
       "in": [
         "internal/cli/api_client_fetch.go"
@@ -14312,6 +15102,11 @@
     "The daemon container's image. Blank uses this build's daemon image.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "The daemon did not acknowledge %s before exit; the save may still complete": {
+      "in": [
+        "internal/cli/dashboard.go"
       ]
     },
     "The daemon speaks protocol %d while this build speaks %d; status/stop/restart work, and other commands will replace it on next use.": {
@@ -14347,6 +15142,11 @@
     "The dashboard remains responsive while the import runs.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The existing composer draft is kept; copy the unsent text from this notice.": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "The first prompt. `-` reads it from standard input": {
@@ -14419,9 +15219,19 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "The move ended before this prompt was admitted; its draft is kept.": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
     "The operation ended before the prompt was ready; the draft is kept.": {
       "in": [
         "internal/chat/chat_composer.go"
+      ]
+    },
+    "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "The pane to resize": {
@@ -14474,9 +15284,29 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "The prompt was not admitted before closing this view.": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "The prompt was not queued: %s; the recalled draft is kept.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "The provider of profile %s could not be determined (%s), so this session uses profile %s.": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "The reply remains in the Notifications pane and this notice.": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "The reply was withdrawn": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "The reviewer for this question is no longer available": {
@@ -14612,6 +15442,11 @@
     "The target's permission policy sets this setting; use /plan to switch to Plan mode": {
       "in": [
         "internal/chat/chat_config_picker.go"
+      ]
+    },
+    "The unsent text is in the session composer; open the session to retry.": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "The worker is closing; the goal command was not sent": {
@@ -14919,6 +15754,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Timed out saving %s after %d seconds; the latest choice may not have been saved": {
+      "in": [
+        "internal/cli/dashboard_workspace_settings.go"
+      ]
+    },
     "Title displayed in Mjolnir's dashboard": {
       "in": [
         "internal/cli/import.go"
@@ -15088,6 +15928,11 @@
     "Unknown model": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Unknown session %s": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
       ]
     },
     "Unknown, host mbx config": {
@@ -15399,6 +16244,16 @@
     "Wait until this turn, as `mj new` or `mj message` printed it, or a later one, has ended, and say how. The wait does not follow what the session does after the turn (a turn the agent starts on its own, background work, an automatic continuation); the answer names that as `next`. It describes the latest turn that ended (a session keeps only that turn's outcome and reply), and `--json` reports it as `turn_id` beside `requested_turn_id`. Omit it to wait until the session settles: idle, with nothing queued, including after turns the agent starts on its own": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Waiting for %d operations to complete before exiting": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
+    "Waiting for %s to complete before exiting": {
+      "in": [
+        "internal/cli/dashboard.go"
       ]
     },
     "Waiting for %s.": {
@@ -15769,6 +16624,16 @@
         "internal/tui/pane_controls.go"
       ]
     },
+    "Workspace deleted.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Workspace deletion cancellation requested; completed suspensions cannot be undone.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Workspace directory for bare runtimes": {
       "in": [
         "internal/client/settings_schema.go"
@@ -15792,6 +16657,11 @@
     "Workspace name:": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Workspace operation failed: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Workspace storage": {
@@ -16282,6 +17152,11 @@
         "internal/server/server_actions.go"
       ]
     },
+    "answering a decision card": {
+      "in": [
+        "internal/cli/dashboard_decisions.go"
+      ]
+    },
     "applies queued": {
       "in": [
         "internal/chat/chat.go"
@@ -16454,6 +17329,21 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "changing notification setting for %s": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "changing operator presence": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "chat preparation task failed: %w": {
+      "in": [
+        "internal/cli/dashboard_drafts.go"
+      ]
+    },
     "check controller ownership after failing to read daemon.json: %w": {
       "in": [
         "internal/cli/daemon.go"
@@ -16462,6 +17352,11 @@
     "check refused": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "checking project directory %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "choose": {
@@ -16529,6 +17424,11 @@
     "completing": {
       "in": [
         "internal/chat/components.go"
+      ]
+    },
+    "completing path": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "config.toml does not exist": {
@@ -16799,6 +17699,21 @@
         "internal/setup/setup_startup.go"
       ]
     },
+    "creating project": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "creating session": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "creating workspace": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
     "credential expired": {
       "in": [
         "internal/core/credentials.go"
@@ -16839,6 +17754,11 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "daemon did not acknowledge operator activity before its deadline: deadline has elapsed": {
+      "in": [
+        "internal/cli/dashboard_auto_afk.go"
+      ]
+    },
     "daemon did not return a runtime snapshot for cached quota reports": {
       "in": [
         "internal/cli/api_commands.go"
@@ -16862,6 +17782,11 @@
     "daemon restart cancelled": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "daemon returned an unexpected move reply": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "daemon stopped; its exit waiter could not be confirmed": {
@@ -16960,6 +17885,21 @@
         "internal/tui/actions.go"
       ]
     },
+    "detecting agent profiles": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "detecting runtimes": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "diagnosing session %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "direct host-to-host (or daemon stream fallback)": {
       "in": [
         "internal/core/state_session_move.go"
@@ -16973,6 +17913,11 @@
     "disabled, so sub-agents do not use it": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "discarding workspace drafts": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "discover controller public IPv4; alternatively pass --ssh-cidr: %w": {
@@ -17138,14 +18083,29 @@
         "internal/cli/daemon.go"
       ]
     },
+    "find the repository mj was started in: %w": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
     "find this mj executable: %w": {
       "in": [
         "internal/cli/app_command.go"
       ]
     },
+    "finding projects": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "first 50 matches · keep typing": {
       "in": [
         "internal/chat/components.go"
+      ]
+    },
+    "first-run setup": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "fixed/default resources": {
@@ -17310,6 +18270,7 @@
     },
     "imported session disappeared": {
       "in": [
+        "internal/cli/dashboard_io_spawn.go",
         "internal/cli/import_dashboard.go"
       ]
     },
@@ -17387,6 +18348,11 @@
     "install %s: %w": {
       "in": [
         "internal/cli/app_command.go"
+      ]
+    },
+    "installing mbx": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "instance %s": {
@@ -17526,6 +18492,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "last workspace": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
     "launch options are unavailable": {
       "in": [
         "internal/cli/api_commands.go"
@@ -17596,6 +18567,16 @@
         "internal/cli/go.go"
       ]
     },
+    "load project workspace settings task failed: %w": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
+    "load terminal upgrade handoff task failed: %w": {
+      "in": [
+        "internal/cli/dashboard_upgrade.go"
+      ]
+    },
     "loading…": {
       "in": [
         "internal/tui/notifications_pane.go",
@@ -17654,6 +18635,11 @@
         "internal/setup/setup_startup.go"
       ]
     },
+    "login connection task failed: %v": {
+      "in": [
+        "internal/cli/dashboard_login_terminal.go"
+      ]
+    },
     "login expired": {
       "in": [
         "internal/wiretypes/quota.go"
@@ -17692,6 +18678,11 @@
     "machine or target %s was added concurrently; the VM is retained": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "machine request cancelled": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "machine runtime detection cancelled": {
@@ -17742,6 +18733,11 @@
     "mbx %s, bare sessions only": {
       "in": [
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "mbx installation interrupted — run Install again: %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "mbx shares this scheduler across all builds on the machine. Blank fields keep mbx's defaults.": {
@@ -17800,6 +18796,11 @@
         "internal/cli/go.go"
       ]
     },
+    "mj go selects its workspace from the folder; omit --workspace": {
+      "in": [
+        "internal/cli/dashboard_command.go"
+      ]
+    },
     "mj new needs more than it was given. Pass:\n  %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -17835,6 +18836,11 @@
         "internal/cli/simple.go"
       ]
     },
+    "mj simple selects its workspace from the folder; omit --workspace": {
+      "in": [
+        "internal/cli/dashboard_command.go"
+      ]
+    },
     "model %s; effort %s:": {
       "in": [
         "internal/cli/api_commands.go"
@@ -17847,6 +18853,7 @@
     },
     "move cancellation requested for %s": {
       "in": [
+        "internal/cli/dashboard_actions.go",
         "internal/cli/main.go"
       ]
     },
@@ -17857,6 +18864,7 @@
     },
     "move cancelled: %s": {
       "in": [
+        "internal/cli/dashboard_actions.go",
         "internal/cli/main.go"
       ]
     },
@@ -17867,6 +18875,7 @@
     },
     "move failed: %s": {
       "in": [
+        "internal/cli/dashboard_actions.go",
         "internal/cli/main.go"
       ]
     },
@@ -17893,6 +18902,26 @@
     "move queue needs retry": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "move retry cancelled (operation %s): %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "move retry failed (operation %s): %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "moving session %s to a workspace": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "moving the Mjolnir daemon": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "multiple VMs match %s; use an instance or operation ID": {
@@ -18027,6 +19056,7 @@
     },
     "no further details": {
       "in": [
+        "internal/cli/dashboard_actions.go",
         "internal/cli/main.go"
       ]
     },
@@ -18052,7 +19082,8 @@
     },
     "no indexed session %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "no instance role attached": {
@@ -18243,6 +19274,16 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "notification dismissal": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "notification dismissals": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "notification entry not found": {
       "in": [
         "internal/server/server_handlers.go"
@@ -18327,6 +19368,11 @@
     "operation %s owns more than one VM; inspect its AWS tags before destroying it": {
       "in": [
         "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "operation cancelled": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "operation observation is unavailable; check session status": {
@@ -18516,9 +19562,44 @@
         "internal/setup/doctor.go"
       ]
     },
+    "prepare fast start: %w": {
+      "in": [
+        "internal/cli/dashboard_command.go"
+      ]
+    },
     "prepare move: %w": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "prepare simple mode: %w": {
+      "in": [
+        "internal/cli/dashboard_command.go"
+      ]
+    },
+    "prepare stored session summary task failed: %w": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "preparing fast-start session": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "preserve terminal state for upgrade: %w": {
+      "in": [
+        "internal/cli/dashboard_upgrade.go"
+      ]
+    },
+    "preview refresh was skipped because the background task failed": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "previewing the build cache": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)": {
@@ -18549,6 +19630,11 @@
     "profile %s runs %s, not %s": {
       "in": [
         "internal/cli/import.go"
+      ]
+    },
+    "profile %s to %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "profile %s: %s": {
@@ -18636,6 +19722,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "pump the conversation terminals: %w": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
     "pushed %s to %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18674,6 +19765,11 @@
     "queued image %d: %s": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "queueing a prompt for session %s": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "quota as %s reports it": {
@@ -18747,6 +19843,11 @@
         "internal/cli/api_client.go"
       ]
     },
+    "read login pane size: %w": {
+      "in": [
+        "internal/cli/dashboard_login_terminal.go"
+      ]
+    },
     "read prompt file %s: %w": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18785,6 +19886,11 @@
     "read terminal response: %w": {
       "in": [
         "internal/cli/daemon_choice.go"
+      ]
+    },
+    "read terminal upgrade handoff: %w": {
+      "in": [
+        "internal/cli/dashboard_upgrade.go"
       ]
     },
     "read the API response body: %s: %w": {
@@ -18847,6 +19953,16 @@
         "internal/cli/terminal_guard.go"
       ]
     },
+    "reading workspace draft": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "record operator activity: %w": {
+      "in": [
+        "internal/cli/dashboard_auto_afk.go"
+      ]
+    },
     "recover the failed transition first": {
       "in": [
         "internal/tui/actions.go"
@@ -18890,6 +20006,11 @@
         "internal/cli/app_command.go"
       ]
     },
+    "remembering conversation": {
+      "in": [
+        "internal/cli/dashboard_session_state.go"
+      ]
+    },
     "remote cache readable": {
       "in": [
         "internal/setup/doctor.go"
@@ -18925,14 +20046,39 @@
         "internal/cli/mcp.go"
       ]
     },
+    "removing project": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
     "rename profile": {
       "in": [
         "internal/tui/actions.go"
       ]
     },
+    "renaming %s": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "renaming session %s": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "renaming workspace": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
     "rendering": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "repairing Git tracking": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "replace daemon metadata %s: %w": {
@@ -18955,6 +20101,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "request move cancellation: %w": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "reset due, awaiting reading": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -18965,9 +20116,29 @@
         "internal/cli/image_commands.go"
       ]
     },
+    "resolving attached directory": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "resolving project for %s": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
     "resolving provider": {
       "in": [
         "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "resolving session repositories": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "resolving setup path": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "resource allocation is invalid": {
@@ -18980,9 +20151,19 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "restart upgraded terminal; state preserved at %s: %w": {
+      "in": [
+        "internal/cli/dashboard_upgrade.go"
+      ]
+    },
     "restarted agent for %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "restarting the Mjolnir daemon": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "restore": {
@@ -18998,6 +20179,11 @@
     "restored %s into %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "restoring archived session": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "restrict daemon log permissions %s: %w": {
@@ -19120,6 +20306,11 @@
         "internal/core/state_session_move.go"
       ]
     },
+    "save fast-start setup; session has not been started: %w": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
     "save project workspace task failed: %w": {
       "in": [
         "internal/cli/go.go"
@@ -19138,6 +20329,46 @@
     "saved instance %s matched more than one EC2 instance; inspect its AWS tags before destroying it": {
       "in": [
         "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "saving container settings for %s": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "saving draft for %s": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "saving imported session": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "saving load-balancing preference": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "saving read status for %s": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "saving setup": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "saving spinner style": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "saving the Git identity": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "scanning %d/%d": {
@@ -19232,6 +20463,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "session %s has no stored projection": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
     "session %s: task %s; parent %s; %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -19247,9 +20483,29 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "session index daemon changed; reopen to sync again": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "session lifecycle operation task failed: %s": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
     "session not found": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "session opening task failed: %w": {
+      "in": [
+        "internal/cli/dashboard_attachment.go"
+      ]
+    },
+    "session projection task failed: %w": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "session record not found": {
@@ -19321,6 +20577,17 @@
     "show available Mjolnir and agent commands": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "shut down dashboard session manager: %w": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
+    "sidebar size": {
+      "in": [
+        "internal/cli/dashboard_run.go",
+        "internal/cli/dashboard_workspace_settings.go"
       ]
     },
     "signed in": {
@@ -19423,6 +20690,16 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "startup request queue is unavailable: channel closed": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "startup request queue is unavailable: no available capacity": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
     "steers next": {
       "in": [
         "internal/chat/chat.go"
@@ -19464,6 +20741,16 @@
         "internal/cli/clapparse.go"
       ]
     },
+    "submitting %s for session %s": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "submitting container upgrade": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "subtle": {
       "in": [
         "internal/tui/palette.go",
@@ -19500,6 +20787,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "target %s to %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "terminal authentication is required": {
       "in": [
         "internal/server/server_api.go",
@@ -19509,6 +20801,11 @@
     "terminal input closed during the startup splash": {
       "in": [
         "internal/cli/splash.go"
+      ]
+    },
+    "testing target %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "the Mjolnir API answered %s": {
@@ -19643,6 +20940,11 @@
         "internal/cli/main.go"
       ]
     },
+    "the daemon did not acknowledge the dismissal within %d seconds; it may still complete": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "the daemon did not publish its loopback HTTP API endpoint; restart the daemon": {
       "in": [
         "internal/cli/api_client.go"
@@ -19756,6 +21058,11 @@
     "the session has no cancellable operation": {
       "in": [
         "internal/server/server_actions.go"
+      ]
+    },
+    "the session was removed": {
+      "in": [
+        "internal/cli/dashboard.go"
       ]
     },
     "the session's target is not running": {
@@ -20210,6 +21517,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unknown target template %q": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "unknown transcript role %s; expected user, agent, message, thought, tool, terminal, plan, plan_proposal, or system": {
       "in": [
         "internal/cli/api_commands.go"
@@ -20276,6 +21588,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unsupported terminal upgrade handoff version %d": {
+      "in": [
+        "internal/cli/dashboard_upgrade.go"
+      ]
+    },
     "unsupported turn-control command": {
       "in": [
         "internal/server/server_validation.go"
@@ -20284,6 +21601,26 @@
     "untracked items staying in the raw checkout:": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "updating repository for %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "upgraded terminal exited with %s": {
+      "in": [
+        "internal/cli/dashboard_upgrade.go"
+      ]
+    },
+    "usage reader failed: %w": {
+      "in": [
+        "internal/cli/dashboard_usage_report.go"
+      ]
+    },
+    "usage request timed out": {
+      "in": [
+        "internal/cli/dashboard_usage_report.go"
       ]
     },
     "usage requires --session or --parent": {
@@ -20334,6 +21671,21 @@
     "v1 resource; profile and bundle unknown": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "validating attached directory": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "validating project directory": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "validating session directories": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "value": {
@@ -20403,9 +21755,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "web viewer request task failed: %w": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "week 0%": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "withdrawing a prompt for session %s": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "worker adopted; reattaching interrupted; check this instance's session state": {
@@ -20426,6 +21788,18 @@
     "workspace %s  %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "workspace layout": {
+      "in": [
+        "internal/cli/dashboard_run.go",
+        "internal/cli/dashboard_workspace_settings.go"
+      ]
+    },
+    "workspace pane sizes": {
+      "in": [
+        "internal/cli/dashboard_run.go",
+        "internal/cli/dashboard_workspace_settings.go"
       ]
     },
     "would be lost (ignored files are never kept):": {

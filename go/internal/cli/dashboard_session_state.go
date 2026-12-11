@@ -9,7 +9,6 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -404,7 +404,7 @@ func (c *dashboardContext) rememberGoSelection() {
 	c.goSelectionInFlight = true
 	spawnCriticalIO(
 		c.criticalOperations,
-		"remembering conversation",
+		l10n.T("remembering conversation"),
 		c.dashboardIoTx,
 		func() (struct{}, error) {
 			return unit(core.GoPreferencesRememberSession(core.GoPreferencesPath(), directory, workspaceID, sessionID))
@@ -521,7 +521,7 @@ func (c *dashboardContext) finishMaterializedProjection(
 			c.reconcileQuestionDrafts()
 		}
 	} else {
-		c.dashboard.SetNotice(fmt.Sprintf("Could not update session transcript: %s", err.Error()))
+		c.dashboard.SetNotice(l10n.F("Could not update session transcript: %s", err.Error()))
 	}
 	if queued, ok := c.pendingMaterializedProjections[sessionID]; ok {
 		delete(c.pendingMaterializedProjections, sessionID)
