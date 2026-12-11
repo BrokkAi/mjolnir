@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Sequence publication is synced before the seed swap; native tests cover interruption after recording, moving aside, and renaming, with same-sequence retries, later attempts and torn-record recovery. Live memory proof remains pending.
+
 - [ ] (2026-12-11) Review fix preserves the previous seed beside the destination during publication, restores it on a failed rename, and recovers an interrupted swap on the next operation. Native handle-contention and recovery tests pass. The earlier runner fixture now checks its stdout write error, as Windows-target lint requires.
 - [ ] (2026-12-11) Prepared one native Windows seed operation for creation on local and SSH targets, with streaming, attempt ordering, truncation, cleanup and target-side locking tests. The SSH input is a private temporary file removed after the runner finishes; existing Windows memory opt-outs and integration gates remain in place. Live memory sync remains pending.
 - [ ] (2026-12-11) Review fixes keep an empty Codex hook list as an array through repeated cleanup and update shared assertions for the Windows hook and worker forms. All 1,397 native worker tests were exercised in isolated groups after the full run hit existing Windows-lane failures; the changed mailbox and registration tests passed. Live harness proofs remain pending.
@@ -49,6 +51,9 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): keep the Windows memory-seed publication sequence in its lock file, not in the consumed and retired seed. Append and sync the sequence before the directory swap; a crash may leave the recorded sequence ahead of the live seed, so older attempts fail closed while an equal or newer attempt can retry. Complete lock-file records survive torn appends.
+
 
 - Decision: use one core Windows seed operation directly on a local target and via an add-only hidden worker subcommand and the shared runner on an SSH target. Core avoids importing workerstaging into mj-worker, which the workerstore boundary now forbids. It retains the target lock, completion marker and boot/sequence ordering. The parent approved the shared workerbin dispatch additions.
   The new core/project_memory_windows_seed.go, workerbin/windows_memory_seed_test.go and workerstaging/windows_memory_seed* files, and the creation seed call in workerlaunch/worker_launch.go, were otherwise unassigned and are used under the standing ownership rule.

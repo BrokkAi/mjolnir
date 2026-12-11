@@ -186,3 +186,103 @@ func TestWindowsMemorySeedRecoversInterruptedSwap(t *testing.T) {
 		t.Fatalf("rejecting the aside path changed the live seed: %q %v", got, err)
 	}
 }
+
+func TestWindowsMemorySeedCrashKeepsSequenceAheadOfPublication(t *testing.T) {
+	core.EnableTestHooks()
+	for _, boundary := range []string{"memory_seed_after_sequence", "memory_seed_after_aside", "memory_seed_after_rename"} {
+		t.Run(boundary, func(t *testing.T) {
+			root := t.TempDir()
+			source := filepath.Join(root, "source")
+			if err := os.Mkdir(source, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(source, "MEMORY.md")
+			archive := func(content string) []byte {
+				t.Helper()
+				if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				data, err := seedArchive(source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			destination := filepath.Join(root, ".hel-memory-seed")
+			old, newer := archive("old"), archive("new")
+			if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 1, bytes.NewReader(old)); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 1, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 3, bytes.NewReader(newer)); err != nil {
+				t.Fatal(err)
+			}
+			// The isolated hook's intentional error interrupts at the crash boundary;
+			// releasing the lock matches process termination without running a rollback.
+			t.Setenv("MJ_TEST_HOOK", boundary)
+			t.Setenv("MJ_CHAOS_ISOLATED", "0")
+			if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 3, nil); err == nil || !strings.Contains(err.Error(), "requires MJ_CHAOS_ISOLATED") {
+				t.Fatalf("did not reach crash boundary: %v", err)
+			}
+			t.Setenv("MJ_TEST_HOOK", "")
+			if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 2, bytes.NewReader(old)); err == nil || !strings.Contains(err.Error(), "superseded") {
+				t.Fatalf("older attempt was not rejected: %v", err)
+			}
+			want := "old"
+			if boundary == "memory_seed_after_rename" {
+				want = "new"
+			}
+			if got, err := os.ReadFile(filepath.Join(destination, "MEMORY.md")); err != nil || string(got) != want {
+				t.Fatalf("live seed after recovery = %q, %v; want %q", got, err, want)
+			}
+			// Retrying the same sequence restages even if the crash left an
+			// incomplete or already-published stage.
+			if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 3, bytes.NewReader(newer)); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 3, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(filepath.Join(destination, "MEMORY.md")); err != nil || string(got) != "new" {
+				t.Fatalf("retry did not publish new seed: %q %v", got, err)
+			}
+			if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 4, bytes.NewReader(newer)); err != nil {
+				t.Fatalf("newer attempt could not stage: %v", err)
+			}
+			if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 4, nil); err != nil {
+				t.Fatalf("newer attempt could not publish: %v", err)
+			}
+		})
+	}
+}
+
+func TestWindowsMemorySeedIgnoresTornSequenceRecord(t *testing.T) {
+	root := t.TempDir()
+	destination := filepath.Join(root, ".hel-memory-seed")
+	lock := filepath.Join(root, ".memory-seed.lock")
+	if err := os.WriteFile(lock, []byte(testMemorySeedBoot+" 5\n"+testMemorySeedBoot+" 6"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 4, bytes.NewReader(nil)); err == nil || !strings.Contains(err.Error(), "superseded") {
+		t.Fatalf("torn record lost the previous sequence: %v", err)
+	}
+	source := filepath.Join(root, "source")
+	if err := os.Mkdir(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := seedArchive(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 7, bytes.NewReader(stream)); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 7, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 6, bytes.NewReader(stream)); err == nil || !strings.Contains(err.Error(), "superseded") {
+		t.Fatalf("new record after torn append did not persist: %v", err)
+	}
+}
