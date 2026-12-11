@@ -344,7 +344,7 @@ func (s *HostState) LaunchReviewerChild(key ReviewKey, role string, fresh bool) 
 				// Starting a child that may have ended, or failing one that
 				// may be live, would each be a guess. The role stays pending
 				// and the read is repeated.
-				slog.Warn("could not read a restored reviewer's standing", "child", child, "error", err)
+				slog.Warn("could not read a restored reviewer's standing", "child_session_id", child, "error", err)
 				_ = sendHostEvent(events, HostEventReviewerStandingUnread{
 					SessionID: sessionID,
 					Epoch:     epoch,
@@ -363,7 +363,7 @@ func (s *HostState) LaunchReviewerChild(key ReviewKey, role string, fresh bool) 
 		}
 		if err := environment.StartChild(ctx, child); err != nil {
 			if fresh {
-				slog.Warn("reviewer child failed to start", "child", child, "error", err)
+				slog.Warn("reviewer child failed to start", "child_session_id", child, "error", err)
 				_ = sendHostEvent(events, HostEventRoleFailed{
 					SessionID:      sessionID,
 					Epoch:          epoch,
@@ -372,7 +372,7 @@ func (s *HostState) LaunchReviewerChild(key ReviewKey, role string, fresh bool) 
 					Reason:         fmt.Sprintf("the reviewer failed to start: %s", err),
 				})
 			} else {
-				slog.Warn("reviewer child startup reconciliation did not finish", "child", child, "error", err)
+				slog.Warn("reviewer child startup reconciliation did not finish", "child_session_id", child, "error", err)
 			}
 		}
 	})
@@ -414,7 +414,7 @@ func (s *HostState) ReviewerEndNotSaved(child string, reason string, errorText s
 		return
 	}
 	delay := slot.TakeRetryDelay()
-	slog.Warn("an ended reviewer's report did not save; it will be reported again", "child", child, "error", errorText,
+	slog.Warn("an ended reviewer's report did not save; it will be reported again", "child_session_id", child, "error", errorText,
 		"retry_in_seconds", int64(delay/time.Second))
 	events := s.Events
 	ctx := s.taskContext()
@@ -515,16 +515,16 @@ func (s *HostState) ChildClosed(id uint64, result error, stopped error) {
 		failure = result.Error()
 	default:
 		if attempts.failures > 0 {
-			slog.Info("reviewer child closed after earlier failures", "child", owner.Child, "failed_attempts", attempts.failures)
+			slog.Info("reviewer child closed after earlier failures", "child_session_id", owner.Child, "failed_attempts", attempts.failures)
 		}
 		return
 	}
 	delay, report := attempts.failed(failure)
 	if report {
 		slog.Warn("could not close reviewer child; its borrowed target remains owned and cleanup will keep retrying with backoff",
-			"child", owner.Child, "error", failure, "retry_in_seconds", int64(delay/time.Second))
+			"child_session_id", owner.Child, "error", failure, "retry_in_seconds", int64(delay/time.Second))
 	} else {
-		slog.Debug("reviewer child close failed again", "child", owner.Child, "error", failure, "retry_in_seconds", int64(delay/time.Second))
+		slog.Debug("reviewer child close failed again", "child_session_id", owner.Child, "error", failure, "retry_in_seconds", int64(delay/time.Second))
 	}
 	s.spawnChildClose(owner.Child, delay, attempts)
 }
@@ -619,7 +619,7 @@ func (s *HostState) ChildEnded(child string, reason string) {
 		if err != nil {
 			// Failing the role now could discard a handback the child saved,
 			// so the role stays pending and the read is repeated.
-			slog.Warn("could not check an ended reviewer for a handback", "child", child, "error", err)
+			slog.Warn("could not check an ended reviewer for a handback", "child_session_id", child, "error", err)
 			_ = sendHostEvent(events, HostEventReviewerStandingUnread{
 				SessionID: sessionID,
 				Epoch:     epoch,
@@ -630,7 +630,7 @@ func (s *HostState) ChildEnded(child string, reason string) {
 			return
 		}
 		handback := standing.answerToStartup(requestKey)
-		slog.Info("reviewer child ended", "child", child, "session_id", sessionID, "role", role, "reason", reason, "found_handback", handback != nil)
+		slog.Info("reviewer child ended", "child_session_id", child, "session_id", sessionID, "role", role, "reason", reason, "found_handback", handback != nil)
 		settleEndedReviewer(ctx, events, sessionID, child, reason, handback)
 	})
 }

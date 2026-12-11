@@ -249,7 +249,7 @@ func (c *conversationProjectionDispatcher) finish(result conversationProjectionR
 	expected, found := c.inFlight[result.sessionID]
 	delete(c.inFlight, result.sessionID)
 	if !found || expected.V0 != result.key || expected.V1 != result.generation {
-		slog.Warn("discarding an out-of-date browser transcript projection", "session_id", result.sessionID)
+		slog.Debug("discarding an out-of-date browser transcript projection", "session_id", result.sessionID)
 		return "", conversationProjectionKey{}, client.WebBrowserTranscript{}, false
 	}
 	sessionID := result.sessionID
