@@ -4149,6 +4149,7 @@
     "open folder %s: %w": "não foi possível abrir a pasta %s: %w",
     "open old daemon waiter lock: %w": "abrir o bloqueio do processo de espera do daemon anterior: %w",
     "open setup lock: %w": "abertura do bloqueio da configuração inicial: %w",
+    "open superseded Mjolnir daemon: %w": "abrir o daemon do Mjolnir substituído: %w",
     "open the conversation to interrupt its shell": "abra a conversa para interromper o shell dela",
     "operation %s owns more than one VM; inspect its AWS tags before destroying it": "a operação %s possui mais de uma VM; inspecione as tags da AWS dela antes de destruí-la",
     "operation cancelled": "operação cancelada",

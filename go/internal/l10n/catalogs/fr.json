@@ -4149,6 +4149,7 @@
     "open folder %s: %w": "ouverture du dossier %s impossible: %w",
     "open old daemon waiter lock: %w": "ouvrir le verrou de l'ancien processus d'attente du démon: %w",
     "open setup lock: %w": "ouverture du verrou de la configuration initiale: %w",
+    "open superseded Mjolnir daemon: %w": "ouvrir le démon Mjolnir remplacé: %w",
     "open the conversation to interrupt its shell": "ouvrez la conversation pour interrompre son shell",
     "operation %s owns more than one VM; inspect its AWS tags before destroying it": "l'opération %s possède plus d'une VM ; inspectez ses tags AWS avant de la détruire",
     "operation cancelled": "opération annulée",
