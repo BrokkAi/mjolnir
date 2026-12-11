@@ -147,22 +147,18 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
     fetchPage(undefined, request, generation.current, true);
   }, [enabled, params, fetchPage]);
 
-  useEffect(() => {
-    if (observedScopeEpoch.current === scopeEpoch) return;
-    observedScopeEpoch.current = scopeEpoch;
-    replay();
-  }, [scopeEpoch, replay]);
-
-  // A row of this list confirmed missing leaves it at once; ask for the pages again so the list
-  // refills from the server. The store cannot tell which list held a session it had no row for.
+  // One refresh per event. The pages are asked for again when the catalog changes, or when a row
+  // of this list becomes confirmed missing (it leaves at once; the store cannot tell which list
+  // held a session it had no row for). A 404 does both in one store update, so it asks once.
   const refilledFor = useRef(new Set<string>());
   useEffect(() => {
+    const scopeChanged = observedScopeEpoch.current !== scopeEpoch;
+    observedScopeEpoch.current = scopeEpoch;
     for (const id of refilledFor.current) if (!hidden.has(id)) refilledFor.current.delete(id);
     const fresh = page.rows.filter(row => hidden.has(row.id) && !refilledFor.current.has(row.id));
-    if (!fresh.length) return;
     for (const row of fresh) refilledFor.current.add(row.id);
-    replay();
-  }, [page.rows, hidden, replay]);
+    if (scopeChanged || fresh.length > 0) replay();
+  }, [scopeEpoch, page.rows, hidden, replay]);
 
   const loadMore = useCallback(() => {
     const request = controller.current;

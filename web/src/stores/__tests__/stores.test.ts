@@ -234,6 +234,23 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().missingSessions.s1).toBe(true);
   });
 
+  it('cancels the fetch of a detail request once destroy is accepted', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    let signal: AbortSignal | null | undefined;
+    mockFetch({ '/api/v1/sessions/s1/row': (_url, init) => {
+      signal = init?.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    } });
+    const pending = sessions().ensureSessionDetail('s1');
+    await vi.waitFor(() => expect(signal).toBeTruthy());
+    sessions().noteDestroyRequested('s1');
+    expect(signal?.aborted).toBe(true);
+    // Its callers settle instead of waiting for an answer nobody may use.
+    await expect(pending).resolves.toBeUndefined();
+  });
+
   it('reports a Retry that fails for another reason instead of repeating that the session is missing', async () => {
     sessions().applySnapshot(snapshot([], { sequence: 1 }));
     const release = retainSessionDetail('s1');

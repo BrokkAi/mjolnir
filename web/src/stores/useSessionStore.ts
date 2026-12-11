@@ -65,7 +65,8 @@ interface SessionDetail {
   pins?: number;
   stale?: boolean;
   epoch: number;
-  request?: { promise: Promise<void> };
+  /** The one request allowed to publish; `abort` cancels its fetch once the record no longer carries it. */
+  request?: { promise: Promise<void>; abort: () => void };
   /** A scheduled re-read after the stream moved the session mid-fetch. */
   retry?: ReturnType<typeof setTimeout>;
   error?: string;
@@ -139,8 +140,11 @@ let lastDetailEpoch = 0;
  */
 function putDetail(details: Record<string, SessionDetail>, id: string, detail: SessionDetail | undefined, live: boolean): void {
   const timer = details[id]?.retry;
+  const request = details[id]?.request;
   const keep = Boolean(detail && (live || detail.row || detail.request || detail.retry !== undefined || (detail.pins ?? 0) > 0));
   if (timer !== undefined && (!keep || detail?.retry !== timer)) clearTimeout(timer);
+  // A request the record no longer carries has lost its authority; stop its fetch too.
+  if (request && (!keep || detail?.request !== request)) request.abort();
   if (detail && keep) details[id] = detail;
   else delete details[id];
 }
@@ -399,7 +403,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   handleSignedOut: () => {
     bootGeneration += 1;
     stopStream();
-    for (const detail of Object.values(get().details)) if (detail.retry !== undefined) clearTimeout(detail.retry);
+    for (const detail of Object.values(get().details)) {
+      if (detail.retry !== undefined) clearTimeout(detail.retry);
+      detail.request?.abort();
+    }
     decisionCardBatch = null;
     // Nothing from the previous viewer survives a sign-out in this tab.
     useTranscriptStore.getState().clearAll();
@@ -668,12 +675,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const epoch = state.details[id]?.epoch ?? ++lastDetailEpoch;
     let resolve!: () => void;
     let reject!: (error: unknown) => void;
-    const token = { promise: new Promise<void>((ok, fail) => { resolve = ok; reject = fail; }) };
+    const fetching = new AbortController();
+    const token = { promise: new Promise<void>((ok, fail) => { resolve = ok; reject = fail; }), abort: () => fetching.abort() };
     set(state => ({ details: { ...state.details, [id]: { ...state.details[id], epoch, request: token, error: undefined } } }));
     const authoritative = () => generation === bootGeneration && get().details[id]?.request === token;
     void (async () => {
       try {
-        const result = await getSessionRow(id);
+        const result = await getSessionRow(id, fetching.signal);
         if (!authoritative()) return;
         if (!result?.row || result.row.id !== id) throw new Error(t('The server returned an invalid session detail row'));
         const row = result.row;
