@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -36,5 +38,26 @@ func TestPublishMetadataConcurrentDifferentRuns(t *testing.T) {
 	}
 	if err := publishMetadata(path, values[winner]); err != nil {
 		t.Fatalf("matching metadata: %v", err)
+	}
+}
+
+func TestFailedScoreDoesNotPublishMetadata(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "scores.jsonl")
+	metadata := filepath.Join(dir, "metadata.json")
+	err := writeNewWithPublish(output, func(w io.Writer) error {
+		if _, err := w.Write([]byte("partial score")); err != nil {
+			return err
+		}
+		return errors.New("inference failed")
+	}, func() error { return publishMetadata(metadata, []byte(`{"provider":"WebGPU"}`)) })
+	if err == nil {
+		t.Fatal("expected inference failure")
+	}
+	if _, err := os.Stat(metadata); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("metadata exists after failed score: %v", err)
+	}
+	if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("scores exist after failed score: %v", err)
 	}
 }

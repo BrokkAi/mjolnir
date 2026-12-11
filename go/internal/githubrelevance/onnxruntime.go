@@ -83,7 +83,6 @@ const (
 	ortAddExternalInitializers                      = 210
 	ortSessionOptionsAppendExecutionProvider        = 216
 	ortRegisterExecutionProviderLibrary             = 301
-	ortUnregisterExecutionProviderLibrary           = 302
 	ortGetEpDevices                                 = 303
 	ortSessionOptionsAppendExecutionProviderV2      = 304
 	ortEpDeviceEpName                               = 312

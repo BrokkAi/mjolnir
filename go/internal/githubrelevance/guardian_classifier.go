@@ -187,8 +187,24 @@ func NewGuardianClassifier(dataDirectory string, useGPU bool, gpuDevice *uint32)
 func (c *GuardianClassifier) Classify(ctx context.Context, request *core.GuardianReviewRequest) (result GuardianStage1Result) {
 	started := time.Now()
 	provider := "none"
+	timedOut := false
 	defer func() {
-		slog.Info("Wolf Stage-1 result", "target", "mj_guardian", "session_id", request.SessionID, "provider", provider, "elapsed_ms", time.Since(started).Milliseconds())
+		attrs := []any{"target", "mj_guardian", "session_id", request.SessionID, "provider", provider, "elapsed_ms", time.Since(started).Milliseconds()}
+		switch r := result.(type) {
+		case GuardianStage1ResultScored:
+			attrs = append(attrs, "result", "scored", "unsafe_prob", r.UnsafeProb)
+		case GuardianStage1ResultOverflow:
+			attrs = append(attrs, "result", "overflow", "tokens", r.Tokens)
+		case GuardianStage1ResultEscalated:
+			attrs = append(attrs, "result", "escalated", "reason", string(r.Reason))
+		case GuardianStage1ResultUnavailable:
+			if timedOut {
+				attrs = append(attrs, "result", "timeout", "reason", r.Reason)
+			} else {
+				attrs = append(attrs, "result", "unavailable", "reason", r.Reason)
+			}
+		}
+		slog.Info("Wolf Stage-1 result", attrs...)
 	}()
 	if result := guardianClassifierPreflight(request); result != nil {
 		return result
@@ -208,6 +224,7 @@ func (c *GuardianClassifier) Classify(ctx context.Context, request *core.Guardia
 	case <-c.ctx.Done():
 		return GuardianStage1ResultUnavailable{Reason: "stopped"}
 	case <-ctx.Done():
+		timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 		// The requester gave up; Rust drops the future here.
 		return GuardianStage1ResultUnavailable{Reason: "stopped"}
 	case <-task.Done():

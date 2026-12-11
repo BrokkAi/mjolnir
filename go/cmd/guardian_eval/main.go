@@ -229,7 +229,8 @@ func score(args []string) error {
 	if err != nil {
 		return fmt.Errorf("hash model before loading: %w", err)
 	}
-	return writeNew(*output, func(out io.Writer) error {
+	var metadataBytes []byte
+	return writeNewWithPublish(*output, func(out io.Writer) error {
 		var pending []requestRow
 		seen := map[string]bool{}
 		if err := eachLine(*input, func(line []byte) error {
@@ -283,11 +284,8 @@ func score(args []string) error {
 			githubrelevance.GuardianEvalMetadata
 			Commit string `json:"guardian_eval_commit"`
 		}{metadata, commit}
-		metadataBytes, err := json.MarshalIndent(meta, "", "  ")
+		metadataBytes, err = json.MarshalIndent(meta, "", "  ")
 		if err != nil {
-			return err
-		}
-		if err := publishMetadata(filepath.Join(filepath.Dir(*output), "metadata.json"), metadataBytes); err != nil {
 			return err
 		}
 		afterDigest, err := core.FileSHA256(*model)
@@ -378,11 +376,17 @@ func score(args []string) error {
 			return runErr
 		}
 		return nil
+	}, func() error {
+		return publishMetadata(filepath.Join(filepath.Dir(*output), "metadata.json"), metadataBytes)
 	})
 }
 
 // writeNew publishes only a complete file, without replacing an existing path.
-func writeNew(path string, write func(io.Writer) error) (retErr error) {
+func writeNew(path string, write func(io.Writer) error) error {
+	return writeNewWithPublish(path, write, nil)
+}
+
+func writeNewWithPublish(path string, write func(io.Writer) error, beforePublish func() error) (retErr error) {
 	partial := path + ".partial"
 	out, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if errors.Is(err, os.ErrExist) {
@@ -411,6 +415,11 @@ func writeNew(path string, write func(io.Writer) error) (retErr error) {
 		return err
 	}
 	closed = true
+	if beforePublish != nil {
+		if err := beforePublish(); err != nil {
+			return err
+		}
+	}
 	if err := os.Link(partial, path); err != nil {
 		return fmt.Errorf("publish %s: %w", path, err)
 	}
