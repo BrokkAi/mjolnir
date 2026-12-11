@@ -60,3 +60,7 @@ func promoteLocalWindowsWorker(root, staging string) error {
 func localWindowsFileDigest(path string, executor core.CommandExecutor) (string, error) {
 	return workerstore.WindowsFileDigestCancelled(path, executor.CancellationRequested)
 }
+
+func removeLocalWindowsWorkerPin(path string) error {
+	return workerstore.RemoveWindowsWorkerPin("", path)
+}

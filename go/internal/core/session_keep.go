@@ -205,7 +205,7 @@ func InstallSessionKeepDir(cwd, sessionID string, environment map[string]string)
 	if !utf8.ValidString(path) {
 		return "", fmt.Errorf("session keep directory %s is not Unicode", path)
 	}
-	environment[SessionKeepDirEnv] = path
+	SetEnvironmentForTarget(environment, SessionKeepDirEnv, path, sessionHostOS(sessionHostThisMachine, SshHostOsPosix))
 	return path, nil
 }
 

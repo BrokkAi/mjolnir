@@ -25,7 +25,7 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
 - [ ] Milestone 3: the daemon writes events in the fixed schema to a local spool (no network).
 - [ ] Milestone 4: pilot on the owner's install, local only, and count a day of events (needs the owner's approval).
 - [ ] Milestone 5: the daemon uploads spooled events to Sentry (needs the DSN, the default decision and approval of the first upload).
-- [ ] File follow-up issues: worker ERROR records; TUI and CLI crashes; a status surface showing the telemetry decision; crash stack frames checked against the crashing build's own symbols.
+- [x] (2026-12-11 21:15Z) Filed follow-up issues: worker ERROR records (#2039); TUI and CLI crashes (#2040); a status surface showing the telemetry decision (#2041); crash stack frames checked against the crashing build's own symbols (#2042).
 
 
 ## Surprises & Discoveries

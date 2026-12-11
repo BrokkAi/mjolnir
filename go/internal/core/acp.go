@@ -799,7 +799,7 @@ func (a NativeGoalResumeAck) Acknowledge() {
 }
 
 // String is the Debug impl.
-func (NativeGoalResumeAck) String() string { return "NativeGoalResumeAck(..)" }
+func (NativeGoalResumeAck) String() string { return "NativeGoalResumeAck(..)" } //l10n:ignore debug form for logs and test failures
 
 // RuntimeEventNativeGoalResumeSent is ordered on the worker FIFO before
 // `_session/goal` is sent, and acknowledged only after the relay has

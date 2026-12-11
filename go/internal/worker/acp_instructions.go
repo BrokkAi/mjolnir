@@ -55,7 +55,7 @@ func compose(ctx context.Context, spec *LaunchSpec, mcpAvailable bool, events *R
 			OrchestratorsEnabled: socket.OrchestratorsEnabled,
 		}
 	}
-	if directory, ok := spec.Environment[core.ChildReportDirEnv]; ok {
+	if directory, ok := core.LookupEnvironment(spec.Environment, core.ChildReportDirEnv); ok {
 		facts.ReportDirectory = &directory
 	}
 	return core.Compose(&facts, index, indexFailed), nil

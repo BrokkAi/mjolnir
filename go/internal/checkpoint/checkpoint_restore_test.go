@@ -25,6 +25,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Agents make linked worktrees inside their checkout (`git worktree add
@@ -1601,5 +1602,60 @@ func TestMultiRepoLiveMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testi
 	rollout := checkpointReadFile(t, filepath.Join(home, "sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl"))
 	if string(rollout) != "native\n" {
 		t.Fatalf("restored rollout %q", rollout)
+	}
+}
+
+// A system line's words travel in the archive under their own schema, so a
+// moved conversation reads in the reader's language; an archive without any
+// keeps the schema earlier builds read, and one that carries words under an
+// older schema is refused instead of being half read.
+func TestAnArchiveCarriesASystemLinesWordsUnderItsOwnSchema(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	plain, _ := checkpointFixture(t, filepath.Join(temp, "plain"))
+	checkpointMust(ExportCheckpoint(&plain))(t)
+	if version := checkpointMust(ReadArchiveVerified(plain.OutputPath))(t).Manifest.SchemaVersion; version >= core.ArchiveSchemaVersionNoticeWords {
+		t.Fatalf("an archive without words declares schema %d, which earlier builds refuse", version)
+	}
+
+	spec, _ := checkpointFixture(t, filepath.Join(temp, "worded"))
+	// Uncertain steering makes schema 18 right for everything but the words.
+	spec.CanonicalSession.UncertainSteering = &core.CanonicalUncertainSteering{
+		CommandID:      "steer-first",
+		ActivePromptID: "prompt-first",
+		QueuedPromptID: spec.CanonicalSession.QueuedPrompts[0].CommandID,
+	}
+	words := l10n.Msg("Settings")
+	spec.CanonicalSession.Transcript = append(spec.CanonicalSession.Transcript, core.CanonicalTranscriptItem{
+		StableID: "system:words",
+		Position: 1,
+		Body:     core.CanonicalTranscriptBodySystem{Text: words.English(), Words: &words},
+	})
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	archive := checkpointMust(ReadArchiveVerified(spec.OutputPath))(t)
+	if archive.Manifest.SchemaVersion != core.ArchiveSchemaVersionNoticeWords {
+		t.Fatalf("schema version = %d, want %d", archive.Manifest.SchemaVersion, core.ArchiveSchemaVersionNoticeWords)
+	}
+	var read *l10n.Message
+	for index := range archive.Manifest.Payloads {
+		descriptor := &archive.Manifest.Payloads[index]
+		if descriptor.Role.Kind != core.PayloadRoleCanonicalSession {
+			continue
+		}
+		var snapshot core.CanonicalSessionSnapshot
+		checkpointNoError(t, json.Unmarshal(checkpointMust(archive.Payload(descriptor))(t), &snapshot))
+		for _, item := range snapshot.Transcript {
+			if system, ok := item.Body.(core.CanonicalTranscriptBodySystem); ok && system.Words != nil {
+				read = system.Words
+			}
+		}
+	}
+	if read == nil || read.In(l10n.For("fr")) != "Paramètres" {
+		t.Fatalf("the archived line's words read back as %v", read)
+	}
+	older := filepath.Join(temp, "words-schema-18.zip")
+	copyArchiveWithSchema(t, spec.OutputPath, older, core.ArchiveSchemaVersionUncertainSteering)
+	if _, err := ReadArchiveVerified(older); err == nil || !strings.Contains(err.Error(), "words require archive schema") {
+		t.Fatalf("a schema 18 archive with a system line's words read as %v", err)
 	}
 }

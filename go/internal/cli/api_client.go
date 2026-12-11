@@ -851,6 +851,9 @@ func (c *apiClient) usageReport(ctx context.Context, query *core.SessionUsageQue
 	if query.Profile != nil {
 		request.withQuery([2]string{"profile", *query.Profile})
 	}
+	if query.Provider != nil {
+		request.withQuery([2]string{"provider", *query.Provider})
+	}
 	if query.HourStartMs != nil {
 		request.withQuery([2]string{"hour_start_ms", strconv.FormatInt(*query.HourStartMs, 10)})
 	}

@@ -53,6 +53,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - Decision: accept unchanged worker PID throughout the busy turn and open shell as the deferral proof. Drop the requested log-reason lines: the shared observer omits non-quiet sessions on every platform, and Windows inherits that shared behavior.
   Date/Author: 2026-12-11, parent after Milestone 3 live proof.
 
+- Decision: Windows store links, prepared pins and stale links use POSIX-semantics unlink through a share-delete handle. Windows Server 2022 refused legacy deletion of any hardlink to a running image, but POSIX unlink succeeded, including from the same running path. Deletion opens reparse points themselves so a stale symlink cannot remove its target. Unsupported filesystems fail visibly with their name and the affected path.
+  Date/Author: 2026-12-11, parent after Milestone 3 two-daemon race.
+
 - Decision: Windows recovery does not use the POSIX managed-worktree existence check. The worker checks its working directory at startup and records a typed, visible missing-directory failure; POSIX recovery retains its existing precheck.
   Date/Author: 2026-12-11, parent after Milestone 3 live proof.
 
