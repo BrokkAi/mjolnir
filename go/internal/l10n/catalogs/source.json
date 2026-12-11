@@ -2533,6 +2533,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "/goal %s failed: %s": {
+      "in": [
+        "internal/chat/chat_remote.go"
+      ]
+    },
     "/goal %s is not supported by this adapter.": {
       "in": [
         "internal/chat/chat_input_state.go"

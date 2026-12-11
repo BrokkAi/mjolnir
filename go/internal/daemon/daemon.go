@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -252,6 +253,8 @@ func (quotaRefreshIntentProbeProfiles) isQuotaRefreshIntent()    {}
 type surfaceNotice struct {
 	notice     wiretypes.RuntimeNotice
 	publicText *string
+	// publicWords is publicText in pieces, when it was made in pieces.
+	publicWords *l10n.Message
 }
 
 type RuntimeState struct {

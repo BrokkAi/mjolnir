@@ -756,6 +756,7 @@
     },
     "/%s is not a Mjolnir or agent command; it was not sent": "/%s não é um comando do Mjolnir nem do agente; não foi enviado",
     "/clear requires an idle session with no queued work": "/clear exige uma sessão ociosa sem trabalho na fila",
+    "/goal %s failed: %s": "/goal %s falhou: %s",
     "/goal %s is not supported by this adapter.": "/goal %s não é compatível com este adaptador.",
     "/implement is only available while the agent is idle": "/implement só está disponível enquanto o agente está ocioso",
     "/plan is only available while the agent is idle": "/plan só está disponível enquanto o agente está ocioso",

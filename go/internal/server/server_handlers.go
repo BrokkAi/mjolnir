@@ -126,7 +126,7 @@ func snapshot(ctx context.Context, state *serverState, r *http.Request) (*Respon
 		if err != nil {
 			return nil, err
 		}
-		return wireSnapshot(views.Current, &views.Cursor, core.EpochMillis())
+		return wireSnapshot(views.Current, &views.Cursor, core.EpochMillis(), requestLocalizer(ctx))
 	}()
 	if err != nil {
 		slog.Error("could not project browser snapshot", "error", err.Error())
@@ -1445,7 +1445,7 @@ func publishBrowserChanges(ctx context.Context, state *serverState, source Brows
 	conversations := state.conversationRx.Clone()
 	defer conversations.Close()
 	conversationsOpen := true
-	var feed viewerFeed
+	feed := viewerFeed{language: requestLocalizer(ctx)}
 	reconnect := requestedCursor
 	for {
 		// Observe the wake before reading, so a runtime change that races the
