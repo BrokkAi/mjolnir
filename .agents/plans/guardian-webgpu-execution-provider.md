@@ -11,7 +11,7 @@ Almost every user runs Stage 1 on the CPU today. The model is a 616 MB FP32 netw
 
 ORT ships a "WebGPU execution provider". An execution provider (EP) is the ORT component that runs graph operations on one kind of hardware. The WebGPU EP runs them through Dawn, Google's implementation of the WebGPU graphics standard, which uses the operating system's own graphics interface: Vulkan on Linux, Metal on macOS, Direct3D 12 on Windows. It needs nothing but the graphics driver the user already has. A spike on an NVIDIA RTX 4000 Ada (Linux, Vulkan) ran the production scorer at +423 MiB of host memory after load instead of +785 MiB, at 24 ms instead of 50 ms for a short request and 1.8 s instead of 15.2 s for a long one. No allow/escalate decision changed on 851 calibration rows and 42 red-team rows.
 
-After this work, a user on Linux with a GPU that Dawn accepts, or on macOS 14 or newer on Apple silicon, gets Stage 1 on the GPU automatically, with less daemon memory and much lower latency. Windows gets the same if Milestone 4 succeeds. Everyone else keeps exactly today's CPU behavior. To see it working, start a daemon in an isolated instance on a GPU machine and trigger a guardian review. The daemon log line for the loaded Wolf session then names the provider that actually runs it (`WebGPU`), and the daemon's anonymous memory grows by roughly 420 MiB rather than 785 MiB.
+After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macOS 14 or newer on Apple silicon, gets Stage 1 on the GPU automatically, with less daemon memory and much lower latency. Windows gets the same if Milestone 4 succeeds. Everyone else keeps exactly today's CPU behavior. To see it working, start a daemon in an isolated instance on a GPU machine and trigger a guardian review. The daemon log line for the loaded Wolf session then names the provider that actually runs it (`WebGPU`), and the daemon's anonymous memory grows by roughly 420 MiB rather than 785 MiB.
 
 
 ## Progress
@@ -57,9 +57,21 @@ After this work, a user on Linux with a GPU that Dawn accepts, or on macOS 14 or
   Rationale: one mechanism per job. CUDA helps only users who installed CUDA 12 and cuDNN 9 by hand, its ORT 1.32 archive is 465 MB, and NVIDIA's Vulkan driver gives those same users WebGPU. DirectML has no package for ORT 1.32 and is in maintenance. Gives up: CUDA's raw speed on NVIDIA hosts, and GPU use on headless NVIDIA servers whose driver install omits the Vulkan driver; those fall back to CPU and the log says why.
   Date/Author: 2026-12-11, agent (user approved pursuing WebGPU as the product path; oracle agreed CUDA need not stay as a second permanent path).
 
-- Decision: leave every CPU runtime bundle on ORT 1.23.0, and add the new core only inside new `-webgpu` bundles. A bundle is a target key in the runtime manifest. The new targets are `x86_64-unknown-linux-gnu-webgpu`, `aarch64-unknown-linux-gnu-webgpu` and `aarch64-apple-darwin-webgpu`, plus `x86_64-pc-windows-msvc-webgpu` if Milestone 4 succeeds. Each is the 1.32.0 core plus the matching 0.6.0 plugin, in the same pattern as today's `x86_64-pc-windows-msvc-directml`.
-  Rationale: this replaces the first draft's "upgrade the CPU core on some platforms" step, which the oracle showed would break macOS 13.4-13.x arm64 users even with `use_gpu = false`. A separate target also gets its own cache directory, which fixes a second defect: a CPU bundle and a WebGPU bundle sharing one directory would make the publisher delete a directory in use when a second process asked for the larger file set (`onnx_runtime_assets.go:135-162`). Intel Macs, Windows, macOS 13 and every `use_gpu = false` user are untouched, and no manifest schema change is needed. Gives up: CPU users stay on the older core. Upgrading the CPU bundles is separate work with its own calibration and is not needed for this goal.
+- Decision: leave every CPU runtime bundle on ORT 1.23.0, and add the new core only inside new `-webgpu` bundles. A bundle is a target key in the runtime manifest. The new targets are `x86_64-unknown-linux-gnu-webgpu` and `aarch64-apple-darwin-webgpu`, plus `x86_64-pc-windows-msvc-webgpu` if Milestone 4 succeeds. Each is the 1.32.0 core plus the matching 0.6.0 plugin, in the same pattern as today's `x86_64-pc-windows-msvc-directml`.
+  Rationale: this replaces the first draft's "upgrade the CPU core on some platforms" step, which the oracle showed would break macOS 13.4-13.x arm64 users even with `use_gpu = false`. A separate target also gets its own cache directory, which fixes a second defect: a CPU bundle and a WebGPU bundle sharing one directory would make the publisher delete a directory in use when a second process asked for the larger file set (`onnx_runtime_assets.go:135-162`). Intel Macs, Windows, macOS 13 and every `use_gpu = false` user are untouched. The manifest needs two small schema changes. Each target carries its own `"version"`, replacing the top-level one; the cache directory prefix and the notices auditor read it, so nothing reports a single global version. Each target may also name a `"provider_library"`. Gives up: CPU users stay on the older core. Upgrading the CPU bundles is separate work with its own calibration and is not needed for this goal.
   Date/Author: 2026-12-11, agent, after oracle review.
+
+- Decision: a failure to download or verify the `-webgpu` bundle switches the process to the CPU bundle, with one WARN naming the failure. It does not retry the GPU bundle indefinitely.
+  Rationale: preparation happens before any ORT core loads, so switching bundles at that point is still possible. Retrying only the GPU bundle would leave Stage 1 unavailable, sending every request to Stage 2, on a host whose CPU bundle works or is already cached. This is an explicit transition of the one selection owner, reported in the log, and it is different from the post-load case: once the 1.32 core has loaded, a GPU failure can only move to the CPU session on that same core. Gives up: after a transient network failure the process stays on the CPU until the next daemon start (every upgrade restarts it). If the CPU bundle also fails to prepare, the existing backoff-and-retry path applies to the CPU bundle.
+  Date/Author: 2026-12-11, agent; review round 1 finding (both reviewers).
+
+- Decision: defer `aarch64-unknown-linux-gnu-webgpu`. Linux arm64 keeps its CPU bundle; #2034 records the deferral.
+  Rationale: the ship gate runs the full calibration on each shipped configuration, and no arm64 Linux machine with a GPU is available. Shipping it on x86-64 evidence would contradict the gate. Add the target once a gate run on arm64 hardware exists.
+  Date/Author: 2026-12-11, agent; oracle follow-up.
+
+- Decision: installing a live build of this work needs the user's explicit authorization. Milestone 5 asks for it, and stops at the pushed commit until it is given.
+  Rationale: `AGENTS.md` says pushing does not authorize `scripts/install.sh`. The earlier pre-approval to deploy covered the daemon CPU and memory work, and it is not assumed to extend to this line of work.
+  Date/Author: 2026-12-11, agent; review round 1 finding (both reviewers).
 
 - Decision: keep the binding at ORT API version 23 (`ortAPIVersion` in `go/internal/githubrelevance/onnxruntime.go`) and call the plugin functions at their fixed slots. Pass the plugin path in the platform's native path encoding (`ortPathChars`: UTF-8 on Unix, UTF-16 on Windows). Pass provider options with unprefixed keys (`adapterIndex`, `dawnBackendType`, ...), because ORT adds the `ep.webgpuexecutionprovider.` prefix itself (`onnxruntime/core/session/abi_session_options.cc:51-69`).
   Rationale: the plugin calls are API-22 functions, so one binding serves both pinned cores with no version branching.
@@ -133,7 +145,7 @@ The external artifacts this plan uses are these.
 The ORT core 1.32.0 archives come from `https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/`:
 
 - Linux x64: `onnxruntime-linux-x64-1.32.0.tgz` (13,425,244 bytes, SHA-256 `bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503`).
-- Linux arm64: `onnxruntime-linux-aarch64-1.32.0.tgz` (11,167,120 bytes, `81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939`).
+- Linux arm64: `onnxruntime-linux-aarch64-1.32.0.tgz` (11,167,120 bytes, `81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939`); recorded for the deferred arm64 target.
 - macOS arm64: `onnxruntime-osx-arm64-1.32.0.tgz` (38,721,388 bytes, `8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043`).
 - Windows x64: `onnxruntime-win-x64-1.32.0.zip` (96,945,131 bytes, `aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127`).
 
@@ -200,28 +212,32 @@ Start with the calibration tooling. It is needed to accept this milestone, and i
 - `score --variant-label <label> [--gpu]` scores the same FP32 model with a candidate `guardian_eval` and writes `scores/<label>/`.
 - `compare --baseline fp32 --candidate <label>` checks identical row IDs, request and model hashes, and result kinds, then reports the score-difference distribution, flips at 0.010 in each direction, coverage per population, and any denial the candidate allows that the baseline escalates. It writes `results/runtime-<label>.md`.
 
-Forward `--gpu` and `--parallel` to `guardian_eval`. Record the corpus commit in the results.
+Forward `--gpu`, `--cpu-in-webgpu-bundle` and `--parallel` to `guardian_eval`. Record the corpus commit in the results. `compare` must also read the candidate's metadata and refuse a candidate that does not match its label. A WebGPU candidate must report provider `WebGPU` on a `-webgpu` target. A CPU-in-bundle candidate must report provider `CPU`, a `-webgpu` target and core 1.32.0. Otherwise the 1.23 baseline could be compared against itself.
 
 In `go/cmd/guardian_eval`, add `--gpu` to `score`, which prepares the runtime through the production selection with `use_gpu = true`. The scorer must report the provider the loader actually used, and `score --gpu` must exit with an error unless it is `WebGPU`. Write the provider, backend, OS, runtime target, artifact digests, model digest and `guardian_eval` commit into the score output's metadata. Add a `measure` subcommand that loads one session and prints host anonymous memory added at load, short and long latency p50/p95 over 20 warm runs (the 146-token and 6,099-token inputs from the spike, embedded or given by path), and the provider used. This replaces the spike's uncommitted measurement test and makes every number in this plan reproducible.
 
-Add the manifest targets `x86_64-unknown-linux-gnu-webgpu` and `aarch64-unknown-linux-gnu-webgpu`. Each has the 1.32.0 core archive (extract `lib/libonnxruntime.so.1.32.0`, `LICENSE` and `ThirdPartyNotices.txt`) and the platform's plugin wheel (extract the plugin library and its license files). Teach the extractor to treat `.whl` as zip. Give extracted files distinct destination names, for example the plugin's notices as `webgpu-LICENSE` and `webgpu-ThirdPartyNotices.txt`, because the extractor writes with `O_EXCL` into one directory. Add a `provider_library` field to the target naming the plugin file. The extractor and publisher otherwise stay as they are; separate targets keep separate cache directories.
+Add the manifest target `x86_64-unknown-linux-gnu-webgpu`, and move every target to the per-target `"version"` field. The new target has the 1.32.0 core archive (extract `lib/libonnxruntime.so.1.32.0`, `LICENSE` and `ThirdPartyNotices.txt`) and the platform's plugin wheel (extract the plugin library and its license files). Teach the extractor to treat `.whl` as zip. Give extracted files distinct destination names, for example the plugin's notices as `webgpu-LICENSE` and `webgpu-ThirdPartyNotices.txt`, because the extractor writes with `O_EXCL` into one directory. Add the `provider_library` field naming the plugin file, and make `cacheDirectory` use the selected target's version. The extractor and publisher otherwise stay as they are; separate targets keep separate cache directories.
 
 Update `scripts/generate-supplemental-third-party-notices.mjs` so it audits each target's core version and the plugin. It should check that every `-webgpu` target pairs core 1.32.0 with plugin 0.6.0, and that its notices include both packages' notices. Extend the opt-in real-artifact test (`TestNativeArchivesPublishOnlyVerifiedLibrariesAndNotices`) to the new targets.
 
 Add `go/internal/githubrelevance/vulkan_probe_linux.go`, with a stub for other platforms. It returns the hardware devices that pass the predicates chosen in Milestone 1, or an error naming why there are none: no loader, no ICD, or only software or ineligible devices. It runs at most once per process, inside the classifier's background preparation, never on a request, UI or settings path.
 
-Replace the GPU selection with one owner. `selection` gets a single field, `gpu`, of an enum type with the values none, WebGPU, CUDA and DirectML. It replaces the `cuda` and `directml` booleans; CUDA is deleted at the end of this milestone. On Linux, `selectRuntime(useGPU)` chooses WebGPU when all of these hold:
+Replace the GPU selection with one owner. `target()` stays the base lookup from operating system and architecture to a CPU target, which `validatePlatform` and `cachedCPULibrary` also use. `selectRuntime` takes the preference (`use_gpu`) and the device setting (`gpu_device`), and it alone appends a GPU suffix. `selection` gets a single field, `gpu`, of an enum type with the values none, WebGPU, CUDA and DirectML. It replaces the `cuda` and `directml` booleans; CUDA is deleted at the end of this milestone. On x86-64 Linux, `selectRuntime` chooses WebGPU when all of these hold:
 
-- `useGPU` is set.
+- `use_gpu` is set.
 - `gpu_device` is unset.
-- The platform has a `-webgpu` target.
 - The probe found an eligible device.
 
-The `-webgpu` target is downloaded only then, so CPU-only hosts and `use_gpu = false` never download it. When WebGPU is not chosen, one INFO log line says why. The exception is a set `gpu_device`, which gets the WARN described in the `Decision Log`. Selection records a later exclusion of WebGPU as a transition of the same owner, not a second flag. A download or verification failure of the `-webgpu` target is a preparation failure: it takes the existing backoff and retry path, and it does not quietly switch the process to the CPU bundle, because ORT can load only one core per process. If such failures recur, the WARN log reports it.
+The `-webgpu` target is downloaded only then, so CPU-only hosts and `use_gpu = false` never download it. When WebGPU is not chosen, one INFO log line says why. The exception is a set `gpu_device`, which gets the WARN described in the `Decision Log`. Exclusions of WebGPU are transitions of the same owner, not second flags. There are two:
+
+- **Before any core loads:** a download or verification failure of the `-webgpu` target moves the process to the CPU bundle with one WARN.
+- **After the 1.32 core loads:** a GPU failure moves the process to the CPU session on that same core.
+
+Both are described in the `Decision Log`.
 
 In `onnxruntime.go`, add the plugin slots (301, 302, 303, 304, 312) and two environment methods, one to register a provider library and one to find an EP device by provider name. Add a WebGPU case to provider registration that appends the device through slot 304 with the Milestone 1 options. Register the plugin under the name `webgpu` when the environment is created with the `-webgpu` target. If registration fails, the loader reports it and builds a CPU session on the same core.
 
-`loadSession` returns the provider it actually used alongside the session: WebGPU, or CPU after a failed GPU attempt. The classifier logs it when a session loads, and `guardian_eval` reports it.
+`loadSession` returns the provider it actually used alongside the session: WebGPU, DirectML while it exists, or CPU after a failed GPU attempt. It keeps honoring the device index on the DirectML path. The classifier logs it when a session loads, and `guardian_eval` reports it.
 
 Add the engine's ready-to-failed transition exactly as the `Decision Log` describes:
 
@@ -240,6 +256,8 @@ Then retire CUDA. Delete these:
 
 Update the settings screen as the `Decision Log` describes, and translate any changed interface strings in the same commit: run `go -C go/scripts/l10ncheck run . -update ../..`, then fill every empty catalog entry. Update `docs/src/content/docs/security.md` and `go/internal/core/assets/skills/mj/references/configuration.md` to say: `use_gpu` uses a GPU through WebGPU on Linux with no CUDA install; the residual gap; and what happens with a set `gpu_device`. English docs may land without their translations.
 
+Submit the upstream change, independently of the later milestones: open an issue on `microsoft/onnxruntime`, and a pull request if the maintainers agree, adding a WebGPU EP option that refuses CPU and unknown adapters right after adapter selection and reports the chosen adapter's vendor, type and backend. Submission completes this step; a merge and release are tracked separately, because adopting them is a later pin change.
+
 Finally, run the gate on the development host:
 
 - Full `cal_eval` and `challenge` on WebGPU, at `--parallel 1`.
@@ -250,11 +268,11 @@ Commit the scores and results to the corpus repository.
 
 ### Milestone 3: WebGPU on macOS arm64
 
-Add `aarch64-apple-darwin-webgpu`: the 1.32.0 core, plus the dylib and license files from the universal2 wheel. On macOS, `target()` selects it when all of these hold:
+Add `aarch64-apple-darwin-webgpu`: the 1.32.0 core, plus the dylib and license files from the universal2 wheel. On macOS arm64, `selectRuntime` selects it when all of these hold:
 
 - `use_gpu` is set.
 - `gpu_device` is unset.
-- The OS version, read from `kern.osproductversion`, is 14.0 or newer.
+- The OS version, read from `kern.osproductversion`, is positively established as 14.0 or newer. If it cannot be read, the base CPU target is used.
 
 Otherwise it keeps `aarch64-apple-darwin` on 1.23. There is no probe, because every Apple-silicon Mac has a Metal GPU; leave Dawn's backend at its default, Metal. Intel Macs are untouched.
 
@@ -273,9 +291,9 @@ If WebGPU qualifies, add `x86_64-pc-windows-msvc-webgpu`. It needs `D3D12/` extr
 
 ### Milestone 5: live install and follow-up
 
-The user authorized deploying this line of work. Push, then install with `scripts/install.sh`. Let ordinary client startup perform the normal daemon replacement rather than a manual `mj daemon restart`, because a manual restart can mask a handoff defect. Trigger a guardian review, and confirm the daemon log reports the Wolf session loaded on `WebGPU`. Measure the daemon's anonymous memory and GPU memory with the same method as the earlier daemon GC measurements (`/proc/<pid>/smaps` grouped by mapping, and `nvidia-smi` per process), and record them in `Outcomes & Retrospective`.
+Ask the user for authorization to install this line of work, and stop at the pushed commit until they give it. Once authorized, install with `scripts/install.sh`. Let ordinary client startup perform the normal daemon replacement rather than a manual `mj daemon restart`, because a manual restart can mask a handoff defect. Then wait for a guardian review, which the user's own sessions produce routinely, and confirm the daemon log reports the Wolf session loaded on `WebGPU`. Measure the daemon's anonymous memory and GPU memory with the same method as the earlier daemon GC measurements (`/proc/<pid>/smaps` grouped by mapping, and `nvidia-smi` per process), and record them in `Outcomes & Retrospective`.
 
-File the upstream ORT issue (and pull request if accepted) for an option that refuses software adapters and reports the chosen adapter. File a Mjolnir issue for pruning superseded runtime cache directories, which are never removed today, if none exists.
+Record in `Outcomes & Retrospective` the state of the upstream ORT change submitted in Milestone 2 (submitted, merged or released), and file a Mjolnir issue to adopt it once a plugin release contains it. File a Mjolnir issue for pruning superseded runtime cache directories, which are never removed today, if none exists.
 
 
 ## Concrete Steps
@@ -284,7 +302,11 @@ Run all commands from the repository root unless stated. On every `mj` command a
 
     env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test ...
 
-Stop the test daemon afterwards with `... --instance webgpu-test daemon stop` and confirm its PID exited.
+To produce a guardian review in the test instance, configure there a harness profile with the login's real profile name (never an alias of another profile) and with the guardian enabled. Then start a session that must ask permission:
+
+    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test new --profile <profile> --target localhost --project-directory <scratch git checkout> "Run git status in this directory with your shell tool."
+
+The daemon log for the instance then shows the Wolf session loading and its provider. Stop the test daemon afterwards with `... --instance webgpu-test daemon stop` and confirm its PID exited.
 
 Build and run the focused checks:
 
@@ -333,9 +355,10 @@ Milestone 2 is accepted when all of the following hold on the development host:
 - The full `cal_eval` and `challenge` comparisons, for both WebGPU and the bundle's CPU session, show identical row sets and zero new denial escapes.
 - Under `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` and under `VK_ICD_FILENAMES=/nonexistent.json`, the daemon logs one INFO line saying no eligible GPU was found, never downloads the `-webgpu` target, and scores on the 1.23 CPU bundle.
 - With `gpu_device = 0` set, the daemon logs the WARN and scores on the CPU.
+- With the `-webgpu` target's download blocked (for example `HTTPS_PROXY=http://127.0.0.1:9` in the daemon's environment while the CPU bundle is already cached), the daemon logs one WARN naming the failure and scores on the CPU bundle.
 - GPU memory held while idle has a recorded decision.
 
-Milestone 3 is accepted when the Mac shows the session on `WebGPU`, its memory figures (including unified memory pressure) are recorded, and the full gate passes on both of its configurations. Milestone 4 is accepted when either outcome is recorded with real-machine evidence. Milestone 5 is accepted when the live daemon's numbers are recorded after a normal daemon replacement.
+Milestone 3 is accepted when the Mac shows the session on `WebGPU`, its memory figures (including unified memory pressure) are recorded, and the full gate passes on both of its configurations. Milestone 4 is complete when its outcome is recorded. Either WebGPU is adopted, with real-machine evidence, or DirectML is kept, with the evidence or the lack of a Windows GPU machine stated and a GitHub issue filed. Milestone 5 is accepted when the live daemon's numbers are recorded after a normal daemon replacement.
 
 Add tests only of the kinds `AGENTS.md` allows ("Which tests to add"):
 
@@ -343,7 +366,9 @@ Add tests only of the kinds `AGENTS.md` allows ("Which tests to add"):
 - Add an opt-in real-model test that scores the existing Python reference inputs on WebGPU and requires agreement within 1e-4. It fails when WebGPU was requested but not loaded. This is integration with the pinned runtime.
 - Add a Vulkan-loader integration test. It runs the probe in a child process with `VK_ICD_FILENAMES` set to `lvp_icd.json` and asserts lavapipe is excluded, and is skipped when that file is absent. A child process is needed because the loader reads the variable once.
 - Add a publication test: with one manifest and a shared cache root, prepare the CPU target, then the `-webgpu` target, from two preparers, and assert neither removes the other's directory. This covers partial publication and upgrade.
-- Add a classifier race test. A WebGPU `Run` failure retires exactly the engine that failed, while a canceled requester and a concurrent shutdown are in flight, with no resurrected engine and no lost release; the next request after backoff loads a CPU session. This covers ordering, cancellation and retries.
+- Add two classifier race tests. These cover ordering, cancellation and retries.
+  - Requester canceled, classifier live: a WebGPU `Run` failure whose requester has already canceled retires exactly the failing engine and releases its session once. The next eligible request after backoff loads a CPU session.
+  - Shutdown wins: a WebGPU `Run` failure racing classifier shutdown releases the session exactly once and loads nothing afterward.
 
 Do not add unit tests of the manifest decoder or of the selection function on hand-built inputs.
 
@@ -416,8 +441,10 @@ In `onnx_runtime_runtime.go`, there is one owner of the GPU choice:
 
 In `guardian_classifier.go`, `loadSession` returns the provider it actually used:
 
-    type sessionProvider int // CPU or WebGPU (DirectML while it exists)
-    func loadSession(environment *ortEnvironment, model string, gpu runtimeGPU) (*ortSession, sessionProvider, error)
+    type sessionProvider int // CPU, WebGPU, or DirectML while it exists
+    func loadSession(environment *ortEnvironment, model string, gpu runtimeGPU, gpuDevice *uint32) (*ortSession, sessionProvider, error)
+
+The `gpuDevice` argument is honored only on the DirectML path.
 
 The engine state gains the ready-to-failed transition described in the `Decision Log`.
 
@@ -429,7 +456,9 @@ In `vulkan_probe_linux.go`, with a stub elsewhere:
     }
     func probeHardwareAdapters() ([]gpuAdapter, error)
 
-Each manifest target gains an optional `"provider_library"` naming the plugin file inside that target's extracted files.
+Each manifest target gains a required `"version"`, replacing the top-level field, and an optional `"provider_library"` naming the plugin file inside that target's extracted files.
 
 
 Revision note (2026-12-11): revised after the oracle's review. Every CPU bundle now stays on ORT 1.23, and the new core arrives only in `-webgpu` targets. This avoids a macOS 13 regression and a shared-cache deletion hazard. The milestone that upgraded CPU cores was removed. The Vulkan probe is no longer claimed to guarantee hardware execution: the residual gap is documented and put to the user, and `adapterIndex` mapping and explicit `gpu_device` support were dropped. Added an explicit ready-to-failed engine transition, actual-provider reporting, and `--gpu` that fails without a real WebGPU session. The ship gate was tightened to the full splits with identical row sets on each shipped configuration. Added calibration tooling changes, `.whl` extraction, distinct notice names, notices in the shipping milestone, the CUDA retirement point, normal daemon replacement for the live check, and reproducible measurement through `guardian_eval measure`.
+
+Revision note (2026-12-11, review round 1 and oracle follow-up): a failed download of the `-webgpu` bundle now switches the process to the CPU bundle instead of retrying it forever. Live installation now needs explicit user authorization. The Linux arm64 WebGPU target is deferred because no arm64 GPU machine can run its gate. Targets carry their own `version`. `selectRuntime` alone owns the GPU suffix, while `target()` stays the base lookup. The DirectML device index is kept. `calibrate.py compare` verifies the candidate's actual provider, target and core. The race test is split into a cancellation case and a shutdown case. The upstream ORT change is submitted in Milestone 2. Milestone 4's completion is defined. An exact isolated-instance trigger is given.
