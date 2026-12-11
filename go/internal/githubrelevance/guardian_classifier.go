@@ -804,6 +804,7 @@ func loadGuardianClassifierEngineContext(ctx context.Context, directory, runtime
 	if err != nil {
 		return nil, err
 	}
+	trimGuardianNativeMemory()
 	slog.Info("Wolf session loaded", "target", "mj_guardian", "provider", provider.String())
 	return &guardianClassifierEngine{tokenizer: tokenizer, prompt: prompt, session: session, provider: provider}, nil
 }

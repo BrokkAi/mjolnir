@@ -6,7 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -67,7 +67,7 @@ func measure(args []string) error {
 	if err != nil {
 		return err
 	}
-	runtime.GC()
+	debug.FreeOSMemory()
 	metric, before, err := hostMemory()
 	if err != nil {
 		return err
@@ -78,7 +78,7 @@ func measure(args []string) error {
 		return err
 	}
 	measureBoundary("load_end", "")
-	runtime.GC()
+	debug.FreeOSMemory()
 	_, after, err := hostMemory()
 	if err != nil {
 		return err
