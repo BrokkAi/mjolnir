@@ -174,10 +174,13 @@ it('navigates and extends the hour selection with the keyboard', async () => {
 });
 
 it('renders filtered agent role and model totals with partial counters', async () => {
-  vi.mocked(getUsageReport).mockResolvedValue({ ...report, agent_usage: [{ role: 'primary', cost_usd_ticks: { Ok: 10000000000 }, models: [{ model: 'Model A', cost_usd_ticks: { Ok: 10000000000 }, unreported_turns: 1, totals: { total_tokens: { tokens: 1200, reported_turns: 1 } } }] }] } as never);
+  vi.mocked(getUsageReport).mockResolvedValue({ ...report, agent_usage: [{ role: 'primary', cost_usd_ticks: { Ok: 10000000000 }, models: [{ model: 'Model A', cost_usd_ticks: { Ok: 10000000000 }, unreported_turns: 1, totals: { total_tokens: { tokens: 1200, reported_turns: 1 } } },
+    // Model B reported its total on fewer turns than its input counter.
+    { model: 'Model B', cost_usd_ticks: { Ok: 0 }, totals: { total_tokens: { tokens: 500, reported_turns: 1 }, input_tokens: { tokens: 400, reported_turns: 2 } } }] }] } as never);
   render(<UsageView />);
   const heading = await screen.findByText('Usage by Role');
   const table = heading.parentElement!.querySelector('table')!;
-  expect(within(table).getByText('Primary agents').parentElement).toHaveTextContent('$1.00+1,200+');
+  expect(within(table).getByText('Primary agents').parentElement).toHaveTextContent('$1.00+1,700+');
   expect(within(table).getByText('Model A').parentElement).toHaveTextContent('1 unreported');
+  expect(within(table).getByText('Model B').parentElement).toHaveTextContent('$0.00500+');
 });

@@ -21,8 +21,9 @@ function counterPartial(models: ModelUsageEstimate[], keys: string[], basePartia
     if ((model.unreported_turns ?? 0) > 0) return true;
     const present = keys.flatMap(key => model.totals[key] ? [model.totals[key]] : []);
     if (!present.length) return true;
-    const totalTurns = model.totals.total_tokens?.reported_turns ?? 0;
-    return totalTurns > 0 && present.every(counter => counter.reported_turns < totalTurns);
+    // A counter reported on fewer turns than the model's best-reported counter missed some.
+    const reportedTurns = Math.max(0, ...Object.values(model.totals).map(counter => counter.reported_turns));
+    return reportedTurns > 0 && present.every(counter => counter.reported_turns < reportedTurns);
   });
 }
 

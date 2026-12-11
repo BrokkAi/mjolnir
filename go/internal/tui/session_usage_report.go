@@ -934,9 +934,13 @@ func roleUsageLines(roles []core.AgentUsageEstimate, width int, push func(chat.L
 		}
 	}
 	line := func(name, cost, tokens, note string, style chat.Style) chat.Line {
-		nameWidth := max(min(32, width-costWidth-tokenWidth-cellWidth(note)-7), 0)
+		// The name keeps its room; the note gets what is left.
+		nameWidth := max(min(32, width-costWidth-tokenWidth-4), 0)
 		text := tableCell(name, nameWidth, false, TruncatePlain) + "  " + tableCell(cost, costWidth, true, TruncatePlain) + "  " + tableCell(tokens, tokenWidth, true, TruncatePlain)
-		if note != "" {
+		if rest := width - cellWidth(text) - 3; note != "" && rest > 0 {
+			if cellWidth(note) > rest {
+				note = tableCell(note, rest, false, TruncatePlain)
+			}
 			text += " · " + note
 		}
 		return chat.StyledLine(text, style)
