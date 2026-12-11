@@ -14,44 +14,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// cudaSonames are the exact non-system dependencies from ldd of the pinned
-// ORT 1.23.0 CUDA provider (not guessed CUDA package names).
-var cudaSonames = []string{
-	"libcublasLt.so.12",
-	"libcublas.so.12",
-	"libcurand.so.10",
-	"libcufft.so.11",
-	"libcudart.so.12",
-	"libcudnn.so.9",
-}
-
-// probeCUDA opens the driver and then each dependency through the system
-// loader, holding every handle until all are checked; no symbol is called.
-// driver is false without libcuda.so.1; missing names the dependencies the
-// loader could not open.
-func probeCUDA() (missing []string, driver bool) {
-	handle, err := purego.Dlopen("libcuda.so.1", purego.RTLD_LAZY|purego.RTLD_LOCAL)
-	if err != nil {
-		return nil, false
-	}
-	libraries := []uintptr{handle}
-	defer func() {
-		for _, library := range libraries {
-			// A failed dlclose only leaves the library loaded.
-			_ = purego.Dlclose(library)
-		}
-	}()
-	for _, name := range cudaSonames {
-		library, err := purego.Dlopen(name, purego.RTLD_LAZY|purego.RTLD_LOCAL)
-		if err != nil {
-			missing = append(missing, name)
-			continue
-		}
-		libraries = append(libraries, library)
-	}
-	return missing, true
-}
-
 // discoverGPUDevices enumerates the CUDA devices through the driver API
 // (libcuda.so.1), so each index is the ordinal ONNX Runtime's CUDA provider
 // sees under its CUDA_DEVICE_ORDER and CUDA_VISIBLE_DEVICES. cuInit

@@ -1,5 +1,4 @@
 {
-  "version": "1.23.0",
   "platforms": {
     "x86_64-unknown-linux-gnu": {
       "archives": [
@@ -29,7 +28,8 @@
           ]
         }
       ],
-      "library": "libonnxruntime.so.1.23.0"
+      "library": "libonnxruntime.so.1.23.0",
+      "version": "1.23.0"
     },
     "aarch64-unknown-linux-gnu": {
       "archives": [
@@ -59,7 +59,8 @@
           ]
         }
       ],
-      "library": "libonnxruntime.so.1.23.0"
+      "library": "libonnxruntime.so.1.23.0",
+      "version": "1.23.0"
     },
     "x86_64-apple-darwin": {
       "archives": [
@@ -89,7 +90,8 @@
           ]
         }
       ],
-      "library": "libonnxruntime.1.23.0.dylib"
+      "library": "libonnxruntime.1.23.0.dylib",
+      "version": "1.23.0"
     },
     "aarch64-apple-darwin": {
       "archives": [
@@ -119,7 +121,8 @@
           ]
         }
       ],
-      "library": "libonnxruntime.1.23.0.dylib"
+      "library": "libonnxruntime.1.23.0.dylib",
+      "version": "1.23.0"
     },
     "x86_64-pc-windows-msvc": {
       "library": "onnxruntime.dll",
@@ -149,49 +152,8 @@
             }
           ]
         }
-      ]
-    },
-    "x86_64-unknown-linux-gnu-cuda": {
-      "library": "libonnxruntime.so.1.23.0",
-      "archives": [
-        {
-          "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.0/onnxruntime-linux-x64-gpu-1.23.0.tgz",
-          "bytes": 240863500,
-          "sha256": "fc5d0e2dbdb893de11758da83523169761a70562dc0f6991f2cdb614f6a62c3d",
-          "files": [
-            {
-              "source": "onnxruntime-linux-x64-gpu-1.23.0/LICENSE",
-              "name": "LICENSE",
-              "bytes": 1073,
-              "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
-            },
-            {
-              "source": "onnxruntime-linux-x64-gpu-1.23.0/ThirdPartyNotices.txt",
-              "name": "ThirdPartyNotices.txt",
-              "bytes": 326866,
-              "sha256": "e9e90971a8e75a9a8ac0c6412e29c1202d079998389915aa485f46c816c3b4cc"
-            },
-            {
-              "source": "onnxruntime-linux-x64-gpu-1.23.0/lib/libonnxruntime_providers_cuda.so",
-              "name": "libonnxruntime_providers_cuda.so",
-              "bytes": 368483592,
-              "sha256": "6a6e6c748b08daca02b15dc6fdc62f6f3e78e24abcd46765a222c53264228ea3"
-            },
-            {
-              "source": "onnxruntime-linux-x64-gpu-1.23.0/lib/libonnxruntime.so.1.23.0",
-              "name": "libonnxruntime.so.1.23.0",
-              "bytes": 23810648,
-              "sha256": "9d1ee8a582a8c182f37dec18aeee0a1c89d6334bff78c9ee96c05671d4d81329"
-            },
-            {
-              "source": "onnxruntime-linux-x64-gpu-1.23.0/lib/libonnxruntime_providers_shared.so",
-              "name": "libonnxruntime_providers_shared.so",
-              "bytes": 14632,
-              "sha256": "ebbfc73b7da61d56eba58cb3eb76caa6dcba8b3026f1d75626bb580ffe3cb69b"
-            }
-          ]
-        }
-      ]
+      ],
+      "version": "1.23.0"
     },
     "x86_64-pc-windows-msvc-directml": {
       "archives": [
@@ -252,7 +214,65 @@
           ]
         }
       ],
-      "library": "onnxruntime.dll"
+      "library": "onnxruntime.dll",
+      "version": "1.23.0"
+    },
+    "x86_64-unknown-linux-gnu-webgpu": {
+      "version": "1.32.0",
+      "library": "libonnxruntime.so.1.32.0",
+      "provider_library": "libonnxruntime_providers_webgpu.so",
+      "archives": [
+        {
+          "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz",
+          "bytes": 13425244,
+          "sha256": "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503",
+          "files": [
+            {
+              "source": "onnxruntime-linux-x64-1.32.0/lib/libonnxruntime.so.1.32.0",
+              "name": "libonnxruntime.so.1.32.0",
+              "bytes": 34824680,
+              "sha256": "4213d6d8c42ac4754865849cb139d31fc39127db6a326babf90bbc81a6eb52fc"
+            },
+            {
+              "source": "onnxruntime-linux-x64-1.32.0/LICENSE",
+              "name": "LICENSE",
+              "bytes": 1073,
+              "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+            },
+            {
+              "source": "onnxruntime-linux-x64-1.32.0/ThirdPartyNotices.txt",
+              "name": "ThirdPartyNotices.txt",
+              "bytes": 334795,
+              "sha256": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270"
+            }
+          ]
+        },
+        {
+          "url": "https://files.pythonhosted.org/packages/98/57/656e7b4071d754674fc9f749bcd9dc0229efc685b084ca71932a34d7cad4/onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_x86_64.whl",
+          "bytes": 7244584,
+          "sha256": "791d991f2779ae23cdd273d4689413e798080cfa4b736012ec53da8cd14a7c79",
+          "files": [
+            {
+              "source": "onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.so",
+              "name": "libonnxruntime_providers_webgpu.so",
+              "bytes": 17387560,
+              "sha256": "5b711b9dcececc2d08ffb33d3847df4c7d24804c2d1ff93aa26d2d11891c9916"
+            },
+            {
+              "source": "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/LICENSE",
+              "name": "webgpu-LICENSE",
+              "bytes": 1073,
+              "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+            },
+            {
+              "source": "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/ThirdPartyNotices.txt",
+              "name": "webgpu-ThirdPartyNotices.txt",
+              "bytes": 334795,
+              "sha256": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270"
+            }
+          ]
+        }
+      ]
     }
   }
 }
