@@ -51,6 +51,27 @@ is_non_relative_remote_url() {
     *) return 1 ;;
   esac
 }
+# Git for Windows doubles backslashes in the local path passed to this hook,
+# while get-url returns its configured spelling. Compare equivalent drive and
+# UNC paths only on Windows; remote URLs and Unix names retain exact comparison.
+same_remote_url() {
+  [ "$1" = "$2" ] && return 0
+  case "$(uname -s)" in MINGW*|MSYS*) ;; *) return 1 ;; esac
+  sr_first=$(printf '%s' "$1" | sed 's@\\@/@g') || return 1
+  sr_second=$(printf '%s' "$2" | sed 's@\\@/@g') || return 1
+  case "$sr_first" in
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*) sr_kind=drive ;;
+    //*) sr_kind=unc ;;
+    *) return 1 ;;
+  esac
+  case "$sr_second:$sr_kind" in
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*:drive|//*:unc) ;;
+    *) return 1 ;;
+  esac
+  sr_first=$(printf '%s' "$sr_first" | sed 's@//*@/@g') || return 1
+  sr_second=$(printf '%s' "$sr_second" | sed 's@//*@/@g') || return 1
+  [ "$sr_first" = "$sr_second" ]
+}
 # Let Git match paths, including names containing whitespace or newlines.
 # Disable renames so moving code to a documentation name still exposes its deletion.
 documentation_only() {
@@ -111,7 +132,7 @@ documentation_only_push() {
       git for-each-ref --merged="$1" --format='%(objectname)' \
         ${doc_refs} > "$tmp.bases" || return 1
       # Fetch history describes the push destination only when their URLs agree.
-      if fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) && [ "$fetch_url" = "$4" ]; then
+      if fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) && same_remote_url "$fetch_url" "$4"; then
         if [ "$5" = true ]; then
           doc_default=$(remote_default_branch "$3") || doc_default=
           if [ -n "$doc_default" ] && git merge-base --is-ancestor "$doc_default" "$1"; then
@@ -183,7 +204,7 @@ is_published_upstream() {
   [ -n "$2" ] && [ "$1" = "$2" ] && return 0
   if [ "$5" = false ]; then is_non_relative_remote_url "$4" || return 1; fi
   pu_fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) || return 1
-  [ "$pu_fetch_url" = "$4" ] || return 1
+  same_remote_url "$pu_fetch_url" "$4" || return 1
   if [ "$5" = true ]; then
     pu_default=$(remote_default_branch "$3") || return 1
     git merge-base --is-ancestor "$1" "$pu_default" 2>/dev/null
@@ -268,8 +289,8 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
     is_default=false
     if is_default_remote_ref "$1" "$remote_ref"; then is_default=true; fi
     push_url_id=
-    if [ "$is_default" = false ] && is_non_relative_remote_url "$2" && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && [ "$fetch_url" = "$2" ]; then
-      push_url_id=$(printf '%s' "$2" | git hash-object --stdin 2>/dev/null) || exit 1
+    if [ "$is_default" = false ] && is_non_relative_remote_url "$2" && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && same_remote_url "$fetch_url" "$2"; then
+      push_url_id=$(printf '%s' "$fetch_url" | git hash-object --stdin 2>/dev/null) || exit 1
       case "$push_url_id" in ''|*[!0-9a-f]*) exit 1 ;; esac
     fi
     if ! has_review_receipt "$tree" "$push_url_id"; then

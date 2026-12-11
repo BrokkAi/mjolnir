@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Ported review capture and hook tests to Windows and enabled the platform-neutral capture implementation; the live review gate and harness enforcement checks remain pending.
+
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/9f349803de056c639c9da6c792711633/recon.md`, not checked in); plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/dba2eb3b72e9353b7820ed909f8a6de9/windows-tools-review.md` of that session's clone).
 - [ ] Milestone 1: transport clients and native path helpers updated; Windows integrations remain gated pending Milestone 2; Linux and Windows MCP, mailbox and path tests pass. Remaining: port applicable worker endpoint fixtures and finish milestone validation. One local transport on every platform for the MCP stdio client, the history client, the mailbox hook and the root-owner probe; `supportsWorkerIntegrations()` removed; endpoint and mailbox test fixtures ported so they run natively on Windows.
@@ -22,6 +24,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Surprises & Discoveries
+
+- Observation: Git for Windows passes a local drive-path push destination to a hook with doubled backslashes. The hook normalizes drive and UNC separators on Windows before comparing destinations, and hashes the configured fetch URL for existing stacked-review identity; different destinations remain distinct.
 
 - Observation: Windows private profiles now pass ownership checks, so the whole harness integration profile phase and staged `gh` rules stay behind the same readiness predicate. Audit: `.mj/agents/79cc29417dfe786cd8d042d9b279e3b5/profile-gate-audit.md`.
 

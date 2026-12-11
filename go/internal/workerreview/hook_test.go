@@ -1,20 +1,45 @@
 // Port of the tests in mj-worker-review/src/hook.rs.
 
-//go:build unix
-
 package workerreview
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// hookTestShell finds Git for Windows' bundled shell for direct hook tests.
+func hookTestShell(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return "/bin/sh"
+	}
+	shell, err := core.POSIXShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return shell
+}
+
+// Windows reports ERROR_PRIVILEGE_NOT_HELD (1314) when Developer Mode is off.
+func hookTestSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skip("creating a symlink requires the Windows symlink privilege")
+		}
+		t.Fatal(err)
+	}
+}
 
 func hookTestPush(t *testing.T, root string, gate bool, refs ...string) checkpoint.GitOutput {
 	t.Helper()
@@ -92,9 +117,13 @@ func TestHookExemptsDocumentationAfterPublishedOrReviewedWork(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "docs"), 0o777); err != nil {
 		t.Fatal(err)
 	}
+	newlinePath := "docs/notes with\na newline.rst"
+	if runtime.GOOS == "windows" {
+		newlinePath = "docs/notes with spaces.rst"
+	}
 	for _, path := range []string{
 		"README.md",
-		"docs/notes with\na newline.rst",
+		newlinePath,
 		"LICENSE",
 		".agents/docs/context.md",
 		".agents/plans/feature.md",
@@ -106,7 +135,7 @@ func TestHookExemptsDocumentationAfterPublishedOrReviewedWork(t *testing.T) {
 	}
 	hookTestCommitFile(t, root, "docs/guide.adoc", []byte("More documentation\n"))
 	testsGit(root, "mv", "docs/guide.adoc", "docs/renamed.markdown")
-	testsGit(root, "rm", "docs/notes with\na newline.rst")
+	testsGit(root, "rm", newlinePath)
 	testsGit(root, "commit", "-qm", "rename and delete documentation")
 	if status := hookTestPush(t, root, true, "HEAD:refs/heads/docs").Status; status != 0 {
 		t.Fatal(status)
@@ -236,6 +265,9 @@ func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) 
 		"LICENSE/main.rs",
 		"nested.md/main.rs",
 	} {
+		if runtime.GOOS == "windows" && strings.ContainsAny(path, "\r\n") {
+			continue
+		}
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o777); err != nil {
 			t.Fatal(err)
 		}
@@ -243,7 +275,7 @@ func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) 
 			t.Fatal(err)
 		}
 		testsGit(root, "add", "--", path)
-		command := exec.Command("sh", "-c", script[start:end]+`
+		command := exec.Command(hookTestShell(t), "-c", script[start:end]+`
 tmp=$1
 documentation_only "$2" "$3"`, "sh", filepath.Join(temp, "classification"), base, testsGit(root, "write-tree"))
 		command.Dir = root
@@ -283,15 +315,15 @@ documentation_only "$2" "$3"`, "sh", filepath.Join(temp, "classification"), base
 	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("../tracked.txt", filepath.Join(root, "docs/link.md")); err != nil {
-		t.Fatal(err)
-	}
-	testsGit(root, "add", "docs/link.md")
-	testsGit(root, "commit", "-qm", "add a symbolic link")
-	if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
-		t.Fatal("a symbolic link under a documentation name was exempt")
-	}
-	testsGit(root, "reset", "--hard", base)
+	t.Run("symbolic link", func(t *testing.T) {
+		hookTestSymlink(t, "../tracked.txt", filepath.Join(root, "docs/link.md"))
+		testsGit(root, "add", "docs/link.md")
+		testsGit(root, "commit", "-qm", "add a symbolic link")
+		if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
+			t.Fatal("a symbolic link under a documentation name was exempt")
+		}
+		testsGit(root, "reset", "--hard", base)
+	})
 	testsGit(root, "mv", "tracked.txt", "renamed.md")
 	testsGit(root, "commit", "-qm", "rename code as documentation")
 	if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
@@ -322,11 +354,12 @@ func TestHookDocumentationExemptionChecksAllRefsAndPreservesUserHooks(t *testing
 	hookTestInstall(t, root)
 	hookTestCommitFile(t, root, "README.md", []byte("Documentation\n"))
 	// An exempt push still runs the user's hook and obeys its refusal.
-	if hookTestPush(t, root, true, "HEAD:refs/heads/docs").Status == 0 {
+	pushed := hookTestPush(t, root, true, "HEAD:refs/heads/docs")
+	if pushed.Status == 0 {
 		t.Fatal("the user's hook did not control the exit status")
 	}
 	if !hookTestExists(filepath.Join(root, "hook-input")) {
-		t.Fatal("the user's hook did not run for an exempt push")
+		t.Fatalf("the user's hook did not run for an exempt push: %s; fetch url %q", pushed.Stderr, testsGit(root, "remote", "get-url", "--all", "origin"))
 	}
 	if err := os.Remove(filepath.Join(root, "hook-input")); err != nil {
 		t.Fatal(err)
@@ -362,7 +395,7 @@ func TestHookGatesPushesByTreeAllowsDeletionAndIsIdempotent(t *testing.T) {
 	for _, want := range []string{
 		"mj: HEAD (tree ",
 		"has not been reviewed.",
-		fmt.Sprintf("call the mj-review request_review tool for the worktree \"%s\", wait for the verdict message, then push again.", root),
+		fmt.Sprintf("call the mj-review request_review tool for the worktree \"%s\", wait for the verdict message, then push again.", filepath.ToSlash(root)),
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("missing %q in %s", want, stderr)
@@ -463,7 +496,7 @@ func TestPreservedHookGetsArgumentsStdinAndControlsExitStatus(t *testing.T) {
 	if err := os.Mkdir(temporary, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(filepath.Join(hooks, "pre-push"))
+	command := exec.Command(hookTestShell(t), filepath.Join(hooks, "pre-push"))
 	command.Dir = root
 	command.Env = append(os.Environ(), "MJ_REVIEW_GATE=0", "TMPDIR="+temporary)
 	output, err := core.RunWithInput(command, []byte(input))
@@ -542,14 +575,14 @@ func TestTrackedWorktreeHooksAreRefusedWithoutFileChanges(t *testing.T) {
 	if _, err := CapturePushableCommits(checkpoint.SystemGit{}, root, head); err != nil {
 		t.Fatal(err)
 	}
-	alias := filepath.Join(temp, "linked-hooks")
-	if err := os.Symlink(hooks, alias); err != nil {
-		t.Fatal(err)
-	}
-	testsGit(root, "config", "core.hooksPath", alias)
-	if got := hookTestInstall(t, root); got != HookInstall(HookInstallRefusedWorkTreeHooksDirectory{Path: hooks}) {
-		t.Fatalf("%#v", got)
-	}
+	t.Run("linked hooks directory", func(t *testing.T) {
+		alias := filepath.Join(temp, "linked-hooks")
+		hookTestSymlink(t, hooks, alias)
+		testsGit(root, "config", "core.hooksPath", alias)
+		if got := hookTestInstall(t, root); got != HookInstall(HookInstallRefusedWorkTreeHooksDirectory{Path: hooks}) {
+			t.Fatalf("%#v", got)
+		}
+	})
 	// Refuse untracked pollution before even creating the directory.
 	testsGit(root, "config", "core.hooksPath", ".untracked-hooks")
 	untracked := filepath.Join(root, ".untracked-hooks")
@@ -981,13 +1014,54 @@ func hookTestPushAccepted(t *testing.T, root string, gate bool, refs ...string) 
 	return output
 }
 
+func TestWindowsLocalRemoteSpellingsCompareWithoutMergingDifferentDestinations(t *testing.T) {
+	start := strings.Index(script, "same_remote_url() {")
+	end := strings.Index(script, "# Let Git match paths")
+	if start < 0 || end <= start {
+		t.Fatal("remote comparison is missing from the hook")
+	}
+	comparator := script[start:end] + "\nsame_remote_url \"$MJ_TEST_FETCH\" \"$MJ_TEST_PUSH\""
+	path := filepath.Join(t.TempDir(), "compare.sh")
+	if err := os.WriteFile(path, []byte(comparator), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		fetch, push   string
+		sameOnWindows bool
+	}{
+		{`C:\repo\origin.git`, `C:\\repo\\origin.git`, true},
+		{`C:\repo\origin.git`, `C:/repo/origin.git`, true},
+		{`\\server\share\origin.git`, `//server/share/origin.git`, true},
+		{`\\server\share\origin.git`, `\\\\server\\share\\origin.git`, true},
+		{`C:\repo\one.git`, `C:\\repo\\two.git`, false},
+		{`\\server\share\origin.git`, `//server/other/origin.git`, false},
+		{`C:repo`, `C:/repo`, false},
+		{`https://example.com/a`, `https://example.com/b`, false},
+	} {
+		command := exec.Command(hookTestShell(t), path)
+		command.Env = append(os.Environ(), "MJ_TEST_FETCH="+check.fetch, "MJ_TEST_PUSH="+check.push)
+		output, err := core.RunWithInput(command, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := runtime.GOOS == "windows" && check.sameOnWindows
+		if output.Status.Success() != want {
+			t.Errorf("fetch %q push %q: equal=%v, want %v; stderr=%s", check.fetch, check.push, output.Status.Success(), want, output.Stderr)
+		}
+	}
+}
+
 func TestRemoteURLClassificationMatchesSupportedGitDestinations(t *testing.T) {
 	start := strings.Index(script, "is_non_relative_remote_url() {")
 	end := strings.Index(script, "# Let Git match paths")
 	if start < 0 || end < 0 {
 		t.Fatal("the classifier is missing from the script")
 	}
-	classifier := script[start:end] + "\nis_non_relative_remote_url \"$1\""
+	classifier := script[start:end] + "\nis_non_relative_remote_url \"$MJ_TEST_REMOTE_URL\""
+	path := filepath.Join(t.TempDir(), "classify.sh")
+	if err := os.WriteFile(path, []byte(classifier), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		url      string
 		expected bool
@@ -1006,13 +1080,14 @@ func TestRemoteURLClassificationMatchesSupportedGitDestinations(t *testing.T) {
 		{"C:repo.git", false},
 		{"", false},
 	} {
-		command := exec.Command("/bin/sh", "-c", classifier, "test", test.url)
+		command := exec.Command(hookTestShell(t), path)
+		command.Env = append(os.Environ(), "MJ_TEST_REMOTE_URL="+test.url)
 		output, err := core.RunWithInput(command, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if output.Status.Success() != test.expected {
-			t.Fatalf("%q: classified as %v", test.url, output.Status.Success())
+			t.Fatalf("%q: classified as %v stdout=%q stderr=%q", test.url, output.Status.Success(), output.Stdout, output.Stderr)
 		}
 	}
 }
