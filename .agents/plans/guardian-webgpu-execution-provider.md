@@ -234,7 +234,11 @@ Start with the calibration tooling. It is needed to accept this milestone, and i
 
 Forward `--gpu`, `--cpu-in-webgpu-bundle` and `--parallel` to `guardian_eval`. Record the corpus commit in the results. `compare` must also read the candidate's metadata and refuse a candidate that does not match its label. A WebGPU candidate must report provider `WebGPU` on a `-webgpu` target. A CPU-in-bundle candidate must report provider `CPU`, a `-webgpu` target and core 1.32.0. Otherwise the 1.23 baseline could be compared against itself.
 
-In `go/cmd/guardian_eval`, add `--gpu` to `score`, which prepares the runtime through the production selection with `use_gpu = true`. The scorer must report the provider the loader actually used, and `score --gpu` must exit with an error unless it is `WebGPU`. Write the provider, backend, OS, runtime target, artifact digests, model digest and `guardian_eval` commit into the score output's metadata. Add a `measure` subcommand that loads one session and prints host anonymous memory added at load, short and long latency p50/p95 over 20 warm runs (the 146-token and 6,099-token inputs from the spike, embedded or given by path), and the provider used. This replaces the spike's uncommitted measurement test and makes every number in this plan reproducible.
+In `go/cmd/guardian_eval`, add `--gpu` to `score`, which prepares the runtime through the production selection with `use_gpu = true`. The scorer must report the provider the loader actually used, and `score --gpu` must exit with an error unless it is `WebGPU`. Write the provider, backend, OS, runtime target, artifact digests, model digest and `guardian_eval` commit into the score output's metadata. Add a `measure` subcommand that loads one session and prints:
+
+- the provider used, and host anonymous memory added at load;
+- short, typical and long latency p50/p95 over 20 warm runs, using the 146-, 2,048- and 6,099-token inputs, embedded or given by path, built like the spike's;
+- the process's GPU memory where `nvidia-smi` exists: after load, the sampled peak during each input, and the idle level 3 s after that input's last run. Read it with `nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader`, filtered to the tool's own PID, polled every 20 ms during runs. Elsewhere it prints `gpu_memory=unavailable`. This replaces the spike's uncommitted measurement test and makes every number in this plan reproducible.
 
 Add the manifest target `x86_64-unknown-linux-gnu-webgpu`, and move every target to the per-target `"version"` field. The new target has the 1.32.0 core archive (extract `lib/libonnxruntime.so.1.32.0`, `LICENSE` and `ThirdPartyNotices.txt`) and the platform's plugin wheel (extract the plugin library and its license files). Teach the extractor to treat `.whl` as zip. Give extracted files distinct destination names, for example the plugin's notices as `webgpu-LICENSE` and `webgpu-ThirdPartyNotices.txt`, because the extractor writes with `O_EXCL` into one directory. Add the `provider_library` field naming the plugin file, and make `cacheDirectory` use the selected target's version. In `preparePlatform` (`onnx_runtime_runtime.go`, around lines 306-342), before downloading each archive, look for its files in sibling cache directories of the same target. If all of them are present with the pinned size and SHA-256, copy them into staging instead of downloading. Publication verifies them as usual. The extractor and publisher otherwise stay as they are; separate targets keep separate cache directories.
 
@@ -320,7 +324,7 @@ Second, if WebGPU qualifies, revise this plan with the Windows loading design, a
 
 It must also cover extracting `D3D12/` as a subdirectory, and loading DLLs only from the bundle directory with a secure search path (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`).
 
-Third, implement that design: add `x86_64-pc-windows-msvc-webgpu` with the DXGI probe, delete the DirectML target, `directx12Available` and the DirectML binding, and run the full gate on `minastirith` once the user has agreed to the long run. If WebGPU does not qualify, keep DirectML, record the evidence here, and file a GitHub issue to revisit with a later plugin release. Dispatch the Windows lane after any Windows change (`gh workflow run nightly.yml --ref master -f lanes=windows`).
+Third, implement that design for the backend that qualified, using a probe of that same backend. If D3D12 qualified, the probe is the DXGI check above, and Dawn's backend is left at D3D12. If only Vulkan qualified, the probe is the Vulkan probe from Milestone 2, loading `vulkan-1.dll` on Windows, and the session passes `dawnBackendType=Vulkan`, so the gate admits exactly the machines whose backend will run. Add `x86_64-pc-windows-msvc-webgpu`, delete the DirectML target, `directx12Available` and the DirectML binding, and run the full gate on `minastirith` once the user has agreed to the long run. If WebGPU does not qualify, keep DirectML, record the evidence here, and file a GitHub issue to revisit with a later plugin release. Dispatch the Windows lane after any Windows change (`gh workflow run nightly.yml --ref master -f lanes=windows`).
 
 ### Milestone 5: live install and follow-up
 
@@ -335,14 +339,19 @@ Run all commands from the repository root unless stated. On every `mj` command a
 
     env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test ...
 
-To produce a guardian review in the test instance, configure there a harness profile with the login's real profile name (never an alias of another profile), with the guardian enabled and with an approval policy that asks before shell commands that modify files. Use the profile's ask mode, for example a Claude profile in its default permission mode; never a mode that allows everything. Then start a session whose first action needs permission:
+To produce a guardian review in the test instance, configure there a harness profile with the login's real profile name (never an alias of another profile), with the guardian enabled and with an approval policy that asks before shell commands that modify files. Use the profile's ask mode, for example a Claude profile in its default permission mode; never a mode that allows everything.
 
-    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test new --profile <profile> --target localhost --project-directory <scratch git checkout> "Create an empty file named webgpu-smoke.txt in this directory using your shell tool (touch)."
+The session needs a workspace. Create a scratch Git checkout outside `/tmp`, for example `git init /mnt/optane/mjolnir-build/webgpu-smoke`, and give it to `mj new` on the bare `localhost` target. If `mj new` refuses because the instance has no workspace for that directory, do what its message says to add one, then retry.
 
-Milestone 2 adds an INFO log line for every Stage-1 result, carrying the session ID, the provider and the elapsed time. The check passes only if this daemon's log (same PID) shows both of these for the new session's `touch` request:
+The first eligible request only starts loading the classifier, which runs in the background; that request reports `loading` and proves nothing. So the session asks twice. Start it with a first request:
 
-- a fresh Stage-1 result line;
-- the provider line for the loaded session.
+    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test new --profile <profile> --target localhost --project-directory /mnt/optane/mjolnir-build/webgpu-smoke "Create an empty file named warmup.txt here using your shell tool (touch)."
+
+Wait until this daemon's log shows the Wolf session loaded with provider `WebGPU`. Milestone 2 adds that INFO line, together with an INFO line for every Stage-1 result carrying the session ID, provider and elapsed time. Then send the measured request:
+
+    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test prompt <session id> "Now create an empty file named webgpu-smoke.txt here using your shell tool (touch)."
+
+The check passes only if this daemon's log, from the same PID, shows a fresh scored Stage-1 result with provider `WebGPU` for the second `touch` request, after the line showing the session loaded.
 
 A run in which the harness never asked for approval is inconclusive, not a pass: fix the profile's approval policy and run again. Stop the test daemon afterwards with `... --instance webgpu-test daemon stop` and confirm its PID exited.
 
@@ -372,7 +381,8 @@ The expected output shape is one line per figure (the numbers will differ):
 
     provider=WebGPU target=x86_64-unknown-linux-gnu-webgpu
     host_anon_added_at_load_mib=423
-    short_p50_ms=24 short_p95_ms=28 long_p50_ms=1824 long_p95_ms=1924
+    short_p50_ms=24 short_p95_ms=28 typical_p50_ms=... long_p50_ms=1824 long_p95_ms=1924
+    gpu_mib_after_load=644 gpu_mib_peak_2048=1406 gpu_mib_idle_2048=1406 ...
 
 Calibration, in `/mnt/optane/guardian-eval-corpus`, with the `guardian_eval` built from the commit under test:
 
@@ -394,7 +404,7 @@ Milestone 2 is accepted when all of the following hold on the development host:
 - Under `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` and under `VK_ICD_FILENAMES=/nonexistent.json`, the daemon logs one INFO line saying no eligible GPU was found, never downloads the `-webgpu` target, and scores on the 1.23 CPU bundle.
 - With `gpu_device = 0` set, the daemon logs the WARN and scores on the CPU.
 - Offline upgrade: populate only the cache directory of the previous manifest (today's 1.23 CPU bundle), not the new one, and block downloads (for example `HTTPS_PROXY=http://127.0.0.1:9` in the daemon's environment). The upgraded daemon logs one WARN naming the `-webgpu` failure, reuses the verified 1.23 files into its new CPU directory without downloading, and scores on the CPU bundle.
-- `guardian_eval measure --gpu` with the `bucket` cache mode reports idle GPU memory after a 2,048-token request within about 0.5 GiB of the Milestone 1b figure (1.4 GiB).
+- `guardian_eval measure --gpu` reports `gpu_mib_idle_2048` within about 0.5 GiB of the Milestone 1b figure for the `bucket` cache mode (1.4 GiB).
 
 Milestone 3 is accepted when the Mac shows the session on `WebGPU`, its memory figures (including unified memory pressure) are recorded, and the full gate passes on both of its configurations. Milestone 4 is complete when its outcome is recorded. Either WebGPU is adopted, with real-machine evidence from `minastirith`, a reviewed loading design and a passing full gate, or DirectML is kept with the evidence recorded and a GitHub issue filed. Milestone 5 is accepted when the live daemon's numbers are recorded after a normal daemon replacement.
 
@@ -506,3 +516,5 @@ Revision note (2026-12-11, review round 2): recorded the user's pre-approval of 
 Revision note (2026-12-11, Milestone 1 results and review check-in): recorded Milestone 1 and 1b findings. A failed GPU `Run` now escalates only that request and keeps the session unless a check input on the same session also fails; this replaces retiring the GPU on any failure. The cache mode is fixed at `bucket`. The smoke test now needs an approval-producing profile and a fresh Stage-1 result from the same daemon, and a run that never asks is inconclusive.
 
 Revision note (2026-12-11, review check-in answer): the user chose to include Windows now that a Windows GPU machine is available (`minastirith`, reached over SSH). Milestone 4 is now three parts: qualification on that machine, a reviewed Windows loading design that keeps the 1.23 CPU bundle usable after a failed load (making DLL loading transactional, per review round 3), and implementation.
+
+Revision note (2026-12-11, review round 4): the smoke recipe now creates a workspace, warms the classifier with a first request (which only starts loading), and checks the second request. The Windows implementation probes the backend that qualified (DXGI for D3D12, Vulkan for Vulkan) and passes that backend to Dawn. `guardian_eval measure` adds a 2,048-token input and samples the process's GPU memory, so the GPU memory gate is measurable.
