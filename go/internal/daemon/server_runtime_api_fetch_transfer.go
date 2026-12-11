@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -70,12 +71,38 @@ func storeBaseArguments(session string) []string {
 	return []string{"store-fetch", "--session", session}
 }
 
+// fetchSourceForStore maps the Windows drive (such as C:) to the first POSIX
+// component. UNC sources remain unsupported by #2046. The original source
+// stays with the daemon; same-OS paths pass through unchanged.
+func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) (string, error) {
+	if sourceOS != core.SshHostOsWindows || destinationOS != core.SshHostOsPosix {
+		return source, nil
+	}
+	windowsPath := core.TextForSSH(core.SshHostOsWindows, source)
+	// A verbatim drive path names the same drive component; verbatim UNC and
+	// device namespaces do not pass the drive-root check below.
+	windowsPath = strings.TrimPrefix(windowsPath, `\\?\`)
+	if !core.IsAbsoluteForSSH(core.SshHostOsWindows, windowsPath) {
+		return "", fmt.Errorf("Windows fetch source is not a drive-rooted path: %s", source)
+	}
+	return strings.ReplaceAll(windowsPath, `\`, "/"), nil
+}
+
+func restoreFetchSource(body []byte, source string) ([]byte, error) {
+	var saved checkpoint.SavedFetch
+	if err := json.Unmarshal(body, &saved); err != nil {
+		return nil, fmt.Errorf("decode the saved fetch: %w", err)
+	}
+	saved.Source = source
+	return json.Marshal(saved)
+}
+
 // `worker store-fetch` on the parent. A file payload crosses the wire
 // compressed; a directory is already a Deflate zip, so gzip would only cost
 // CPU.
-func storeCommand(layout controller.SessionExportLayout, parent string, session string, fetched *checkpoint.FetchedPath) (core.CommandSpec, error) {
+func storeCommand(layout controller.SessionExportLayout, parent string, session string, fetched *checkpoint.FetchedPath, source string) (core.CommandSpec, error) {
 	arguments := storeBaseArguments(session)
-	arguments = append(arguments, "--source", fetched.Path, "--length", strconv.FormatUint(fetched.Len(), 10))
+	arguments = append(arguments, "--source", source, "--length", strconv.FormatUint(fetched.Len(), 10))
 	if fetched.Kind == checkpoint.FetchedKindDirectory {
 		arguments = append(arguments, "--directory")
 	}
@@ -221,6 +248,7 @@ func readWithStager(ctx context.Context, session string, path string, mode check
 			return async.Result[checkpoint.FetchedPath]{Err: exportErrorOf(err)}, nil
 		}
 		fetched, err := fetchWithStager(&layout, session, arguments, executor, stager)
+		fetched.SourceOS = layout.Backend.HostOS()
 		return async.Result[checkpoint.FetchedPath]{Value: fetched, Err: err}, nil
 	})
 	if err != nil {
@@ -240,7 +268,11 @@ func fetchTransferStore(ctx context.Context, parent string, session string, fetc
 		if err != nil {
 			return async.Result[[]byte]{}, err
 		}
-		command, err := storeCommand(layout, parent, session, &fetched)
+		source, err := fetchSourceForStore(fetched.Path, fetched.SourceOS, layout.Backend.HostOS())
+		if err != nil {
+			return async.Result[[]byte]{}, err
+		}
+		command, err := storeCommand(layout, parent, session, &fetched, source)
 		if err != nil {
 			return async.Result[[]byte]{}, err
 		}
@@ -249,6 +281,10 @@ func fetchTransferStore(ctx context.Context, parent string, session string, fetc
 			return async.Result[[]byte]{}, err
 		}
 		body, err := workerOutput(output, "session fetched file storage")
+		if err != nil || source == fetched.Path {
+			return async.Result[[]byte]{Value: body, Err: err}, nil
+		}
+		body, err = restoreFetchSource(body, fetched.Path)
 		return async.Result[[]byte]{Value: body, Err: err}, nil
 	})
 	if err != nil {

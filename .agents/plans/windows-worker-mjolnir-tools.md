@@ -12,6 +12,10 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Windows-to-POSIX fetch translates the source path at the daemon boundary, retains the original in the response, and uses the existing worker arguments.
+
+- [ ] (2026-12-11) Windows export of a missing installed worker fails visibly; the target-operations owner plan replaces that fallback. Before enabling Windows Move, port the parked Move rollback receipt inspection to Windows target operations.
+
 - [ ] (2026-12-11) Review fixes leave Windows SSH file-fetch streams uncompressed, route same-host Windows transfers through the daemon, and use the installed control-worker name for fallback. Windows worker installation names every executable with `.exe`. Focused Windows-target and POSIX transfer tests cover both directions and the retry name.
 
 - [ ] (2026-12-11) A native Windows fixture confirmed that Codex profile preparation generates its gh approval rule. Live `gh --version` reached the Mjolnir launcher without an approval request, but the test host has no `gh.exe` on PATH; gh execution and rule enforcement remain unverified. Do not install gh on that host or add anything to its PATH for this test.
@@ -127,6 +131,10 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): use the existing store-fetch protocol for Windows-to-POSIX transfers: map the Windows drive to the first POSIX component and retain the original source for the response; UNC is deferred to #2046. Record the source OS in the in-memory fetched path from the layout used to read it, so a later session move cannot change its interpretation. This adds the needed field to checkpoint/archive_fetch.go, which no parallel plan owns.
+
+- Decision (parent, 2026-12-11): do not retry Windows exports on SSH status 1, which cannot distinguish a missing executable from a worker failure. A missing installed worker can result from an install crash or manual deletion, and the export fails visibly. `.agents/plans/target-operations-owner.md` replaces this fallback with operations using the root worker or pinned store build. The POSIX `InspectWorkerReceipts` path remains unreachable while Windows Move is refused; the work enabling Windows Move must port parked Move rollback receipt inspection to target-aware operations.
 
 - Decision (parent, 2026-12-11): name every Windows worker program with `.exe` in the shared installation-name owner, including `hel-control.exe`, and have the transfer retry use that same name. Windows SSH file streams use direct commands without POSIX gzip or the same-host shell pipeline.
 

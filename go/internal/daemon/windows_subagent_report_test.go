@@ -57,7 +57,7 @@ func TestWindowsFileTransfersUseDirectSSHAndTheStagedControlName(t *testing.T) {
 		t.Fatalf("Windows fetch must use direct SSH without gzip: %+v", read)
 	}
 	for _, kind := range []checkpoint.FetchedKind{checkpoint.FetchedKindFile, checkpoint.FetchedKindDirectory} {
-		write, err := storeCommand(layout, workerCommandTestSession, workerCommandTestSession, fetchTransferFetched(t, kind))
+		write, err := storeCommand(layout, workerCommandTestSession, workerCommandTestSession, fetchTransferFetched(t, kind), "/w/out")
 		if err != nil {
 			t.Fatal(err)
 		}
