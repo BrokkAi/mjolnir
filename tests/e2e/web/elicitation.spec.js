@@ -120,9 +120,9 @@ test('the card is one scroll container with rendered Markdown, previews and wide
     }
     await expectNoHorizontalOverflow(page);
 
-    // A phone in landscape leaves the card little height; its actions must
-    // stay on screen rather than be clipped below the question.
-    await page.setViewportSize({ width: 844, height: 320 });
+    // A zoomed-in browser or a short pane leaves the card little height; it
+    // takes what the conversation has left and keeps its actions on screen.
+    await page.setViewportSize({ width: 844, height: 200 });
     await expect(dialog.getByRole('button', { name: 'Confirm selection' })).toBeInViewport({ ratio: 1 });
     await guards.assertClean();
   } finally {

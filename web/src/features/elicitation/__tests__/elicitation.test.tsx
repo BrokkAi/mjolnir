@@ -130,7 +130,7 @@ describe('elicitation rendering', () => {
     render(<ElicitationHost session={sessionFor(elicitation)} />);
 
     const card = screen.getByTestId('elicitation-inline-card');
-    expect(card.className).toMatch(/max-h-\[min\(70dvh,calc\(100dvh-13rem\)\)\]/);
+    expect(card.className).toContain('max-h-[70dvh] min-h-0');
     expect(card.className).toContain('overflow-y-auto');
     expect(card.querySelector('footer')?.className).toContain('sticky bottom-0');
   });

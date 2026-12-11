@@ -126,7 +126,7 @@ To be updated at the completion of each milestone and at task completion.
    - Keep `buildQuestions`, companion roles (`alternative`, `alongside`, `detail`), `validateQuestion`, `validateRequest`, `buildContent`, `acceptResponse`, and `splitRecommended` intact.
 
 4. **Replace `ElicitationSheet.tsx` with unified `web/src/features/elicitation/ElicitationCard.tsx`:**
-   - Render inside `ActionCardShell` (for `variant="inline"` inside Priority → Decisions without bounded inner height; and for `variant="conversation"` inside Conversation with bounded flex scroll `max-h-[min(70dvh,calc(100dvh-13rem))] flex flex-col overflow-hidden`). The full-screen `variant="modal"` was removed on 2026-12-11 (see Decision Log).
+   - Render inside `ActionCardShell` (for `variant="inline"` inside Priority → Decisions without bounded inner height; and for `variant="conversation"` inside Conversation as one scrollport, `max-h-[70dvh] min-h-0 overflow-y-auto` with a sticky footer, shrinking with the conversation's flex column on short viewports). The full-screen `variant="modal"` was removed on 2026-12-11 (see Decision Log).
    - **Header strip:**
      - `ActionCardBadge` with `Permission` (`warn`) when `request.tool_permission != null`, or `Question` (`accent`) when `request.tool_permission == null`.
      - Optional `headerMeta` (supplied by `InlineElicitationCard` in Priority → Decisions: workspace name, session title, relative age, live working/idle/suspended status) so Priority → Decisions has **one** header strip on **one** card shell.
