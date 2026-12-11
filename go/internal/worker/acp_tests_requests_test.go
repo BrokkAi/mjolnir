@@ -256,8 +256,8 @@ func TestOpencodeMcpCallsAlwaysReachThePerson(t *testing.T) {
 // through the real agy.
 // Hard-won: 14ded1285: agy's Auto mode still asked a person before every mj MCP tool call, including handback.
 func TestAntigravityOwnedMcpServersAreGrantedInItsProjectFile(t *testing.T) {
-	if !supportsWorkerIntegrations() {
-		t.Skip("the worker's project-history integration is Unix only (#1798)")
+	if !workerIntegrationRegistrationsReady() {
+		t.Skip("Windows registrations are pending milestone 2 (#1798)")
 	}
 	home := t.TempDir()
 	project := filepath.Join(home, "config", "projects", "default-cli-project.json")
@@ -738,8 +738,8 @@ func TestUtilMcpAcpRegistrationAndOwnedMcpContract(t *testing.T) {
 }
 
 func TestGuardianPreapprovesTrustedGhAndOwnedMcpOnEverySessionOpen(t *testing.T) {
-	if !supportsWorkerIntegrations() {
-		t.Skip("the worker's project-history integration is Unix only (#1798)")
+	if !workerIntegrationRegistrationsReady() {
+		t.Skip("Windows registrations are pending milestone 2 (#1798)")
 	}
 	// A DSH permission request, titled and offering options as dsh-acp 0.2.0
 	// does, and the option the worker selects for it without asking.
@@ -1174,8 +1174,8 @@ func TestNativeDelegationFollowsPolicyIndependentlyOfTheMcpSocket(t *testing.T) 
 }
 
 func TestProjectHistoryMcpAndNonClaudeFileMemoryAreDelivered(t *testing.T) {
-	if !supportsWorkerIntegrations() {
-		t.Skip("the worker's project-history integration is Unix only (#1798)")
+	if !workerIntegrationRegistrationsReady() {
+		t.Skip("Windows registrations are pending milestone 2 (#1798)")
 	}
 	spec := acpTestsSpec(core.HarnessKindCodex, "/worker/hel", "/workspace/app")
 	spec.AdditionalDirectories = []string{"/workspace/api", "/profile/projects/abc/memory"}

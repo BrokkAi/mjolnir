@@ -1,14 +1,11 @@
 // Port of the tests of mj-worker-mcp/src/memory_mcp/history.rs
 // (`cfg(all(test, unix))`).
 
-//go:build unix
-
 package workermcp
 
 import (
 	"bufio"
 	"encoding/json"
-	"net"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,10 +20,7 @@ import (
 // the same daemon_unavailable shape and as a tool error.
 func TestADaemonUnavailableHistoryResultRendersAsAToolError(t *testing.T) {
 	socket := filepath.Join(core.ShortTempDir(t), "control.sock")
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := listenLocal(t, socket)
 	defer listener.Close()
 	unavailable := core.NewHistoryDaemonUnavailable("search_history", 45)
 	worker := make(chan error, 1)
