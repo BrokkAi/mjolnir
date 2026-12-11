@@ -989,9 +989,17 @@ func repairLocked(install, parent, what string, busy func() error, lockFailure s
 		return nil, busy()
 	}
 	lease := core.NewFileLock(leaseFile)
+	if runtime.GOOS == "windows" {
+		if err := lease.Release(); err != nil {
+			return nil, fmt.Errorf("release invalid %s lease: %w", what, err)
+		}
+	}
 	if err := setAsideIncomplete(parent, install, what); err != nil {
 		lease.Drop()
 		return nil, err
+	}
+	if runtime.GOOS == "windows" {
+		return nil, nil
 	}
 	return lease, nil
 }
@@ -1064,17 +1072,20 @@ func warnLeftoverTree(path, what string, outcome core.RemoveOutcome, err error) 
 
 // setAsideIncomplete takes an unusable installation out of the way so a fresh
 // one can be published at install. The caller holds the install lock and the
-// installation's exclusive lease, so no session runs from it and no installer
-// writes into it. The directory is renamed to a unique sibling that
+// installation's exclusive lease, except on Windows where that lease is
+// released under the install lock before unlinking. The directory is renamed
+// on POSIX to a unique sibling that
 // removeAbandonedStaging owns, then deleted; rename is atomic, so nothing else
 // that still names install (an older release's collector, for one) can reach
 // the tree being deleted. A directory that cannot be deleted now is left for
 // the next sweep.
+var removeManagedLease = os.Remove
+
 func setAsideIncomplete(parent, install, what string) error {
 	if runtime.GOOS == "windows" {
 		// Remove the published lease name first. A failed cleanup cannot leave
 		// a partially deleted installation available to a new supervisor.
-		if err := os.Remove(filepath.Join(install, core.LeaseFile)); err != nil {
+		if err := removeManagedLease(filepath.Join(install, core.LeaseFile)); err != nil {
 			return fmt.Errorf("unpublish incomplete %s lease: %w", what, err)
 		}
 		if err := core.RemoveDirAllChecked(install); err != nil {
@@ -2014,8 +2025,18 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 		}
 	}
 	root, cacheErr := core.ManagedNodeCacheRoot(environment)
-	if runtime.GOOS != "windows" && (cacheErr != nil || !nodeOnPathIsInCache(environment, root)) && systemNodeIsCompatibleWithMaximum(ctx, environment, minimumVersion, maximumMajorExclusive, excludedMajor) {
-		return nil, nil
+	if runtime.GOOS != "windows" {
+		path, ok := core.LookupEnvironment(environment, "PATH")
+		node, found := FindExecutableOnPath("node", path, ok)
+		if found {
+			node, err = filepath.Abs(node)
+			if err != nil {
+				return nil, err
+			}
+			if (cacheErr != nil || !nodePathIsInCache(node, root)) && systemNodeIsCompatibleWithMaximum(ctx, environment, node, root, minimumVersion, maximumMajorExclusive, excludedMajor) {
+				return nil, nil
+			}
+		}
 	}
 	if cacheErr != nil {
 		if hasBaked {
@@ -2054,15 +2075,7 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 }
 
 // A node selected from the managed cache must be probed under its install lock.
-func nodeOnPathIsInCache(environment map[string]string, root string) bool {
-	path, ok := core.LookupEnvironment(environment, "PATH")
-	if !ok {
-		return false
-	}
-	node, ok := FindProgramOnPath("node", path, true)
-	if !ok {
-		return false
-	}
+func nodePathIsInCache(node, root string) bool {
 	absolute, err := filepath.Abs(node)
 	if err != nil {
 		return false
@@ -2273,9 +2286,12 @@ func gcLeasedDirectories(root, keep, what string) error {
 		}
 		lease := core.NewFileLock(leaseFile)
 		if runtime.GOOS == "windows" {
-			if err := os.Remove(filepath.Join(path, core.LeaseFile)); err != nil {
+			if err := lease.Release(); err != nil {
+				slog.Warn("could not release obsolete "+what+" lease", "error", err, "path", path)
+				continue
+			}
+			if err := removeManagedLease(filepath.Join(path, core.LeaseFile)); err != nil {
 				slog.Warn("could not unpublish obsolete "+what+" lease", "error", err, "path", path)
-				lease.Drop()
 				continue
 			}
 		}
@@ -2351,12 +2367,9 @@ func nodeMajorVersion(version string) (uint64, bool) {
 	return major, err == nil
 }
 
-func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[string]string, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) bool {
+func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[string]string, node, cacheRoot, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) bool {
 	path, hasPath := core.LookupEnvironment(environment, "PATH")
-	if _, ok := FindProgramOnPath("node", path, hasPath); !ok {
-		return false
-	}
-	probe := harnessCommand("node", []string{"--version"}, environment)
+	probe := harnessCommand(node, []string{"--version"}, environment)
 	probe.Dir = "/"
 	output, err := boundedCommandOutput(ctx, probe)
 	if err != nil {
@@ -2376,10 +2389,18 @@ func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[stri
 		return false
 	}
 	for _, command := range []string{"npm", "npx"} {
-		if _, ok := FindProgramOnPath(command, path, hasPath); !ok {
+		selected, ok := FindExecutableOnPath(command, path, hasPath)
+		if !ok {
 			return false
 		}
-		probe := harnessCommand(command, []string{"--version"}, environment)
+		selected, err := filepath.Abs(selected)
+		if err != nil {
+			return false
+		}
+		if cacheRoot != "" && nodePathIsInCache(selected, cacheRoot) {
+			return false
+		}
+		probe := harnessCommand(selected, []string{"--version"}, environment)
 		probe.Dir = "/"
 		output, err := boundedCommandOutput(ctx, probe)
 		if err != nil {
