@@ -2816,6 +2816,11 @@
         "internal/tui/render_quota_pools.go"
       ]
     },
+    "%s was not run: %s": {
+      "in": [
+        "internal/chat/chat_remote.go"
+      ]
+    },
     "%s was written by a newer Mjolnir (config version %d; this build supports %d)": {
       "in": [
         "internal/setup/doctor.go"
@@ -3841,6 +3846,11 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "Answer sent; follow-up failed: %s": {
+      "in": [
+        "internal/chat/chat_remote.go"
+      ]
+    },
     "Answer was not sent: %s": {
       "in": [
         "internal/chat/chat.go",
@@ -4142,6 +4152,7 @@
     },
     "Background task could not be stopped: %s": {
       "in": [
+        "internal/chat/chat_remote.go",
         "internal/chat/chat_status.go"
       ]
     },
@@ -5094,6 +5105,11 @@
     "Configuration ID cannot be empty.": {
       "in": [
         "internal/tui/dialogs.go"
+      ]
+    },
+    "Configuration was not changed: %s": {
+      "in": [
+        "internal/chat/chat_remote.go"
       ]
     },
     "Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required.": {
@@ -11126,6 +11142,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Plan command was not completed: %s": {
+      "in": [
+        "internal/chat/chat_remote.go"
+      ]
+    },
     "Plan mode is already off": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -11700,6 +11721,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Prompt was not sent: %s": {
+      "in": [
+        "internal/chat/chat_remote.go"
+      ]
+    },
+    "Prompt was not sent: %s\n%s": {
+      "in": [
+        "internal/chat/chat_remote.go"
+      ]
+    },
     "Prompts that failed with the previous launch are not resent.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -11851,6 +11882,11 @@
     "Queued prompt returned to the draft: %s": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "Queued prompt was not removed: %s": {
+      "in": [
+        "internal/chat/chat_remote.go"
       ]
     },
     "Queued prompts: %d": {
@@ -14198,6 +14234,16 @@
     "Shared proxy key": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Shell command was not sent: %s": {
+      "in": [
+        "internal/chat/chat_remote.go"
+      ]
+    },
+    "Shell command was not sent: %s\n%s": {
+      "in": [
+        "internal/chat/chat_remote.go"
       ]
     },
     "Show Priority": {
