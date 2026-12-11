@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -120,22 +121,18 @@ func (r *WindowsStoreRunner) Run(args []string) (core.CommandOutput, error) {
 	return r.run(args, !r.readOnly, false)
 }
 
-// RunWithInput opens a fresh input stream for every attempt, including the
-// retry after a confirmed missing build. It closes each stream after execution.
-func (r *WindowsStoreRunner) RunWithInput(args []string, open func() (io.ReadCloser, error)) (core.CommandOutput, error) {
-	if open == nil {
-		return core.CommandOutput{}, errors.New("Windows worker input must be reopenable")
+// RunWithInput opens a local file afresh for every attempt, including retries.
+func (r *WindowsStoreRunner) RunWithInput(args []string, inputPath string) (core.CommandOutput, error) {
+	if inputPath == "" {
+		return core.CommandOutput{}, errors.New("Windows worker input file is required")
 	}
-	return r.runWithInput(args, !r.readOnly, false, open)
+	return r.runWithInput(args, !r.readOnly, false, inputPath)
 }
 
-func runWindowsStoreWithInput(open func() (io.ReadCloser, error), execute func(io.Reader) (core.CommandOutput, error)) (core.CommandOutput, error) {
-	input, err := open()
+func runWindowsStoreWithInput(path string, execute func(io.Reader) (core.CommandOutput, error)) (core.CommandOutput, error) {
+	input, err := os.Open(path)
 	if err != nil {
 		return core.CommandOutput{}, fmt.Errorf("open Windows worker input: %w", err)
-	}
-	if input == nil {
-		return core.CommandOutput{}, errors.New("open Windows worker input: nil stream")
 	}
 	output, runErr := execute(input)
 	if closeErr := input.Close(); closeErr != nil {
@@ -145,10 +142,10 @@ func runWindowsStoreWithInput(open func() (io.ReadCloser, error), execute func(i
 }
 
 func (r *WindowsStoreRunner) run(args []string, allowEnsure, recovery bool) (core.CommandOutput, error) {
-	return r.runWithInput(args, allowEnsure, recovery, nil)
+	return r.runWithInput(args, allowEnsure, recovery, "")
 }
 
-func (r *WindowsStoreRunner) runWithInput(args []string, allowEnsure, recovery bool, open func() (io.ReadCloser, error)) (core.CommandOutput, error) {
+func (r *WindowsStoreRunner) runWithInput(args []string, allowEnsure, recovery bool, inputPath string) (core.CommandOutput, error) {
 	ssh := WindowsHost(r.locator)
 	if ssh == nil {
 		return core.CommandOutput{}, fmt.Errorf("Windows host required")
@@ -156,16 +153,16 @@ func (r *WindowsStoreRunner) runWithInput(args []string, allowEnsure, recovery b
 	var last core.CommandOutput
 	run := func() (core.CommandOutput, error) {
 		traffic := core.SshTrafficClassControl
-		if open != nil {
+		if inputPath != "" {
 			traffic = core.SshTrafficClassBulk
 		}
 		command := targets.WindowsWorkerSubcommand(traffic, ssh, r.executable, append([]string{"--hel-run"}, args...))
 		var output core.CommandOutput
 		var err error
-		if open == nil {
+		if inputPath == "" {
 			output, err = r.executor.Execute(&command)
 		} else {
-			output, err = runWindowsStoreWithInput(open, func(input io.Reader) (core.CommandOutput, error) {
+			output, err = runWindowsStoreWithInput(inputPath, func(input io.Reader) (core.CommandOutput, error) {
 				return r.executor.ExecuteWithStdin(&command, input)
 			})
 		}

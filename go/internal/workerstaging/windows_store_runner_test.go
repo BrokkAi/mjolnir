@@ -18,6 +18,10 @@ import (
 
 func TestWindowsStoreRunnerPassesReopenableInput(t *testing.T) {
 	payload := bytes.Repeat([]byte("seed"), 32*1024)
+	path := filepath.Join(t.TempDir(), "seed.tar")
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var calls int
 	executor := &workerTestExecutor{executeWithStdin: func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 		calls++
@@ -32,9 +36,7 @@ func TestWindowsStoreRunnerPassesReopenableInput(t *testing.T) {
 	}}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	runner := &WindowsStoreRunner{executor: executor, locator: locator, executable: "worker.exe", readOnly: true}
-	output, err := runner.RunWithInput([]string{"seed"}, func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(payload)), nil
-	})
+	output, err := runner.RunWithInput([]string{"seed"}, path)
 	if err != nil || calls != 1 || string(output.Stdout) != "result" || string(output.Stderr) != "notice" {
 		t.Fatalf("output=%+v calls=%d err=%v", output, calls, err)
 	}

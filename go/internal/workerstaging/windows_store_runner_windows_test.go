@@ -5,6 +5,7 @@ package workerstaging
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -42,31 +43,23 @@ func TestWindowsStoreRunnerNativeHelper(t *testing.T) {
 	}
 }
 
-type windowsStoreTestInput struct {
-	io.Reader
-	closed *int
-}
-
-func (input windowsStoreTestInput) Close() error {
-	*input.closed++
-	return nil
-}
-
 func TestWindowsStoreRunnerNativeInputRetryAndConcurrentOutput(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	payload := bytes.Repeat([]byte("input with spaces and % literal\n"), 8192)
-	opens, closes, calls, ensures := 0, 0, 0, 0
-	source := filepath.Join(t.TempDir(), "worker.exe")
+	calls, ensures := 0, 0
+	temp := t.TempDir()
+	source := filepath.Join(temp, "worker.exe")
 	if err := os.WriteFile(source, StampedWorker([]byte("worker")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	open := func() (io.ReadCloser, error) {
-		opens++
-		return windowsStoreTestInput{Reader: bytes.NewReader(payload), closed: &closes}, nil
+	inputPath := filepath.Join(temp, "seed.tar")
+	if err := os.WriteFile(inputPath, payload, 0o600); err != nil {
+		t.Fatal(err)
 	}
+	var files []*os.File
 	executor := &workerTestExecutor{}
 	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if !strings.Contains(strings.Join(command.Args, " "), "windows-store") {
@@ -77,6 +70,14 @@ func TestWindowsStoreRunnerNativeInputRetryAndConcurrentOutput(t *testing.T) {
 	}
 	executor.executeWithStdin = func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 		calls++
+		file, ok := input.(*os.File)
+		if !ok {
+			t.Fatalf("input is not a local file: %T", input)
+		}
+		if position, err := file.Seek(0, io.SeekCurrent); err != nil || position != 0 {
+			t.Fatalf("input attempt %d did not start at zero: %d %v", calls, position, err)
+		}
+		files = append(files, file)
 		mode := "stream-input"
 		if calls == 1 {
 			mode = "missing-input"
@@ -86,14 +87,30 @@ func TestWindowsStoreRunnerNativeInputRetryAndConcurrentOutput(t *testing.T) {
 	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	runner := &WindowsStoreRunner{executor: executor, locator: locator, executable: "missing.exe", source: source}
-	output, err := runner.RunWithInput([]string{"seed"}, open)
+	output, err := runner.RunWithInput([]string{"seed"}, inputPath)
 	expected := sha256.Sum256(payload)
-	if err != nil || output.Status != 0 || calls != 2 || ensures != 1 || opens != 2 || closes != 2 {
-		t.Fatalf("status=%d calls=%d ensures=%d opens=%d closes=%d err=%v", output.Status, calls, ensures, opens, closes, err)
+	if err != nil || output.Status != 0 || calls != 2 || ensures != 1 || len(files) != 2 || files[0] == files[1] {
+		t.Fatalf("status=%d calls=%d ensures=%d files=%d err=%v", output.Status, calls, ensures, len(files), err)
+	}
+	for _, file := range files {
+		if err := file.Close(); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("input file is still open: %v", err)
+		}
 	}
 	want := append(bytes.Repeat([]byte("x"), 128*1024), []byte(fmt.Sprintf("%x", expected))...)
 	if !bytes.Equal(output.Stdout, want) || len(output.Stderr) != 0 {
 		t.Fatalf("stdout length=%d stderr=%q", len(output.Stdout), output.Stderr)
+	}
+	calls = 0
+	runner.readOnly = true
+	executor.executeWithStdin = func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		calls++
+		command := core.CommandSpec{Program: executable, Args: []string{"-test.run=^TestWindowsStoreRunnerNativeHelper$"}, Env: map[string]string{"MJ_TEST_STORE_RUNNER": "exit1"}}
+		return (core.ProcessExecutor{}).ExecuteWithStdin(&command, input)
+	}
+	output, err = runner.RunWithInput([]string{"seed"}, inputPath)
+	if err != nil || output.Status != 1 || calls != 1 {
+		t.Fatalf("immediate exit: status=%d calls=%d err=%v", output.Status, calls, err)
 	}
 }
 

@@ -12,7 +12,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
-- [ ] (2026-12-11) Added reopenable streaming input to the shared Windows store runner for the memory-seed subcommand. The Windows seed implementation and live memory proof remain pending.
+- [ ] (2026-12-11) Added local-file streaming input to the shared Windows store runner for the memory-seed subcommand; each confirmed-miss retry reopens the file. The Windows seed implementation and live memory proof remain pending.
 - [x] (2026-12-11) Switched the Windows case-sensitive authorization fixture to the shared long-path, share-delete opener after it landed on master.
 - [ ] (2026-12-11) Memory replica and baseline paths use target OS syntax; direct seeding and live memory checks remain pending.
 
@@ -46,7 +46,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Decision Log
 
-- Decision: the Windows memory-seed subcommand uses the shared host-store runner over SSH, with reopenable input for its confirmed-miss retry and the existing stderr framing. On local Windows, call the same seed operation in-process. The parent authorized this add-only input method in the upgrade track's windows_store_runner.go.
+- Decision: the Windows memory-seed subcommand uses the shared host-store runner over SSH, with a local file reopened for its confirmed-miss retry and the existing stderr framing. This excludes a stalled pipe producer from the runner. On local Windows, call the same seed operation in-process. The parent authorized this add-only input method in the upgrade track's windows_store_runner.go.
   Date/Author: 2026-12-11, parent.
 
 - Decision: session creation and borrowed-child creation may take the memory-seed lock while owning their new session's worker permit, matching the existing POSIX path and tracked by #1991. The asynchronously scheduled create does not extend the registration admission scope when the seed blocks. Move and resume seed wiring wait for the milestones that lift their Windows refusals.
