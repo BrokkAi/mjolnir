@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -679,11 +680,24 @@ func workerRuntimeFileName(path string) (string, bool) {
 	return last, true
 }
 
-func workerRuntimeComponentEqual(a, b string) bool {
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(filepath.FromSlash(a), filepath.FromSlash(b))
+// workerRuntimeComponentCompare folds only a Windows volume; ordinary
+// components are exact so authorization cannot cross case-sensitive siblings.
+func workerRuntimeComponentCompare(a, b string, index int) int {
+	if runtime.GOOS == "windows" && index == 0 && len(a) > 0 && len(b) > 0 && len(filepath.VolumeName(a)) == len(a) && len(filepath.VolumeName(b)) == len(b) {
+		fold := func(value string) string {
+			return strings.Map(func(r rune) rune {
+				minimum := r
+				for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+					if next < minimum {
+						minimum = next
+					}
+				}
+				return minimum
+			}, filepath.FromSlash(value))
+		}
+		a, b = fold(a), fold(b)
 	}
-	return a == b
+	return strings.Compare(a, b)
 }
 
 func workerRuntimeStripPrefix(path, base string) (string, bool) {
@@ -692,7 +706,7 @@ func workerRuntimeStripPrefix(path, base string) (string, bool) {
 		return "", false
 	}
 	for i := range prefix {
-		if !workerRuntimeComponentEqual(parts[i], prefix[i]) {
+		if workerRuntimeComponentCompare(parts[i], prefix[i], i) != 0 {
 			return "", false
 		}
 	}
@@ -705,7 +719,7 @@ func workerRuntimePathEqual(a, b string) bool {
 		return false
 	}
 	for i := range parts {
-		if !workerRuntimeComponentEqual(parts[i], other[i]) {
+		if workerRuntimeComponentCompare(parts[i], other[i], i) != 0 {
 			return false
 		}
 	}
