@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Ported the existing utility HTTP fetch, redirect, decoding and cache tests to native Windows and fixed least-recently-used ordering when clock readings tie; live tool checks remain pending.
+
 - [ ] (2026-12-11) Ported utility service lifecycle, local RPC, cron and subscription validation tests to Windows; live tool checks remain pending.
 
 - [ ] (2026-12-11) Ported utility MCP advertisement and local-transport tests to native Windows using the shared local listener, and removed the stale Unix-only request guard; live utility-tool proof remains pending.
@@ -34,6 +36,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Surprises & Discoveries
+
+- Observation: Windows can give consecutive utility cache accesses equal clock readings, so timestamp-only eviction can remove the entry just used. One lock-owned sequence now orders cache accesses; wall time still determines expiry.
 
 - Observation: Windows private profiles now pass ownership checks, so the whole harness integration profile phase and staged `gh` rules stay behind the same readiness predicate. Audit: `.mj/agents/79cc29417dfe786cd8d042d9b279e3b5/profile-gate-audit.md`.
 
