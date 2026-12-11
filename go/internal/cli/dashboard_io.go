@@ -1287,7 +1287,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if update.err == nil {
 			c.dashboard.ApplyPreparedMaterializedSessionSummary(update.summary)
 		} else {
-			slog.Warn("could not restore stored session summary: "+update.err.Error(), "session_id", update.sessionID)
+			slog.Warn("could not restore stored session summary", "error", update.err, "session_id", update.sessionID)
 		}
 		// Either way this session has answered, so the startup pick is one
 		// summary closer to being able to choose.
@@ -1297,7 +1297,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if update.err == nil {
 			c.dashboard.SetProjectSource(update.sessionID, update.source)
 		} else {
-			slog.Warn("could not resolve canonical project source: "+update.err.Error(), "session_id", update.sessionID)
+			slog.Warn("could not resolve canonical project source", "error", update.err, "session_id", update.sessionID)
 		}
 	case dashboardIoUpdateChatOpened:
 		c.applyChatOpened(update)
@@ -1587,7 +1587,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateResumeRecord:
 		action := c.dashboard.ApplyResumeRecord(update.sessionID, update.record, update.err)
 		if _, none := action.(tui.DashboardActionNone); !none {
-			slog.Warn("the resume wizard asked for an action its record loader cannot run", "action", fmt.Sprintf("%#v", action))
+			slog.Warn("the resume wizard asked for an action its record loader cannot run", "action", fmt.Sprintf("%T", action))
 		}
 	case dashboardIoUpdateWikiSync:
 		if c.shutdownRequestedAt != nil || !c.dashboard.ApplyWikiSync(update.dialog, update.episode, update.status, update.err) {
@@ -1886,8 +1886,10 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		startMovePreparation(c, action)
 	case dashboardIoUpdateSessionMountValidation:
 		if update.generation != c.dashboard.SessionPreflightGeneration() {
-			if update.err != nil {
-				slog.Warn("cancelled mount preflight failed", "error", update.err.Error())
+			if errors.Is(update.err, context.Canceled) {
+				slog.Debug("cancelled mount preflight", "error", update.err)
+			} else if update.err != nil {
+				slog.Warn("cancelled mount preflight failed", "error", update.err)
 			}
 			return
 		}
@@ -1914,8 +1916,10 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateResumeRepositoryPreflight:
 		if update.generation != c.dashboard.SessionPreflightGeneration() {
-			if update.err != nil {
-				slog.Warn("cancelled repository preflight failed", "error", update.err.Error())
+			if errors.Is(update.err, context.Canceled) {
+				slog.Debug("cancelled repository preflight", "error", update.err)
+			} else if update.err != nil {
+				slog.Warn("cancelled repository preflight failed", "error", update.err)
 			}
 			return
 		}
@@ -2286,7 +2290,7 @@ func (c *dashboardContext) applyWorkerDiagnosis(sessionID string, episodeID uint
 		c.workerDiagnoses.Finish(sessionID, episodeID)
 		c.dashboard.ClearSessionUnreachable(sessionID)
 		if err != nil {
-			slog.Warn("retired worker diagnosis task failed: "+err.Error(), "session_id", sessionID)
+			slog.Warn("retired worker diagnosis task failed", "error", err, "session_id", sessionID)
 		}
 		return
 	}
@@ -2299,9 +2303,9 @@ func (c *dashboardContext) applyWorkerDiagnosis(sessionID string, episodeID uint
 		case diagnosis != nil:
 			message += "; " + *diagnosis
 		}
-		slog.Warn(message, "session_id", sessionID)
+		slog.Warn("relay unreachable", "detail", message, "session_id", sessionID)
 	} else if err != nil {
-		slog.Warn("stale worker diagnosis task failed: "+err.Error(), "session_id", sessionID)
+		slog.Warn("stale worker diagnosis task failed", "error", err, "session_id", sessionID)
 	}
 	if restart := completion.RestartEpisode; restart != nil {
 		spawnWorkerDiagnosis(&c.controller, sessionID, *restart, c.dashboardIoTx, c.criticalOperations)

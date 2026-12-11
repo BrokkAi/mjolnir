@@ -22,6 +22,7 @@ import (
 
 // Hard-won: #1868: a disconnected stalled capture kept the live-sync slot.
 func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
+	skipOnWindows(t, windowsLacksCheckpointAndMove)
 	temp := t.TempDir()
 	root, repo, origin := filepath.Join(temp, "worker"), filepath.Join(temp, "repo"), filepath.Join(temp, "origin.git")
 	for _, dir := range []string{root, repo} {

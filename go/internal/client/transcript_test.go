@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -776,5 +777,32 @@ func TestDecisionResponseReceiptAcrossSurfaces(t *testing.T) {
 	if history[1].Role != "message" || history[1].Text != "peer text" ||
 		history[1].Label == nil || *history[1].Label != "Message from Peer" {
 		t.Fatalf("history peer %#v", history[1])
+	}
+}
+
+// A system line recorded with its message keeps it all the way to the web
+// viewer's entry, where each request words it again: the daemon projects the
+// conversation once, in English, for every viewer.
+func TestASystemLineRecordedWithWordsKeepsThemInTheBrowserEntry(t *testing.T) {
+	words := l10n.Msg("Settings")
+	item := &core.TranscriptItem{
+		StableID: "system:1",
+		Position: 1,
+		Body:     core.TranscriptBodySystem{Text: words.English(), Words: &words},
+	}
+	entry := MaterializedChatEntry(item, 0)
+	if entry.Text != "Settings" {
+		t.Errorf("the terminal entry says %q in the process's language, want English here", entry.Text)
+	}
+	browser := BrowserEntry(&entry)
+	if browser.Words == nil || browser.Words.In(l10n.For("fr")) != "Paramètres" {
+		t.Fatalf("the browser entry holds words %+v, want the recorded message", browser.Words)
+	}
+	if got := browser.WordedIn(l10n.For("fr")); !slices.Equal(got.Lines, []string{"Paramètres"}) {
+		t.Errorf("worded for a French reader the lines are %q", got.Lines)
+	}
+	plain := MaterializedChatEntry(&core.TranscriptItem{StableID: "system:2", Position: 2, Body: core.TranscriptBodySystem{Text: "Settings"}}, 0)
+	if got := BrowserEntry(&plain); got.Words != nil {
+		t.Errorf("a line recorded without words holds %+v", got.Words)
 	}
 }

@@ -199,7 +199,7 @@ type preparationControlServer struct {
 	accept *core.JoinHandle[error]
 	abort  context.CancelFunc
 	reader *bufio.Reader
-	conn   *net.UnixConn
+	conn   net.Conn
 }
 
 func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, dispatchWake *dispatchWakeChannel, preparation *async.WatchCell[preparationSnapshot], preparationCancel context.CancelFunc) preparationControlServer {
@@ -225,7 +225,7 @@ func startControlServer(t *testing.T, root string, relay *RelayCell, dispatchWak
 	accept := core.Spawn(func() error {
 		return acceptWorkerClients(ctx, listener, guard, relay, dispatchWake, credentials, runtime, fatal)
 	})
-	conn, err := core.ConnectUnixStream(socket)
+	conn, err := core.ConnectLocalStream(socket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,6 +262,7 @@ func preparationPrompt(text string) []acpschema.ContentBlock {
 // home patch for a session that has none, and must rewrite it when the
 // effective policy changes.
 func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *testing.T) {
+	skipOnWindows(t, windowsLacksNativeDsh)
 	root := t.TempDir()
 	home := filepath.Join(root, "profile")
 	if err := os.Mkdir(home, 0o777); err != nil {
@@ -379,7 +380,7 @@ func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *test
 			}
 			reader, conn := server.reader, server.conn
 			if mode == "another-waiter" {
-				peer, err := core.ConnectUnixStream(filepath.Join(temp, "control.sock"))
+				peer, err := core.ConnectLocalStream(filepath.Join(temp, "control.sock"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -693,7 +694,7 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 
 	abort()
 	_, _ = coordinator.Join(context.Background())
-	_ = server.conn.CloseWrite()
+	_ = closeLocalStreamWrite(server.conn)
 	server.abort()
 }
 
@@ -856,7 +857,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 				if cancellation.Err() != nil {
 					t.Fatal("a started preparation was cancelled")
 				}
-				_ = server.conn.CloseWrite()
+				_ = closeLocalStreamWrite(server.conn)
 				server.abort()
 				return
 			}
@@ -914,7 +915,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 			if dispatchWakes == nil {
 				t.Fatal("the sealed relay lost its dispatch wakes")
 			}
-			_ = server.conn.CloseWrite()
+			_ = closeLocalStreamWrite(server.conn)
 			server.abort()
 		})
 	}
@@ -1028,7 +1029,7 @@ func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 	if _, failed := final.State.HarnessPreparation.(core.HarnessPreparationFailed); failed {
 		t.Fatal("a sealed relay reported a startup failure")
 	}
-	_ = server.conn.CloseWrite()
+	_ = closeLocalStreamWrite(server.conn)
 	server.abort()
 }
 
@@ -1454,10 +1455,12 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 
 // Hard-won: #1672: in-place Move restarted the harness without the session Git setup
 func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	exerciseGitSetupRestart(t, false)
 }
 
 func TestRejectedOptOutRestartPreservesLiveGitSetupAndToken(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	exerciseGitSetupRestart(t, true)
 }
 
@@ -1647,6 +1650,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 }
 
 func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	// Rust tracks the blocking work of every step, whether the step itself
 	// is a blocking one or an async one that spawns blocking work. Go runs
 	// both kinds on goroutines, so the stalled writer is each kind in turn.
@@ -2072,6 +2076,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 
 // Hard-won: d796c7d91: in-place reload discarded the new MCP registration mode.
 func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	durable, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
@@ -2247,6 +2252,7 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 }
 
 func TestSubscriptionOnlyEndpointDoesNotExposeSubagentSocket(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
 	shared := &sharedSubagents{}
@@ -2324,6 +2330,7 @@ func TestSubscriptionOnlyEndpointDoesNotExposeSubagentSocket(t *testing.T) {
 
 // Hard-won: e2c147489: an in-place profile switch discarded Claude's agent and review tools.
 func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
 	launchPath := filepath.Join(root, "launch.json")
@@ -2903,9 +2910,16 @@ func TestControlSocketModeAndLongPathGuardCleanup(t *testing.T) {
 		return
 	}
 	temp := t.TempDir()
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chdir(temp); err != nil {
 		t.Fatal(err)
 	}
+	// Windows does not remove a process's working directory: leave it
+	// before the temporary directory is removed (cleanups run last first).
+	t.Cleanup(func() { _ = os.Chdir(original) })
 	if err := os.WriteFile("control.sock", []byte("keep"), 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -2925,7 +2939,7 @@ func TestControlSocketModeAndLongPathGuardCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
+	if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o600 {
 		t.Fatalf("mode %o", mode)
 	}
 	// The listener and the guard are dropped in Rust's order.

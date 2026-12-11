@@ -726,10 +726,10 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 			}
 		}
 		for message, want := range map[string]int{
-			" message=profile discovery failed profile=": 2,
-			" message=profile discovery still failing":   3,
-			" message=profile capabilities stay unknown": 1,
-			" message=profile discovery recovered":       2,
+			" message=profile discovery failed profile_id=": 2,
+			" message=profile discovery still failing":      3,
+			" message=profile capabilities stay unknown":    1,
+			" message=profile discovery recovered":          2,
 		} {
 			if got := strings.Count(events, message); got != want {
 				t.Fatalf("%d events %q, want %d:\n%s", got, message, want, events)

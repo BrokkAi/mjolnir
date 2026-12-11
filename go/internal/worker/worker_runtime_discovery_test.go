@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 func TestDiscoveryFreezesNodeAndProviderInNeutralCwd(t *testing.T) {
@@ -41,6 +42,9 @@ func TestDiscoveryFreezesNodeAndProviderInNeutralCwd(t *testing.T) {
 	environment := map[string]string{"PATH": bin, "CODEX_PATH": provider}
 	sessionEnvironment := maps.Clone(environment)
 	prepared := PreparedHarnessLaunch{
+		harness:             core.HarnessKindCodex,
+		usesBridgeProviders: true,
+		managedNode:         &harnessinstall.ManagedNodeRuntime{Node: "/opt/node/bin/node"},
 		Spec: AcpSupervisorSpec{
 			Command:             entry,
 			Args:                []string{},

@@ -1,7 +1,7 @@
 ---
 title: "Referencia de configuración"
 description: "Referencia completa de config.toml de Mjolnir, incluidos los perfiles, los secretos, los bundles, las máquinas, los entornos de ejecución, la revisión, el visor, las rutas y las sustituciones mediante variables de entorno."
-sourceHash: "cde0532b59e5"
+sourceHash: "44ac988cc1f8"
 ---
 
 Mjolnir guarda la configuración de cada usuario en `config.toml`. Los espacios
@@ -99,7 +99,7 @@ Las claves de nivel superior se enumeran a continuación. El antiguo interruptor
 | --- | --- | --- | --- | --- |
 | `version` | entero | sí | ninguno | Versión del esquema de configuración; usa `25`. |
 | `sidebar_size` | enumeración de cadenas | no | `"standard"` | Tamaño compartido de la barra lateral Sesiones: `minimized`, `standard` o `maximized`. |
-| `language` | enumeración de cadenas | no | `"auto"` | Idioma de la interfaz del terminal: `auto`, `en`, `fr`, `es` o `pt-BR`. La traducción está en curso: el texto aún no traducido sigue en inglés, y `auto` muestra inglés hasta que un idioma esté completo, así que indica un idioma para usarlo ya. |
+| `language` | enumeración de cadenas | no | `"auto"` | Idioma de la interfaz (terminal, visor web y aplicación de escritorio): `auto`, `en`, `fr`, `es` o `pt-BR`. `auto` sigue la configuración regional del equipo o del navegador (`LC_ALL`, `LC_MESSAGES`, `LANG` o `LANGUAGE`, o el ajuste de idioma del propio sistema en Windows y macOS) cuando Mjolnir está traducido a ella, y muestra inglés en caso contrario. |
 | `sessions_side` | enumeración de cadenas | no | `"left"` | Coloca la barra lateral Sesiones en el lado `left` o `right`. |
 | `show_stopped_sessions` | booleano | no | se ignora | Retirado. Se acepta al leer archivos de configuración, pero no tiene efecto y se omite en el siguiente guardado. Las sesiones suspendidas aparecen en el cuadro de diálogo de reanudación. Una sesión detenida cuyo fallo te necesita también permanece en Sesiones hasta que se descarta, se reanuda o se destruye. |
 | `spinner` | enumeración de cadenas | no | `"scan"` | Animación de actividad: `scan`, `pulse`, `wave`, `bars`, `shimmer` o `globe`. |

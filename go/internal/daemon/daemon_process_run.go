@@ -162,7 +162,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	// that client's l10n.Localizer.
 	l10n.Configure(string(l10n.English))
 	if worker, found := core.FindWorkerAncestor(uint32(os.Getpid())); found {
-		slog.Warn(core.DaemonAncestryWarning(&worker), "worker_root", worker.Root)
+		slog.Warn("daemon ancestry warning", "detail", core.DaemonAncestryWarning(&worker), "worker_root", worker.Root)
 	}
 	// Checked before the store is locked so a bad value fails fast and leaves
 	// no daemon state behind.

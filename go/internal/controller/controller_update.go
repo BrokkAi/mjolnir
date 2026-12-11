@@ -687,7 +687,7 @@ func (StartupUpdateOutcomeFailed) isStartupUpdateOutcome()   {}
 // Rust: `StartupUpdateOutcome::failed`.
 func startupUpdateOutcomeFailed(what string, errorArg error) StartupUpdateOutcome {
 	chain := core.ErrorChain(errorArg)
-	slog.Warn(what+" failed", "error", strings.Join(chain, ": "))
+	slog.Warn("startup update failed", "operation", what, "error", strings.Join(chain, ": "))
 	return StartupUpdateOutcomeFailed{Value: fmt.Sprintf("%s failed: %s. Still running mj %s.", what, chain[len(chain)-1], core.PackageVersion)}
 }
 

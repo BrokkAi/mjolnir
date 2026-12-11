@@ -343,7 +343,7 @@ func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string,
 	}
 	cause := failure.CauseText()
 	observedUpdatedAt := failure.ObservedUpdatedAt
-	slog.Warn(cause, "session_id", sessionID)
+	slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
 	applied, err := blocking(ctx, func() (*string, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {

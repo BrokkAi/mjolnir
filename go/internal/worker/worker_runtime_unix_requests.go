@@ -859,10 +859,14 @@ func runSerializedProjectMemoryIO[T any](ctx context.Context, projectMemoryIO *p
 	go func() {
 		outcome := joined()
 		switch {
+		case errors.Is(outcome.joinErr, context.Canceled):
+			slog.Debug("cancelled project-memory read task stopped", "error", outcome.joinErr)
 		case outcome.joinErr != nil:
 			slog.Warn("cancelled project-memory read task stopped", "error", outcome.joinErr)
+		case errors.Is(outcome.err, context.Canceled):
+			slog.Debug("cancelled project-memory read stopped", "error", outcome.err)
 		case outcome.err != nil:
-			slog.Warn("cancelled project-memory read failed", "error", outcome.err.Error())
+			slog.Warn("cancelled project-memory read failed", "error", outcome.err)
 		}
 	}()
 	return projectMemoryIOOutcome[T]{}, false

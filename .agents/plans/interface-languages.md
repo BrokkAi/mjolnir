@@ -75,6 +75,12 @@ No questions are open for the owner. Documenting the MiniMax Code harness is out
 - Observation: translators found real errors in the English docs (outdated features, a dead link, a contradiction about EC2 build caches, wrong versions). Twenty-one were fixed after checking each against the code; the rest are in Remaining work.
   Evidence: commits fd1dd4ee4 through 53967002c.
 
+- Observation: a cleanup script that deleted Go cache files not modified for an hour broke every long test run. Go does not touch an entry it keeps using, so the standard library's archives were "old" and vanished mid-run (`could not import log/slog … no such file or directory`, "build failed" in six packages).
+  Evidence: 2026-12-11; the janitor now deletes only files over 100 MB (linked test binaries) after ten minutes. With the load of parallel workers, `internal/worker` takes 1,000 seconds: run it with `-timeout 45m`.
+
+- Observation: on 2026-12-11 `Checks` on master was red from other contributors' commits, not from this work: the inbox browser test still expects no `Dismiss` button after the Activity cards brought it back, and the relay wire test lacked a body for the new `pinned_finished_keys` response (fixed upstream since).
+  Evidence: issue #1980.
+
 ## Decision Log
 
 - Decision: Spanish *refrescar* means refresh (read the data again) and *actualizar* means upgrade and update; credential refreshes are *renovar*.
@@ -188,6 +194,25 @@ No questions are open for the owner. Documenting the MiniMax Code harness is out
 - Decision: `mj` run inside a session (`MJ_SESSION_ID` is set, so an agent is the reader) never follows the environment's or the configuration's language: `go/cmd/mj/main.go` leaves it English. A command whose output is for programs (`mj doctor --json`) calls `speakEnglish()` first.
   Rationale: sessions on the person's machine inherit their `MJ_CONFIG_DIR`, so an agent calling `mj sessions` or `mj wait` would otherwise read French because its user does; the plan already keeps text addressed to the agent in English, and the commands agents use are the same ones a person types. The help and usage errors of a command are parsed before anything can be known about the reader, and stay in the process's language.
   Date/Author: 2026-12-10, Claude.
+
+- Decision: a stored line keeps its message beside the English text, and the reader words it. The wire and the database carry `Words` (an `l10n.Message`: the English format, the plural form, the context, the count, string-or-integer arguments) in `RelayCommandRecordNotice`, `RelayObservationNotice`, `TranscriptBodySystem` and the new nullable `session_notices.words` column; the English text stays in its old field, so an older reader shows what it always showed. Relay protocol 118 gates the command: `RelayClient.Submit`, the one place commands pass, strips `Words` for a worker older than 118 because worker commands are decoded strictly. The materialized transcript body is decoded leniently, so the new field is a compatible addition to the stored JSON; the migration of `session_notices` is classified compatible beside its code.
+  Rationale: the daemon serves several readers at once and a row outlives the client that caused it, so the sentence cannot be worded when it is written. Rows written before stay English.
+  Date/Author: 2026-12-11, Claude.
+
+- Decision: the canonical (archive) transcript body does not carry `Words`. `CanonicalTranscriptBodySystem` is decoded strictly, and archives move between hosts that may run different builds, so adding a field there would make an older build refuse the archive. A conversation restored from an archive shows its recorded notices in English.
+  Rationale: a one-way degradation of old history is better than an archive an older host cannot read; revisit when archives gain a versioned field.
+  Date/Author: 2026-12-11, Claude.
+
+- Decision: each reader words a stored system line where its language is known. The terminal builds its entries in the `mj` process and words the line with that process's language (`client.SystemLineText`). The web viewer's conversation is projected once, in English, for every viewer, and the projected entries are shared; the entry keeps the words (`BrowserTranscriptEntry.Words`, never sent) and the conversation endpoint words a copy for the request's language, leaving the shared entry alone.
+  Rationale: per-request wording at the single response point keeps one projection and needs no per-language cache.
+  Date/Author: 2026-12-11, Claude.
+
+- Decision: the chat's conversation notices are recorded with their words (`noticeMessage`, then `core.RecordNoticeOf`); text a worker wrote is recorded as it stands. Free text passed as an argument (an error's text) stays in the language it arrived in: arguments are not worded again.
+  Rationale: the notices were English by decision in Milestone 2 because the transcript stores them for every client; the stored words remove that reason.
+  Date/Author: 2026-12-11, Claude.
+
+- Decision: `auto` follows the environment from 2026-12-11 (`detected` in `go/internal/l10n/l10n.go`, `DETECTED` in `web/src/l10n/index.ts`: `fr`, `es`, `pt-BR`). The terminal order is `LC_ALL`, `LC_MESSAGES`, `LANG`, then `LANGUAGE`, with the system's own setting on macOS and Windows when those are unset; a session's `mj` (`MJ_SESSION_ID` set) stays English. Checked with the real build in an isolated instance: `fr_FR`, `es_ES` and `pt_BR` print the three languages, `de_DE` and `C` print English, `LC_ALL` beats `LANG`, and a configured language beats the locale.
+  Date/Author: 2026-12-11, Claude.
 
 ## Outcomes & Retrospective
 

@@ -1065,7 +1065,7 @@ func (r *RuntimeState) indexBeforeDestroy(ctx context.Context, sessionID string)
 	case sessionwiki.IndexedBeforeDestroyFailed:
 		slog.Warn("could not add a session to the history index before destroying it", "session_id", sessionID, "reason", outcome.Reason)
 	default:
-		slog.Debug("indexed a session in SessionWiki before destroying it", "session_id", sessionID, "outcome", fmt.Sprintf("%+v", outcome))
+		slog.Debug("indexed a session in SessionWiki before destroying it", "session_id", sessionID)
 	}
 }
 

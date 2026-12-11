@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -85,11 +86,11 @@ func mirrorMissingRepositories(session *core.SessionRecord, config *core.Config,
 	return mirrorMissingRepositoriesOf(session, config, mirror)
 }
 
-func mirrorRestoreNotice(generation *selectedMirror) (string, bool) {
+func mirrorRestoreNotice(generation *selectedMirror) (l10n.Message, bool) {
 	return mirrorRestoreNoticeOf(generation)
 }
 
-func mirrorMissingRepositoriesNotice(missing []string) (string, bool) {
+func mirrorMissingRepositoriesNotice(missing []string) (l10n.Message, bool) {
 	return mirrorMissingRepositoriesNoticeOf(missing)
 }
 
@@ -98,7 +99,7 @@ func ensureMirrorCheckoutOwned(source restoreSource, checkout core.Checkout) err
 }
 
 // Resolve inherited container-only settings once for both Move and Resume.
-func destinationSettings(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, *string) {
+func destinationSettings(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, *l10n.Message) {
 	return destinationSettingsOf(target, inheritedSize, inheritedMounts, requestedSize, requestedMounts)
 }
 
@@ -184,7 +185,7 @@ func (c *Controller) ensureMirrorSessionOwned(source restoreSource, sessionID st
 }
 
 // The Move record retains its source after destination settings are applied.
-func moveDestinationNotice(target core.TargetTemplate, operation *core.MoveOperation) (string, bool) {
+func moveDestinationNotice(target core.TargetTemplate, operation *core.MoveOperation) (l10n.Message, bool) {
 	return moveDestinationNoticeOf(target, operation)
 }
 
@@ -998,7 +999,7 @@ type restoreIntoTarget struct {
 		V1 uint64
 	}
 	// Conversation lines to record once the destination answers.
-	ResumeNotices []string
+	ResumeNotices []l10n.Message
 	// Refresh the retained-child roster immediately before prompt context and
 	// the conversation notice are installed.
 	IncludeInPlaceSubagents  bool

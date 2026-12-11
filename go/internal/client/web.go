@@ -6,6 +6,8 @@ package client
 
 import (
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"net/netip"
 )
@@ -64,6 +66,11 @@ type BrowserTranscriptEntry struct {
 	// must not repeat the rules.
 	Generated bool     `json:"generated,omitempty"`
 	Lines     []string `json:"lines"`
+	// Words is Lines in pieces, for a line the daemon recorded with its
+	// message: the conversation is projected once for every viewer, and the
+	// response to each request words the line in that request's language
+	// (WordedIn). Never sent.
+	Words *l10n.Message `json:"-"`
 	// Disclosures are collapsed summaries and complete expanded bodies,
 	// interpreted before line clipping by the same presentation rules the
 	// terminal uses.
@@ -88,6 +95,22 @@ type BrowserTranscriptEntry struct {
 func (v BrowserTranscriptEntry) MarshalJSON() ([]byte, error) {
 	type plain BrowserTranscriptEntry
 	return wiretypes.DaemonMarshalStruct(plain(v))
+}
+
+// WordedIn is the entry as a reader of l's language sees it: a line recorded
+// with its words is worded again in l, and any other entry is returned as it
+// is.
+func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntry {
+	if e.Words == nil || e.Words.IsZero() {
+		return e
+	}
+	source := rustLines(e.Words.In(l))
+	e.Lines = make([]string, len(source))
+	for i, line := range source {
+		e.Lines[i] = TruncateBrowserLine(line)
+	}
+	e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, source)
+	return e
 }
 
 // Identity is the entry's stable id, or its ordinal when it has none.

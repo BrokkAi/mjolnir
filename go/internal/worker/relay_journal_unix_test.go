@@ -15,6 +15,7 @@ import (
 // The journal holds the full session transcript, so every file and directory
 // it creates must be owner-only (#1409).
 func TestRelayJournalFilesAndDirectoriesAreOwnerOnly(t *testing.T) {
+	skipOnWindows(t, windowsLacksOwnerOnlyModes)
 	temp := t.TempDir()
 	root := filepath.Join(temp, "worker")
 	relay := journalTestOpen(t, root, session, "1.0.0")

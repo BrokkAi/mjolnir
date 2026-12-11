@@ -426,7 +426,7 @@ func pushObserveIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map
 		message, err := pushEntryText(tx, runtime, &entry)
 		if err != nil {
 			slog.Warn("could not read notification text; leaving item pending",
-				"session", entry.Session, "identity", identity, "error", err.Error())
+				"session_id", entry.Session, "identity", identity, "error", err.Error())
 			complete = false
 			continue
 		}

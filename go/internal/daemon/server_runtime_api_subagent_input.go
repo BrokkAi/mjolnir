@@ -882,7 +882,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 			switch {
 			case err == nil:
 			case isUpgradeHandoffRefusal(err):
-				slog.Debug("child wake admission deferred; retaining queued input", "child", child, "error", err)
+				slog.Debug("child wake admission deferred; retaining queued input", "child_session_id", child, "error", err)
 				sleepUnlessDone(ctx, 250*time.Millisecond)
 			// The wake was accepted and the child is starting under
 			// its durable boot intent; slow readiness is not a failed
@@ -890,7 +890,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 			// reattach can fail at once, so pause before asking again
 			// rather than restarting the worker in a tight loop.
 			case errors.As(err, &notReady):
-				slog.Debug("accepted child wake is not ready yet; retaining queued input", "child", child, "error", err)
+				slog.Debug("accepted child wake is not ready yet; retaining queued input", "child_session_id", child, "error", err)
 				sleepUnlessDone(ctx, inputPoll)
 			default:
 				return nil, err
@@ -917,7 +917,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 			timedOut := waitCtx.Err() != nil
 			cancel()
 			if changeErr != nil && !timedOut {
-				slog.Debug("reacquiring child actor while input is queued", "child", child, "error", changeErr)
+				slog.Debug("reacquiring child actor while input is queued", "child_session_id", child, "error", changeErr)
 				sleepUnlessDone(ctx, 100*time.Millisecond)
 			}
 			continue
@@ -951,7 +951,7 @@ func (a *ApiBackend) submitChildInput(ctx context.Context, child string, message
 		}
 		// Sync has no delivery side effect. A park may reserve the
 		// actor after our view was read; wait for its new owner.
-		slog.Debug("child not available for queued input yet", "child", child, "error", err)
+		slog.Debug("child not available for queued input yet", "child_session_id", child, "error", err)
 		submission.Release()
 		sleepUnlessDone(ctx, 100*time.Millisecond)
 		return nil, false, nil

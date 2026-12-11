@@ -55,11 +55,7 @@ func (w *LockWait) Blocked(lock, waiter string, holder func() string) {
 	if !w.due(elapsed) {
 		return
 	}
-	message := "waiting for " + w.subject
-	if w.reports > 0 {
-		message = "still waiting for " + w.subject
-	}
-	slog.Info(message, "lock", lock, "waiter", waiter, "holder", holder(), "waited_seconds", uint64(elapsed/time.Second))
+	slog.Info("waiting for lock", "subject", w.subject, "reports", w.reports, "lock", lock, "waiter", waiter, "holder", holder(), "waited_seconds", uint64(elapsed/time.Second))
 	w.reports++
 	w.named, w.namedLock, w.namedWaiter = true, lock, waiter
 }
@@ -74,7 +70,7 @@ func (w *LockWait) finish(outcome string) {
 		return
 	}
 	w.named = false
-	slog.Info("finished waiting for "+w.subject, "lock", w.namedLock, "waiter", w.namedWaiter,
+	slog.Info("finished waiting for lock", "subject", w.subject, "lock", w.namedLock, "waiter", w.namedWaiter,
 		"waited_seconds", uint64(time.Since(w.started)/time.Second), "outcome", outcome)
 }
 
