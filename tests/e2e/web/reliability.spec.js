@@ -276,7 +276,7 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     await sheet.getByText(/^\d+\. Gamma$/).click();
     await expect(sheet.getByRole('checkbox', { name: 'Alpha' })).toBeChecked();
     await expect(sheet.getByRole('checkbox', { name: 'Gamma' })).toBeChecked();
-    await page.getByRole('button', { name: 'Submit', exact: true }).click();
+    await page.getByRole('button', { name: 'Confirm selection', exact: true }).click();
     await expect(rows).toContainText('elicitation response:');
     for (const value of ['live label', 'true', 'second', 'Alpha', 'Gamma']) await expect(rows).toContainText(value);
     await page.evaluate(() => { location.hash = '#notifications'; });
@@ -284,7 +284,8 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     await page.goBack();
     await sendPrompt('live permission');
     await expect(page.getByTestId('elicitation-sheet-body')).toBeVisible();
-    await page.getByRole('button', { name: 'Approve', exact: true }).click();
+    await page.getByTestId('elicitation-sheet-body').getByText(/^\d+\. Allow once$/).click();
+    await page.getByRole('button', { name: 'Confirm selection', exact: true }).click();
     await expect(rows).toContainText('permission response:');
     stage('elicitation-permission-complete');
 
