@@ -640,7 +640,7 @@ func TestViewerFeedScopeRetainsLaunchFailureSession(t *testing.T) {
 
 func TestViewerSessionsSearchScopeMatchesStoppedAndParkedChildren(t *testing.T) {
 	live := feedRow(t, "live-parent", "running")
-	live.Title = "Parent coordinator"
+	live.Title = "Needle Live parent"
 	susp := feedRow(t, "susp-root", "suspended")
 	susp.State = "suspended"
 	susp.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended

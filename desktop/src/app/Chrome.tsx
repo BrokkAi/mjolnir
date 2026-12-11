@@ -218,18 +218,24 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       ...(bridge ? [{ id: 'connections', label: t('Switch to Mjolnir on another computer…'), run: onConnections }] : []),
     ];
     const needle = trimmed.toLowerCase();
-    const mergedRows: Record<string, SessionRow> = trimmed
-      ? { ...Object.fromEntries(search.rows.map(row => [row.id, row])), ...rows }
-      : rows;
-    const serverMatched = trimmed ? new Set(search.rows.map(row => row.id)) : null;
-    const jump: Command[] = Object.values(mergedRows)
-      .filter(row => {
-        if (!needle) return true;
-        if (serverMatched?.has(row.id)) return true;
-        const label = row.title || row.id;
-        const hint = projectOf(row) + ' · ' + row.target_id;
-        return (label + ' ' + hint).toLowerCase().includes(needle);
-      })
+    // Live sessions are matched locally in real time; `scope=search` supplies excluded
+    // stopped roots and parked children without consuming page budget on live rows.
+    const liveMatches = Object.values(rows).filter(row => {
+      if (!needle) return true;
+      const label = row.title || row.id;
+      const hint = projectOf(row) + ' · ' + row.target_id;
+      return [
+        row.title,
+        row.id,
+        row.project_label ?? '',
+        row.display_location,
+        row.target_id,
+        row.subagent_task_name ?? '',
+        label + ' ' + hint,
+      ].some(text => text.toLowerCase().includes(needle));
+    });
+    const nonLiveMatches = trimmed ? search.rows.filter(row => !rows[row.id]) : [];
+    const jump: Command[] = [...liveMatches, ...nonLiveMatches]
       .sort((a, b) => rank(a.attention) - rank(b.attention) || lastActivityMs(b) - lastActivityMs(a))
       .map(row => ({ id: 's:' + row.id, label: row.title || row.id, hint: projectOf(row) + ' · ' + row.target_id, row, run: () => open(row.id) }));
     const filteredActions = actions.filter(command => !needle || (command.label + ' ' + (command.hint ?? '')).toLowerCase().includes(needle));

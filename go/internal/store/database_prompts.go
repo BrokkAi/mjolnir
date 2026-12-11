@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"math"
@@ -16,10 +17,18 @@ import (
 // RecordUserPrompt synchronously records a person's prompt under its session's
 // project. Retries with the same command ID do not create another entry.
 func RecordUserPrompt(sessionID, commandID, text string) error {
-	_, err := submitDatabaseWrite("record_user_prompt", func(conn *Connection) (struct{}, error) {
-		return struct{}{}, recordUserPromptWithConn(conn, sessionID, commandID, text)
-	})
-	return err
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	if handled, err := submitPromptHistory(context.Background(), queuedPromptHistory{
+		sessionID: sessionID,
+		commandID: commandID,
+		text:      text,
+		done:      make(chan error, 1),
+	}); handled {
+		return err
+	}
+	return recordUserPromptTo(DatabasePath(), sessionID, commandID, text)
 }
 
 func recordUserPromptTo(path, sessionID, commandID, text string) error {
@@ -55,10 +64,19 @@ func recordUserPromptWithConn(conn *Connection, sessionID, commandID, text strin
 }
 
 func RecordAbandonedPrompt(sessionID, bundleID, text string) error {
-	_, err := submitDatabaseWrite("record_abandoned_prompt", func(conn *Connection) (struct{}, error) {
-		return struct{}{}, recordPromptTextWithConn(conn, sessionID, bundleID, nil, text)
-	})
-	return err
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	if handled, err := submitPromptHistory(context.Background(), queuedPromptHistory{
+		sessionID: sessionID,
+		bundleID:  bundleID,
+		text:      text,
+		abandoned: true,
+		done:      make(chan error, 1),
+	}); handled {
+		return err
+	}
+	return recordPromptTextTo(DatabasePath(), sessionID, bundleID, nil, text)
 }
 
 // recordPromptTextTo stores text as one of the session's prompts. A prompt

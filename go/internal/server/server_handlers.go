@@ -264,6 +264,24 @@ func viewerSuspendedMatchesSearch(row *ViewerSession, needle string) bool {
 	return false
 }
 
+func viewerSearchMatches(row *ViewerSession, needle string) bool {
+	matches := func(value string) bool { return strings.Contains(strings.ToLower(value), needle) }
+	label := row.Title
+	if label == "" {
+		label = row.ID
+	}
+	project := row.ProjectLabel
+	if project == "" {
+		project = row.DisplayLocation
+	}
+	for _, value := range []string{row.Title, row.ID, row.ProjectLabel, row.DisplayLocation, row.TargetID, label + " " + project + " · " + row.TargetID} {
+		if matches(value) {
+			return true
+		}
+	}
+	return row.SubagentTaskName != nil && matches(*row.SubagentTaskName)
+}
+
 // viewerSessions returns a page from the complete browser view.
 func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	q := r.URL.Query()
@@ -339,8 +357,9 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 		})
 	} else if isSearch {
 		search := strings.ToLower(trimmedSearch)
+		feedScope := browserFeedScopeOf(snapshot)
 		for row := range snapshot.Sessions.Iter() {
-			if (workspaceID != "" && row.WorkspaceID != workspaceID) || !viewerSuspendedMatchesSearch(row, search) {
+			if feedScope.includes(row.ID) || (workspaceID != "" && row.WorkspaceID != workspaceID) || !viewerSearchMatches(row, search) {
 				continue
 			}
 			rows = append(rows, row)

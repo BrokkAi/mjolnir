@@ -50,7 +50,7 @@ function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: Snapsho
   const needle = filter.trim().toLowerCase();
   const matches = (row: SessionRow): boolean => {
     if (!needle) return true;
-    if (isStoppedCatalogRow(row)) return serverMatched.has(row.id);
+    if (isStoppedCatalogRow(row)) return serverMatched.has(row.id) || tree.childrenOf(row.id).some(matches);
     return (
       [row.title, projectOf(row), snippet(row), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
       tree.childrenOf(row.id).some(matches)
@@ -356,7 +356,7 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
                 {group.note && <span className="ml-auto font-normal normal-case tracking-normal">{group.note}</span>}
               </button>
               {!folded && group.rows.map(row => <Row key={row.id} row={row} tree={tree} depth={0} now={now} meta={meta} />)}
-              {group.key === 'suspended' && !folded && suspended.error && <button type="button" onClick={suspended.retry} className="px-3 text-danger" role="alert">{suspended.error}</button>}
+              {group.key === 'suspended' && suspended.error && <button type="button" onClick={suspended.retry} className="px-3 text-danger" role="alert">{suspended.error}</button>}
               {group.key === 'suspended' && !folded && suspended.hasMore && <button type="button" disabled={suspended.loading} onClick={suspended.loadMore} className="px-3 py-2 text-accent">{t('Load more')}</button>}
             </section>
           );

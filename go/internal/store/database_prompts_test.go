@@ -113,11 +113,44 @@ func TestPromptWriterQueueAndPersistentConnection(t *testing.T) {
 	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-1"))), []string{"shutdown", "second", "first"})
 }
 
-// Force the synchronous job to be selected before the queued prompt's wake,
-// so the test covers ordering even when both channels are ready.
-func TestPromptQueuePrecedesAbandonedPrompt(t *testing.T) {
+// Verify strict FIFO ordering in both directions between EnqueueUserPrompt and
+// synchronous RecordAbandonedPrompt while a slow database job holds the writer.
+func TestPromptQueuePreservesOrderWithAbandonedPrompts(t *testing.T) {
+	waitQueueLen := func(w *DatabaseWriter, want int) bool {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			w.promptHistoryMu.Lock()
+			n := len(w.promptHistoryQueue)
+			w.promptHistoryMu.Unlock()
+			if n >= want {
+				return true
+			}
+			runtime.Gosched()
+		}
+		return false
+	}
+
+	readHistory := func(t *testing.T, database string) ([]string, []sql.NullString) {
+		t.Helper()
+		conn := dtMust(openReader(database))
+		defer conn.Close()
+		rows := dtMust(conn.Query("SELECT text, command_id FROM prompt_history WHERE session_id = ?1 ORDER BY history_id", "session-1"))
+		defer rows.Close()
+		var texts []string
+		var commands []sql.NullString
+		for rows.Next() {
+			var text string
+			var command sql.NullString
+			dtOK(t, rows.Scan(&text, &command))
+			texts = append(texts, text)
+			commands = append(commands, command)
+		}
+		dtOK(t, rows.Err())
+		return texts, commands
+	}
+
 	for _, draft := range []string{"same text", "later draft"} {
-		t.Run(draft, func(t *testing.T) {
+		t.Run("prompt_before_"+draft, func(t *testing.T) {
 			database := dtDatabase(t, "hel.sqlite3")
 			liveSessions(t, database, [][2]string{{"session-1", "project-1"}})
 			owner := dtMust(startDatabaseWriterAt(database, true))
@@ -133,16 +166,9 @@ func TestPromptQueuePrecedesAbandonedPrompt(t *testing.T) {
 			}()
 			<-started
 			EnqueueUserPrompt("session-1", "cmd-1", "same text")
-			// Suppress the wake to deterministically exercise the synchronous job's
-			// own drain instead of relying on select's random choice.
-			<-owner.Writer().promptHistoryNotify
 			draftDone := make(chan error, 1)
 			go func() { draftDone <- RecordAbandonedPrompt("session-1", "project-1", draft) }()
-			deadline := time.Now().Add(5 * time.Second)
-			for len(owner.Writer().sender) == 0 && time.Now().Before(deadline) {
-				runtime.Gosched()
-			}
-			if len(owner.Writer().sender) == 0 {
+			if !waitQueueLen(owner.Writer(), 2) {
 				close(release)
 				<-heldDone
 				<-draftDone
@@ -151,20 +177,7 @@ func TestPromptQueuePrecedesAbandonedPrompt(t *testing.T) {
 			close(release)
 			dtOK(t, <-heldDone)
 			dtOK(t, <-draftDone)
-			conn := dtMust(openReader(database))
-			defer conn.Close()
-			rows := dtMust(conn.Query("SELECT text, command_id FROM prompt_history WHERE session_id = ?1 ORDER BY history_id", "session-1"))
-			defer rows.Close()
-			var texts []string
-			var commands []sql.NullString
-			for rows.Next() {
-				var text string
-				var command sql.NullString
-				dtOK(t, rows.Scan(&text, &command))
-				texts = append(texts, text)
-				commands = append(commands, command)
-			}
-			dtOK(t, rows.Err())
+			texts, commands := readHistory(t, database)
 			expected := []string{"same text"}
 			if draft != "same text" {
 				expected = append(expected, draft)
@@ -174,6 +187,41 @@ func TestPromptQueuePrecedesAbandonedPrompt(t *testing.T) {
 			if len(commands) > 1 {
 				dtEqual(t, commands[1], sql.NullString{})
 			}
+		})
+	}
+
+	for _, draft := range []string{"same text", "earlier draft"} {
+		t.Run("draft_before_"+draft, func(t *testing.T) {
+			database := dtDatabase(t, "hel.sqlite3")
+			liveSessions(t, database, [][2]string{{"session-1", "project-1"}})
+			owner := dtMust(startDatabaseWriterAt(database, true))
+			defer func() { dtOK(t, owner.Shutdown()) }()
+			started, release, heldDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			go func() {
+				_, err := DatabaseWriterExecute(owner.Writer(), "held", func(*Connection) (struct{}, error) {
+					close(started)
+					<-release
+					return struct{}{}, nil
+				})
+				heldDone <- err
+			}()
+			<-started
+			draftDone := make(chan error, 1)
+			go func() { draftDone <- RecordAbandonedPrompt("session-1", "project-1", draft) }()
+			if !waitQueueLen(owner.Writer(), 1) {
+				close(release)
+				<-heldDone
+				<-draftDone
+				t.Fatal("earlier abandoned prompt was not queued")
+			}
+			EnqueueUserPrompt("session-1", "cmd-1", "same text")
+			close(release)
+			dtOK(t, <-heldDone)
+			dtOK(t, <-draftDone)
+			dtOK(t, FlushUserPrompts(context.Background()))
+			texts, commands := readHistory(t, database)
+			dtEqual(t, texts, []string{draft, "same text"})
+			dtEqual(t, commands, []sql.NullString{{}, {String: "cmd-1", Valid: true}})
 		})
 	}
 }
