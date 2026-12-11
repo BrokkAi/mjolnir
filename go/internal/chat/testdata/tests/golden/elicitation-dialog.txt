@@ -462,6 +462,14 @@ action: Some(Decline)
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 skip: Ok(Decline)
 
+=== narrow six-row permission shows validation (30x6) ===
+╭ × PERMISSION · Tool permiss╮
+│Permission (required)       │
+│  1  Yes                    │
+│  Confirm     Decline       │
+│Permission is required      │
+╰────────────────────────────╯
+
 === narrow permission wraps its actions (30x12) ===
 ╭ × Question 1/1 · 1 unanswer╮
 │ PERMISSION  Tool permission│

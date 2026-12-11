@@ -2257,9 +2257,8 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	naturalFocusHeight := focus.wrappedHeight(inner.Dx())
 	prompt := dialog.promptText()
 	naturalMessageHeight := max(min(NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16), 1)
-	// Keep a field's title, control, and action row before spending a row
-	// on keyboard hints. A five-row bordered pane has only three content
-	// rows.
+	// Preserve the question and control first, then the feedback footer,
+	// before fitting as many action rows as the remaining space allows.
 	footerHeight := 0
 	if inner.Dy() >= 4 {
 		footerHeight = 1
@@ -2270,10 +2269,7 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	if len(dialog.displayFields) > 0 && !dialog.confirmingUnanswered {
 		reserve = 2
 	}
-	buttonsHeight := min(len(rows), max(inner.Dy()-reserve, 0))
-	if buttonsHeight+reserve+footerHeight > inner.Dy() {
-		footerHeight = 0
-	}
+	buttonsHeight := min(len(rows), max(inner.Dy()-reserve-footerHeight, 0))
 
 	bodyHeight := max(inner.Dy()-(footerHeight+buttonsHeight), 0)
 	var messageHeight, focusHeight int

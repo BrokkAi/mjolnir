@@ -930,6 +930,13 @@ func TestGoldenElicitationDialog(t *testing.T) {
 		elAppendGoldenState(&output, c.label, elRenderedInPane(dialog, 100, 14),
 			[]string{"skip: " + elResultResponseDebug(skip, skipErr)})
 		if c.skip {
+			errorPane := newElicitationDialog(request)
+			elKey(errorPane, tea.KeyEnter, 0)
+			errorBuffer := elRenderedInPane(errorPane, 30, 6)
+			if !strings.Contains(elBufferText(errorBuffer), "Permission is required") {
+				t.Fatal("required error is hidden in the six-row permission pane")
+			}
+			elAppendGoldenState(&output, "narrow six-row permission shows validation", errorBuffer, nil)
 			narrow := newElicitationDialog(request)
 			narrowBuffer := elRenderedInPane(narrow, 30, 12)
 			narrowColumn, narrowRow, found := 0, 0, false
