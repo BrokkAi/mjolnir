@@ -426,7 +426,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       let next: Map<string, number> | undefined;
       for (const row of Object.values(sessions)) {
         const stamp = sessionActivityMs(row);
-        if (row.bundle_id && stamp > (previous.get(row.bundle_id) ?? -Infinity)) {
+        if (row.bundle_id && stamp > ((next ?? previous).get(row.bundle_id) ?? -Infinity)) {
           next ??= new Map(previous);
           next.set(row.bundle_id, stamp);
         }

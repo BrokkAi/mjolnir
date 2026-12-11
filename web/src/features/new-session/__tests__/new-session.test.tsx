@@ -220,10 +220,14 @@ describe('new session wizard', () => {
     expect(bundleOptions[0]).toHaveTextContent('z-stopped-recent');
     expect(bundleOptions[0]).toHaveTextContent('Recent');
 
-    // Newer live activity in another bundle reorders the open form.
+    // Newer live activity in another bundle reorders the open form. Two rows
+    // of that bundle arrive in one update, newest first.
     act(() => {
       useSessionStore.setState({
-        sessionsById: { live: { ...liveRow('live'), bundle_id: LAUNCH_OPTIONS.bundles[0].id, last_activity_at_ms: 9_000 } },
+        sessionsById: {
+          live: { ...liveRow('live'), bundle_id: LAUNCH_OPTIONS.bundles[0].id, last_activity_at_ms: 9_000 },
+          older: { ...liveRow('older'), bundle_id: LAUNCH_OPTIONS.bundles[0].id, last_activity_at_ms: 1_000 },
+        },
       });
     });
     await waitFor(() =>
