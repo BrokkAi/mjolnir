@@ -28,7 +28,8 @@ Concretely, a user sees:
 - [x] (2026-12-11) Milestone 2 implemented (Alt+1–9, pick-on-purpose for every single-select, Decline / Next / Confirm option N / Cancel turn, numbered rows with the recommended marker, PERMISSION/QUESTION badges, borderless addElicitationCard on Priority → Decisions, translations); in review.
 - [x] (2026-12-11) Milestone 2 pushed to origin/master (merge a0198f191) after 15 review rounds; the user chose to ship with these tracked: #2058 (paging the message scrolls the question away in short prompts), #2065 (clicks on a free-text row or Next/Previous don't arm the quick-second-click guard), #2066 (the guard can swallow a release whose press a control captured).
 - [x] Milestone 2: Implement, validate, review, and push the **Go TUI & `go/internal/chat` Unified Card UI** slice (`go/internal/chat`, `go/internal/tui`, Go l10n catalogs, and goldens).
-- [ ] Milestone 3: Install all 7 optimized local binaries into `/home/jonathan/.local/bin/` and verify `go version -m` across all 7 binaries.
+- [x] (2026-12-11) Milestone 3 done: installed from cd83a7c77 with MJ_GO_OPTIMIZE=1 scripts/install.sh plus the two macOS workers built through mj_go_build; go version -m shows vcs.revision cd83a7c77, vcs.modified=false and no dev -gcflags on all 7.
+- [x] Milestone 3: Install all 7 optimized local binaries into `/home/jonathan/.local/bin/` and verify `go version -m` across all 7 binaries.
 
 ## Surprises & Discoveries
 
