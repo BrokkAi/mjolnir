@@ -2088,7 +2088,10 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 	feedWithOwner(state, func(owner *runtimeStateOwner) {
 		owner.transcripts.GetMut(id).Publish(&v1, &core.ProjectionWindow{}, 20)
 	})
-	captured := state.captureBrowserProjection(id)
+	var captured browserProjectionCapture
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		captured = captureBrowserProjectionLocked(owner, id)
+	})
 	if !captured.found || captured.key != (conversationProjectionKey{ordinal: 1, digest: "d1"}) {
 		t.Fatalf("captured = %+v, want ordinal 1 digest d1", captured)
 	}
@@ -2101,4 +2104,69 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 		t.Fatalf("materialized captured tail mutated: ordinal=%d digest=%q len=%d",
 			materialized.AppliedEventOrdinal, materialized.AppliedEventDigest, len(materialized.Transcript))
 	}
+
+	// Superseded warmup snapshots must not install behind a returned or active
+	// one-shot projection while the owner tail is already newer, but matching
+	// the floor or matching latest after a rollback installs and clears the floor.
+	release4()
+	releaseHigh()
+	held[1]()
+	v1Key := conversationProjectionKeyOf(&v1)
+	v2Key := conversationProjectionKeyOf(&v2)
+	rawV1 := client.WebBrowserTranscript{LatestSeq: 1, PresentationKey: "raw-1"}
+	rawV2 := client.WebBrowserTranscript{LatestSeq: 2, PresentationKey: "raw-2"}
+	gen5, release5 := state.acquireBrowserConversations()
+	defer release5()
+	if _, err := state.projectBrowserConversation(t.Context(), t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	state.installBrowserConversation(id, v1Key, rawV1, gen5)
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got != nil {
+			t.Fatalf("stale warmup installed after newer one-shot: %+v", got)
+		}
+	})
+	state.installBrowserConversation(id, v2Key, rawV2, gen5)
+	state.browser.With(func(b *browserState) {
+		got := b.transcripts.Borrow().GetShared(id)
+		if got == nil || got.LatestSeq != 2 || b.oneShotFloor != nil {
+			t.Fatalf("caught-up warmup = %+v, floor = %+v", got, b.oneShotFloor)
+		}
+	})
+	release5()
+	gen6, release6 := state.acquireBrowserConversations()
+	defer release6()
+	for i := range held {
+		rel, err := permits.acquire(t.Context(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held[i] = rel
+		defer rel()
+	}
+	rollbackCh := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		rollbackCh <- projResult{tr, err}
+	}()
+	waitForOneShots(1, 1)
+	state.installBrowserConversation(id, v1Key, rawV1, gen6)
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got != nil {
+			t.Fatalf("stale warmup installed during newer one-shot flight: %+v", got)
+		}
+	})
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&v1, &core.ProjectionWindow{}, 20)
+	})
+	state.installBrowserConversation(id, v1Key, rawV1, gen6)
+	rollbackRes := <-rollbackCh
+	if rollbackRes.err != nil || rollbackRes.transcript == nil || rollbackRes.transcript.LatestSeq != 1 {
+		t.Fatalf("rollback wakeup = (%+v, %v), want seq 1", rollbackRes.transcript, rollbackRes.err)
+	}
+	state.browser.With(func(b *browserState) {
+		if b.oneShotFloor != nil {
+			t.Fatalf("oneShotFloor retained after rollback install: %+v", b.oneShotFloor)
+		}
+	})
 }

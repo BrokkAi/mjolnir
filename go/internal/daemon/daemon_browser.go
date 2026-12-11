@@ -141,6 +141,7 @@ type browserOneShotFlight struct {
 	waiters    int
 	started    bool
 	resolved   bool
+	dropFloor  bool
 	transcript client.WebBrowserTranscript
 	err        error
 }
@@ -152,6 +153,7 @@ type browserState struct {
 	demandTx          *async.WatchSender[browserConversationDemand]
 	projectionPermits *conversationProjectionGate
 	oneShots          map[browserOneShotKey]*browserOneShotFlight
+	oneShotFloor      map[string]conversationProjectionKey
 	inputs            browserInputs
 	// The conversation endpoint reads the latest transcript. History needs
 	// only the summary that the session row reads.
@@ -178,20 +180,38 @@ func defaultBrowserState() browserState {
 	}
 }
 
-func (b *browserState) cachedConversationForKey(id string, wanted conversationProjectionKey) (client.WebBrowserTranscript, bool) {
-	if preview := b.inputs.conversations.GetShared(id); preview != nil && wanted.satisfiedBy(preview.key) {
-		if cached := b.transcripts.Borrow().GetShared(id); cached != nil {
-			return *cached, true
-		}
+func (b *browserState) clearOneShotFloor(id string) {
+	delete(b.oneShotFloor, id)
+	if len(b.oneShotFloor) == 0 {
+		b.oneShotFloor = nil
 	}
-	return client.WebBrowserTranscript{}, false
 }
 
-func (b *browserState) finishOneShot(flightKey browserOneShotKey, flight *browserOneShotFlight, transcript client.WebBrowserTranscript, err error) bool {
+func (b *browserState) satisfiesOneShot(id string, published conversationProjectionKey) bool {
+	if floor, ok := b.oneShotFloor[id]; ok && !floor.satisfiedBy(published) {
+		return false
+	}
+	for flightKey := range b.oneShots {
+		if flightKey.sessionID == id && !flightKey.key.satisfiedBy(published) {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *browserState) finishOneShot(flightKey browserOneShotKey, flight *browserOneShotFlight, transcript client.WebBrowserTranscript, err error, recordFloor bool) bool {
 	if flight.resolved {
 		return false
 	}
 	flight.resolved = true
+	if recordFloor && !flight.dropFloor {
+		if prev, ok := b.oneShotFloor[flightKey.sessionID]; !ok || flightKey.key.isNewerThan(&prev) {
+			if b.oneShotFloor == nil {
+				b.oneShotFloor = map[string]conversationProjectionKey{}
+			}
+			b.oneShotFloor[flightKey.sessionID] = flightKey.key
+		}
+	}
 	flight.transcript = transcript
 	flight.err = err
 	flight.cancel()
@@ -226,10 +246,18 @@ func (b *browserState) capture(owner *runtimeStateOwner, before *wiretypes.Runti
 	for id := range changedIDs {
 		record := records.GetShared(id)
 		conversationEnded := record == nil || !record.State.IsActive() || !tails.ContainsKey(id)
-		if conversationEnded && b.inputs.conversations.RemoveShared(id) != nil {
-			b.transcripts.SendModify(func(transcripts *core.SnapshotMap[string, client.WebBrowserTranscript]) {
-				transcripts.RemoveShared(id)
-			})
+		if conversationEnded {
+			b.clearOneShotFloor(id)
+			for flightKey, flight := range b.oneShots {
+				if flightKey.sessionID == id {
+					flight.dropFloor = true
+				}
+			}
+			if b.inputs.conversations.RemoveShared(id) != nil {
+				b.transcripts.SendModify(func(transcripts *core.SnapshotMap[string, client.WebBrowserTranscript]) {
+					transcripts.RemoveShared(id)
+				})
+			}
 		}
 		if !records.ContainsKey(id) {
 			b.inputs.actionErrors.RemoveShared(id)
@@ -351,6 +379,13 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 					(key.ordinal == previous.key.ordinal && (key == previous.key || key != latest))) {
 				return
 			}
+			// Do not install a superseded warmup snapshot ahead of a newer
+			// in-flight or returned one-shot read; wait for the dispatcher to
+			// catch up (or allow installation when key matches latest, e.g. rollback).
+			if key != latest && !browser.satisfiesOneShot(id, key) {
+				return
+			}
+			browser.clearOneShotFloor(id)
 			preview := conversationPreviewOf(key, &transcriptArg)
 			if previous != nil {
 				preview.resetThroughSeq = previous.resetThroughSeq
@@ -368,8 +403,8 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 				transcripts.InsertShared(id, transcriptArg)
 			})
 			for flightKey, flight := range browser.oneShots {
-				if flightKey.sessionID == id && flightKey.key.satisfiedBy(key) {
-					browser.finishOneShot(flightKey, flight, transcriptArg, nil)
+				if flightKey.sessionID == id && (flightKey.key.satisfiedBy(key) || key == latest) {
+					browser.finishOneShot(flightKey, flight, transcriptArg, nil, false)
 				}
 			}
 			r.publishRevision()
@@ -410,26 +445,22 @@ type browserProjectionCapture struct {
 	found bool
 }
 
-func (r *RuntimeState) captureBrowserProjection(id string) browserProjectionCapture {
-	return withOwner(r, func(owner *runtimeStateOwner) browserProjectionCapture {
-		record := owner.controller().State.Sessions.GetShared(id)
-		tail := owner.transcripts.GetShared(id)
-		if record == nil || !record.State.IsActive() || tail == nil {
-			return browserProjectionCapture{}
-		}
-		return browserProjectionCapture{tail: tail, key: conversationProjectionKeyOf(&tail.Header), found: true}
-	})
+func captureBrowserProjectionLocked(owner *runtimeStateOwner, id string) browserProjectionCapture {
+	record := owner.controller().State.Sessions.GetShared(id)
+	tail := owner.transcripts.GetShared(id)
+	if record == nil || !record.State.IsActive() || tail == nil {
+		return browserProjectionCapture{}
+	}
+	return browserProjectionCapture{tail: tail, key: conversationProjectionKeyOf(&tail.Header), found: true}
 }
+
 func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown context.Context, id string) (*client.WebBrowserTranscript, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	capture := r.captureBrowserProjection(id)
-	if !capture.found {
-		return nil, nil
-	}
-	flightKey := browserOneShotKey{sessionID: id, key: capture.key}
 	var (
+		capture   browserProjectionCapture
+		flightKey browserOneShotKey
 		flight    *browserOneShotFlight
 		flightCtx context.Context
 		permits   *conversationProjectionGate
@@ -437,23 +468,37 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 		hit       bool
 		leader    bool
 	)
-	r.browser.With(func(b *browserState) {
-		if cached, ok := b.cachedConversationForKey(id, capture.key); ok {
-			immediate, hit = cached, true
-			return
+	// Capture the immutable tail and register the flight under the shared
+	// owner-before-browser lock order so session teardown or cache install
+	// cannot interleave between reading liveness and joining b.oneShots.
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		capture = captureBrowserProjectionLocked(owner, id)
+		if !capture.found {
+			return struct{}{}
 		}
-		permits = b.projectionPermits
-		if existing, ok := b.oneShots[flightKey]; ok {
-			existing.waiters++
-			flight = existing
-			return
-		}
-		var cancel context.CancelFunc
-		flightCtx, cancel = context.WithCancel(shutdown)
-		flight = &browserOneShotFlight{done: make(chan struct{}), cancel: cancel, waiters: 1}
-		b.oneShots[flightKey] = flight
-		leader = true
+		flightKey = browserOneShotKey{sessionID: id, key: capture.key}
+		r.browser.With(func(b *browserState) {
+			if cached := b.transcripts.Borrow().GetShared(id); cached != nil {
+				immediate, hit = *cached, true
+				return
+			}
+			permits = b.projectionPermits
+			if existing, ok := b.oneShots[flightKey]; ok {
+				existing.waiters++
+				flight = existing
+				return
+			}
+			var cancel context.CancelFunc
+			flightCtx, cancel = context.WithCancel(shutdown)
+			flight = &browserOneShotFlight{done: make(chan struct{}), cancel: cancel, waiters: 1}
+			b.oneShots[flightKey] = flight
+			leader = true
+		})
+		return struct{}{}
 	})
+	if !capture.found {
+		return nil, nil
+	}
 	if hit {
 		return &immediate, nil
 	}
@@ -463,13 +508,14 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 				transcript client.WebBrowserTranscript
 				resultErr  error
 				haveResult bool
+				isOneShot  bool
 			)
 			defer func() {
 				if !haveResult && resultErr == nil {
 					resultErr = context.Canceled
 				}
 				r.browser.With(func(b *browserState) {
-					b.finishOneShot(flightKey, flight, transcript, resultErr)
+					b.finishOneShot(flightKey, flight, transcript, resultErr, isOneShot)
 				})
 			}()
 			releasePermit, err := permits.acquire(flightCtx, true)
@@ -483,8 +529,8 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 				if flight.resolved {
 					return
 				}
-				if cached, ok := b.cachedConversationForKey(id, capture.key); ok {
-					transcript = cached
+				if cached := b.transcripts.Borrow().GetShared(id); cached != nil {
+					transcript = *cached
 					haveResult = true
 					return
 				}
@@ -518,6 +564,7 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 			projected.PresentationKey = "oneshot:" + projected.PresentationKey
 			transcript = projected
 			haveResult = true
+			isOneShot = true
 		})
 	}
 	select {
@@ -531,7 +578,7 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 		r.browser.With(func(b *browserState) {
 			flight.waiters--
 			if flight.waiters == 0 && !flight.started {
-				b.finishOneShot(flightKey, flight, client.WebBrowserTranscript{}, ctx.Err())
+				b.finishOneShot(flightKey, flight, client.WebBrowserTranscript{}, ctx.Err(), false)
 			}
 		})
 		return nil, ctx.Err()
