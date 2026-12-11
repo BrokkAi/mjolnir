@@ -324,7 +324,7 @@ func TestFailedMoveValueLogsErrorAndReachesCaller(t *testing.T) {
 	state := testRuntimeState(t)
 	message := "move destination failed"
 	raw := "private worker diagnostic"
-	want := core.MoveOutcome{SessionID: session.ID, Outcome: "failed", Error: &raw, PublicError: &message}
+	want := core.MoveOutcome{OperationID: "move-op-1", SessionID: session.ID, Outcome: "failed", Error: &raw, PublicError: &message}
 	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 		return daemonLifecycleResultMove{value: want}, nil
 	})
@@ -344,7 +344,8 @@ func TestFailedMoveValueLogsErrorAndReachesCaller(t *testing.T) {
 		if strings.Contains(line, "level=ERROR") && strings.Contains(line, raw) {
 			t.Fatalf("raw worker diagnostic in log: %s", line)
 		}
-		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "msg=\"lifecycle operation failed\"") && strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, message) {
+		// The public sentence sends users to the Move's operation ID.
+		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "msg=\"lifecycle operation failed\"") && strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, message) && strings.Contains(line, "move_operation_id=move-op-1") {
 			found = true
 		}
 	}
