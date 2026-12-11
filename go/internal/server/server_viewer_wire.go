@@ -295,8 +295,17 @@ func (s *browserFeedScope) advance(previous, current *ViewerSnapshot) map[string
 	}
 	s.launchFailureCounts = nextLaunchFailures
 
+	nextParentID := func(row *ViewerSession) string {
+		if row == nil || row.SubagentParentID == nil {
+			return ""
+		}
+		return *row.SubagentParentID
+	}
 	recompute := maps.Clone(rowChanged)
 	for id := range rowChanged {
+		if nextParentID(previous.Sessions.getShared(id)) == nextParentID(current.Sessions.getShared(id)) {
+			continue
+		}
 		for sourceID := range s.heldBy[id] {
 			recompute[sourceID] = struct{}{}
 		}

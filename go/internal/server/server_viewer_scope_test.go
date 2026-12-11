@@ -306,6 +306,50 @@ func TestIncrementalScopeTracksMissingHolder(t *testing.T) {
 	}
 }
 
+func TestIncrementalScopeSkipsDescendantRecomputeOnMetadataOnlyAncestorEdit(t *testing.T) {
+	gp1 := feedRow(t, "gp-1", "suspended")
+	gp1.State = "suspended"
+	gp2 := feedRow(t, "gp-2", "suspended")
+	gp2.State = "suspended"
+	mid := feedRow(t, "mid", "suspended")
+	mid.State = "suspended"
+	mid.SubagentParentID = &gp1.ID
+	child := feedRow(t, "child", "running")
+	child.SubagentParentID = &mid.ID
+
+	first := feedSnapshot(1, gp1, gp2, mid, child)
+	scope := browserFeedScopeOf(&first)
+	if len(scope.directHolders["child"]) != 2 {
+		t.Fatalf("expected [mid gp-1] holders, got %v", scope.directHolders["child"])
+	}
+	beforeBacking := &scope.directHolders["child"][0]
+
+	// Metadata-only edit to a held ancestor must not rebuild live descendants' holder chains.
+	midEdited := mid
+	midEdited.Title = "Renamed ancestor"
+	second := feedSnapshot(2, gp1, gp2, midEdited, child)
+	candidates := scope.advance(&first, &second)
+	if !candidates["mid"] || len(candidates) != 1 {
+		t.Fatalf("expected only mid in candidates, got %v", candidates)
+	}
+	if &scope.directHolders["child"][0] != beforeBacking {
+		t.Fatal("metadata-only ancestor edit unexpectedly recomputed descendant directHolders")
+	}
+
+	// Reparenting the held ancestor must recompute descendants and match a fresh scope.
+	midReparented := midEdited
+	midReparented.SubagentParentID = &gp2.ID
+	third := feedSnapshot(3, gp1, gp2, midReparented, child)
+	candidates = scope.advance(&second, &third)
+	fresh := browserFeedScopeOf(&third)
+	if !candidates["gp-1"] || scope.includes("gp-1") || candidates["gp-2"] || !scope.includes("gp-2") {
+		t.Fatalf("reparenting did not swap held grandparents: candidates=%v gp1=%v gp2=%v", candidates, scope.includes("gp-1"), scope.includes("gp-2"))
+	}
+	if !reflect.DeepEqual(scope.directHolders, fresh.directHolders) || !reflect.DeepEqual(scope.holderCounts, fresh.holderCounts) || !reflect.DeepEqual(scope.heldBy, fresh.heldBy) {
+		t.Fatalf("incremental scope differs after reparent: %#v vs %#v", scope, fresh)
+	}
+}
+
 func TestViewerSessionsCursorPagination(t *testing.T) {
 	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
 		parent := feedRow(t, "parent", "running")
