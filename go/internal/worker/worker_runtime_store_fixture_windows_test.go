@@ -23,8 +23,14 @@ func prepareRuntimeStoreFixture(t *testing.T, root string, config *core.WorkerLa
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Copy rather than link: GOTMPDIR can put the test executable on another
+	// volume, and a Windows hard link needs both paths on the same one.
+	image, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
 	worker := filepath.Join(root, "hel.exe")
-	if err := os.Link(self, worker); err != nil {
+	if err := os.WriteFile(worker, image, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	digest, err := workerstore.WindowsFileDigest(worker)
