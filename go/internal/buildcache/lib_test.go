@@ -212,3 +212,15 @@ func symlink(t *testing.T, target, link string) {
 func fakeMbxScript(version string) string {
 	return "#!/bin/sh\nprintf 'mbx " + version + "\\n'\n"
 }
+
+// skipLocalLinuxCacheHostOnWindows skips a test that plays this machine as
+// a Linux cache host (a local Podman or Docker engine's host, CacheHost{}).
+// A Windows controller's own machine is Windows (CacheHost.Platform), and
+// the shared mbx cache requires a Linux host, a requirement #1293 keeps;
+// the same paths on an SSH Linux host run on Windows.
+func skipLocalLinuxCacheHostOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("#1293: plays this machine as a Linux cache host, which a Windows controller's own machine is not; the shared mbx cache requires a Linux host")
+	}
+}
