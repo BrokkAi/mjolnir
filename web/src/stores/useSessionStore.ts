@@ -759,7 +759,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   noteDestroyRequested: id => {
-    set(state => dropSessionDetail(state, id));
+    // An accepted destroy changes what the catalogs list; a 404 refreshes lists through
+    // `missingEpoch` instead, so a repeated 404 for a session already missing refreshes nothing.
+    set(state => {
+      const row = selectSessionRow(state, id);
+      return { ...dropSessionDetail(state, id), sessionRemovalEpoch: state.sessionRemovalEpoch + 1, ...catalogEpochs(state, row ? [row] : [], !row, []) };
+    });
   },
 
   noteConversationVersion: (id, version) =>
@@ -884,9 +889,9 @@ function clearMissing(missing: Record<string, true>, ids: string[]): Record<stri
   return next;
 }
 
+/** Drop the session's cached row and revoke its request; lists are not this helper's business. */
 function dropSessionDetail(state: SessionState, id: string) {
-  const row = selectSessionRow(state, id);
   const details = { ...state.details };
   putDetail(details, id, { epoch: ++lastDetailEpoch, pins: details[id]?.pins }, Boolean(state.sessionsById[id]));
-  return { details, onDemandOrder: state.onDemandOrder.filter(key => key !== id), sessionRemovalEpoch: state.sessionRemovalEpoch + 1, ...catalogEpochs(state, row ? [row] : [], !row, []) };
+  return { details, onDemandOrder: state.onDemandOrder.filter(key => key !== id) };
 }

@@ -423,6 +423,27 @@ it('does not refresh a new search because a 404 landed with the query change', a
   expect(queries.filter(q => q === 'b')).toHaveLength(1);
 });
 
+it('refreshes lists once when a session goes missing, not again on a repeated 404', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  const row = liveRow('s1', { lifecycle: 'suspended' });
+  let pageReads = 0;
+  mockFetch({
+    '/api/v1/viewer/sessions': () => {
+      pageReads += 1;
+      return jsonResponse({ sessions: pageReads === 1 ? [row] : [], total: pageReads === 1 ? 1 : 0, has_more: false });
+    },
+    '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'suspended' }));
+  await waitFor(() => expect(result.current.rows).toHaveLength(1));
+  await act(async () => { await useSessionStore.getState().ensureSessionDetail('s1').catch(() => {}); });
+  await waitFor(() => expect(pageReads).toBe(2));
+  // Retrying a session already known missing and getting another 404 changes no list.
+  await act(async () => { await useSessionStore.getState().ensureSessionDetail('s1', { force: true }).catch(() => {}); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(pageReads).toBe(2);
+});
+
 it('keeps the catalog row of a missing session while the stream still holds it', async () => {
   const row = liveRow('s1', { lifecycle: 'suspended' });
   useSessionStore.getState().applySnapshot(snapshot([row], { sequence: 1 }));
