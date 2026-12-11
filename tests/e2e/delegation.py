@@ -365,11 +365,11 @@ def main():
             'session_id = __import__("uuid").uuid4().hex',
         )
         # Hard-won: cdb6971bc: the fixture kept child role text in the first user prompt.
-        initialize_anchor = '            "protocolVersion": 1,\n'
+        initialize_anchor = '        result = {"protocolVersion": 1, "_meta": meta}\n'
         assert initialize_anchor in script
         script = script.replace(
             initialize_anchor,
-            initialize_anchor + '            "agentCapabilities": {"sessionCapabilities": {"systemPrompt": {}}},\n',
+            initialize_anchor + '        result["agentCapabilities"] = {"sessionCapabilities": {"systemPrompt": {}}}\n',
             1,
         )
         open_anchor = '    elif method in ("session/new", "session/load"):\n'
@@ -441,8 +441,12 @@ def main():
             "def report_execution(status, goal_cleared=False):",
             "def report_execution(status, goal_cleared=True):",
         )
+        # A second report anywhere in the fixture would take this code too,
+        # at whatever indentation it has, and regroup the lines after it.
+        running_anchor = '        report_execution("running")'
+        assert script.count(running_anchor) == 1, script.count(running_anchor)
         script = script.replace(
-            '        report_execution("running")',
+            running_anchor,
             '        report_execution("running")\n'
             '        with open(os.path.join(os.environ["CODEX_HOME"], "fixture-prompt.jsonl"), "a") as marker:\n'
             '            marker.write(json.dumps(blocks) + "\\n")\n'

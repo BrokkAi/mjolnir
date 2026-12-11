@@ -12,7 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func TestWindowsClaudeProfileDoesNotAdvertiseUnavailableIntegrations(t *testing.T) {
+func TestWindowsClaudeProfileRegistersIntegrations(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, ".local", "share", "hel", "workers", "session")
 	home := filepath.Join(base, ".local", "share", "hel", "profiles", "session")
@@ -41,24 +41,30 @@ func TestWindowsClaudeProfileDoesNotAdvertiseUnavailableIntegrations(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if registered || boundary {
+	if !registered || !boundary {
 		t.Fatalf("integration availability: MCP=%v hook=%v", registered, boundary)
 	}
-	if got := steeringDeliveryModeForHarness(core.HarnessKindClaude, boundary); got != SteeringDeliveryModeHookTurnEnd {
+	if got := steeringDeliveryModeForHarness(core.HarnessKindClaude, boundary); got != SteeringDeliveryModeHookPostToolBatch {
 		t.Fatalf("steering mode = %v", got)
 	}
-	for _, name := range []string{"settings.json", ".claude.json"} {
-		body, err := os.ReadFile(filepath.Join(home, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(body), "mj-") || strings.Contains(string(body), "mailbox-hook") {
-			t.Fatalf("%s advertises integration: %s", name, body)
-		}
+	settings, err := os.ReadFile(filepath.Join(home, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	if !strings.Contains(string(settings), "mailbox-hook") || !strings.Contains(string(settings), "hel.exe") {
+		t.Fatalf("Claude mailbox hook is missing: %s", settings)
+	}
+	profile, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(profile), "mj-agents") {
+		t.Fatalf("Claude agent registration missing: %s", profile)
+	}
+
 }
 
-func TestWindowsCodexAndKimiProfilesDoNotAdvertiseUnavailableIntegrations(t *testing.T) {
+func TestWindowsCodexAndKimiProfilesRegisterIntegrations(t *testing.T) {
 	for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindKimi} {
 		t.Run(harness.ID(), func(t *testing.T) {
 			base := t.TempDir()
@@ -84,24 +90,24 @@ func TestWindowsCodexAndKimiProfilesDoNotAdvertiseUnavailableIntegrations(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			if registered || boundary {
+			if !registered || boundary {
 				t.Fatalf("integration availability: MCP=%v hook=%v", registered, boundary)
 			}
 			if _, ok := config.Environment[subagentsCodexConfigEnv]; ok {
 				t.Fatal("Codex hook configured")
 			}
-			for _, name := range []string{"config.toml", "mcp.json"} {
-				body, err := os.ReadFile(filepath.Join(home, name))
-				if os.IsNotExist(err) {
-					continue
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				if strings.Contains(string(body), "mj-agents") || strings.Contains(string(body), "mj-util") || strings.Contains(string(body), "mj-review") || strings.Contains(string(body), "mailbox-hook") {
-					t.Fatalf("%s advertises integration: %s", name, body)
-				}
+			name := "config.toml"
+			if harness == core.HarnessKindKimi {
+				name = "mcp.json"
 			}
+			body, err := os.ReadFile(filepath.Join(home, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(body), "mj-agents") || !strings.Contains(string(body), "hel.exe") {
+				t.Fatalf("%s lacks the agent registration: %s", name, body)
+			}
+
 		})
 	}
 }

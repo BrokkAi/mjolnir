@@ -1345,6 +1345,25 @@ func UnlinkHostBareProfileHome(executor core.CommandExecutor, locator *core.Targ
 // settings must not inherit the source's.
 func ClearProfileConfiguration(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, home string, harness core.HarnessKind) error {
 	paths, protectedPaths := ProfileClearSpec(harness)
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		if windows.Local() {
+			return core.ClearWindowsProfile(home, paths, protectedPaths)
+		}
+		root, err := core.WorkerRoot(locator, sessionID)
+		if err != nil {
+			return err
+		}
+		args := []string{"clear-windows-profile", "--home", home}
+		for _, path := range paths {
+			args = append(args, "--clear", path)
+		}
+		for _, path := range protectedPaths {
+			args = append(args, "--protected", path)
+		}
+		command := windows.WorkerCommand(core.SshTrafficClassControl, root, args).WithPurpose("replace profile configuration while retaining native state")
+		_, err = targets.ExecuteChecked(executor, command)
+		return err
+	}
 	var script strings.Builder
 	script.WriteString("set -eu\n")
 	if locator.Kind == core.TargetsTargetLocatorSshHostBare {
@@ -1413,6 +1432,24 @@ func InstallReloadCandidate(executor core.CommandExecutor, locator *core.Targets
 		SharedPaths: staged.SharedPaths,
 	}); err != nil {
 		return err
+	}
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		body, err := os.ReadFile(manifest)
+		if err != nil {
+			return rustIOError(err)
+		}
+		destination := core.JoinForSSH(core.SshHostOsWindows, root, "manifest.json")
+		if windows.Local() {
+			return core.AtomicWrite(destination, body)
+		}
+		args := []string{"write-private-file", "--path", destination, "--size", strconv.Itoa(len(body))}
+		command := windows.WorkerCommand(core.SshTrafficClassBulk, workerRoot, args).WithPurpose("upload reload candidate manifest").WithSensitiveStdin(body)
+		output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		_, err = core.CheckedCommandOutput(&command, output)
+		return WindowsPrivateWriteError(err)
 	}
 	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, []string{
 		"sh", "-c", "umask 077; exec cat > \"$1\"", "mj-reload-manifest", root + "/manifest.json",

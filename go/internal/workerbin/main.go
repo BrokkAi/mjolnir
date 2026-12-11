@@ -210,7 +210,11 @@ type workerCommandPrepareHarness struct {
 }
 
 // workerCommandEnsureDirectory creates a target directory.
-type workerCommandEnsureDirectory struct{ path string }
+type workerCommandEnsureDirectory struct {
+	path          string
+	printAbsolute bool
+	excludeIn     *string
+}
 
 // workerCommandWritePrivateFile atomically installs private bytes from stdin.
 type workerCommandWritePrivateFile struct {
@@ -483,6 +487,7 @@ func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
 func (workerCommandEnsureDirectory) isWorkerCommand()        {}
+func (workerCommandClearWindowsProfile) isWorkerCommand()    {}
 func (workerCommandWritePrivateFile) isWorkerCommand()       {}
 func (workerCommandWindowsStore) isWorkerCommand()           {}
 func (workerCommandLaunch) isWorkerCommand()                 {}
@@ -906,7 +911,20 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return worker.PrepareManagedHarness(ctx, launch)
+	case workerCommandClearWindowsProfile:
+		return core.ClearWindowsProfile(command.home, command.clear, command.protected)
 	case workerCommandEnsureDirectory:
+		if command.printAbsolute || command.excludeIn != nil {
+			absolute, err := core.PrepareSubagentReportDirectory(command.path, command.excludeIn)
+			if err != nil {
+				return err
+			}
+			if command.printAbsolute {
+				_, err = fmt.Fprintln(os.Stdout, absolute)
+				return err
+			}
+			return nil
+		}
 		return os.MkdirAll(command.path, 0700)
 	case workerCommandWritePrivateFile:
 		return writePrivateFile(command.path, command.size, os.Stdin)

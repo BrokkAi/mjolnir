@@ -6585,6 +6585,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "Creating Windows sub-agents with report folders and waking parked Windows sub-agents are temporarily unavailable.": {
+      "in": [
+        "internal/core/windows_child_gate.go"
+      ]
+    },
     "Creating session": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -16730,6 +16735,11 @@
     "This Grok Build version does not expose compatible plan/default modes.": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses, except starting sub-agents with report folders and waking parked sub-agents. Codex receives mailbox messages at the end of a turn. The pre-push review gate, Git sandbox, and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This action is available in the web viewer.": {

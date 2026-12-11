@@ -28,16 +28,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// What a Windows session does not have, said once when it is created.
-const windowsDirectCheckoutNotice = "This Windows session runs directly in the selected checkout, not in a managed clone. " +
-	"It has no pre-push review gate, no git sandbox or `gh` rules, and no Mjolnir MCP tools " +
-	"(sub-agents, utility and history tools, mailbox hooks)."
-
 // The notice a new session on template gets about the checkout it runs in:
 // the Windows one, which also covers the missing review gate, or none.
 func directCheckoutNotice(template core.TargetTemplate) (string, bool) {
 	if template.HostOS().IsWindows() {
-		return windowsDirectCheckoutNotice, true
+		return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses, except starting sub-agents with report folders and waking parked sub-agents. Codex receives mailbox messages at the end of a turn. The pre-push review gate, Git sandbox, and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 	}
 	return "", false
 }

@@ -208,10 +208,16 @@ func (c *Controller) SessionExportLayout(sessionID string, executor core.Command
 	var repositories []checkpoint.CheckpointRepositorySpec
 	if projectDirectory, hasProjectDirectory := checkout.ProjectDirectory(); hasProjectDirectory {
 		parent, ok := core.HostPathParent(projectDirectory)
+		if _, windows := targets.WindowsTargetOf(&backend); windows {
+			parent, ok = core.ProjectParent(projectDirectory)
+		}
 		if !ok {
 			return SessionExportLayout{}, errors.New("bare project directory has no parent")
 		}
 		destination, ok := core.HostPathFileName(projectDirectory)
+		if _, windows := targets.WindowsTargetOf(&backend); windows {
+			destination, ok = core.ProjectFileName(projectDirectory)
+		}
 		if !ok {
 			return SessionExportLayout{}, errors.New("bare project directory cannot be the filesystem root")
 		}

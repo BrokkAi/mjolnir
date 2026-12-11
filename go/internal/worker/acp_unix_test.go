@@ -470,7 +470,7 @@ for line in sys.stdin:
 // session's `mcp__mj_agents__*` tools disappeared after the first daemon or
 // bridge restart (#1085).
 func TestARelaunchedCodexSessionKeepsDelegationAndHistoryTools(t *testing.T) {
-	skipOnWindows(t, windowsLacksWorkerIntegrations)
+	skipOnWindows(t, windowsPosixIntegrationFixture)
 	temp := t.TempDir()
 	marker := filepath.Join(temp, "second-bridge")
 	opens := filepath.Join(temp, "opens.txt")
@@ -598,7 +598,7 @@ for line in sys.stdin:
 
 // Hard-won: bd326e2bb: Bridge startup and recovery can exceed five seconds under parallel I/O load.
 func TestDeadBridgeAfterSessionStartReloadsTheNativeSession(t *testing.T) {
-	skipOnWindows(t, windowsLacksWorkerIntegrations)
+	skipOnWindows(t, windowsPosixIntegrationFixture)
 	temp := t.TempDir()
 	marker := filepath.Join(temp, "second-bridge")
 	script := filepath.Join(temp, "dying_acp.py")

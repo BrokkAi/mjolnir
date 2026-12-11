@@ -1165,9 +1165,9 @@ func (t *lifecycleTask) run() {
 		}
 		switch {
 		case stopped && !cancelledForFailure:
-			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", detail)
+			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "error", detail)
 		case cancelledForFailure || (moved.value.Outcome == "failed" && !cancelled):
-			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", detail)
+			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", detail)
 		case moved.value.Outcome == "cancelled":
 			// The outcome keeps only the error's text, not whether it was a
 			// pure cancellation, so every cancelled Move reports its text at
@@ -1176,9 +1176,9 @@ func (t *lifecycleTask) run() {
 			if moved.value.Error != nil {
 				text = *moved.value.Error
 			}
-			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", text)
+			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", text)
 		case cancelled:
-			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", detail)
+			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", detail)
 		}
 	}
 	var failureNotice *l10n.Message
