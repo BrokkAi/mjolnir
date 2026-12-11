@@ -48,7 +48,7 @@ func TestArchivePreviewExcludesUnchangedCleanupBlocker(t *testing.T) {
 	session.ProjectDirectory = &temporary
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(temporary, id)}
 	blocker := fmt.Sprintf("deferred target cleanup failed: session %s retained a non-Podman target after stopping", id)
-	session.LastError = &blocker
+	session.SetLastFailure(core.SessionFailureDeferredCleanup, blocker)
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestArchivePreviewExcludesUnchangedCleanupBlocker(t *testing.T) {
 		if blocked.ReclaimableSessions != 0 {
 			t.Fatalf("an unchanged cleanup blocker is reclaimable: %+v", blocked)
 		}
-		session.LastError = nil
+		session.LastError, session.LastFailure = nil, nil
 		if err := store.SaveLifecycleSession(&session); err != nil {
 			t.Fatal(err)
 		}
