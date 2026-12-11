@@ -162,7 +162,9 @@ func Rates(model string) ([4]uint64, bool) {
 		return [4]uint64{3000, 15000, 300, 3000}, true
 	case "kimi-k2.7-code":
 		return [4]uint64{950, 4000, 190, 950}, true
-	case "kimi-k2.7-code-highspeed":
+	// Kimi Code serves K2.7 Code Highspeed as kimi-for-coding-highspeed
+	// (https://www.kimi.com/code/docs/en/kimi-code/models, 2026-12-11).
+	case "kimi-k2.7-code-highspeed", "kimi-code/kimi-for-coding-highspeed":
 		return [4]uint64{1900, 8000, 380, 1900}, true
 	case "kimi-k2.6":
 		return [4]uint64{950, 4000, 160, 950}, true
