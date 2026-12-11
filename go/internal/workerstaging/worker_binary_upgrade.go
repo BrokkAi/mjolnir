@@ -201,7 +201,7 @@ func (p *PreparedWorkerBinary) Name() string { return p.name }
 // (Rust: Drop).
 func (p *PreparedWorkerBinary) Close() {
 	if p.cleanupNeeded {
-		if _, err := targets.ExecuteChecked(p.executor, p.cleanup); err != nil {
+		if _, err := targets.ExecuteChecked(core.NewShutdownOnly(p.executor), p.cleanup); err != nil {
 			slog.Warn("worker binary staging cleanup failed", "error", err.Error(), "staging", p.name)
 		}
 		p.cleanupNeeded = false

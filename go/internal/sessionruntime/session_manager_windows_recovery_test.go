@@ -22,6 +22,7 @@ type unresponsiveRecoveryExecutor struct {
 	gate                                           *core.RecoveryGate
 	id                                             string
 	installedDigest                                string
+	digestCalls                                    int
 	missingAfterPublish, checkPermit               bool
 	published, staged, linked, promoted, restarted bool
 }
@@ -230,6 +231,10 @@ func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.
 	case "detect target platform":
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 	case "test installed digest":
+		e.digestCalls++
+		if e.installedDigest != "" && e.digestCalls > 1 {
+			return core.CommandOutput{}, errors.New("digest read under admission")
+		}
 		if e.installedDigest != "" {
 			return core.CommandOutput{Stdout: []byte(e.installedDigest)}, nil
 		}
@@ -260,7 +265,7 @@ func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.
 	return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
 }
 
-func TestWindowsUnresponsiveRecoveryCurrentBinaryNeedsNoPreparation(t *testing.T) {
+func TestWindowsRecoveryCurrentBinaryUsesPreparedDecision(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "worker")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -274,12 +279,12 @@ func TestWindowsUnresponsiveRecoveryCurrentBinaryNeedsNoPreparation(t *testing.T
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: "workspace/" + id, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: locator, SessionID: id, InstalledDigest: core.NewCommandSpec("unused", nil).WithPurpose("test installed digest")}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: &locator, WindowsProbeRoot: "worker", BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
-	fixture := &unresponsiveRecoveryExecutor{installedDigest: digest}
-	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, true, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	fixture := &observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{installedDigest: digest, published: true}, answers: []string{"dead", "dead"}}
+	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		fixture.CancellableProcessExecutor = executor
 		return fixture
 	})
-	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedUnresponsive || !fixture.restarted || fixture.published {
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !fixture.restarted || fixture.digestCalls != 1 || fixture.staged {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
 	}
 }
