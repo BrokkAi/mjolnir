@@ -47,6 +47,10 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Proposed (awaiting user decision): remove the per-digest download gate so a stalled download does not hold another caller; cancellation of each caller's HTTP transfer and cache-lock wait remains tracked by #2011.
+  Date/Author: 2026-12-11, parent recommendation after #2012 round 9 review.
+
+
 - Decision: local Windows recovery scans executable digests with cancellation; local destroy returns cancellation, timeout and unrelated control failures before deleting files. The pre-existing non-cancellable recursive removal of local worker and profile trees is deferred to #2036.
   Date/Author: 2026-12-11, parent after #2012 round 8 review.
 

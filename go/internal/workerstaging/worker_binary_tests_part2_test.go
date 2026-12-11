@@ -15,6 +15,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -353,6 +356,52 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 	})
 	_, err = snapshot.Resolve("x86_64", WorkerBinaryRequirementWindows)
 	requireErrorContains(t, err, "has build 3.3.0")
+}
+
+// A cancelled caller does not queue behind another same-digest download.
+// Its own HTTP request is still uncancellable, tracked separately by #2011.
+func TestCancelledCallerDoesNotWaitForAnotherWorkerDownload(t *testing.T) {
+	const child = "MJ_DOWNLOAD_NO_GATE_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).IsolatedStore(t.TempDir()).Env(child, "1").Run()
+		return
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "first" {
+			close(started)
+			<-release
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	first := make(chan error, 1)
+	digest := strings.Repeat("d", 64)
+	go func() { _, err := DownloadWorker(server.URL+"?first", digest, "test"); first <- err }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("first download did not start")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	second := make(chan error, 1)
+	go func() { <-ctx.Done(); _, err := DownloadWorker(server.URL+"?second", digest, "test"); second <- err }()
+	select {
+	case err := <-second:
+		if err == nil || !strings.Contains(err.Error(), "503") {
+			close(release)
+			t.Fatalf("second download: %v", err)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		<-first
+		t.Fatal("cancelled caller waited on first download")
+	}
+	close(release)
+	<-first
 }
 
 func TestWarmURLPinRejectsCorruptionWithValidStamp(t *testing.T) {

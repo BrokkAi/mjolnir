@@ -383,7 +383,6 @@ func binarySelectFromUTF8(text []byte) (string, error) {
 }
 
 var verifiedRemoteWorkers sync.Map
-var remoteWorkerChecks sync.Map
 
 func remoteWorkerKey(root, digest string) string {
 	return filepath.Join(root, strings.ToLower(digest), "hel")
@@ -406,9 +405,6 @@ func DownloadWorker(url, expectedSHA256, triple string) (string, error) {
 	if remoteWorkerVerified(root, expectedSHA256) {
 		return remoteWorkerKey(root, expectedSHA256), nil
 	}
-	gate, _ := remoteWorkerChecks.LoadOrStore(remoteWorkerKey(root, expectedSHA256), &sync.Mutex{})
-	gate.(*sync.Mutex).Lock()
-	defer gate.(*sync.Mutex).Unlock()
 	if remoteWorkerVerified(root, expectedSHA256) {
 		return remoteWorkerKey(root, expectedSHA256), nil
 	}
