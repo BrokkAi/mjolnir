@@ -339,11 +339,11 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 		return nil
 	}
 	for _, path := range paths {
-		uses, err := harnessinstall.UsesEnvNode(path)
+		entrypoint, err := harnessinstall.ReadNodeEntrypoint(path)
 		if err != nil {
 			return err
 		}
-		if !uses {
+		if !entrypoint.Uses {
 			continue
 		}
 		node, err := harnessinstall.SelectNodeRuntimeFor(ctx, launch.harness, launch.environment, policy, harnessinstall.NodeInterpreter, false)
@@ -431,13 +431,14 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	bridgeUsesNode, err := harnessinstall.UsesEnvNode(launch.Spec.Command)
+	bridgeEntrypoint, err := harnessinstall.ReadNodeEntrypoint(launch.Spec.Command)
 	if err != nil {
 		return err
 	}
 	type provider struct {
 		name       string
 		entrypoint string
+		node       harnessinstall.NodeEntrypoint
 	}
 	var providers []provider
 	for _, name := range harnessProviderVariables(launch) {
@@ -445,15 +446,15 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 		if !ok {
 			continue
 		}
-		uses, err := harnessinstall.UsesEnvNode(path)
+		entrypoint, err := harnessinstall.ReadNodeEntrypoint(path)
 		if err != nil {
 			return err
 		}
-		if uses {
-			providers = append(providers, provider{name: name, entrypoint: path})
+		if entrypoint.Uses {
+			providers = append(providers, provider{name: name, entrypoint: path, node: entrypoint})
 		}
 	}
-	if !bridgeUsesNode && len(providers) == 0 {
+	if !bridgeEntrypoint.Uses && len(providers) == 0 {
 		return nil
 	}
 	if launch.managedNode == nil {
@@ -463,8 +464,8 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	if !filepath.IsAbs(node) {
 		return errors.New("bridge Node executable is not absolute")
 	}
-	if bridgeUsesNode {
-		launch.Spec.Args = slices.Insert(launch.Spec.Args, 0, launch.Spec.Command)
+	if bridgeEntrypoint.Uses {
+		launch.Spec.Args = slices.Insert(launch.Spec.Args, 0, bridgeEntrypoint.Argv(launch.Spec.Command)...)
 		launch.Spec.Command = node
 	}
 	root := filepath.Join(setup, "node-entrypoints")
@@ -482,7 +483,11 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	}
 	for _, provider := range providers {
 		path := filepath.Join(root, provider.name)
-		script := fmt.Sprintf("#!/bin/sh\nexec %s %s \"$@\"\n", core.PosixQuote(node), core.PosixQuote(provider.entrypoint))
+		var words []string
+		for _, word := range provider.node.Argv(provider.entrypoint) {
+			words = append(words, core.PosixQuote(word))
+		}
+		script := fmt.Sprintf("#!/bin/sh\nexec %s %s \"$@\"\n", core.PosixQuote(node), strings.Join(words, " "))
 		// The shared writer never holds a writable descriptor in this
 		// multithreaded process, so a concurrent fork cannot make the
 		// published launcher fail with ETXTBSY.

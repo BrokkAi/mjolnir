@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Ported the existing utility HTTP fetch, redirect, decoding and cache tests to native Windows and fixed least-recently-used ordering when clock readings tie; live tool checks remain pending.
+
 - [ ] (2026-12-11) Speculative launcher check-in option keeps Git configuration and identity under the login budget, then performs only recorded launcher store work in the cancellable deadline-free step. Awaiting the user’s decision.
 
 - [ ] (2026-12-11) Launcher preparation reports its own step; Windows store-lock waits have no deadline and cancel with preparation. The live harness and enforcement checks remain pending.
@@ -41,6 +43,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Surprises & Discoveries
+
+- Observation: Windows can give consecutive utility cache accesses equal clock readings, so timestamp-only eviction can remove the entry just used. One lock-owned sequence now orders cache accesses; wall time still determines expiry.
 
 - Observation: Windows private profiles now pass ownership checks, so the whole harness integration profile phase and staged `gh` rules stay behind the same readiness predicate. Audit: `.mj/agents/79cc29417dfe786cd8d042d9b279e3b5/profile-gate-audit.md`.
 

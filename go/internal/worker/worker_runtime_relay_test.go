@@ -890,6 +890,14 @@ func TestCredentialFreeGitAndGhDoNotRecoverHostOrRefreshedCredentials(t *testing
 		"GH_TOKEN":          "stale-secret",
 		"GITHUB_TOKEN":      "stale-secret",
 	}
+	if runtime.GOOS == "windows" {
+		// A session always has the person's system variables. Windows OpenSSH
+		// reads %ProgramData%\ssh\ssh_config and exits 255 without a word when
+		// the variable is missing, so `git-ssh -G` below needs it.
+		for _, name := range []string{"SystemRoot", "ProgramData"} {
+			environment[name] = os.Getenv(name)
+		}
+	}
 	if _, err := core.WriteGithubToken(filepath.Join(worker, "github-token"), []byte("stale-secret")); err != nil {
 		t.Fatal(err)
 	}
@@ -944,7 +952,7 @@ func TestCredentialFreeGitAndGhDoNotRecoverHostOrRefreshedCredentials(t *testing
 		} {
 			ssh := invoke(launcherPath(filepath.Join(worker, "bin"), launcherGitSSH), []string{"-G", "-F", sshConfig, alias.name}, nil)
 			if !ssh.Status.Success() {
-				t.Fatalf("git-ssh -G failed: %s", fromUTF8Lossy(ssh.Stderr))
+				t.Fatalf("git-ssh -G exited %d: stdout=%q stderr=%q", ssh.Status.ExitCode(), fromUTF8Lossy(ssh.Stdout), fromUTF8Lossy(ssh.Stderr))
 			}
 			settings := string(ssh.Stdout)
 			var setting string
@@ -8173,7 +8181,18 @@ func TestAcpSupervisorTerminatesDescendantsWhenParentInputEnds(t *testing.T) {
 			case err := <-readiness:
 				runtimeRelayMust(t, err)
 			case <-task.Done():
-				t.Fatalf("the supervisor stopped before its descendant was ready: %s", runtimeRelayTaskEnding(task))
+				// With a broken output or an exiting leader the supervisor ends as
+				// soon as the descendant is ready, so the task can be done before
+				// the readiness check has looked. Only readiness that never comes
+				// is a failure.
+				select {
+				case err := <-readiness:
+					if err != nil {
+						t.Fatalf("the supervisor stopped (%s) and its descendant was not ready: %v", runtimeRelayTaskEnding(task), err)
+					}
+				case <-time.After(ioTimeout):
+					t.Fatalf("the supervisor stopped before its descendant was ready: %s", runtimeRelayTaskEnding(task))
+				}
 			case <-time.After(ioTimeout):
 				t.Fatal("timed out waiting for descendant readiness")
 			}
