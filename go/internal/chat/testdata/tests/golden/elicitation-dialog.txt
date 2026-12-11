@@ -256,6 +256,23 @@ with Dragonfly after Memcached: second click lands on "○ Dragonfly"; Ok({"ques
 Enter on Memcached, nothing picked, Other blank: Ok({"question_0": String("Memcached")})
 Enter on Memcached, nothing picked, Other holds Valkey: Ok({"question_0_custom": String("Valkey")})
 
+=== ordinary required single-select Enter picks the cursor option (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│Required choice (required)                                                                        │
+│Choose one option.                                                                                │
+│                                                                                                  │
+│Choose an architecture                                                                            │
+│○ Alpha                                                                                           │
+│○ Beta                                                                                            │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│  Answer & Next     Previous     Cancel                                                           │
+│                                                                                                  │
+│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter on Alpha, nothing picked: Some(Accept { content: {"question_0": String("alpha")} })
+
 === Claude permission form uses the same three actions (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
 │Permission (required)                                                                             │
@@ -272,6 +289,24 @@ Enter on Memcached, nothing picked, Other holds Valkey: Ok({"question_0_custom":
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 skip: Ok(Decline)
+
+=== Claude permission requires a deliberate pick (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│Permission (required)                                                                             │
+│                                                                                                  │
+│Claude Code requests permission:                                                                  │
+│Run cargo test                                                                                    │
+│○ Yes                                                                                             │
+│○ Yes, and don't ask again for `cargo test` commands                                              │
+│○ No                                                                                              │
+│                                                                                                  │
+│                                                                                                  │
+│  Answer & Next     Previous     Cancel                                                           │
+│                                                                                                  │
+│Permission is required                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter with nothing picked: response=None, error="Permission is required"
+Space then Enter: Some(Accept { content: {"choice": String("allow-once")} })
 
 === persistent permission form uses the same three actions (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
@@ -562,7 +597,7 @@ action: Some(Accept { content: {"feedback": String("add a regression test"), "qu
 display fields=3
 
 === paired custom answer advances to question two of three (100x30) ===
-╭ × Question 2/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
+╭ × Question 2/3 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
 │Question 2                                                                                        │
 │Prompt 2                                                                                          │
 │                                                                                                  │
@@ -595,7 +630,7 @@ display fields=3
 display fields=3
 
 === last question keeps the same three actions (100x20) ===
-╭ × Question 3/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
+╭ × Question 3/3 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
 │Question 3                                                                                        │
 │Prompt 3                                                                                          │
 │                                                                                                  │
@@ -617,12 +652,12 @@ display fields=3
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === previous returns to the confirmed answer (100x20) ===
-╭ × Question 2/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
+╭ × Question 2/3 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
 │Question 2                                                                                        │
 │Prompt 2                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
-│○ Alpha                                                                                           │
+│● Alpha                                                                                           │
 │    Choose alpha                                                                                  │
 │○ Beta                                                                                            │
 │○ Other                                                                                           │

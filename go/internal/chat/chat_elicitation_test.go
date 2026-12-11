@@ -749,6 +749,18 @@ func TestGoldenElicitationDialog(t *testing.T) {
 		"Enter on Memcached, nothing picked, Other holds Valkey: " + pageAnswer(written),
 	})
 
+	ordinary := elRequest(core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{
+		{Value: "alpha", Title: "Alpha"},
+		{Value: "beta", Title: "Beta"},
+	}}, true)
+	ordinary.Fields[0].Title = "Required choice"
+	ordinary.Fields[0].Description = elText("Choose one option.")
+	ordinaryDialog := newElicitationDialog(ordinary)
+	ordinaryBuffer := elRenderedInPane(ordinaryDialog, 100, 14)
+	ordinaryResponse := elKey(ordinaryDialog, tea.KeyEnter, 0)
+	elAppendGoldenState(&output, "ordinary required single-select Enter picks the cursor option", ordinaryBuffer,
+		[]string{"Enter on Alpha, nothing picked: " + elOptionResponseDebug(ordinaryResponse)})
+
 	// Tool permissions share the three form actions; rejection is chosen
 	// from their permission options. Preserve the harness response
 	// semantics for one-time rejection and persistent network rules.
@@ -791,6 +803,22 @@ func TestGoldenElicitationDialog(t *testing.T) {
 		skip, skipErr := dialog.req.HarnessResponse(core.ElicitationResponse{Action: core.ElicitationResponseDecline})
 		elAppendGoldenState(&output, c.label, elRenderedInPane(dialog, 100, 14),
 			[]string{"skip: " + elResultResponseDebug(skip, skipErr)})
+		if c.skip {
+			unpicked := newElicitationDialog(request)
+			unpickedSubmit := elKey(unpicked, tea.KeyEnter, 0)
+			errorText := "none"
+			if unpicked.error != nil {
+				errorText = *unpicked.error
+			}
+			picked := newElicitationDialog(request)
+			elKey(picked, ' ', 0)
+			pickedSubmit := elKey(picked, tea.KeyEnter, 0)
+			steps := []string{
+				"Enter with nothing picked: response=" + elOptionResponseDebug(unpickedSubmit) + ", error=" + core.RustDebugString(errorText),
+				"Space then Enter: " + elOptionResponseDebug(pickedSubmit),
+			}
+			elAppendGoldenState(&output, "Claude permission requires a deliberate pick", elRenderedInPane(unpicked, 100, 14), steps)
+		}
 	}
 
 	smallest := newElicitationDialog(elPairedRequest(1, true))

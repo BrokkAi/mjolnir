@@ -1526,19 +1526,17 @@ func (d *elicitationDialog) picksOnPurpose(display displayField) bool {
 	return display.alongside && single
 }
 
-// pickCursorWhenEmpty: Enter on a page that picks on purpose answers with
-// the pick and the text already there. Only when that answer would be
-// empty, with nothing picked and the text blank, does it take the option
-// under the cursor, as Enter does on any other list.
+// pickCursorWhenEmpty: Enter on a single-select answers with the pick and
+// the text already there. Only when that answer would be empty, with
+// nothing picked and the text blank, does it take the option under the
+// cursor, as Enter does on any other list. A tool permission is never
+// answered this way: approving one takes a deliberate pick.
 func (d *elicitationDialog) pickCursorWhenEmpty() {
 	index := d.focusIndex()
-	if index >= len(d.displayFields) {
+	if d.req.ToolPermission != nil || index >= len(d.displayFields) {
 		return
 	}
 	display := d.displayFields[index]
-	if !d.picksOnPurpose(display) {
-		return
-	}
 	cursor := d.optionCursors[display.field]
 	optionCount, _ := selectOptionCount(&d.req.Fields[display.field])
 	textBlank := true
