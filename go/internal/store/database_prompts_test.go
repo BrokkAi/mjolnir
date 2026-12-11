@@ -90,6 +90,23 @@ func TestPromptWriterQueueAndPersistentConnection(t *testing.T) {
 		done <- err
 	}()
 	<-started
+	// With no prompt waiting to be written, recall does not wait behind an
+	// unrelated write.
+	idle := make(chan error, 1)
+	go func() {
+		_, err := sessionPromptsFrom(context.Background(), database, "session-1")
+		idle <- err
+	}()
+	select {
+	case err := <-idle:
+		dtOK(t, err)
+	case <-time.After(time.Second):
+		close(release)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		t.Fatal("prompt history read waited behind an unrelated write")
+	}
 	returned := make(chan struct{})
 	go func() {
 		EnqueueUserPrompt("session-1", "cmd-1", "first")

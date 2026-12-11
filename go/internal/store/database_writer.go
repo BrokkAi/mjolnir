@@ -71,10 +71,13 @@ type queuedPromptHistory struct {
 }
 
 type DatabaseWriter struct {
-	promptHistoryMu     sync.Mutex
-	promptHistoryQueue  []queuedPromptHistory
-	promptHistoryClosed bool
-	promptHistoryNotify chan struct{}
+	promptHistoryMu    sync.Mutex
+	promptHistoryQueue []queuedPromptHistory
+	// promptHistoryUnwritten counts accepted prompts not yet written, queued
+	// or in the batch being written; a flush with none to wait for returns.
+	promptHistoryUnwritten int
+	promptHistoryClosed    bool
+	promptHistoryNotify    chan struct{}
 
 	id     uint64
 	sender chan databaseWriterMessage
@@ -539,6 +542,9 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 								err = recordUserPromptWithConn(connection, prompt.sessionID, prompt.commandID, prompt.text)
 							}
 						}
+						writer.promptHistoryMu.Lock()
+						writer.promptHistoryUnwritten--
+						writer.promptHistoryMu.Unlock()
 						if prompt.done != nil {
 							prompt.done <- err
 						} else if err != nil {
@@ -628,6 +634,16 @@ func submitPromptHistory(ctx context.Context, label string, item queuedPromptHis
 		writer.promptHistoryMu.Unlock()
 		slot.mu.Unlock()
 		return errors.New("database writer stopped")
+	}
+	if item.flushOnly && writer.promptHistoryUnwritten == 0 {
+		// Every prompt accepted before this flush is already written; do not
+		// wait behind unrelated writes.
+		writer.promptHistoryMu.Unlock()
+		slot.mu.Unlock()
+		return nil
+	}
+	if !item.flushOnly {
+		writer.promptHistoryUnwritten++
 	}
 	writer.promptHistoryQueue = append(writer.promptHistoryQueue, item)
 	select {
