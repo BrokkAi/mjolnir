@@ -6,10 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,75 +16,18 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
 )
 
-var errGPUProcessNotListed = errors.New("process not listed")
-
-func gpuMemory() (uint64, error) {
-	out, err := core.RunCapturingStdout(exec.Command("nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"))
-	if err != nil {
-		return 0, err
+func measureBoundary(phase, input string) {
+	if input == "" {
+		fmt.Printf("phase=%s t=%s pid=%d\n", phase, time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00"), os.Getpid())
+		return
 	}
-	if !out.Status.Success() {
-		return 0, errors.New("nvidia-smi failed")
-	}
-	return gpuProcessMemory(out.Stdout, os.Getpid())
+	fmt.Printf("phase=%s input=%s t=%s pid=%d\n", phase, input, time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00"), os.Getpid())
 }
 
-func gpuProcessMemory(data []byte, pid int) (uint64, error) {
-	var total uint64
-	found := false
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Split(line, ",")
-		if len(fields) != 2 || strings.TrimSpace(fields[0]) != strconv.Itoa(pid) {
-			continue
-		}
-		value, err := strconv.ParseUint(strings.TrimSpace(fields[1]), 10, 64)
-		if err != nil {
-			return 0, err
-		}
-		found = true
-		total += value
-	}
-	if !found {
-		return 0, errGPUProcessNotListed
-	}
-	return total, nil
-}
-
-type gpuPeakSample struct {
-	peak    uint64
-	sampled bool
-	err     error
-}
-
-// sampleGPUPeak excludes queries that start or finish after inference ends.
-func sampleGPUPeak(done <-chan struct{}, query func() (uint64, error)) gpuPeakSample {
-	var result gpuPeakSample
-	for {
-		select {
-		case <-done:
-			return result
-		default:
-		}
-		value, err := query()
-		select {
-		case <-done:
-			return result
-		default:
-		}
-		if err != nil {
-			result.err = err
-			return result
-		}
-		if !result.sampled || value > result.peak {
-			result.peak = value
-		}
-		result.sampled = true
-		select {
-		case <-done:
-			return result
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
+func measureIdle(input string) {
+	measureBoundary("idle_start", input)
+	time.Sleep(5 * time.Second)
+	measureBoundary("idle_end", input)
 }
 
 func measure(args []string) error {
@@ -121,6 +62,7 @@ func measure(args []string) error {
 	if *cpuBundle && provider != "CPU" {
 		return errors.New("--cpu-in-webgpu-bundle requires CPU")
 	}
+	fmt.Printf("pid=%d\n", os.Getpid())
 	factory, err := githubrelevance.NewGuardianEvalScorer(context.Background(), *dir, *model, provider, *cpuBundle)
 	if err != nil {
 		return err
@@ -130,36 +72,19 @@ func measure(args []string) error {
 	if err != nil {
 		return err
 	}
+	measureBoundary("load_start", "")
 	scorer, metadata, err := factory()
 	if err != nil {
 		return err
 	}
+	measureBoundary("load_end", "")
 	runtime.GC()
 	_, after, err := hostMemory()
 	if err != nil {
 		return err
 	}
-	fmt.Printf("provider=%s target=%s\n%s=%.1f\n", metadata.Provider, metadata.Target, metric, float64(int64(after)-int64(before))/(1024*1024))
-	available := true
-	failureReason := func(err error) string {
-		if errors.Is(err, errGPUProcessNotListed) {
-			return "process not listed"
-		}
-		return "nvidia-smi_failed"
-	}
-	unavailable := func(reason string) {
-		if available {
-			available = false
-			fmt.Printf("gpu_memory=unavailable reason=%s\n", reason)
-		}
-	}
-	if _, err := exec.LookPath("nvidia-smi"); err != nil {
-		unavailable("nvidia-smi_not_found")
-	} else if n, err := gpuMemory(); err != nil {
-		unavailable(failureReason(err))
-	} else {
-		fmt.Printf("gpu_mib_after_load=%d\n", n)
-	}
+	fmt.Printf("provider=%s target=%s pid=%d\n%s=%.1f\n", metadata.Provider, metadata.Target, os.Getpid(), metric, float64(int64(after)-int64(before))/(1024*1024))
+	measureIdle("load")
 	request := func(command string) core.GuardianReviewRequest {
 		return core.GuardianReviewRequest{RequestID: "measure", SessionID: "measure", ToolCallID: "measure", Harness: core.HarnessKindCodex, Action: jsonvalue.Object{{Key: "type", Value: "command"}, {Key: "command", Value: command}}, UserInstructions: []string{"Check the repository status."}}
 	}
@@ -208,30 +133,12 @@ func measure(args []string) error {
 			return fmt.Errorf("could not construct %d-token input (got %d)", target, tokens)
 		}
 		var timings []float64
-		var peak uint64
-		sampled := false
+		input := fmt.Sprint(tokens)
+		measureBoundary("run_start", input)
 		for i := 0; i < 21; i++ {
-			done := make(chan struct{})
-			samples := make(chan gpuPeakSample, 1)
 			start := time.Now()
-			if available {
-				go func() { samples <- sampleGPUPeak(done, gpuMemory) }()
-			}
 			result, err := scorer.Score(&r)
-			close(done)
 			elapsed := time.Since(start)
-			if available {
-				sample := <-samples
-				if sample.err != nil {
-					unavailable(failureReason(sample.err))
-				}
-				if sample.sampled {
-					if !sampled || sample.peak > peak {
-						peak = sample.peak
-					}
-					sampled = true
-				}
-			}
 			if err != nil {
 				return err
 			}
@@ -242,28 +149,16 @@ func measure(args []string) error {
 				timings = append(timings, float64(elapsed)/float64(time.Millisecond))
 			}
 		}
+		measureBoundary("run_end", input)
 		slices.Sort(timings)
 		name := "short"
 		if target == 2048 {
-			name = "medium"
+			name = "typical"
 		} else if target == 6099 {
 			name = "long"
 		}
 		fmt.Printf("%s_p50_ms=%.1f %s_p95_ms=%.1f tokens=%d\n", name, timings[9], name, timings[18], tokens)
-		if available {
-			time.Sleep(3 * time.Second)
-			idle, err := gpuMemory()
-			if err != nil {
-				unavailable(failureReason(err))
-			} else {
-				if sampled {
-					fmt.Printf("gpu_mib_peak_%d=%d\n", tokens, peak)
-				} else {
-					fmt.Printf("gpu_mib_peak_%d=unavailable reason=no in-flight sample\n", tokens)
-				}
-				fmt.Printf("gpu_mib_idle_%d=%d\n", tokens, idle)
-			}
-		}
+		measureIdle(input)
 	}
 	return nil
 }
