@@ -1101,8 +1101,16 @@ func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string)
 }
 
 func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest) (startedLifecycle, error) {
-	if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
-		return startedLifecycle{}, err
+	return r.startDestroySessionWithPreparation(ctx, sessionID, branch, kind, index, request, true)
+}
+
+// The phone already accepted its destroy under a hold. It cannot wait for
+// preparation; a missing helper is reported and prepared after that hold ends.
+func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest, prepare bool) (startedLifecycle, error) {
+	if prepare {
+		if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
+			return startedLifecycle{}, err
+		}
 	}
 	requestedSessionID := sessionID
 	return r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID, struct {

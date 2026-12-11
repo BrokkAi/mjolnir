@@ -632,7 +632,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			return retired
 		})
 		creates := len(createIntents)
-		created, err := state.recoverCreates(ctx, createIntents)
+		created, err := state.recoverCreates(ctx, cancellation, createIntents)
 		if err != nil {
 			return startupOwnership{}, err
 		}
@@ -972,7 +972,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		// An accepted origin-delta suspend waits on its worker, which owns the
 		// durable stop request; the next daemon resumes that wait.
 		var upgradeWork *core.UpgradeWork
-		if !loaded.State.Subagents.ContainsKey(sessionID) && !loaded.SuspendWaitIsWorkerOwned(sessionID) {
+		hosts, hostErr := windowsCleanupHosts(ctx, sessionID)
+		deferred := hostErr != nil || len(hosts) != 0
+		if !deferred && !loaded.State.Subagents.ContainsKey(sessionID) && !loaded.SuspendWaitIsWorkerOwned(sessionID) {
 			upgradeWork = startupWork.Clone()
 		}
 		id := sessionID
@@ -981,8 +983,15 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			recoverCtx, stopRecovering := context.WithCancel(ctx)
 			defer stopRecovering()
 			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
-			recovered := recoveryState.recoverSuspension(recoverCtx, id)
-			if recovered != nil && recoveryShutdown.Err() != nil && recoverCtx.Err() != nil {
+			var recovered error
+			if deferred {
+				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverSuspension(ctx, id) })
+			} else {
+				recovered = recoveryState.recoverSuspension(recoverCtx, id)
+			}
+			if recovered != nil && ((recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
+				(deferred && errors.Is(recovered, context.Canceled))) {
+				// A handoff leaves the durable operation for its successor.
 				return struct{}{}
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
@@ -1006,15 +1015,27 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		recoveryState := state
 		recoveryShutdown := cancellation
 		updates := interruptedClose
-		upgradeWork := startupWork.Clone()
+		hosts, hostErr := windowsCleanupHosts(ctx, sessionID)
+		deferred := hostErr != nil || len(hosts) != 0
+		var upgradeWork *core.UpgradeWork
+		if !deferred {
+			upgradeWork = startupWork.Clone()
+		}
 		id := sessionID
 		interruptedCloseTasks = append(interruptedCloseTasks, core.Spawn(func() struct{} {
 			defer upgradeWork.Release()
 			recoverCtx, stopRecovering := context.WithCancel(ctx)
 			defer stopRecovering()
 			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
-			recovered := recoveryState.recoverDestruction(recoverCtx, id)
-			if recovered != nil && recoveryShutdown.Err() != nil && recoverCtx.Err() != nil {
+			var recovered error
+			if deferred {
+				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverDestruction(ctx, id) })
+			} else {
+				recovered = recoveryState.recoverDestruction(recoverCtx, id)
+			}
+			if recovered != nil && ((recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
+				(deferred && errors.Is(recovered, context.Canceled))) {
+				// A handoff leaves the durable operation for its successor.
 				return struct{}{}
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}

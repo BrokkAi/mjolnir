@@ -4269,9 +4269,9 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
 		if _, windows := targets.WindowsTargetOf(locator); windows {
-			output, err := workerstaging.RunWindowsWorkerOperation(executor, locator, []string{"remove-raw-launch-record", "--checkout", projectDirectory, "--session-id", session.ID})
+			output, err := workerstaging.RunWindowsWorkerOperationForRecovery(executor, locator, []string{"remove-raw-launch-record", "--checkout", projectDirectory, "--session-id", session.ID})
 			if err != nil {
-				return fmt.Errorf("remove remote raw launch record; retry destroy: %w", err)
+				return workerstaging.WindowsCleanupPreparationFailure(fmt.Errorf("remove remote raw launch record; retry destroy: %w", err))
 			}
 			if output.Status != 0 {
 				return fmt.Errorf("remote raw launch record removal failed: %s", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
@@ -4420,6 +4420,9 @@ const (
 func (d *DestroyOutcome) cleanup(result error, session *core.SessionRecord, resource string, policy destroyCleanup, executor core.CommandExecutor) (bool, error) {
 	if result == nil {
 		return true, nil
+	}
+	if errors.Is(result, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+		return false, workerstaging.WindowsCleanupPreparationFailure(result)
 	}
 	if policy == destroyCleanupRequired || executor.CancellationRequested() {
 		return false, result

@@ -31,3 +31,16 @@ func PrepareWindowsCleanupWorker(executor core.CommandExecutor, locator *core.Ta
 	_, err = NewWindowsStoreRunner(executor, locator, source)
 	return err
 }
+
+// WindowsCleanupNeedsPreparationCode identifies a retryable cleanup whose
+// daemon build could not start on the host.
+const WindowsCleanupNeedsPreparationCode = "windows_cleanup_needs_preparation"
+
+// WindowsCleanupPreparationFailure adds user guidance while preserving the
+// no-start sentinel for the daemon's background preparation.
+func WindowsCleanupPreparationFailure(err error) error {
+	if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		return err
+	}
+	return core.RefusalPreconditionf("The Windows host needs the current worker build. Mjolnir is preparing it; destroy this session again.").WithCode(WindowsCleanupNeedsPreparationCode).Wrap(err)
+}

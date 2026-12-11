@@ -524,20 +524,23 @@ func (r *RuntimeState) suspendWorkspaceMember(ctx context.Context, sessionID str
 }
 
 func (r *RuntimeState) startSuspendSessionOrigin(ctx context.Context, sessionID string, consent core.SuspendConsent, control LifecycleControl, invocation suspendInvocation) (startedLifecycle, error) {
-	if invocation != suspendInvocationParent {
-		if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
-			return startedLifecycle{}, err
-		}
+	if control.Cancelled.Load() {
+		return startedLifecycle{}, errors.New("phone action cancelled")
+	}
+	// The refusal uses the same persisted controller as the admitted path
+	// and must precede any target contact.
+	loaded, err := blocking(ctx, controller.ControllerLoad)
+	if err != nil {
+		return startedLifecycle{}, err
+	}
+	if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+		return startedLifecycle{}, core.RefusalUnusablef("suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session", sessionID)
 	}
 	origin := core.LifecycleOriginPerson
 	if invocation == suspendInvocationRecovery {
 		origin = core.LifecycleOriginAutomatic
 	}
-	if control.Cancelled.Load() {
-		return startedLifecycle{}, errors.New("phone action cancelled")
-	}
 	var encoded []byte
-	var err error
 	if invocation == suspendInvocationParent || invocation == suspendInvocationPermanentClose {
 		encoded, err = core.SerdeJSON([]any{consent, invocation})
 	} else {
@@ -1616,40 +1619,85 @@ func (r *RuntimeState) resumeStartupCleanups(ctx context.Context, immediately bo
 	// The records are keyed, and a BTreeMap iterates by key.
 	slices.Sort(ids)
 	for _, sessionID := range ids {
-		result, err := r.startAutomaticLifecycle(ctx, sessionID, lifecycleKindStartupCleanup,
-			func(ctx context.Context, _ *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-				return blocking(ctx, func() (daemonLifecycleResult, error) {
-					loaded, err := controller.ControllerLoad()
-					if err != nil {
-						return nil, err
-					}
-					// The decision follows lifecycle admission, so a competing
-					// close or destroy cannot settle this snapshot under us.
-					if current := loaded.State.Sessions.GetShared(sessionID); current == nil || current.State != core.SessionStateStartupCleanup {
-						return daemonLifecycleResultDone{}, nil
-					}
-					executor := controller.FailedLaunchCleanupExecutor()
-					if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, executor); err != nil {
-						return nil, err
-					}
-					return daemonLifecycleResultDone{}, nil
-				})
-			})
-		if err != nil {
-			slog.Debug("startup cleanup admission deferred", "session_id", sessionID, "error", errorChainText(err))
+		windows := withOwner(r, func(owner *runtimeStateOwner) bool {
+			session := owner.controller().State.Sessions.GetShared(sessionID)
+			if session == nil {
+				return false
+			}
+			if session.TargetRuntime != nil {
+				return session.TargetRuntime.HostOS().IsWindows()
+			}
+			template, ok := owner.controller().Config.Targets[session.TargetTemplateID]
+			return ok && template.HostOS().IsWindows()
+		})
+		if !windows {
+			_ = r.startStartupCleanup(ctx, sessionID)
 			continue
 		}
-		state := r
-		completed := result.Clone()
-		goLogged("startup cleanup", func() {
-			defer result.Close()
-			defer completed.Close()
-			if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
-				slog.Warn("failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
+		attempt, refusal := r.sessionGate().TryStart(sessionID, core.BackgroundWorkWorkerPreparation)
+		if refusal != nil {
+			continue
+		}
+		goLogged("prepare Windows startup cleanup", func() {
+			defer attempt.Release()
+			err := afterStartupWindowsCleanupRecovery(ctx, ctx, func(recoveryCtx context.Context) error {
+				hosts, err := windowsCleanupHosts(recoveryCtx, sessionID)
+				if err != nil {
+					return err
+				}
+				executor := core.NewCancellableProcessExecutor(attempt.Cancellation()).WithCancellation(recoveryCtx)
+				if err := prepareWindowsCleanupHostsUsing(recoveryCtx, hosts, executor); err != nil {
+					return err
+				}
+				if attempt.Cancelled() {
+					return context.Canceled
+				}
+				attempt.Release()
+				return r.startStartupCleanup(recoveryCtx, sessionID)
+			})
+			if err != nil && !errors.Is(err, context.Canceled) {
+				slog.Warn("Windows startup cleanup preparation failed; retry in 30s", "session_id", sessionID, "error", err)
 			}
-			state.removeCompletedLifecycle(completed)
 		})
 	}
+}
+
+func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string) error {
+	result, err := r.startAutomaticLifecycle(ctx, sessionID, lifecycleKindStartupCleanup,
+		func(ctx context.Context, _ *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			return blocking(ctx, func() (daemonLifecycleResult, error) {
+				loaded, err := controller.ControllerLoad()
+				if err != nil {
+					return nil, err
+				}
+				// The decision follows lifecycle admission, so a competing
+				// close or destroy cannot settle this snapshot under us.
+				if current := loaded.State.Sessions.GetShared(sessionID); current == nil || current.State != core.SessionStateStartupCleanup {
+					return daemonLifecycleResultDone{}, nil
+				}
+				executor := controller.FailedLaunchCleanupExecutor()
+				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, executor); err != nil {
+					return nil, err
+				}
+				return daemonLifecycleResultDone{}, nil
+			})
+		})
+	if err != nil {
+		slog.Debug("startup cleanup admission deferred", "session_id", sessionID, "error", errorChainText(err))
+		return err
+	}
+	state := r
+	completed := result.Clone()
+	goLogged("startup cleanup", func() {
+		defer result.Close()
+		defer completed.Close()
+		if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
+			slog.Warn("failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
+		}
+		state.removeCompletedLifecycle(completed)
+	})
+	return nil
+
 }
 
 func (r *RuntimeState) resumeRetainedCleanups(ctx context.Context) {

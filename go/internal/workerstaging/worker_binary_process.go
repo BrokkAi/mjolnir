@@ -54,11 +54,17 @@ func runOwnedWorkerStop(owner *store.WorkerPermit, executor core.CommandExecutor
 	}
 	if err != nil || output.Status != 0 {
 		if WindowsHost(locator) != nil {
+			if err != nil {
+				return fmt.Errorf("worker stop unknown: %w", err)
+			}
+			if output.Status == 255 {
+				return fmt.Errorf("worker stop unknown (status %d): %s", output.Status, output.Stderr)
+			}
 			missing, fallbackErr := windowsMissingControl(executor, locator, workerRoot)
 			if fallbackErr == nil && missing {
 				return nil
 			}
-			return fmt.Errorf("worker stop unknown: %v (status %d); fallback: %v", err, output.Status, fallbackErr)
+			return WindowsCleanupPreparationFailure(fmt.Errorf("worker stop unknown (status %d): %w", output.Status, fallbackErr))
 		}
 		if err != nil {
 			return err
@@ -111,7 +117,8 @@ func (ControlWorker) ResolveWindowsControlFailure(executor core.CommandExecutor,
 }
 
 func (ControlWorker) RunWindowsStoreOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
-	return RunWindowsWorkerOperation(executor, locator, args)
+	output, err := RunWindowsWorkerOperationForRecovery(executor, locator, args)
+	return output, WindowsCleanupPreparationFailure(err)
 }
 
 func (ControlWorker) StageControlWorker(caller core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, root string) error {
@@ -1028,7 +1035,7 @@ func parseWindowsProbe(data []byte) (*WorkerProbe, error) {
 // windowsMissingControl proves both an absent executable and an unheld root.
 // It never publishes a build; lack of a runnable helper remains unknown.
 func windowsMissingControl(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (bool, error) {
-	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "missing-control")
+	output, err := RunWindowsWorkerProbeForRecovery(executor, locator, root, "missing-control")
 	return interpretWindowsMissingControl(output, err)
 }
 

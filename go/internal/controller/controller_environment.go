@@ -322,14 +322,14 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 		}()
 	}
 	group.Wait()
-	var failures []string
+	var failures []error
 	for n, i := range stopping {
 		if results[n] != nil {
-			failures = append(failures, fmt.Sprintf("stop environment worker %s before removing shared files: %v", retained[i].V0.SessionID, results[n]))
+			failures = append(failures, fmt.Errorf("stop environment worker %s before removing shared files: %w", retained[i].V0.SessionID, results[n]))
 		}
 	}
 	if len(failures) > 0 {
-		return reclamation{}, errors.New(strings.Join(failures, "; "))
+		return reclamation{}, workerstaging.WindowsCleanupPreparationFailure(joinRetirementFailures(failures))
 	}
 	handedOver = true
 	return reclamation{
@@ -339,6 +339,20 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 		removedPlacement: removedPlacement,
 	}, nil
 }
+
+// retirementFailures retains each cause while preserving the combined
+// diagnostic used for parallel workers and multiple environments.
+type retirementFailures struct{ causes []error }
+
+func (e retirementFailures) Error() string {
+	messages := make([]string, len(e.causes))
+	for i, cause := range e.causes {
+		messages[i] = cause.Error()
+	}
+	return strings.Join(messages, "; ")
+}
+func (e retirementFailures) Unwrap() []error      { return e.causes }
+func joinRetirementFailures(causes []error) error { return retirementFailures{causes: causes} }
 
 // killRetiredEnvironmentWorker is the body of one worker's stop thread.
 // Retirement removes the root next, so the worker gets no TERM grace:
@@ -801,17 +815,17 @@ func destroySessionEnvironments(ctx context.Context, session *core.SessionRecord
 	if err != nil {
 		return err
 	}
-	var failures []string
+	var failures []error
 	for _, environment := range environments {
 		if environment.OwnerSessionID != session.ID {
 			continue
 		}
 		if _, _, err := retireOwnedEnvironment(ctx, environment, config, executor, branch, CheckoutDispositionRemove); err != nil {
-			failures = append(failures, err.Error())
+			failures = append(failures, err)
 		}
 	}
 	if len(failures) > 0 {
-		return errors.New(strings.Join(failures, "; "))
+		return joinRetirementFailures(failures)
 	}
 	return nil
 }
@@ -824,20 +838,20 @@ func retireInactiveEnvironments(ctx context.Context, session *core.SessionRecord
 	if err != nil {
 		return "", false, err
 	}
-	var failures []string
+	var failures []error
 	for _, environment := range environments {
 		if environment.OwnerSessionID != session.ID {
 			continue
 		}
 		path, ok, err := retireOwnedEnvironmentWithLoss(ctx, environment, config, executor, branch, checkout, cloneRetirementPrerequisiteNone, loss)
 		if err != nil {
-			failures = append(failures, err.Error())
+			failures = append(failures, err)
 		} else if ok {
 			retained, kept = path, true
 		}
 	}
 	if len(failures) > 0 {
-		return "", false, errors.New(strings.Join(failures, "; "))
+		return "", false, joinRetirementFailures(failures)
 	}
 	return retained, kept, nil
 }

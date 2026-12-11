@@ -1185,7 +1185,13 @@ func awaitCreatePublication(ctx context.Context, receiver publication, control *
 // discarded. Capacity is not admitted again: the original create passed
 // that gate, and refusing here would strand a session the person already
 // has.
-func (r *RuntimeState) recoverCreates(ctx context.Context, intents []store.SessionCreateIntent) (map[string]struct{}, error) {
+func (r *RuntimeState) recoverCreates(ctx, shutdown context.Context, intents []store.SessionCreateIntent) (map[string]struct{}, error) {
+	return r.recoverCreatesUsing(ctx, shutdown, intents, r.startCreateLifecycle)
+}
+
+type recoveredCreateStarter func(context.Context, string, LifecycleControl, createInputs, *string) error
+
+func (r *RuntimeState) recoverCreatesUsing(ctx, shutdown context.Context, intents []store.SessionCreateIntent, start recoveredCreateStarter) (map[string]struct{}, error) {
 	owned := map[string]struct{}{}
 	for _, intent := range intents {
 		creating := withOwner(r, func(owner *runtimeStateOwner) bool {
@@ -1228,10 +1234,26 @@ func (r *RuntimeState) recoverCreates(ctx context.Context, intents []store.Sessi
 			inputs.child = recovered
 		}
 		operationID := intent.OperationID
-		if err := r.startCreateLifecycle(ctx, intent.SessionID, NewLifecycleControl(), inputs, &operationID); err != nil {
+		id := intent.SessionID
+		hosts, err := windowsCleanupHosts(ctx, id)
+		if err != nil {
 			return nil, err
 		}
-		owned[intent.SessionID] = struct{}{}
+		owned[id] = struct{}{}
+		if len(hosts) != 0 {
+			goLogged("recover Windows create", func() {
+				err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
+					return start(recoveryCtx, id, NewLifecycleControl(), inputs, &operationID)
+				})
+				if err != nil && !errors.Is(err, context.Canceled) {
+					slog.Warn("could not resume Windows create", "session_id", id, "error", err)
+				}
+			})
+			continue
+		}
+		if err := start(ctx, id, NewLifecycleControl(), inputs, &operationID); err != nil {
+			return nil, err
+		}
 	}
 	return owned, nil
 }

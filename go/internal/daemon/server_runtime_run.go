@@ -897,6 +897,7 @@ type phoneActionSpawn struct {
 	// upgradeWork is the daemon-upgrade admission the action holds until it
 	// ends, or nil.
 	upgradeWork    *core.UpgradeWork
+	destroyHold    *core.UpgradeWork
 	admissionReply *async.OneshotSender[server.ActionOutcome]
 	// noticeAction names the action in the conversation notice of its
 	// failure; phoneNoticeNone for an action that records none.
@@ -1002,6 +1003,12 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 			}
 			spawnPendingNoticeDelivery(spawn.daemonRuntime, noticeSession)
 		}
+		if failure != nil && failure.refusal != nil && spawn.sessionID != nil {
+			if code, ok := failure.refusal.Code(); ok && code == workerstaging.WindowsCleanupNeedsPreparationCode {
+				spawn.upgradeWork.Release()
+				spawn.daemonRuntime.preparePhoneDestroyRetry(ctx, *spawn.sessionID, spawn.destroyHold)
+			}
+		}
 	})
 }
 
@@ -1015,6 +1022,14 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 	// but refuse it before acknowledging the request.
 	var lifecycle *startedLifecycle
 	switch action := spawn.action.(type) {
+	case server.ControllerActionDestroy:
+		started, err := spawn.daemonRuntime.startDestroySessionWithPreparation(ctx, action.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestAccepted, false)
+		if err != nil {
+			return err
+		}
+		spawn.destroyHold = started.destroyAdmission
+		_, err = waitStartedLifecycle(ctx, started)
+		return err
 	case server.ControllerActionMove:
 		if control.cancelled.Load() {
 			return errors.New("phone action cancelled")

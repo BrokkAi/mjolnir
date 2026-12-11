@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -15,8 +16,8 @@ import (
 
 // prepareWindowsCleanupTree inventories hosts under short database admission,
 // then probes and publishes outside admission and worker permits.
-func prepareWindowsCleanupTree(ctx context.Context, sessionID string) error {
-	locators, err := blocking(ctx, func() ([]core.TargetsTargetLocator, error) {
+func windowsCleanupHosts(ctx context.Context, sessionID string) ([]core.TargetsTargetLocator, error) {
+	return blocking(ctx, func() ([]core.TargetsTargetLocator, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return nil, err
@@ -98,6 +99,10 @@ func prepareWindowsCleanupTree(ctx context.Context, sessionID string) error {
 		}
 		return locators, nil
 	})
+}
+
+func prepareWindowsCleanupTree(ctx context.Context, sessionID string) error {
+	locators, err := windowsCleanupHosts(ctx, sessionID)
 	if err != nil {
 		return err
 	}
@@ -129,4 +134,78 @@ func prepareWindowsCleanupHostsUsing(ctx context.Context, locators []core.Target
 		return struct{}{}
 	}).Join(ctx)
 	return err
+}
+
+// afterStartupWindowsCleanupRecovery waits without admission and abandons
+// preparation on shutdown or handoff. The durable intent remains for the
+// next daemon when it cannot run.
+func afterStartupWindowsCleanupRecovery(ctx, shutdown context.Context, work func(context.Context) error) error {
+	recoveryCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(shutdown, cancel)()
+	drained, stopWatching := watchDraining(recoveryCtx, true)
+	defer stopWatching()
+	if !waitForStartupRecoveryUnlessStopped(recoveryCtx, shutdown, drained) {
+		return context.Canceled
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-drained:
+			cancel()
+		case <-done:
+		case <-recoveryCtx.Done():
+		}
+	}()
+	return work(recoveryCtx)
+}
+
+// preparePhoneDestroyRetry runs only after the accepted phone action and its
+// destroy lifecycle have both given up admission. The session remains Error;
+// this work only prepares the host for the person's next destroy.
+func (r *RuntimeState) preparePhoneDestroyRetry(ctx context.Context, sessionID string, destroyHold *core.UpgradeWork) {
+	goLogged("prepare Windows worker after phone destroy", func() {
+		err := afterStartupWindowsCleanupRecovery(ctx, ctx, func(recoveryCtx context.Context) error {
+			if destroyHold != nil {
+				select {
+				case <-destroyHold.Done():
+				case <-recoveryCtx.Done():
+					return recoveryCtx.Err()
+				}
+			}
+			gate := r.sessionGate()
+			changed := gate.Subscribe()
+			var attempt *core.RecoveryAttempt
+			for {
+				if core.UpgradeIsDraining() {
+					return context.Canceled
+				}
+				var refusal *core.RecoveryRefusal
+				attempt, refusal = gate.TryStart(sessionID, core.BackgroundWorkWorkerPreparation)
+				if refusal == nil {
+					break
+				}
+				if !gate.WaitForBackgroundRelease(recoveryCtx, sessionID, core.BackgroundWorkWorkerPreparation, changed) {
+					return recoveryCtx.Err()
+				}
+			}
+			defer attempt.Release()
+			hosts, err := windowsCleanupHosts(recoveryCtx, sessionID)
+			if err != nil {
+				return err
+			}
+			executor := core.NewCancellableProcessExecutor(attempt.Cancellation()).WithCancellation(recoveryCtx)
+			if err := prepareWindowsCleanupHostsUsing(recoveryCtx, hosts, executor); err != nil {
+				return err
+			}
+			if attempt.Cancelled() {
+				return context.Canceled
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, context.Canceled) {
+			slog.Warn("could not prepare Windows worker after destroy; retry destroy", "session_id", sessionID, "error", err)
+		}
+	})
 }
