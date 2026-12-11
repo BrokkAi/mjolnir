@@ -1126,6 +1126,9 @@
     "Attached directories:": "Répertoires attachés :",
     "Attachment failed: %s": "Échec de la pièce jointe : %s",
     "Attention: %d": "Attention : %d",
+    "Auth failure on profile %s (session %s): a refusal of the profile's current login was not established: %s.": "Échec d'authentification sur le profil %s (session %s) : le refus de la connexion actuelle du profil n'a pas été établi : %s.",
+    "Auth failure on profile %s (session %s): credential reconciliation failed: %s.": "Échec d'authentification sur le profil %s (session %s) : la réconciliation des identifiants a échoué : %s.",
+    "Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.": "Échec d'authentification sur le profil %s (session %s) : le fournisseur a refusé la connexion vérifiée pendant la réconciliation. Exécutez `mj login --profile %s`.",
     "Auto": "Auto",
     "Auto (%s)": "Auto (%s)",
     "Auto (Primary)": "Auto (principal)",
@@ -1577,6 +1580,8 @@
     "Created %s. Next, Mjolnir prepares it and opens sign-in.": "%s créé. Mjolnir va maintenant le préparer et ouvrir la connexion.",
     "Creating %s. Recovery/cleanup: %s": "Création de %s. Récupération/nettoyage : %s",
     "Creating session": "Création de la session",
+    "Credential sync for profile %s (session %s) failed: %s": "La synchronisation des identifiants du profil %s (session %s) a échoué : %s",
+    "Credential sync for profile %s failed: %s": "La synchronisation des identifiants du profil %s a échoué : %s",
     "Credentials in config.toml": "Identifiants dans config.toml",
     "Ctrl+] cancels · Ctrl+Q quits": "Ctrl+] annuler · Ctrl+Q quitter",
     "Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": "Ctrl-Alt-R renvoyer · Ctrl-Alt-D fermer",
@@ -2857,7 +2862,15 @@
     },
     "Removed machine %s and its runtime %s.": "Machine %s retirée avec son environnement d'exécution %s.",
     "Removed project %s.": "Projet %s retiré.",
+    "Removed the GitHub CLI token from %d session.": {
+      "one": "Jeton GitHub CLI retiré de %d session.",
+      "other": "Jeton GitHub CLI retiré de %d sessions."
+    },
     "Removed the fence to %s. The next `mj` command starts a daemon on this store.": "Barrière vers %s retirée. La prochaine commande `mj` démarre un démon sur ce stockage.",
+    "Removed the slopcop login from %d session.": {
+      "one": "Connexion slopcop retirée de %d session.",
+      "other": "Connexion slopcop retirée de %d sessions."
+    },
     "Removed; kept so the old name says what replaced it": "Retirée ; conservée pour que l'ancien nom indique ce qui l'a remplacée",
     "Removed; suspend saves the session": "Retirée ; la suspension enregistre la session",
     "Removing project %s…": "Retrait du projet %s…",
@@ -3153,6 +3166,9 @@
     "Session %s is reachable again.": "La session %s est de nouveau joignable.",
     "Session %s is ready": "La session %s est prête",
     "Session %s lost its target, but its owned clone remains at %s; keeping the record for inspection": "La session %s a perdu sa cible, mais le clone qui lui appartient subsiste dans %s ; l'enregistrement de la session est conservé pour examen",
+    "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": "La session %s n'a renvoyé aucune réponse ; la réconciliation des identifiants du profil %s a échoué : %s. L'échec est consigné dans la transcription.",
+    "Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.": "La session %s n'a renvoyé aucune réponse ; des identifiants plus récents du profil %s ont été envoyés. Renvoyez le prompt.",
+    "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": "La session %s n'a renvoyé aucune réponse ; le profil %s n'avait pas d'identifiants plus récents à envoyer. L'échec est consigné dans la transcription.",
     "Session %s was lost because its managed target no longer exists; its record was removed.": "La session %s a été perdue, car sa cible gérée n'existe plus ; son enregistrement a été supprimé.",
     "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.": "La session %s a été perdue, car sa cible gérée n'existe plus ; son enregistrement a été supprimé. Sa copie de travail contient des modifications non commitées ; elle a donc été conservée dans %s.",
     "Session %s was lost, but its record could not be removed: %s": "La session %s a été perdue, mais son enregistrement n'a pas pu être supprimé : %s",
@@ -3430,6 +3446,18 @@
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.": "Changement de %s vers %s sur place car %s ; l'espace de travail et l'environnement ont été conservés. Reprise du travail interrompu. Le travail en file d'attente a été accepté.",
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.": "Changement de %s vers %s sur place car %s ; l'espace de travail et l'environnement ont été conservés. Reprise du travail interrompu. Le travail en file d'attente a été abandonné ; session prête et inactive.",
     "Symbols": "Symboles",
+    "Synced skills for profile %s to %d session.": {
+      "one": "Skills du profil %s synchronisés vers %d session.",
+      "other": "Skills du profil %s synchronisés vers %d sessions."
+    },
+    "Synced the GitHub CLI token to %d session.": {
+      "one": "Jeton GitHub CLI synchronisé vers %d session.",
+      "other": "Jeton GitHub CLI synchronisé vers %d sessions."
+    },
+    "Synced the slopcop login to %d session.": {
+      "one": "Connexion slopcop synchronisée vers %d session.",
+      "other": "Connexion slopcop synchronisée vers %d sessions."
+    },
     "Syncing %s %d/%d ▕%s%s▏ %d/%d": "Synchronisation de %s %d/%d ▕%s%s▏ %d/%d",
     "Syncing session index…": "Synchronisation de l'index des sessions…",
     "TARGET": "CIBLE",

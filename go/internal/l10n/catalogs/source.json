@@ -4267,6 +4267,21 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Auth failure on profile %s (session %s): a refusal of the profile's current login was not established: %s.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Auth failure on profile %s (session %s): credential reconciliation failed: %s.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
     "Auto": {
       "in": [
         "internal/client/settings_schema.go",
@@ -6455,6 +6470,16 @@
     "Creating session": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Credential sync for profile %s (session %s) failed: %s": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Credential sync for profile %s failed: %s": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
       ]
     },
     "Credentials in config.toml": {
@@ -12724,10 +12749,22 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "Removed the GitHub CLI token from %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Removed the GitHub CLI token from %d sessions."
+    },
     "Removed the fence to %s. The next `mj` command starts a daemon on this store.": {
       "in": [
         "internal/cli/main.go"
       ]
+    },
+    "Removed the slopcop login from %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Removed the slopcop login from %d sessions."
     },
     "Removed; kept so the old name says what replaced it": {
       "in": [
@@ -14216,6 +14253,21 @@
         "internal/daemon/daemon_resume.go"
       ]
     },
+    "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
     "Session %s was lost because its managed target no longer exists; its record was removed.": {
       "in": [
         "internal/daemon/daemon_resume.go"
@@ -15466,6 +15518,24 @@
       "in": [
         "internal/client/settings_schema.go"
       ]
+    },
+    "Synced skills for profile %s to %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Synced skills for profile %s to %d sessions."
+    },
+    "Synced the GitHub CLI token to %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Synced the GitHub CLI token to %d sessions."
+    },
+    "Synced the slopcop login to %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Synced the slopcop login to %d sessions."
     },
     "Syncing %s %d/%d ▕%s%s▏ %d/%d": {
       "in": [

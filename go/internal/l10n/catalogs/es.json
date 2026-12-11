@@ -1126,6 +1126,9 @@
     "Attached directories:": "Directorios adjuntos:",
     "Attachment failed: %s": "Falló el archivo adjunto: %s",
     "Attention: %d": "Atención: %d",
+    "Auth failure on profile %s (session %s): a refusal of the profile's current login was not established: %s.": "Error de autenticación en el perfil %s (sesión %s): no se pudo establecer que el inicio de sesión actual del perfil fuera rechazado: %s.",
+    "Auth failure on profile %s (session %s): credential reconciliation failed: %s.": "Error de autenticación en el perfil %s (sesión %s): la conciliación de credenciales falló: %s.",
+    "Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.": "Error de autenticación en el perfil %s (sesión %s): el proveedor rechazó el inicio de sesión comprobado durante la conciliación. Ejecuta `mj login --profile %s`.",
     "Auto": "Auto",
     "Auto (%s)": "Auto (%s)",
     "Auto (Primary)": "Auto (principal)",
@@ -1577,6 +1580,8 @@
     "Created %s. Next, Mjolnir prepares it and opens sign-in.": "Se creó %s. Ahora Mjolnir lo prepara y abre el inicio de sesión.",
     "Creating %s. Recovery/cleanup: %s": "Creando %s. Recuperación/limpieza: %s",
     "Creating session": "Creando la sesión",
+    "Credential sync for profile %s (session %s) failed: %s": "La sincronización de credenciales del perfil %s (sesión %s) falló: %s",
+    "Credential sync for profile %s failed: %s": "La sincronización de credenciales del perfil %s falló: %s",
     "Credentials in config.toml": "Credenciales en config.toml",
     "Ctrl+] cancels · Ctrl+Q quits": "Ctrl+] cancelar · Ctrl+Q salir",
     "Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": "Ctrl-Alt-R reenviar · Ctrl-Alt-D descartar",
@@ -2857,7 +2862,15 @@
     },
     "Removed machine %s and its runtime %s.": "Se quitó la máquina %s y su entorno de ejecución %s.",
     "Removed project %s.": "Se quitó el proyecto %s.",
+    "Removed the GitHub CLI token from %d session.": {
+      "one": "Se quitó el token de GitHub CLI de %d sesión.",
+      "other": "Se quitó el token de GitHub CLI de %d sesiones."
+    },
     "Removed the fence to %s. The next `mj` command starts a daemon on this store.": "Se quitó la barrera hacia %s. El próximo comando `mj` inicia un daemon en este almacén.",
+    "Removed the slopcop login from %d session.": {
+      "one": "Se quitó el inicio de sesión de slopcop de %d sesión.",
+      "other": "Se quitó el inicio de sesión de slopcop de %d sesiones."
+    },
     "Removed; kept so the old name says what replaced it": "Retirado; se conserva para que el nombre antiguo indique qué lo reemplazó",
     "Removed; suspend saves the session": "Retirado; suspender guarda la sesión",
     "Removing project %s…": "Quitando el proyecto %s…",
@@ -3153,6 +3166,9 @@
     "Session %s is reachable again.": "La sesión %s vuelve a estar accesible.",
     "Session %s is ready": "La sesión %s está lista",
     "Session %s lost its target, but its owned clone remains at %s; keeping the record for inspection": "La sesión %s perdió su destino, pero su clon propio sigue en %s; se conserva el registro para inspección",
+    "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": "La sesión %s no devolvió respuesta; la conciliación de credenciales del perfil %s falló: %s. El fallo queda registrado en la transcripción.",
+    "Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.": "La sesión %s no devolvió respuesta; se enviaron credenciales más recientes del perfil %s. Vuelve a enviar el prompt.",
+    "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": "La sesión %s no devolvió respuesta; el perfil %s no tenía credenciales más recientes que enviar. El fallo queda registrado en la transcripción.",
     "Session %s was lost because its managed target no longer exists; its record was removed.": "Se perdió la sesión %s porque su destino gestionado ya no existe; se eliminó su registro.",
     "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.": "Se perdió la sesión %s porque su destino gestionado ya no existe; se eliminó su registro. Su copia de trabajo tiene cambios sin commit, por lo que se conservó en %s.",
     "Session %s was lost, but its record could not be removed: %s": "Se perdió la sesión %s, pero no se pudo eliminar su registro: %s",
@@ -3430,6 +3446,18 @@
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.": "Cambio de %s a %s in situ porque %s; se conservaron el espacio de trabajo y el entorno. Se continúa con el trabajo interrumpido. El trabajo en cola se aceptó.",
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.": "Cambio de %s a %s in situ porque %s; se conservaron el espacio de trabajo y el entorno. Se continúa con el trabajo interrumpido. El trabajo en cola se descartó; sesión lista e inactiva.",
     "Symbols": "Símbolos",
+    "Synced skills for profile %s to %d session.": {
+      "one": "Se sincronizaron las skills del perfil %s con %d sesión.",
+      "other": "Se sincronizaron las skills del perfil %s con %d sesiones."
+    },
+    "Synced the GitHub CLI token to %d session.": {
+      "one": "Se sincronizó el token de GitHub CLI con %d sesión.",
+      "other": "Se sincronizó el token de GitHub CLI con %d sesiones."
+    },
+    "Synced the slopcop login to %d session.": {
+      "one": "Se sincronizó el inicio de sesión de slopcop con %d sesión.",
+      "other": "Se sincronizó el inicio de sesión de slopcop con %d sesiones."
+    },
     "Syncing %s %d/%d ▕%s%s▏ %d/%d": "Sincronizando %s %d/%d ▕%s%s▏ %d/%d",
     "Syncing session index…": "Sincronizando el índice de sesiones…",
     "TARGET": "DESTINO",

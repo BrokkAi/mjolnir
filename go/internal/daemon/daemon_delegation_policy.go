@@ -830,11 +830,11 @@ func (p *policy) Tick() {
 		})
 		if noticed {
 			if notice.Routine {
-				slog.Info("credential synchronization notice", "notice", notice.Text)
+				slog.Info("credential synchronization notice", "notice", notice.Text())
 			} else {
-				slog.Warn("credential synchronization notice", "notice", notice.Text)
+				slog.Warn("credential synchronization notice", "notice", notice.Text())
 			}
-			p.state.pushNotice("", notice.Text)
+			p.state.pushNoticeMsg("", notice.Words)
 		}
 	}
 }

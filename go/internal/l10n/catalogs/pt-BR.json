@@ -1126,6 +1126,9 @@
     "Attached directories:": "Diretórios anexados:",
     "Attachment failed: %s": "Falha no anexo: %s",
     "Attention: %d": "Atenção: %d",
+    "Auth failure on profile %s (session %s): a refusal of the profile's current login was not established: %s.": "Falha de autenticação no perfil %s (sessão %s): não foi possível estabelecer que o login atual do perfil foi recusado: %s.",
+    "Auth failure on profile %s (session %s): credential reconciliation failed: %s.": "Falha de autenticação no perfil %s (sessão %s): a reconciliação de credenciais falhou: %s.",
+    "Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.": "Falha de autenticação no perfil %s (sessão %s): o provedor recusou o login verificado durante a reconciliação. Execute `mj login --profile %s`.",
     "Auto": "Auto",
     "Auto (%s)": "Auto (%s)",
     "Auto (Primary)": "Auto (principal)",
@@ -1577,6 +1580,8 @@
     "Created %s. Next, Mjolnir prepares it and opens sign-in.": "%s criado. Em seguida, o Mjolnir o prepara e abre o login.",
     "Creating %s. Recovery/cleanup: %s": "Criando %s. Recuperação/limpeza: %s",
     "Creating session": "Criando a sessão",
+    "Credential sync for profile %s (session %s) failed: %s": "A sincronização de credenciais do perfil %s (sessão %s) falhou: %s",
+    "Credential sync for profile %s failed: %s": "A sincronização de credenciais do perfil %s falhou: %s",
     "Credentials in config.toml": "Credenciais em config.toml",
     "Ctrl+] cancels · Ctrl+Q quits": "Ctrl+] cancelar · Ctrl+Q sair",
     "Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": "Ctrl-Alt-R reenviar · Ctrl-Alt-D dispensar",
@@ -2857,7 +2862,15 @@
     },
     "Removed machine %s and its runtime %s.": "Máquina %s removida com seu ambiente de execução %s.",
     "Removed project %s.": "Projeto %s removido.",
+    "Removed the GitHub CLI token from %d session.": {
+      "one": "Token do GitHub CLI removido de %d sessão.",
+      "other": "Token do GitHub CLI removido de %d sessões."
+    },
     "Removed the fence to %s. The next `mj` command starts a daemon on this store.": "Barreira para %s removida. O próximo comando `mj` inicia um daemon neste armazenamento.",
+    "Removed the slopcop login from %d session.": {
+      "one": "Login do slopcop removido de %d sessão.",
+      "other": "Login do slopcop removido de %d sessões."
+    },
     "Removed; kept so the old name says what replaced it": "Removido; mantido para que o nome antigo diga o que o substituiu",
     "Removed; suspend saves the session": "Removido; suspender salva a sessão",
     "Removing project %s…": "Removendo o projeto %s…",
@@ -3153,6 +3166,9 @@
     "Session %s is reachable again.": "A sessão %s está acessível novamente.",
     "Session %s is ready": "A sessão %s está pronta",
     "Session %s lost its target, but its owned clone remains at %s; keeping the record for inspection": "A sessão %s perdeu o destino dela, mas o clone próprio dela continua em %s; o registro será mantido para inspeção",
+    "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": "A sessão %s não retornou resposta; a reconciliação de credenciais do perfil %s falhou: %s. A falha está registrada na transcrição.",
+    "Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.": "A sessão %s não retornou resposta; credenciais mais recentes do perfil %s foram enviadas. Envie o prompt de novo.",
+    "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": "A sessão %s não retornou resposta; o perfil %s não tinha credenciais mais recentes para enviar. A falha está registrada na transcrição.",
     "Session %s was lost because its managed target no longer exists; its record was removed.": "A sessão %s foi perdida porque o destino gerenciado dela não existe mais; o registro dela foi removido.",
     "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.": "A sessão %s foi perdida porque o destino gerenciado dela não existe mais; o registro dela foi removido. A cópia de trabalho dela tem alterações sem commit, então foi mantida em %s.",
     "Session %s was lost, but its record could not be removed: %s": "A sessão %s foi perdida, mas o registro dela não pôde ser removido: %s",
@@ -3430,6 +3446,18 @@
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.": "Troca de %s para %s no local porque %s; o espaço de trabalho e o ambiente foram mantidos. Continuando o trabalho interrompido. O trabalho na fila foi aceito.",
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.": "Troca de %s para %s no local porque %s; o espaço de trabalho e o ambiente foram mantidos. Continuando o trabalho interrompido. O trabalho na fila foi descartado; sessão pronta e ociosa.",
     "Symbols": "Símbolos",
+    "Synced skills for profile %s to %d session.": {
+      "one": "Skills do perfil %s sincronizadas com %d sessão.",
+      "other": "Skills do perfil %s sincronizadas com %d sessões."
+    },
+    "Synced the GitHub CLI token to %d session.": {
+      "one": "Token do GitHub CLI sincronizado com %d sessão.",
+      "other": "Token do GitHub CLI sincronizado com %d sessões."
+    },
+    "Synced the slopcop login to %d session.": {
+      "one": "Login do slopcop sincronizado com %d sessão.",
+      "other": "Login do slopcop sincronizado com %d sessões."
+    },
     "Syncing %s %d/%d ▕%s%s▏ %d/%d": "Sincronizando %s %d/%d ▕%s%s▏ %d/%d",
     "Syncing session index…": "Sincronizando o índice de sessões…",
     "TARGET": "DESTINO",
