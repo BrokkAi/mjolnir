@@ -440,6 +440,7 @@ class Lab:
         self.clients: list[PtyClient] = []
         self.daemon_pid: int | None = None
         self.web_incarnation: str | None = None
+        self.titled_sessions: dict[str, str] = {}
         self.cookie_jar = http.cookiejar.CookieJar()
         self.http = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookie_jar))
         self.base_url = ""
@@ -1188,11 +1189,35 @@ pull_policy = "never"
             time.sleep(0.1)
         raise ScenarioFailure(f"timed out waiting for {description}: {json.dumps(last)[:4000]}")
 
-    @staticmethod
-    def session(snapshot: dict[str, object], session_id: str) -> dict[str, object] | None:
+    def session(self, snapshot: dict[str, object], session_id: str) -> dict[str, object] | None:
         sessions = snapshot.get("sessions", [])
         assert isinstance(sessions, list)
-        return next((item for item in sessions if item.get("id") == session_id), None)
+        row = next((item for item in sessions if item.get("id") == session_id), None)
+        if row is not None:
+            return row
+        # The viewer feed carries only the sessions a browser keeps live; a
+        # stopped session leaves it and is read on demand from its row.
+        status, value = self.request("GET", f"/api/v1/sessions/{session_id}/row")
+        if status == 404:
+            return None
+        if status != 200 or not isinstance(value, dict) or not isinstance(value.get("row"), dict):
+            raise ScenarioFailure(f"session row returned {status}: {value!r}")
+        return value["row"]
+
+    def session_titled(self, snapshot: dict[str, object], title: str) -> dict[str, object] | None:
+        """The session with this title, in the feed or stopped and out of it.
+
+        A row leaves the feed when its session stops, so the id is remembered
+        from the feed while the session is live and its row is read after.
+        """
+        sessions = snapshot.get("sessions", [])
+        assert isinstance(sessions, list)
+        row = next((item for item in sessions if item.get("title") == title), None)
+        if row is not None:
+            self.titled_sessions[title] = str(row["id"])
+            return row
+        session_id = self.titled_sessions.get(title)
+        return None if session_id is None else self.session(snapshot, session_id)
 
     def owned_processes(self) -> list[tuple[int, str]]:
         """This run's own Mjolnir processes, each with the command it runs.
@@ -1758,11 +1783,13 @@ pull_policy = "never"
         self.record_action("active-prompt", session_id=session_id, text=prompt)
 
         started = time.monotonic()
-        status, _ = self.request(
-            "POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id}
+        status, value = self.request(
+            "POST",
+            "/api/v1/actions",
+            {"action": "suspend", "session_id": session_id, "interrupt": True},
         )
         if status != 202:
-            raise ScenarioFailure(f"active close action returned {status}")
+            raise ScenarioFailure(f"active close action returned {status}: {value!r}")
         # The Stop commits the record as stopped before its lifecycle
         # completes, and the daemon publishes committed records at once, so
         # a row can read "suspended" while the Stop still owns the session
@@ -2092,11 +2119,13 @@ pull_policy = "never"
         # not exercised here: the lab's local bundle source is refused when a
         # suspended bundle session has to re-stage its managed clone, which
         # reproduces in the active-stop scenario without any steering.
-        status, _ = self.request(
-            "POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id}
+        status, value = self.request(
+            "POST",
+            "/api/v1/actions",
+            {"action": "suspend", "session_id": session_id, "interrupt": True},
         )
         if status != 202:
-            raise ScenarioFailure(f"suspend with an uncertain steer returned {status}")
+            raise ScenarioFailure(f"suspend with an uncertain steer returned {status}: {value!r}")
         suspended = self.wait_snapshot(
             lambda value: (row := self.session(value, session_id) or {}).get("state")
             == "suspended"
