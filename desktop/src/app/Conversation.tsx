@@ -9,7 +9,7 @@ import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion }
 import { describeError } from '@/features/conversation/format';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
-import { selectDetailError, selectDetailStale, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -128,13 +128,10 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     canMarkRead: sessionCanMarkRead(session),
   });
 
+  // Retry always reads the detail again, so it can clear a missing mark over a live row.
   const retry = useCallback(() => {
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
-    const store = useSessionStore.getState();
-    const row = selectSessionRow(store, sessionId);
-    if (!row || !store.sessionsById[sessionId] || row.detail === false || selectDetailStale(store, sessionId)) {
-      void store.ensureSessionDetail(sessionId, { force: true }).catch(error => console.warn('Could not load session detail', describeError(error)));
-    }
+    void useSessionStore.getState().ensureSessionDetail(sessionId, { force: true }).catch(error => console.warn('Could not load session detail', describeError(error)));
   }, [sessionId]);
 
   let body: ReactNode;

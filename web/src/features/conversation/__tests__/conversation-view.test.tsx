@@ -428,6 +428,24 @@ describe('ConversationView', () => {
     warning.mockRestore();
   });
 
+  it('lets Refresh read the detail again over a live row a lookup marked missing', async () => {
+    const row = liveRow('s1', { title: 'Live' });
+    useSessionStore.getState().applySnapshot(snapshot([row]));
+    let rowReads = 0;
+    mockFetch({
+      '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
+      '/api/v1/sessions/s1/row': () => (++rowReads === 1 ? jsonResponse({ error: 'gone' }, { status: 404 }) : jsonResponse({ row })),
+    });
+    await useSessionStore.getState().ensureSessionDetail('s1', { force: true }).catch(() => {});
+    expect(useSessionStore.getState().missingSessions.s1).toBe(true);
+    render(<ConversationView sessionId="s1" />);
+    // The stream still holds a full, clean row; Refresh must ask anyway to clear the mark.
+    fireEvent.click(screen.getAllByRole('button', { name: 'More actions' })[0]);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Refresh' }));
+    await waitFor(() => expect(useSessionStore.getState().missingSessions.s1).toBeUndefined());
+    expect(rowReads).toBe(2);
+  });
+
   it('offers Unmute and Mute in the conversation actions menu', async () => {
     const row = liveRow('s1', { title: 'Muted session', notifications_ignored: true });
     useSessionStore.getState().applySnapshot(snapshot([row]));

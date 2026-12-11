@@ -20,7 +20,7 @@ import {
 import type { ControllerAction, SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
 import { HeaderActions } from '../../components/shell/HeaderActions';
-import { selectDetailStale, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { useUiStore, type Route } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
@@ -194,14 +194,13 @@ export function ConversationHeader({
     [],
   );
 
+  // An explicit refresh always reads the detail again, even over a full live row: only a
+  // successful read clears a missing mark.
   const refresh = useCallback(() => {
-    const store = useSessionStore.getState();
-    const row = selectSessionRow(store, sessionId);
-    if (!row || !store.sessionsById[sessionId] || row.detail === false || selectDetailStale(store, sessionId)) {
-      void store
-        .ensureSessionDetail(sessionId, { force: true })
-        .catch(error => useUiStore.getState().pushToast('error', tf('Could not refresh: %s', describeError(error))));
-    }
+    void useSessionStore
+      .getState()
+      .ensureSessionDetail(sessionId, { force: true })
+      .catch(error => useUiStore.getState().pushToast('error', tf('Could not refresh: %s', describeError(error))));
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
   }, [sessionId]);
 
