@@ -347,11 +347,11 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 				return Located{}, err
 			}
 			if found {
-				uses, err := UsesEnvNode(path)
+				entrypoint, err := ReadNodeEntrypoint(path)
 				if err != nil {
 					return Located{}, err
 				}
-				if uses {
+				if entrypoint.Uses {
 					located.Node, err = SelectNodeRuntimeFor(ctx, harness, environment, policy, NodeInterpreter, false)
 					if err != nil {
 						return Located{}, err
@@ -622,11 +622,11 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		needed := core.HarnessUsesNodeRuntime(harness)
 		if !needed {
 			for _, path := range result.paths {
-				uses, err := UsesEnvNode(path)
+				entrypoint, err := ReadNodeEntrypoint(path)
 				if err != nil {
 					return Located{}, err
 				}
-				needed = needed || uses
+				needed = needed || entrypoint.Uses
 			}
 		}
 		if needed {
@@ -706,22 +706,71 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 	}, nil
 }
 
-// compatibleBridge checks the selected bridge version where worker-side
-// protocol handling requires the exact pin.
-func UsesEnvNode(path string) (bool, error) {
+// shebangLimit is how much of a script's first line the kernel reads to find
+// its interpreter (BINPRM_BUF_SIZE, 256 bytes since Linux 5.1).
+const shebangLimit = 256
+
+// NodeEntrypoint is what an entrypoint's shebang says about running it with
+// Node.
+type NodeEntrypoint struct {
+	// Uses is whether the script asks `env` for node.
+	Uses bool
+	// Flags are the interpreter flags the shebang passes to node.
+	Flags []string
+}
+
+// Argv is the arguments that run script with args through a selected node:
+// the shebang's flags come first, as they do when the kernel starts the script.
+func (e NodeEntrypoint) Argv(script string, args ...string) []string {
+	argv := make([]string, 0, len(e.Flags)+1+len(args))
+	argv = append(argv, e.Flags...)
+	argv = append(argv, script)
+	return append(argv, args...)
+}
+
+// ReadNodeEntrypoint reads path's shebang. A missing file does not use Node.
+//
+// It recognizes `#!/usr/bin/env node` and `#!/usr/bin/env -S node FLAGS...`,
+// with LF or CRLF line ends. Flags are split on blanks, as env -S does without
+// quoting. Any other shebang that names node through env, such as a quoted or
+// escaped -S string, is not recognized and runs as it always has.
+func ReadNodeEntrypoint(path string) (NodeEntrypoint, error) {
 	file, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return NodeEntrypoint{}, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read runtime entrypoint %s: %w", path, err)
+		return NodeEntrypoint{}, fmt.Errorf("read runtime entrypoint %s: %w", path, err)
 	}
 	defer file.Close()
-	prefix, err := io.ReadAll(io.LimitReader(file, int64(len("#!/usr/bin/env node\r\n"))))
+	prefix, err := io.ReadAll(io.LimitReader(file, shebangLimit))
 	if err != nil {
-		return false, err
+		return NodeEntrypoint{}, err
 	}
-	return bytes.HasPrefix(prefix, []byte("#!/usr/bin/env node\n")) || bytes.HasPrefix(prefix, []byte("#!/usr/bin/env node\r\n")), nil
+	line, _, found := bytes.Cut(prefix, []byte("\n"))
+	if !found {
+		return NodeEntrypoint{}, nil
+	}
+	fields := strings.Fields(string(line))
+	if len(fields) < 2 || fields[0] != "#!/usr/bin/env" {
+		return NodeEntrypoint{}, nil
+	}
+	fields = fields[1:]
+	splitting := fields[0] == "-S"
+	if splitting {
+		fields = fields[1:]
+	}
+	if len(fields) == 0 || fields[0] != "node" {
+		if slices.Contains(fields, "node") {
+			slog.Debug("entrypoint shebang names node in a form Mjolnir does not read; it runs with the PATH's node", "path", path)
+		}
+		return NodeEntrypoint{}, nil
+	}
+	if (!splitting && len(fields) != 1) || strings.ContainsAny(strings.Join(fields, ""), "\"'\\$") {
+		slog.Debug("entrypoint shebang names node in a form Mjolnir does not read; it runs with the PATH's node", "path", path)
+		return NodeEntrypoint{}, nil
+	}
+	return NodeEntrypoint{Uses: true, Flags: slices.Clone(fields[1:])}, nil
 }
 
 func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core.NpmBridge, selected string, environment map[string]string, policy core.HarnessRuntimePolicy, node *ManagedNodeRuntime) (bool, error) {
@@ -733,12 +782,12 @@ func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core
 	cwd := "/"
 	probe := exec.Command(selected, "--version")
 	if node != nil {
-		uses, err := UsesEnvNode(selected)
+		entrypoint, err := ReadNodeEntrypoint(selected)
 		if err != nil {
 			return false, err
 		}
-		if uses {
-			probe = exec.Command(node.Node, selected, "--version")
+		if entrypoint.Uses {
+			probe = exec.Command(node.Node, entrypoint.Argv(selected, "--version")...)
 		}
 	}
 	probe.Dir = cwd
@@ -2819,12 +2868,12 @@ func nodeRuntimeFileExists(path string) bool {
 }
 func nodeEntrypointCommand(program string, args []string, environment map[string]string, node *ManagedNodeRuntime) (*exec.Cmd, error) {
 	if node != nil {
-		uses, err := UsesEnvNode(program)
+		entrypoint, err := ReadNodeEntrypoint(program)
 		if err != nil {
 			return nil, err
 		}
-		if uses {
-			return harnessCommand(node.Node, append([]string{program}, args...), environment), nil
+		if entrypoint.Uses {
+			return harnessCommand(node.Node, entrypoint.Argv(program, args...), environment), nil
 		}
 	}
 	return harnessCommand(program, args, environment), nil
