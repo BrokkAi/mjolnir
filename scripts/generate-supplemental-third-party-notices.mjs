@@ -88,6 +88,7 @@ async function onnxRuntimeNotice() {
     const webgpu = target.endsWith("-webgpu");
     const version = webgpu ? "1.32.0" : auditedOnnxRuntime;
     if (platform.version !== version) throw new Error(`${target} has unaudited ONNX Runtime ${platform.version}`);
+    if (webgpu && !platform.archives.some((archive) => archive.url.includes("onnxruntime") && archive.url.includes("1.32.0"))) throw new Error(`${target} lacks its audited ONNX Runtime 1.32.0 core`);
     const names = new Set(platform.archives.flatMap((archive) => archive.files.map((file) => file.name)));
     if (!["LICENSE", "ThirdPartyNotices.txt"].every((name) => names.has(name))) throw new Error(`${target} lacks core notices`);
     if (webgpu && (!platform.provider_library || !names.has(platform.provider_library) || !["webgpu-LICENSE", "webgpu-ThirdPartyNotices.txt"].every((name) => names.has(name)) || !platform.archives.some((archive) => /onnxruntime_ep_webgpu-0\.6\.0-.*\.whl$/.test(archive.url)))) throw new Error(`${target} lacks the audited WebGPU 0.6.0 plugin or notices`);

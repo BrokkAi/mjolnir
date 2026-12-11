@@ -326,7 +326,7 @@ const (
 )
 
 // ortOption is one provider option, as ORT's provider option keys name it
-// (CoreML's "ModelFormat", CUDA's "use_tf32").
+// (CoreML's "ModelFormat", WebGPU's "dawnBackendType").
 type ortOption struct {
 	key   string
 	value string
