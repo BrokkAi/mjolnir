@@ -372,6 +372,32 @@ it('refreshes a search list once when one of its rows answers 404', async () => 
   expect(pageReads).toBe(2);
 });
 
+it('refreshes once when the missing row arrives on a page that was in flight', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  const row = liveRow('s1', { lifecycle: 'suspended' });
+  let pageReads = 0;
+  const answers: Array<(response: Response) => void> = [];
+  mockFetch({
+    '/api/v1/viewer/sessions': () => {
+      pageReads += 1;
+      return new Promise<Response>(resolve => { answers.push(resolve); });
+    },
+    '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'search', q: 's1' }));
+  await waitFor(() => expect(pageReads).toBe(1));
+  // The 404 lands while the first page is loading; that page then still lists the session,
+  // and renders while the refresh the 404 asked for is in flight.
+  await act(async () => { await useSessionStore.getState().ensureSessionDetail('s1').catch(() => {}); });
+  await act(async () => answers[0](jsonResponse({ sessions: [row], total: 1, has_more: false })));
+  await waitFor(() => expect(pageReads).toBe(2));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  await act(async () => answers[1](jsonResponse({ sessions: [], total: 0, has_more: false })));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(result.current.rows).toEqual([]);
+  expect(pageReads).toBe(2);
+});
+
 it('keeps the catalog row of a missing session while the stream still holds it', async () => {
   const row = liveRow('s1', { lifecycle: 'suspended' });
   useSessionStore.getState().applySnapshot(snapshot([row], { sequence: 1 }));

@@ -149,14 +149,16 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
 
   // One refresh per event. The pages are asked for again when the catalog changes, or when a row
   // of this list becomes confirmed missing (it leaves at once; the store cannot tell which list
-  // held a session it had no row for). A 404 does both in one store update, so it asks once.
-  const refilledFor = useRef(new Set<string>());
+  // held a session it had no row for). `covered` holds the missing sessions a refresh already
+  // asked for answers that exclude them: a refresh asked for on a catalog change covers every
+  // session missing by then, including one whose row turns up on a page that was in flight.
+  const covered = useRef(new Set<string>());
   useEffect(() => {
     const scopeChanged = observedScopeEpoch.current !== scopeEpoch;
     observedScopeEpoch.current = scopeEpoch;
-    for (const id of refilledFor.current) if (!hidden.has(id)) refilledFor.current.delete(id);
-    const fresh = page.rows.filter(row => hidden.has(row.id) && !refilledFor.current.has(row.id));
-    for (const row of fresh) refilledFor.current.add(row.id);
+    for (const id of covered.current) if (!hidden.has(id)) covered.current.delete(id);
+    const fresh = scopeChanged ? [] : page.rows.filter(row => hidden.has(row.id) && !covered.current.has(row.id));
+    for (const id of scopeChanged ? hidden : fresh.map(row => row.id)) covered.current.add(id);
     if (scopeChanged || fresh.length > 0) replay();
   }, [scopeEpoch, page.rows, hidden, replay]);
 
