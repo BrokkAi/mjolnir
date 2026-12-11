@@ -623,13 +623,15 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		return fail(err)
 	}
 	if projectMemory != nil {
-		if err := workerstaging.InstallMemorySeed(
-			executor,
-			backend,
-			sessionID,
-			seedStage,
-			core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS),
-		); err != nil {
+		destination := core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS)
+		var err error
+		if _, windows := targets.WindowsTargetOf(backend); windows {
+			source, _ := worker.HostBinary()
+			err = workerstaging.InstallWindowsMemorySeed(executor, backend, source, seedStage, destination)
+		} else {
+			err = workerstaging.InstallMemorySeed(executor, backend, sessionID, seedStage, destination)
+		}
+		if err != nil {
 			return fail(err)
 		}
 	}

@@ -1,0 +1,138 @@
+package workerstaging
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func TestWindowsMemorySeedInstallStreamsThroughSharedRunner(t *testing.T) {
+	root := t.TempDir()
+	seed := filepath.Join(root, "source")
+	if err := os.Mkdir(seed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "MEMORY.md"), bytes.Repeat([]byte("memory\n"), 20000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, "worker.exe")
+	if err := os.WriteFile(source, StampedWorker([]byte("worker")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	executor := &workerTestExecutor{}
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		args := strings.Join(command.Args, " ")
+		switch {
+		case strings.Contains(args, "windows-store"):
+			events = append(events, "ensure")
+		case strings.Contains(args, "windows-memory-seed") && strings.Contains(args, "publish"):
+			events = append(events, "publish")
+		default:
+			return core.CommandOutput{}, fmt.Errorf("unexpected command: %v", command.Args)
+		}
+		if !strings.Contains(args, "--hel-run") {
+			t.Fatalf("missing worker framing: %v", command.Args)
+		}
+		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+	}
+	executor.executeWithStdin = func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		args := strings.Join(command.Args, " ")
+		if !strings.Contains(args, "windows-memory-seed") || !strings.Contains(args, "stage") || !strings.Contains(args, "--hel-run") {
+			t.Fatalf("unexpected stage command: %v", command.Args)
+		}
+		body, err := io.ReadAll(input)
+		if err != nil || len(body) <= 64*1024 {
+			t.Fatalf("seed length=%d: %v", len(body), err)
+		}
+		events = append(events, "stage")
+		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}}
+	if err := InstallWindowsMemorySeed(executor, locator, source, seed, `.local\share\hel\profile\.hel-memory-seed`); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(events, ","); got != "ensure,stage,publish" {
+		t.Fatalf("seed operations = %s", got)
+	}
+}
+
+func TestWindowsMemorySeedInstallLocalUsesInProcessOperation(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("local Windows target requires Windows")
+	}
+	root := t.TempDir()
+	seed := filepath.Join(root, "source")
+	if err := os.Mkdir(seed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "MEMORY.md"), []byte("local seed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(root, "profile", ".hel-memory-seed")
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+	if err := InstallWindowsMemorySeed(&workerTestExecutor{}, locator, "", seed, destination); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(destination, "MEMORY.md"))
+	if err != nil || string(got) != "local seed" {
+		t.Fatalf("local seed = %q: %v", got, err)
+	}
+}
+
+func TestWindowsMemorySeedFailedStageCleansWithoutPublishing(t *testing.T) {
+	root := t.TempDir()
+	seed := filepath.Join(root, "source")
+	if err := os.Mkdir(seed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, "worker.exe")
+	if err := os.WriteFile(source, StampedWorker([]byte("worker")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	var inputPath string
+	executor := &workerTestExecutor{}
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		args := strings.Join(command.Args, " ")
+		switch {
+		case strings.Contains(args, "windows-store"):
+			events = append(events, "ensure")
+			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		case strings.Contains(args, "windows-memory-seed") && strings.Contains(args, "discard"):
+			events = append(events, "discard")
+			// The helper disappeared; cleanup must not republish it.
+			return core.CommandOutput{Status: 1, Stderr: []byte("missing")}, nil
+		default:
+			t.Fatalf("unexpected command: %v", command.Args)
+			return core.CommandOutput{}, nil
+		}
+	}
+	executor.executeWithStdin = func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		events = append(events, "stage")
+		file, ok := input.(*os.File)
+		if !ok {
+			t.Fatalf("stage input is not a local file: %T", input)
+		}
+		inputPath = file.Name()
+		return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\nstage failed\nhel-run-exit: 1\n")}, nil
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}}
+	err := InstallWindowsMemorySeed(executor, locator, source, seed, `.local\share\hel\profile\.hel-memory-seed`)
+	if err == nil || !strings.Contains(err.Error(), "stage failed") {
+		t.Fatalf("stage error lost: %v", err)
+	}
+	if got := strings.Join(events, ","); got != "ensure,stage,discard" {
+		t.Fatalf("failure operations = %s", got)
+	}
+	if _, err := os.Stat(inputPath); !os.IsNotExist(err) {
+		t.Fatalf("temporary seed input remains: %v", err)
+	}
+}

@@ -12,6 +12,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Prepared one native Windows seed operation for creation on local and SSH targets, with streaming, attempt ordering, truncation, cleanup and target-side locking tests. The SSH input is a private temporary file removed after the runner finishes; existing Windows memory opt-outs and integration gates remain in place. Live memory sync remains pending.
 - [ ] (2026-12-11) Review fixes keep an empty Codex hook list as an array through repeated cleanup and update shared assertions for the Windows hook and worker forms. All 1,397 native worker tests were exercised in isolated groups after the full run hit existing Windows-lane failures; the changed mailbox and registration tests passed. Live harness proofs remain pending.
 - [ ] (2026-12-11) Prepared target-aware Claude hooks and Claude, Codex and Kimi worker-root registrations, with native Windows tests. Codex removes a retained Mjolnir shell hook and keeps mailbox delivery at turn boundaries; relay tests cover a child report and a session message queued mid-turn. Windows integration gates stay closed; the unique-message proofs against pinned harnesses and live tool checks remain pending.
 - [ ] (2026-12-11) Added local-file streaming input to the shared Windows store runner for the memory-seed subcommand; each confirmed-miss retry reopens the file. The Windows seed implementation and live memory proof remain pending.
@@ -47,6 +48,13 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision: use one core Windows seed operation directly on a local target and via an add-only hidden worker subcommand and the shared runner on an SSH target. Core avoids importing workerstaging into mj-worker, which the workerstore boundary now forbids. It retains the target lock, completion marker and boot/sequence ordering. The parent approved the shared workerbin dispatch additions.
+  The new core/project_memory_windows_seed.go, workerbin/windows_memory_seed_test.go and workerstaging/windows_memory_seed* files, and the creation seed call in workerlaunch/worker_launch.go, were otherwise unassigned and are used under the standing ownership rule.
+  Date/Author: 2026-12-11, tools implementer following parent instructions and the workerstore split.
+
+- Decision: session creation and borrowed-child creation may take the seed lock under their new session's worker permit, matching POSIX creation (#1991). The independently scheduled create does not prolong registration admission if the seed waits. Move and resume seed wiring wait for the milestones that lift their Windows refusals.
+  Date/Author: 2026-12-11, parent.
 
 - Decision: on Windows, Claude uses a direct worker command and argument list. Codex does not install a per-thread mailbox hook; its messages arrive at the turn boundary until the codex-acp fork launches the worker directly. Codex-acp 1.15.1 forwards hooks as TOML; Codex 0.170.0 invokes command hooks through its selected Windows shell, PowerShell, while Claude 2.1.326's SDK accepts a command and args. The notice must explain the Codex timing.
   The shared worker_runtime_subagents_test.go assertions were otherwise unassigned and now verify both platform forms under the standing ownership rule.
