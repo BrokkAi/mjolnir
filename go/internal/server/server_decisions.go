@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -57,7 +56,8 @@ func decisionResponseError(ctx context.Context, err error) error {
 		}
 		return apiErrorWording(http.StatusConflict, refusal)
 	}
-	if strings.HasPrefix(err.Error(), "invalid ") {
+	var invalid core.InvalidDecisionResponse
+	if errors.As(err, &invalid) {
 		return newApiError(http.StatusBadRequest, err.Error())
 	}
 	return apiErrorFromFailure(ApiFailureFromError(ctx, err))
