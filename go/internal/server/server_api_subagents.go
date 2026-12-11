@@ -361,7 +361,11 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 		return ProviderSessionSelection{}, ApiFailureBadRequest(fmt.Sprintf(
 			"no enabled profile belongs to provider %s", provider.DisplayName()))
 	}
-	selected, err := drawSessionProfilePool(ctx, backend, matching, provider.DisplayName(), subagents, nil)
+	candidates, err := loadSessionProfileCandidates(ctx, backend)
+	if err != nil {
+		return ProviderSessionSelection{}, err
+	}
+	selected, err := drawSessionProfilePool(ctx, backend, candidates, matching, provider.DisplayName(), subagents, nil)
 	if refusal, ok := err.(poolRefusal); ok {
 		return ProviderSessionSelection{}, refusal.failure
 	}
@@ -387,21 +391,25 @@ type poolRefusal struct{ failure *ApiFailure }
 
 func (r poolRefusal) Error() string { return r.failure.Message }
 
+func loadSessionProfileCandidates(ctx context.Context, backend SubagentBackend) (accounts.SubagentCandidates, error) {
+	candidates, err := backend.SessionProfileCandidates(ctx)
+	if err != nil {
+		var none *NoAvailableProfilesError
+		if !errors.As(err, &none) {
+			return accounts.SubagentCandidates{}, ApiFailureFromError(ctx, err)
+		}
+		return accounts.SubagentCandidates{Unavailable: none.Unavailable}, nil
+	}
+	return candidates, nil
+}
+
 // drawSessionProfilePool distinguishes an exhausted pool from backend failures.
 // poolName names the pool's profiles in refusals: a provider's display name,
 // or "enabled" for every enabled profile.
 //
 // target, when set, is the destination runtime: a profile whose harness
 // cannot launch there is ineligible.
-func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, matching map[string]struct{}, poolName string, subagents *core.SubagentPolicy, target core.TargetTemplate) (ProviderSessionSelection, error) {
-	candidates, err := backend.SessionProfileCandidates(ctx)
-	if err != nil {
-		var none *NoAvailableProfilesError
-		if !errors.As(err, &none) {
-			return ProviderSessionSelection{}, ApiFailureFromError(ctx, err)
-		}
-		candidates = accounts.SubagentCandidates{Unavailable: none.Unavailable}
-	}
+func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candidates accounts.SubagentCandidates, matching map[string]struct{}, poolName string, subagents *core.SubagentPolicy, target core.TargetTemplate) (ProviderSessionSelection, error) {
 	offered, unavailable := candidates.Offered, candidates.Unavailable
 	now := nowEpochSeconds()
 	matchedAny := false
@@ -550,11 +558,15 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	if subagents != nil && (subagents.UsesMjolnir() || subagents.IsNative()) {
 		attempts = append(attempts, nil)
 	}
+	candidates, err := loadSessionProfileCandidates(ctx, backend)
+	if err != nil {
+		return ProviderSessionSelection{}, nil, err
+	}
 	draw := func(pool map[string]struct{}, name string) (ProviderSessionSelection, error) {
 		var selected ProviderSessionSelection
 		var err error
 		for _, policy := range attempts {
-			selected, err = drawSessionProfilePool(ctx, backend, pool, name, policy, target)
+			selected, err = drawSessionProfilePool(ctx, backend, candidates, pool, name, policy, target)
 			if _, refused := err.(poolRefusal); !refused {
 				break
 			}

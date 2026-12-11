@@ -1558,3 +1558,34 @@ func TestCopiedOpenCodePlacementTreatsUnreadableProviderAsUnresolved(t *testing.
 	}
 	selected.Reservation.Release()
 }
+
+type countingCandidatesBackend struct {
+	*fakeSelectionBackend
+	calls int
+}
+
+func (b *countingCandidatesBackend) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	b.calls++
+	return b.fakeSelectionBackend.SessionProfileCandidates(ctx)
+}
+
+func TestCopiedPlacementLoadsCandidatesOnceAcrossWidening(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	backend := &countingCandidatesBackend{
+		fakeSelectionBackend: &fakeSelectionBackend{
+			candidatesErr: &NoAvailableProfilesError{
+				Unavailable: [][2]string{{"source", "not logged in"}, {"other", "not logged in"}},
+				Message:     "no configured profile is available",
+			},
+		},
+	}
+	policy := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	if _, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", policy, ""); err == nil {
+		t.Fatal("expected conflict when every profile is unavailable")
+	}
+	if backend.calls != 1 {
+		t.Fatalf("SessionProfileCandidates called %d times, want 1", backend.calls)
+	}
+}
