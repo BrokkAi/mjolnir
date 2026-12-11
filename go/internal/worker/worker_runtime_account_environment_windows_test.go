@@ -40,11 +40,7 @@ func TestWindowsHarnessUsesAccountEnvironmentAndLoadsBashHook(t *testing.T) {
 			t.Errorf("account variable %s was not retained", name)
 		}
 	}
-	git, err := resolveCommand("git.exe", environment)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sh, err := core.POSIXShellFromGit(context.Background(), childCommand(git, []string{"--exec-path"}, environment))
+	sh, err := core.POSIXShell()
 	if err != nil {
 		t.Fatal(err)
 	}

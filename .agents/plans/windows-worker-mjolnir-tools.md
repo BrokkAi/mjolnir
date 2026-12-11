@@ -12,7 +12,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
-- [ ] (2026-12-11) Windows harness launch uses the account environment rather than the SSH process environment (#2043). Native and isolated Codex/Claude checks confirm Git Bash loads its hook, Git runs, and review-enabled launches retain MJ_REVIEW_GATE; remaining integration gates await their live checks and review.
+- [ ] (2026-12-11) Windows harness launch uses the account environment rather than the SSH process environment (#2043). Native and isolated Codex/Claude checks confirm Git Bash loads its hook, Git runs, and review-enabled launches retain MJ_REVIEW_GATE. The native fixture locates Git through the test process PATH but runs Bash with the account block; remaining integration gates await their live checks and review.
 
 - [ ] (2026-12-11) The target-aware setter writes the overriding spelling, so the Windows launch environment has canonical BASH_ENV names. Native coverage checks those values; Git Bash sourcing with inherited SSH variables remains a separate issue, and live integration acceptance is pending.
 
