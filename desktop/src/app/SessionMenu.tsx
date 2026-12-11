@@ -17,7 +17,7 @@ import { copySessionId } from '@/components/copySessionId';
 import { describeError } from '@/features/conversation/format';
 import { useLifecycleModal } from '@/features/lifecycle/useLifecycleModal';
 import { notificationsIgnored } from '@/features/notifications/notificationsLogic';
-import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectSessionGone, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -376,7 +376,9 @@ export function SessionMenuHost() {
   const menuId = menu?.sessionId;
   const menuLoading = useSessionStore(state => (menuId ? selectDetailLoading(state, menuId) : false));
   const menuError = useSessionStore(state => (menuId ? selectDetailError(state, menuId) : undefined));
-  const session = storeSession ?? (menuError ? undefined : menu?.row);
+  const menuGone = useSessionStore(state => (menuId ? selectSessionGone(state, menuId) : false));
+  // The row captured when the menu opened stands in only until the store says otherwise.
+  const session = storeSession ?? (menuError || menuGone ? undefined : menu?.row);
   useRetainedSessionDetail(menuId);
   useRetainedSessionDetail(pushId);
   // A session that goes away takes its menu and its dialog with it.

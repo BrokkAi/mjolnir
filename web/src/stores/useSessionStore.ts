@@ -66,6 +66,8 @@ interface SessionDetail {
   stale?: boolean;
   epoch: number;
   request?: { promise: Promise<void> };
+  /** A scheduled re-read after the stream moved the session mid-fetch. */
+  retry?: ReturnType<typeof setTimeout>;
   error?: string;
   gone?: boolean;
 }
@@ -130,14 +132,17 @@ function upsertSortedDecisionCard(cards: readonly DecisionCard[], card: Decision
 let stream: ViewerEventStream | undefined;
 let lastDetailEpoch = 0;
 
-/** All detail removal also cancels its retry and revokes request authority. */
+/**
+ * Store `detail`, or drop it when nothing holds it (a live row, a cached row, a request,
+ * a scheduled retry or a pin). Dropping revokes request authority, and a retry timer the
+ * record no longer carries is cancelled.
+ */
 function putDetail(details: Record<string, SessionDetail>, id: string, detail: SessionDetail | undefined, live: boolean): void {
-  if (detail && (live || detail.row || detail.request || (detail.pins ?? 0) > 0)) {
-    details[id] = detail;
-  } else {
-    cancelDetailRetry(id);
-    delete details[id];
-  }
+  const timer = details[id]?.retry;
+  const keep = Boolean(detail && (live || detail.row || detail.request || detail.retry !== undefined || (detail.pins ?? 0) > 0));
+  if (timer !== undefined && (!keep || detail?.retry !== timer)) clearTimeout(timer);
+  if (detail && keep) details[id] = detail;
+  else delete details[id];
 }
 
 /** Retain a view's detail until it unmounts. */
@@ -228,27 +233,31 @@ export function useRetainedSessionDetail(
 }
 /** Wait before reading a row again after the stream moved it mid-fetch; one timer per session. */
 export const DETAIL_RETRY_BACKOFF_MS = 1000;
-const detailRetries = new Map<string, ReturnType<typeof setTimeout>>();
+function setDetailRetry(id: string, retry: ReturnType<typeof setTimeout> | undefined): void {
+  useSessionStore.setState(state => {
+    const details = { ...state.details };
+    const detail: SessionDetail = { ...state.details[id], epoch: state.details[id]?.epoch ?? ++lastDetailEpoch, retry };
+    if (retry === undefined) delete detail.retry;
+    putDetail(details, id, detail, Boolean(state.sessionsById[id]));
+    return { details };
+  });
+}
 
 function cancelDetailRetry(id: string): void {
-  const timer = detailRetries.get(id);
-  if (timer === undefined) return;
-  clearTimeout(timer);
-  detailRetries.delete(id);
+  if (useSessionStore.getState().details[id]?.retry !== undefined) setDetailRetry(id, undefined);
 }
 
 function scheduleDetailRetry(id: string): void {
-  if (detailRetries.has(id)) return;
-  detailRetries.set(
-    id,
-    setTimeout(() => {
-      detailRetries.delete(id);
-      useSessionStore
-        .getState()
-        .ensureSessionDetail(id, { force: true })
-        .catch(error => console.warn('Could not refresh session detail', error));
-    }, DETAIL_RETRY_BACKOFF_MS),
-  );
+  if (useSessionStore.getState().details[id]?.retry !== undefined) return;
+  const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+    if (useSessionStore.getState().details[id]?.retry !== timer) return;
+    setDetailRetry(id, undefined);
+    useSessionStore
+      .getState()
+      .ensureSessionDetail(id, { force: true })
+      .catch(error => console.warn('Could not refresh session detail', error));
+  }, DETAIL_RETRY_BACKOFF_MS);
+  setDetailRetry(id, timer);
 }
 let bootGeneration = 0;
 
@@ -389,7 +398,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   handleSignedOut: () => {
     bootGeneration += 1;
     stopStream();
-    for (const id of [...detailRetries.keys()]) cancelDetailRetry(id);
+    for (const detail of Object.values(get().details)) if (detail.retry !== undefined) clearTimeout(detail.retry);
     decisionCardBatch = null;
     // Nothing from the previous viewer survives a sign-out in this tab.
     useTranscriptStore.getState().clearAll();
@@ -739,7 +748,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   forgetDestroyedSession: id => {
-    cancelDetailRetry(id);
     set(state => {
       const row = selectSessionRow(state, id);
       const details = { ...state.details };

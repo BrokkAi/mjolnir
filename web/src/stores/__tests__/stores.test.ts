@@ -13,7 +13,7 @@ import {
   transcript,
 } from '../../test-utils';
 import { attentionCount, attentionSessions, effectiveRoute } from '../selectors';
-import { DETAIL_RETRY_BACKOFF_MS, retainSessionDetail, useSessionStore } from '../useSessionStore';
+import { DETAIL_RETRY_BACKOFF_MS, retainSessionDetail, selectSessionRow, useSessionStore } from '../useSessionStore';
 import {
   TRANSCRIPT_CACHE_CAPACITY,
   applyTranscriptResponse,
@@ -439,6 +439,34 @@ describe('session store: snapshot and stream frames', () => {
       expect(sessions().details['s1']?.stale).toBeUndefined();
       await vi.advanceTimersByTimeAsync(DETAIL_RETRY_BACKOFF_MS * 3);
       expect(requests).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the retry of an unpinned read whose session changed before the read failed', async () => {
+    vi.useFakeTimers();
+    try {
+      sessions().applySnapshot(snapshot([], { sequence: 1 }));
+      let fail!: () => void;
+      let requests = 0;
+      mockFetch({
+        '/api/v1/sessions/ancestor/row': () => {
+          requests += 1;
+          return requests === 1
+            ? new Promise<Response>(resolve => { fail = () => resolve(jsonResponse({ error: 'busy' }, { status: 500 })); })
+            : jsonResponse({ row: liveRow('ancestor', { title: 'Found' }) });
+        },
+      });
+      // Nothing pins or holds the session; only the read and then its retry do.
+      const pending = sessions().ensureSessionDetail('ancestor');
+      await vi.advanceTimersByTimeAsync(0);
+      sessions().applyFrame(delta(1, 2, { detail_changed: ['ancestor'] }));
+      fail();
+      await pending;
+      await vi.advanceTimersByTimeAsync(DETAIL_RETRY_BACKOFF_MS);
+      expect(requests).toBe(2);
+      expect(selectSessionRow(sessions(), 'ancestor')?.title).toBe('Found');
     } finally {
       vi.useRealTimers();
     }
