@@ -14,6 +14,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M5 round 7: the Windows runner exits itself after the observer verifies and acknowledges its child identities. The native venv test passes; disabling the runner job makes the suspended-child case fail as expected. Full pinned checks pass on Windows and Linux.
 - [x] (2026-12-11) M5 round 6: the Windows observer requires every recorded process to be verified and running before killing the runner; complete newline-terminated readiness records prevent partial reads. A deliberately early-exiting child is rejected natively.
 
 - [x] (2026-12-11) M5 round 5: the runner-kill observer records and verifies each PID's creation time before retaining a process handle. A native mismatch regression, both runner-kill cases and the full Windows/Linux checks pass.
@@ -94,6 +95,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Decision Log
 
+- Decision: test runner death with a verified-child handshake followed by the runner's own immediate exit, avoiding a Windows venv redirector's PID. EOF releases the fixture if the observer fails; the grandchild records the actual interpreter identity. Repository owner via M5 review check-in, 2026-12-11.
 - Decision: assign the Windows test runner itself to an unnamed kill-on-close job, with breakaway disabled, before the first child is created. Per-child jobs and explicit normal-shutdown checks remain in place. Repository owner via M5 review check-in, 2026-12-11.
 
 - Decision: on Windows, the stripped-credentials test uses a local refusing HTTP proxy for the token endpoint and verifies it with a synthetic refresh-token positive control. Child processes start suspended and enter a Windows job before resuming, so cleanup stops their whole tree before removing test homes. Milestone 5 implementation, 2026-12-11.

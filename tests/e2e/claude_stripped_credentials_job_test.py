@@ -42,24 +42,26 @@ def wait_file(path, runner, expected):
 
 def run_fixture(mode, directory):
     ready = directory / "ready"
+    def exit_when_acknowledged():
+        # EOF also releases the fixture if the observer fails.
+        sys.stdin.buffer.read(1)
+        os._exit(0)
     if mode == "before-assignment":
-        original = check.windows_job_for
         def barrier(process):
             ready.write_text(f"{process.pid}:{process_creation_time(int(process._handle))}\n")
-            time.sleep(60)
-            return original(process)
+            exit_when_acknowledged()
         check.windows_job_for = barrier
         code = "import time; time.sleep(60)"
         check.Jsonl([sys.executable, "-c", code], directory, os.environ.copy())
     elif mode == "after-grandchild":
         check.Jsonl([sys.executable, __file__, "--fixture-parent", str(ready)], directory, os.environ.copy())
-        time.sleep(60)
+        exit_when_acknowledged()
     else:
         child = check.Jsonl([sys.executable, "-c", "pass"], directory, os.environ.copy())
         created = process_creation_time(int(child.process._handle))
         child.process.wait(timeout=10)
         ready.write_text(f"{child.process.pid}:{created}\n")
-        time.sleep(60)
+        exit_when_acknowledged()
 
 
 def open_verified_process(kernel, pid, created):
@@ -102,10 +104,21 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--fixture-parent":
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.GetCurrentProcess.restype = wintypes.HANDLE
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        subprocess.Popen([sys.executable, __file__, "--fixture-leaf", sys.argv[2]])
         parent_id = f"{os.getpid()}:{process_creation_time(kernel.GetCurrentProcess())}"
-        child_id = f"{child.pid}:{process_creation_time(int(child._handle))}"
-        Path(sys.argv[2]).write_text(parent_id + "\n" + child_id + "\n")
+        Path(sys.argv[2]).write_text(parent_id + "\n")
+        time.sleep(60)
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--fixture-leaf":
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        # Wait until the parent has published its identity, then record the
+        # interpreter itself, which may differ from the venv redirector PID.
+        ready = Path(sys.argv[2])
+        while not ready.exists():
+            time.sleep(0.01)
+        with ready.open("a") as records:
+            records.write(f"{os.getpid()}:{process_creation_time(kernel.GetCurrentProcess())}\n")
         time.sleep(60)
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--runner":
@@ -128,7 +141,7 @@ def main():
             ready = directory / "ready"
             ready.unlink(missing_ok=True)
             env = {**os.environ, "MJ_TEST_JOB_DIRECTORY": str(directory)}
-            runner = subprocess.Popen([sys.executable, __file__, "--runner", mode], env=env)
+            runner = subprocess.Popen([sys.executable, __file__, "--runner", mode], env=env, stdin=subprocess.PIPE)
             handles = []
             try:
                 try:
@@ -143,15 +156,18 @@ def main():
                     raise AssertionError("early-exit fixture was incorrectly counted as running")
                 if runner.poll() is not None:
                     raise AssertionError("fixture runner exited before the kill")
-                runner.kill()
+                runner.stdin.write(b"x")
+                runner.stdin.close()
                 runner.wait(timeout=10)
+                if runner.returncode != 0:
+                    raise AssertionError(f"fixture runner exited with status {runner.returncode}")
                 for handle in handles:
                     if kernel.WaitForSingleObject(handle, 10000) != 0:
                         raise AssertionError(f"{mode}: child survived runner termination")
             finally:
-                if runner.poll() is None:
-                    runner.kill()
-                    runner.wait(timeout=10)
+                if not runner.stdin.closed:
+                    runner.stdin.close()
+                runner.wait(timeout=10)
                 for handle in handles:
                     if kernel.WaitForSingleObject(handle, 0) != 0:
                         kernel.TerminateProcess(handle, 1)
