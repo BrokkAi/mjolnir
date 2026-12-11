@@ -1524,7 +1524,7 @@ func githubSettledTools(tx Queryer, path, sessionID string, rows []githubToolRow
 			return nil, err
 		}
 		if reason != nil {
-			slog.Warn(hydrateWarning, "stable_id", row.stableID, "reason", *reason)
+			slog.Warn("could not hydrate GitHub tool output", "detail", hydrateWarning, "stable_id", row.stableID, "reason", *reason)
 		}
 		tool, ok := body.(core.TranscriptBodyTool)
 		if !ok {

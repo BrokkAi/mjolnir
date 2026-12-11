@@ -146,11 +146,12 @@ func skipUnlessLinux(t *testing.T) {
 }
 
 // skipLocalBareOnWindows skips a test whose subject is a local bare
-// session's worker root, which a Windows controller does not have.
+// session's worker root, which a Windows controller does not run yet
+// (core.LocalSessionsAvailable; .agents/plans/windows-local-sessions.md).
 func skipLocalBareOnWindows(t *testing.T) {
 	t.Helper()
-	if !core.HostRunsWorkers {
-		t.Skip("#1291: records a local bare session, which a Windows controller does not run; needs the stand-in container placement")
+	if !core.LocalSessionsAvailable {
+		t.Skip("#1291: records a local bare session, which a Windows controller does not run yet")
 	}
 }
 

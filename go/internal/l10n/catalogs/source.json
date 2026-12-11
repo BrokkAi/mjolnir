@@ -2889,6 +2889,21 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "%s, built %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
+    "%s, committed %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
+    "%s, committed %s, built %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
     "%s, or %s": {
       "in": [
         "internal/core/config_harness.go"
@@ -3031,6 +3046,16 @@
     "%s; the session is not idle: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "%s; viewer code %s": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
+    "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": {
+      "in": [
+        "internal/client/daemon.go"
       ]
     },
     "'%s %s' exists": {
@@ -3917,6 +3942,16 @@
     "Apple container over SSH": {
       "in": [
         "internal/tui/wizards.go"
+      ]
+    },
+    "Apple container requires Apple silicon; Intel Macs are unsupported.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "Apple container requires macOS %d or newer (found %d).": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Apple container runtime": {
@@ -6331,6 +6366,11 @@
     "Daemon %d is recorded but not running; the next command starts one from this build.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Daemon %d runs %s (version %s), while this client runs %s (version %s)": {
+      "in": [
+        "internal/client/executable.go"
       ]
     },
     "Daemon %d runs this build (version %s).": {
@@ -14191,6 +14231,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Sessions on this Windows computer itself are not available yet. Until they are, run the session in a container target, such as docker, or on an SSH host.": {
+      "in": [
+        "internal/core/session_host.go"
+      ]
+    },
     "Sessions pane": {
       "in": [
         "internal/tui/actions.go"
@@ -17923,6 +17968,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "an unknown file": {
+      "in": [
+        "internal/client/executable.go"
+      ]
+    },
     "another container launch with different sizing or a different target is already in progress; wait for it to finish and retry": {
       "in": [
         "internal/daemon/daemon_capacity.go"
@@ -18860,6 +18910,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "disabled": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
     "disabled, so sub-agents do not use it": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -18984,7 +19039,8 @@
     },
     "error: %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/client/daemon.go"
       ]
     },
     "error: %s (%s)": {
@@ -19758,6 +19814,16 @@
     "lower bound: totals from the %d of %d turns that reported a whole turn; %d started turns without a completion report": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "macOS only": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "macOS only (current platform: %s)": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "machine or target %s already exists": {
@@ -22055,6 +22121,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "starting": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
     "startup request queue is unavailable: channel closed": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -22079,6 +22150,11 @@
       "in": [
         "internal/cli/daemon_process_windows.go",
         "internal/cli/daemon_signal_unix.go"
+      ]
+    },
+    "stopped unexpectedly": {
+      "in": [
+        "internal/client/daemon.go"
       ]
     },
     "storage-preserving upgrades do not support this container's device, privilege, port, or namespace overrides; the existing container is unchanged": {
@@ -22469,6 +22545,11 @@
     "the daemon has pinned no worker": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "the daemon is a descendant of session %s's worker; stopping that session can stop the daemon. Restart the daemon from a terminal outside any session.": {
+      "in": [
+        "internal/core/daemon_ancestry.go"
       ]
     },
     "the daemon is shutting down": {

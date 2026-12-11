@@ -220,7 +220,7 @@ func TestCredentialFanoutRevalidatesOnlyTheSessionWhoseRecordChanged(t *testing.
 	}
 	for _, id := range []string{"a", "b", "c"} {
 		record := ownerTestSession(id, "workspace", core.SessionStateRunning)
-		record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/worker", id)}
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/worker", id))}
 		state.Sessions.Insert(id, record)
 	}
 	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, string) {})

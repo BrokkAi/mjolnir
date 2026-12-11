@@ -415,7 +415,7 @@ func truncateWAL(connection Queryer, purpose string) (bool, error) {
 		return false, err
 	}
 	if busy != 0 {
-		slog.Warn(fmt.Sprintf("could not truncate the write-ahead log after %s: a reader holds it", purpose),
+		slog.Warn("could not truncate the write-ahead log; a reader holds it", "operation", purpose,
 			"log_frames", log, "checkpointed_frames", checkpointed)
 	}
 	return busy == 0, nil

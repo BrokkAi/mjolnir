@@ -2540,11 +2540,11 @@ func gcLeasedDirectories(root, keep, what string) error {
 		lease := core.NewFileLock(leaseFile)
 		if runtime.GOOS == "windows" {
 			if err := lease.Release(); err != nil {
-				slog.Warn("could not release obsolete "+what+" lease", "error", err, "path", path)
+				slog.Warn("could not release obsolete lease", "lease", what, "error", err, "path", path)
 				continue
 			}
 			if err := removeManagedLease(filepath.Join(path, core.LeaseFile)); err != nil {
-				slog.Warn("could not unpublish obsolete "+what+" lease", "error", err, "path", path)
+				slog.Warn("could not unpublish obsolete lease", "lease", what, "error", err, "path", path)
 				continue
 			}
 		}

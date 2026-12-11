@@ -235,7 +235,7 @@ func SharedProfileLogin(profile *core.HarnessProfile, backend *core.TargetsTarge
 	}
 	if core.LoginCustody(
 		profile.Kind,
-		core.HostRunsWorkers,
+		core.StagedLoginMayLink,
 		target,
 		core.LoginSchemeOf(profile.AuthScheme()),
 		core.LinkObservationToBeStaged{},

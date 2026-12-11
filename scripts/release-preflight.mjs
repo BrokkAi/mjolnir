@@ -244,7 +244,7 @@ const verifyArchive = (archive, target) => {
       'licenses/THIRD_PARTY_GO_NOTICES.txt', 'licenses/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt',
     ];
     const executable = [];
-    if (target.endsWith('windows-msvc')) required.push('mj.exe', 'mj-voice-worker.exe');
+    if (target.endsWith('windows-msvc')) required.push('mj.exe', 'mj-voice-worker.exe', 'mj-worker.exe');
     else {
       required.push('mj', 'mj-voice-worker');
       executable.push('mj', 'mj-voice-worker');

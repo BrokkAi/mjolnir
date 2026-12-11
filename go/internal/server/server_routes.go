@@ -216,6 +216,7 @@ type requestTrace struct {
 
 	mu        sync.Mutex
 	sessionID *string
+	waited    time.Duration
 }
 
 type requestTraceKey struct{}
@@ -242,19 +243,32 @@ const slowRequest = 250 * time.Millisecond
 // Info. A handler that fails internally is already logged at Warn
 // (logInternalFailure).
 func logRequest(trace *requestTrace, status int, took time.Duration) {
-	level := slog.LevelDebug
-	message := "HTTP API request"
-	if took >= slowRequest {
-		level = slog.LevelInfo
-		message = "slow HTTP API request"
-	}
 	attributes := []any{"method", trace.method, "path", trace.path, "status", status, "duration_ms", took.Milliseconds()}
 	trace.mu.Lock()
 	if trace.sessionID != nil {
 		attributes = append(attributes, "session_id", *trace.sessionID)
 	}
+	waited := trace.waited
 	trace.mu.Unlock()
-	slog.Log(context.Background(), level, message, attributes...)
+	if status < http.StatusBadRequest {
+		took -= waited
+	}
+	if took >= slowRequest {
+		slog.Info("slow HTTP API request", attributes...)
+	} else {
+		slog.Debug("HTTP API request", attributes...)
+	}
+}
+
+// RecordRuntimeWait records time spent waiting for a runtime update.
+func RecordRuntimeWait(ctx context.Context, duration time.Duration) {
+	trace, ok := ctx.Value(requestTraceKey{}).(*requestTrace)
+	if !ok {
+		return
+	}
+	trace.mu.Lock()
+	trace.waited += duration
+	trace.mu.Unlock()
 }
 
 // recordRequestSession is Rust's `record_request_session`: a handler that has

@@ -651,7 +651,7 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 // it cannot. Registration refuses on it, and automatic placement leaves such
 // profiles out of its draw.
 func TargetLaunchRefusal(harness HarnessKind, template TargetTemplate) (string, bool) {
-	if template.SSHHostOS().IsWindows() {
+	if template.HostOS().IsWindows() {
 		if _, _, err := WindowsAmbientLaunch(harness, ExecutionPolicyConfiguredApprovals); err != nil {
 			return err.Error(), true
 		}

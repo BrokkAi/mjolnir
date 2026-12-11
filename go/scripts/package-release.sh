@@ -18,9 +18,9 @@
 # Each archive holds one directory of the archive's name with `mj`, the
 # `mj-voice-worker` dictation helper, the session workers
 # (`mj-worker-<target triple>`: static Linux x86_64 and arm64, and outside
-# Windows also macOS Intel and Apple silicon), on macOS the Mac's own
-# `mj-worker`, README.md, LICENSE, licenses/ and release-manifest.json. On
-# Windows the two programs end in `.exe`.
+# Windows also macOS Intel and Apple silicon), on macOS and Windows the
+# machine's own `mj-worker` for local sessions, README.md, LICENSE, licenses/
+# and release-manifest.json. On Windows the programs end in `.exe`.
 #
 # Usage: go/scripts/package-release.sh --tag vX.Y.Z --commit <sha>
 #          --notices <dir> --out <dir>
@@ -112,10 +112,11 @@ darwin)
 	worker_targets="$linux_workers $darwin_workers"
 	;;
 windows)
-	# A Windows bundle drives containers and SSH targets only, so it carries
-	# no macOS worker, as the Rust archive did not.
+	# A Windows bundle carries the Linux workers for containers and SSH
+	# targets and its own Windows worker for local sessions, but no macOS
+	# worker, as the Rust archive did not.
 	archives="windows/amd64/x86_64-pc-windows-msvc"
-	worker_targets="$linux_workers"
+	worker_targets="$linux_workers windows/amd64/x86_64-pc-windows-msvc"
 	;;
 *) fail "no release archive is built on $host_os" ;;
 esac
@@ -239,11 +240,19 @@ for target in $archives; do
 		go -C "$go_dir/voice-worker" build -buildvcs=true -o "$bundle/mj-voice-worker$exe" .
 	check "$bundle/mj-voice-worker$exe" "$goos" "$goarch"
 
-	cp "$workers"/mj-worker-* "$bundle/"
-	if [[ "$goos" == darwin ]]; then
-		# Local bare sessions on the Mac run this one.
-		cp "$workers/mj-worker-$triple" "$bundle/mj-worker"
-	fi
+	for worker in "$workers"/mj-worker-*; do
+		case "$worker" in
+		# A Windows worker runs only on its own machine, as mj-worker.exe
+		# below; no other target takes it.
+		*-pc-windows-msvc) ;;
+		*) cp "$worker" "$bundle/" ;;
+		esac
+	done
+	# Local bare sessions on the Mac and on Windows run the machine's own.
+	case "$goos" in
+	darwin) cp "$workers/mj-worker-$triple" "$bundle/mj-worker" ;;
+	windows) cp "$workers/mj-worker-$triple" "$bundle/mj-worker.exe" ;;
+	esac
 	# Windows has no execute bit; the controller marks a worker executable
 	# when it stages it on the Linux target.
 	if [[ "$goos" != windows ]]; then
@@ -268,13 +277,11 @@ for target in $archives; do
 		case "$goos" in
 		linux) native="$bundle/mj-worker-${triple%-gnu}-musl" ;;
 		darwin) native="$bundle/mj-worker" ;;
+		windows) native="$bundle/mj-worker.exe" ;;
 		esac
-		# The Windows archive has no worker for Windows to run; its workers'
-		# stamps were read above.
-		if [[ -n "$native" ]]; then
-			reported="$("$native" worker build-id)"
-			[[ "$reported" == "$worker_build" ]] || fail "$native reports build '$reported', not $worker_build"
-		fi
+		reported="$("$native" worker build-id)"
+		reported=${reported%$'\r'}
+		[[ "$reported" == "$worker_build" ]] || fail "$native reports build '$reported', not $worker_build"
 		self_checked=true
 	fi
 

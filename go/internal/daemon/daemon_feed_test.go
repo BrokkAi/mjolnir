@@ -497,7 +497,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 			t.Fatal("the observer keeps running after the item read failure")
 		}
 		if !slices.ContainsFunc(log.At(slog.LevelWarn), func(line string) bool {
-			return strings.Contains(line, "notification text") && strings.Contains(line, "session=") &&
+			return strings.Contains(line, "notification text") && strings.Contains(line, "session_id=") &&
 				strings.Contains(line, "hidden") && strings.Contains(line, "identity=") &&
 				strings.Contains(line, "agent:corrupt")
 		}) {

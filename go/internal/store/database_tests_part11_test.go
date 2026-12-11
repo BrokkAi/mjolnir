@@ -86,7 +86,7 @@ func TestTargetAccessSurvivesLifecycleUpdatesAndChangesWithTheTarget(t *testing.
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID), record)
 	bare := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	record.TargetRuntime = &bare
-	record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/new", record.ID)}
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/new", record.ID))}
 	dtOK(t, saveLifecycleSessionTo(database, &record))
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID), record)
 }
@@ -2673,7 +2673,7 @@ func TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks(t *testing.T
 	} {
 		record := session(step.id, "project")
 		record.State = step.initial
-		record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/" + step.id}
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/" + step.id)}
 		dtOK(t, SaveSession(&record))
 		connection := dtOpen(t, DatabasePath())
 		relation := testSubagent("parent", step.id)

@@ -1060,7 +1060,7 @@ esac
 // preflight refuses), and only a bare session or the shared build cache asks
 // about the host itself.
 func TestFilesystemProbeNamesThisHostsFilesystemsInOrder(t *testing.T) {
-	if !core.HostRunsWorkers {
+	if !core.LocalSessionsAvailable {
 		t.Skip("#1291, #1293: nothing probes a Windows host's own filesystems; it runs no local bare session and no shared build cache, and its container engines run in a VM")
 	}
 	root := t.TempDir()
@@ -1579,7 +1579,7 @@ func TestEveryProvisioningPlanNamesTheCommandThatCreatesItsTarget(t *testing.T) 
 
 	// An existing project directory is never created, so nothing about it
 	// can leak.
-	bare, err := ProvisionBareProjectPlan(&core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}, testSession, "/srv/project")
+	bare, err := ProvisionBareProjectPlan(&core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}, testSession, core.LocalPathFixture("/srv/project"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1823,7 +1823,7 @@ func TestShellArgumentsAreSingleQuotedAtSSHBoundary(t *testing.T) {
 }
 
 func TestBareProjectPlanLeavesProjectValidationToDialogAndLaunch(t *testing.T) {
-	local, err := ProvisionBareProjectPlan(&core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}, testSession, "/home/me/project")
+	local, err := ProvisionBareProjectPlan(&core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}, testSession, core.LocalPathFixture("/home/me/project"))
 	if err != nil {
 		t.Fatal(err)
 	}

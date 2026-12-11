@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sort"
 	"time"
@@ -50,7 +51,11 @@ func deliverPendingNoticesWith(ctx context.Context, state *RuntimeState, session
 	for attempt := 0; attempt < max(attempts, 1); attempt++ {
 		notices, err := blocking(ctx, func() ([]store.SessionNotice, error) { return store.LoadSessionNotices(sessionID) })
 		if err != nil {
-			slog.Warn("could not load pending session notices", "session_id", sessionID, "error", err)
+			if errors.Is(err, context.Canceled) || core.IsRuntimeShuttingDown(err) || isUpgradeHandoffRefusal(err) {
+				slog.Debug("could not load pending session notices", "session_id", sessionID, "error", err)
+			} else {
+				slog.Warn("could not load pending session notices", "session_id", sessionID, "error", err)
+			}
 			return
 		}
 		if len(notices) == 0 {

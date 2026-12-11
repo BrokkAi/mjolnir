@@ -100,17 +100,33 @@ type logName struct {
 	name *string
 }
 
+type logLaunchKey struct {
+	started string
+	pid     uint32
+}
+
+func claimLogLaunch(claimed map[logLaunchKey]struct{}, name *string) {
+	if name == nil {
+		return
+	}
+	parsed := core.ParseDaemonLogName(*name)
+	if parsed != nil && !parsed.Crashed && parsed.Pid != nil {
+		claimed[logLaunchKey{parsed.Started, *parsed.Pid}] = struct{}{}
+	}
+}
+
 // When the daemon with `pid` last wrote its tracing log, which the daemon
 // already keeps current: the cheapest record of when it was last alive.
-func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]struct{}) []string {
+func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[logLaunchKey]struct{}) []string {
 	if name != nil {
 		if name.name == nil {
 			return nil
 		}
-		if path, found := client.NamedDaemonLog(dataDir, *name.name); found {
-			return []string{path}
+		anchor := core.ParseDaemonLogName(*name.name)
+		if anchor == nil || anchor.Pid == nil || *anchor.Pid != pid {
+			return nil
 		}
-		return nil
+		return client.DaemonLaunchLogs(dataDir, *name.name)
 	}
 	var selected []string
 	for _, log := range daemonLogs(dataDir) {
@@ -118,7 +134,7 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]
 		if parsed.Pid == nil || *parsed.Pid != pid || parsed.Crashed {
 			continue
 		}
-		if _, taken := claimed[filepath.Base(path)]; taken {
+		if _, taken := claimed[logLaunchKey{parsed.Started, *parsed.Pid}]; taken {
 			continue
 		}
 		selected = append(selected, path)
@@ -126,44 +142,53 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]
 	return selected
 }
 
-func lastLoggedAt(paths []string) (time.Time, bool) {
-	var latest time.Time
-	found := false
-	for _, path := range paths {
-		info, err := os.Stat(path)
-		if err != nil {
-			continue
-		}
-		if !found || info.ModTime().After(latest) {
-			latest, found = info.ModTime(), true
-		}
+func lastLoggedAt(path string) (time.Time, bool) {
+	if path == "" {
+		return time.Time{}, false
 	}
-	return latest, found
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return info.ModTime(), true
 }
 
 // Rename the previous daemon's tracing log to its crashed name so log
 // retention keeps it apart from ordinary logs. An identified launch's
 // archived name carries its launch ID where a PID would otherwise let a later
 // launch claim it by reusing that PID. Returns the new paths.
-func keepCrashedLogs(paths []string, launchID *string) []string {
-	kept := []string{}
-	for _, path := range paths {
-		file := filepath.Base(path)
-		if !utf8.ValidString(file) {
-			continue
-		}
-		crashed, ok := core.CrashedDaemonLogName(file, launchID)
-		if !ok {
-			continue
-		}
-		destination := filepath.Join(filepath.Dir(path), crashed)
-		if err := os.Rename(path, destination); err != nil {
-			slog.Warn("could not keep the crashed daemon's log under its crashed name", "log", path, "error", err)
-			continue
-		}
-		kept = append(kept, destination)
+func keepCrashedLogs(path string, launchID *string) []string {
+	if path == "" {
+		return nil
 	}
-	return kept
+	file := filepath.Base(path)
+	crashed, ok := core.CrashedDaemonLogName(file, launchID)
+	if !utf8.ValidString(file) || !ok {
+		return nil
+	}
+	destination := filepath.Join(filepath.Dir(path), crashed)
+	if err := os.Rename(path, destination); err != nil {
+		slog.Warn("could not keep the crashed daemon's log under its crashed name", "log", path, "error", err)
+		return nil
+	}
+	return []string{destination}
+}
+
+// archivePreviousLogs preserves every unclaimed PID-only candidate. A named
+// launch is unambiguous and contributes only its highest segment.
+func archivePreviousLogs(paths []string, named bool, launchID *string) (*time.Time, []string) {
+	if named {
+		paths = []string{client.LatestDaemonLog(paths)}
+	}
+	var lastSeen *time.Time
+	var kept []string
+	for _, path := range paths {
+		if at, ok := lastLoggedAt(path); ok && (lastSeen == nil || at.After(*lastSeen)) {
+			lastSeen = &at
+		}
+		kept = append(kept, keepCrashedLogs(path, launchID)...)
+	}
+	return lastSeen, kept
 }
 
 func rfc3339(timeArg time.Time) string {
@@ -172,26 +197,26 @@ func rfc3339(timeArg time.Time) string {
 
 // Report abnormal exits and preserve their diagnostic logs. Call this only
 // while holding the controller store guard, which excludes a live predecessor.
-func reportUncleanPreviousDaemon(previousLaunch *core.DaemonLaunch) {
+func reportUncleanPreviousDaemon(previousLaunch *core.DaemonLaunch, currentLog *string) {
 	metadata, err := client.ReadMetadataAny()
 	reportUncleanPreviousDaemonAt(
 		core.CurrentDataLayout().Root(),
 		async.Result[client.DaemonMetadata]{Value: metadata, Err: err},
 		previousLaunch,
 		hostBootTime,
+		currentLog,
 	)
 }
 
-func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.DaemonMetadata], previousLaunch *core.DaemonLaunch, hostBootTime func() (time.Time, bool)) {
+func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.DaemonMetadata], previousLaunch *core.DaemonLaunch, hostBootTime func() (time.Time, bool), currentLog *string) {
 	exits := readExitRecords(dataDir)
-	claimed := map[string]struct{}{}
+	claimed := map[logLaunchKey]struct{}{}
+	claimLogLaunch(claimed, currentLog)
 	for _, exit := range exits {
-		if exit.V1.LogFile != nil {
-			claimed[*exit.V1.LogFile] = struct{}{}
-		}
+		claimLogLaunch(claimed, exit.V1.LogFile)
 	}
-	if previousLaunch != nil && previousLaunch.LogFile != nil {
-		claimed[*previousLaunch.LogFile] = struct{}{}
+	if previousLaunch != nil {
+		claimLogLaunch(claimed, previousLaunch.LogFile)
 	}
 	switch {
 	case previous.Err == nil && previous.Value.Pid > 0:
@@ -236,11 +261,7 @@ func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.
 				name = &logName{name: previousLaunch.LogFile}
 			}
 			paths := selectedLogs(dataDir, metadata.Pid, name, claimed)
-			var lastSeen *time.Time
-			if at, ok := lastLoggedAt(paths); ok {
-				lastSeen = &at
-			}
-			keptLogs := keepCrashedLogs(paths, previousID)
+			lastSeen, keptLogs := archivePreviousLogs(paths, name != nil, previousID)
 			attrs := []any{"previous_pid", metadata.Pid}
 			if previousID != nil {
 				attrs = append(attrs, "launch_id", *previousID)
@@ -251,7 +272,7 @@ func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.
 				"host_boot", bootTimestamp(boot),
 				"kept_logs", keptLogs,
 			)
-			slog.Warn(conclusion(lastSeen, boot), attrs...)
+			slog.Warn("previous daemon did not shut down cleanly", append(attrs, "reason", conclusion(lastSeen, boot))...)
 		}
 	case previous.Err != nil:
 		if _, stopped := client.DaemonNotRunningOf(previous.Err); !stopped {
@@ -338,7 +359,7 @@ func readExitRecords(dataDir string) []struct {
 func reportExitRecord(dataDir string, record *core.DaemonExitRecord, previous *struct {
 	V0 *client.DaemonMetadata
 	V1 *time.Time
-}, matchedLaunch *core.DaemonLaunch, claimed map[string]struct{}) {
+}, matchedLaunch *core.DaemonLaunch, claimed map[logLaunchKey]struct{}) {
 	previousPid := record.Pid
 	if previous != nil {
 		previousPid = previous.V0.Pid
@@ -354,11 +375,7 @@ func reportExitRecord(dataDir string, record *core.DaemonExitRecord, previous *s
 		}
 	}
 	paths := selectedLogs(dataDir, previousPid, name, claimed)
-	var lastSeen *time.Time
-	if at, ok := lastLoggedAt(paths); ok {
-		lastSeen = &at
-	}
-	keptLogs := keepCrashedLogs(paths, record.LaunchID)
+	lastSeen, keptLogs := archivePreviousLogs(paths, name != nil, record.LaunchID)
 	attrs := []any{"previous_pid", previousPid}
 	if record.LaunchID != nil {
 		attrs = append(attrs, "launch_id", *record.LaunchID)
@@ -384,7 +401,7 @@ func reportExitRecord(dataDir string, record *core.DaemonExitRecord, previous *s
 		attrs = append(attrs, "host_boot", bootTimestamp(previous.V1))
 	}
 	attrs = append(attrs, "kept_logs", keptLogs)
-	slog.Warn(core.FormatExitReason(record), attrs...)
+	slog.Warn("previous daemon exited unexpectedly", append(attrs, "reason", core.FormatExitReason(record))...)
 }
 
 func removeExitRecord(path string) {

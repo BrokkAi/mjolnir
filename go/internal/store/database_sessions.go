@@ -3136,7 +3136,7 @@ var warnedUnsupportedNativeHarnesses sync.Map
 
 func warnUnsupportedNativeHarnessOnce(harness string) {
 	if _, reported := warnedUnsupportedNativeHarnesses.LoadOrStore(harness, struct{}{}); !reported {
-		slog.Warn("ignoring stored native state for a harness that is no longer supported", "harness", harness)
+		slog.Info("ignoring stored native state for a harness that is no longer supported", "harness", harness)
 	}
 }
 

@@ -214,6 +214,11 @@ Chosen on 2026-12-11 by the workers who converted the command line, the doctor a
 | log | journal | registro | log |
 | Nitro sandbox | bac à sable Nitro | sandbox de Nitro | sandbox Nitro |
 | launch (an EC2 instance's launch) | lancement | lanzamiento | execução |
+| viewer code (the web viewer's sign-in code) | code de la visionneuse | código del visor | código do visualizador |
+| mirror (a published checkpoint mirror) | miroir | espejo | espelho |
+| live checkpoint | point de contrôle à chaud | punto de control en vivo | ponto de controle ao vivo |
+| in place (a session moved or switched where it is) | sur place | in situ | no local |
+| committed / built (of a build: its commit time, its compile time) | commit du / compilé le | commit del / compilado el | commit em / compilado em |
 
 A message that wraps an error ends with `: %w` in every language, with no space before the colon even in French: `core.ErrorChain` cuts the error chain at `": " + cause`, and the catalog test checks it.
 

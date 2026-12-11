@@ -130,7 +130,7 @@ func TestReconnectAcceptsABorrowedSubAgentOfABareRawSession(t *testing.T) {
 		session.BundleID = "no-such-bundle"
 		session.Project = nil
 		session.ProjectDirectory = directory
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers", id)}
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers", id))}
 		return session
 	}
 	rawDirectory := "/work/raw"
