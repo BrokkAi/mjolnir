@@ -843,7 +843,8 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
             continue
         if "uncertain steer" in text:
-            report_execution("running")
+            # The prompt already reported that it is running, above. Scripts
+            # that extend this fixture insert their code after that one report.
             say("waiting for steering")
             outcome = wait_for_steer_or_cancel(60.0)
             say("steering outcome: " + outcome)
