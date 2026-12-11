@@ -939,6 +939,22 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 			}
 		}
 		inputs.preparedWindowsHosts = &hosts
+		loaded, err := loadPreparedCreateController(ctx, sessionID, hosts)
+		if errors.Is(err, errWindowsCreateDestinationChanged) {
+			// No lifecycle was admitted, so this attempt leaves no receipt.
+			// Reprepare outside admission using the same durable operation key.
+			inputs.preparedWindowsHosts = nil
+			if inputs.retryCreate != nil {
+				inputs.retryCreate(inputs)
+				return nil
+			}
+			return err
+		}
+		if err != nil {
+			inputs.dropPublication()
+			return err
+		}
+		inputs.preparedController = loaded
 		if inputs.releasePreparation != nil {
 			if control.Cancelled.Load() {
 				return context.Canceled
@@ -960,31 +976,13 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 		key := "recovery:" + *recoveryOperation
 		requestKey = &key
 	}
-	if recovering && inputs.destinationRetry != 0 && requestKey != nil {
-		key := fmt.Sprintf("%s:destination:%d", *requestKey, inputs.destinationRetry)
-		requestKey = &key
-	}
 	start := lifecycleStartRequest("", nil, &control)
 	start.requestKey = requestKey
 	if automatic {
 		start = start.automatic()
 	}
-	checked := make(chan error, 1)
 	result, err := r.admitLifecycle(ctx, sessionID, lifecycleKindCreate, start,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-			if recovering {
-				loaded, err := loadPreparedCreateController(ctx, sessionID, *inputs.preparedWindowsHosts)
-				checked <- err
-				if errors.Is(err, errWindowsCreateDestinationChanged) {
-					// The durable create remains unfinished; the owner retries
-					// preparation after this admission has been released.
-					return daemonLifecycleResultDone{}, nil
-				}
-				if err != nil {
-					return nil, err
-				}
-				inputs.preparedController = loaded
-			}
 			return state.runAdmittedCreate(ctx, sessionID, control.Cancelled, control, inputs, recovering, scheduledAt)
 		})
 	if err != nil {
@@ -992,35 +990,6 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 		// publication receiver back.
 		inputs.dropPublication()
 		return err
-	}
-	if recovering {
-		var checkErr error
-		select {
-		case checkErr = <-checked:
-		case <-result.ChangedReady():
-			// An existing create may have been joined; it owns its own check.
-			select {
-			case checkErr = <-checked:
-			default:
-			}
-		case <-ctx.Done():
-			result.Close()
-			return ctx.Err()
-		}
-		if errors.Is(checkErr, errWindowsCreateDestinationChanged) {
-			_, _ = runtimeStateWaitLifecycleResult(ctx, result)
-			result.Close()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			inputs.preparedWindowsHosts = nil
-			inputs.destinationRetry++
-			if inputs.retryCreate != nil {
-				inputs.retryCreate(inputs)
-				return nil
-			}
-			return errWindowsCreateDestinationChanged
-		}
 	}
 	result.Close()
 	return nil
@@ -1466,7 +1435,6 @@ type createInputs struct {
 	child                 *core.SubagentRecord
 	preparedWindowsHosts  *windowsCreateHostInventory
 	preparedController    *controller.Controller
-	destinationRetry      int
 	retryCreate           func(createInputs)
 	releasePreparation    func()
 }

@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [x] Round 14: create recovery checks the prepared destination before lifecycle admission, leaving no receipt on a changed destination; the durable intent retains one recovery key. A transient failure preparing the changed destination is retried by the existing tick.
+
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/4f6d9df8b86e711e8d817cf586085b72/recon.md`, not checked in); cross-OS follow-up filed as #1957; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
 - [x] (2026-12-11) Milestone 1: capture and real-worker live-sync tests ported and passed natively on Windows; SQLite and large-append tests passed.
@@ -35,6 +37,9 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 
 ## Decision Log
+
+- Decision (2026-12-11): bind recovering create provisioning to the controller loaded after preparation and before lifecycle admission. If the destination changed, requeue preparation without admitting a lifecycle or recording a success, using the same durable intent and recovery key.
+  Rationale: a successful receipt for an attempt that did not provision can cause the durable retry to join that receipt forever.
 
 - Decision: Windows inherits master's destroy policy: Force Destroy is best-effort per step, cancellation aborts, and sub-agent stop remains strict. Stopped Destroy keeps target teardown strict and raw-record cleanup warning-only. Cancellation is checked before local session data is deleted. This supersedes the round-9 and round-12 Windows-specific retention decisions below. Accepted consequence: Force Destroy may delete the record and checkpoints even when a reachable Windows worker could not be stopped, as on Linux. Download cancellation remains tracked by #2011.
   Date/Author: 2026-12-11, user.

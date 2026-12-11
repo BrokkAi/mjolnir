@@ -49,6 +49,10 @@ func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.
 					}
 					t.Setenv("MJ_TEST_CREATE_HOSTS", root)
 					t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+					transient := replay && repointed && !oldHost
+					if transient {
+						t.Setenv("MJ_TEST_FAIL_NEXT_PREPARATION", "1")
+					}
 					if repointed {
 						core.EnableTestHooks()
 						t.Setenv("MJ_CHAOS_ISOLATED", "1")
@@ -60,7 +64,11 @@ printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in *old.test*) host=old;; *new.test*) host=new;; *next.test*) host=next;; *child.test*) host=child;; *) host=other;; esac
 printf '%s %s\n' "$host" "$*" >> "$MJ_TEST_CREATE_HOSTS/commands"
 case "$*" in
- *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *PROCESSOR_ARCHITECTURE*)
+   if [ "$host" = next ] && [ -n "$MJ_TEST_FAIL_NEXT_PREPARATION" ] && [ ! -e "$MJ_TEST_CREATE_HOSTS/restored" ]; then
+     : > "$MJ_TEST_CREATE_HOSTS/failed-next"; exit 255
+   fi
+   printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; printf '%s\n' "$host" >> "$MJ_TEST_CREATE_HOSTS/uploads"; while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow" ]; do sleep 0.01; done; exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-$host"; exit 0;;
  *--hel-run*)
@@ -175,6 +183,24 @@ esac
 							t.Fatal(err)
 						}
 						expectedHost = "next"
+					}
+					if transient {
+						pollDaemonTest(t, 10*time.Second, "transient preparation failure recorded", func() bool {
+							record, err := store.LoadSessionRecord(session.ID)
+							_, failed := os.Stat(filepath.Join(root, "failed-next"))
+							return failed == nil && err == nil && record != nil && record.LastError != nil
+						})
+						if err := os.WriteFile(filepath.Join(root, "restored"), nil, 0600); err != nil {
+							t.Fatal(err)
+						}
+						if err := store.DelayCreateRecovery(session.ID, intents[0].OperationID, "host temporarily unreachable", time.Now().Add(-time.Minute)); err != nil {
+							t.Fatal(err)
+						}
+						pollDaemonTest(t, 10*time.Second, "retry tick provisions after destination preparation", func() bool {
+							state.resumeInterruptedCreatesUsing(ctx, state.startCreateLifecycle)
+							data, _ := os.ReadFile(filepath.Join(root, "cleanups"))
+							return strings.Contains(string(data), "next\n")
+						})
 					}
 					pollDaemonTest(t, 10*time.Second, "reserved Windows destination cleaned up", func() bool {
 						data, _ := os.ReadFile(filepath.Join(root, "cleanups"))
