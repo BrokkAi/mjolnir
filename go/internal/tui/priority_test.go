@@ -918,6 +918,8 @@ func TestPriorityDecisionsDrawsAnInlinePermissionWithoutAnInnerFrame(t *testing.
 	dashboard := priorityDashboard()
 	request := booleanQuestion("q1", false)
 	request.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	title := "Deploy the release to production?"
+	request.Title = &title
 	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
 	serveFormCard(dashboard, "q1", nil, &request)
 	dashboard.SetPriorityTab(PriorityTabDecisions)
@@ -926,7 +928,7 @@ func TestPriorityDecisionsDrawsAnInlinePermissionWithoutAnInnerFrame(t *testing.
 	active, _ := formChat("q1", request)
 	lines := newRatatuiTestTerminal(120, 44).drawCombined(dashboard, map[string]*chat.ActiveChat{"q1": active})
 	text := strings.Join(lines, "\n")
-	for _, want := range []string{"PERMISSION", "Decline", "Cancel turn", "Go to Session", "Skip"} {
+	for _, want := range []string{"PERMISSION", title, "Decline", "Cancel turn", "Go to Session", "Skip"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in permission card:\n%s", want, text)
 		}

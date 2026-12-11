@@ -11104,6 +11104,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Option %d chosen — Enter or Confirm sends it.": {
+      "in": [
+        "internal/chat/chat_elicitation.go"
+      ]
+    },
     "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": {
       "in": [
         "internal/chat/chat_elicitation.go",

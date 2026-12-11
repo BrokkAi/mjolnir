@@ -788,6 +788,54 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	elKey(custom, '2', tea.ModAlt)
 	states = append(states, "Alt+2 replaces Other: "+pageAnswer(custom))
 	elAppendGoldenState(&output, "custom choice follows deliberate selection", elRenderedInPane(custom, 100, 14), states)
+	cursorOnly := newElicitationDialog(elPairedRequest(1, false))
+	elKey(cursorOnly, '1', tea.ModAlt)
+	elKey(cursorOnly, tea.KeyEnd, 0)
+	cursorOnly.confirmed.insert(0)
+	elKey(cursorOnly, tea.KeyLeft, 0)
+	elKey(cursorOnly, tea.KeyRight, 0)
+	cursorBuffer := elRenderedInPane(cursorOnly, 100, 14)
+	stillConfirmed := cursorOnly.confirmed.contains(0)
+	cursorAnswer := elKey(cursorOnly, tea.KeyEnter, 0)
+	elAppendGoldenState(&output, "write-in cursor movement keeps the picked option", cursorBuffer, []string{
+		fmt.Sprintf("still confirmed: %t", stillConfirmed), "Enter: " + elOptionResponseDebug(cursorAnswer),
+	})
+	detailCursor := elPlanReview(4)
+	elKey(detailCursor, tea.KeyDown, 0)
+	detailCursor.confirmed.insert(0)
+	elKey(detailCursor, tea.KeyLeft, 0)
+	elKey(detailCursor, tea.KeyRight, 0)
+	detailBuffer := elRenderedInPane(detailCursor, 100, 14)
+	detailConfirmed := detailCursor.confirmed.contains(0)
+	detailAnswer := elKey(detailCursor, tea.KeyEnter, 0)
+	elAppendGoldenState(&output, "detail cursor movement keeps the picked option", detailBuffer, []string{
+		fmt.Sprintf("still confirmed: %t", detailConfirmed), "Enter: " + elOptionResponseDebug(detailAnswer),
+	})
+	typedOther := newElicitationDialog(elPairedRequest(1, false))
+	elKey(typedOther, '1', tea.ModAlt)
+	elKey(typedOther, tea.KeyEnd, 0)
+	typedOther.confirmed.insert(0)
+	elKey(typedOther, 'x', 0)
+	typedDetail := elPlanReview(4)
+	elKey(typedDetail, tea.KeyDown, 0)
+	typedDetail.confirmed.insert(0)
+	elKey(typedDetail, 'x', 0)
+	elAppendGoldenState(&output, "editing a companion changes the answer", elRenderedInPane(typedDetail, 100, 14), []string{
+		fmt.Sprintf("other confirmed: %t; %s", typedOther.confirmed.contains(0), pageAnswer(typedOther)),
+		fmt.Sprintf("detail confirmed: %t; %s", typedDetail.confirmed.contains(0), pageAnswer(typedDetail)),
+	})
+	ten := ordinary
+	options := make([]core.ElicitationOption, 10)
+	for index := range options {
+		options[index] = core.ElicitationOption{Value: fmt.Sprintf("option-%d", index+1), Title: fmt.Sprintf("Option %d", index+1)}
+	}
+	ten.Fields = slices.Clone(ordinary.Fields)
+	ten.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: options}
+	tenth := newElicitationDialog(ten)
+	elKey(tenth, tea.KeyEnd, 0)
+	elKey(tenth, ' ', 0)
+	elAppendGoldenState(&output, "option ten has no shortcut hint", elRenderedInPane(tenth, 100, 20), nil)
+
 	multiShortcut := newElicitationDialog(elPairedRequest(1, true))
 	elKey(multiShortcut, '1', tea.ModAlt)
 	elKey(multiShortcut, '3', tea.ModAlt)

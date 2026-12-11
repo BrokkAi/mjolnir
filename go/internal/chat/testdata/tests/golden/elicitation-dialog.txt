@@ -311,6 +311,82 @@ Alt+2 clears: Err("Required choice is required")
 move away keeps Other: Ok({"question_0__other": String("draft")})
 Alt+2 replaces Other: Ok({"question_0": String("beta")})
 
+=== write-in cursor movement keeps the picked option (100x14) ===
+╭ × Question 1/1 · 0 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Question 1                                                                                        │
+│Prompt 1                                                                                          │
+│                                                                                                  │
+│Input requested                                                                                   │
+│  2  Beta                                                                                         │
+│○ 3  Other                                                                                        │
+│    Type your own answer instead of choosing an option above.                                     │
+│>                                                                                                 │
+│  Confirm option 1     Decline     Cancel                                                         │
+│                                                                                                  │
+│Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+still confirmed: true
+Enter: Some(Accept { content: {"question_0": String("alpha")} })
+
+=== detail cursor movement keeps the picked option (100x14) ===
+╭ × Question 1/1 · 0 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
+│plan-line-00                                                                                      │
+│plan-line-01                                                                                      │
+│plan-line-02                                                                                      │
+│1/1  Architecture (required)                                                                      │
+│›  1  Implement                                                                                   │
+│  2  Revise                                                                                       │
+│    Describe what the agent should change                                                         │
+│>                                                                                                 │
+│  Confirm option 1     Decline     Cancel                                                         │
+│                                                                                                  │
+│PgUp/PgDn scroll · Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+still confirmed: true
+Enter: Some(Accept { content: {"question_0": String("implement")} })
+
+=== editing a companion changes the answer (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
+│plan-line-00                                                                                      │
+│plan-line-01                                                                                      │
+│plan-line-02                                                                                      │
+│1/1  Architecture (required)                                                                      │
+│  1  Implement                                                                                    │
+│›  2  Revise                                                                                      │
+│    Describe what the agent should change                                                         │
+│> x                                                                                               │
+│  Confirm option 2     Decline     Cancel                                                         │
+│                                                                                                  │
+│PgUp/PgDn scroll · Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+other confirmed: false; Ok({"question_0__other": String("x")})
+detail confirmed: false; Ok({"feedback": String("x"), "question_0": String("revise")})
+
+=== option ten has no shortcut hint (100x20) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Required choice (required)                                                                        │
+│Choose one option.                                                                                │
+│                                                                                                  │
+│Choose an architecture                                                                            │
+│  1  Option 1                                                                                     │
+│  2  Option 2                                                                                     │
+│  3  Option 3                                                                                     │
+│  4  Option 4                                                                                     │
+│  5  Option 5                                                                                     │
+│  6  Option 6                                                                                     │
+│  7  Option 7                                                                                     │
+│  8  Option 8                                                                                     │
+│  9  Option 9                                                                                     │
+│›  10  Option 10                                                                                  │
+│  Confirm option 10     Decline     Cancel                                                        │
+│                                                                                                  │
+│Option 10 chosen — Enter or Confirm sends it.                                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+
 === multi-select shortcuts and Other (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
 │ QUESTION  Question                                                                               │

@@ -2529,6 +2529,7 @@
     "Operation: %s": "Operación: %s",
     "Operator away: off": "Operador ausente: desactivado",
     "Operator away: on": "Operador ausente: activado",
+    "Option %d chosen — Enter or Confirm sends it.": "Opción %d elegida — Enter o Confirmar la envía.",
     "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": "Opción %d elegida — Enter o Confirmar la envía; Alt+%d la borra.",
     "Option %d chosen — Enter or Next continues.": "Opción %d elegida — Enter o Siguiente continúa.",
     "Optional positive byte limit for transcript compaction. Leave blank for the default.": "Límite opcional y positivo en bytes para compactar la transcripción. Déjalo vacío para usar el predeterminado.",

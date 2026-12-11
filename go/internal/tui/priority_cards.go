@@ -368,13 +368,9 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		requestID = entry.published.Form.RequestID
 	}
 	formOpen := false
-	height := 0
+	natural := 0
 	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.SelectElicitationRequest(requestID) {
-		natural, ok := c.activeChat.ElicitationCardHeight(c.width)
-		formOpen = ok
-		if ok && c.height >= priorityFormChrome+priorityFormMinimum {
-			height = min(max(natural, priorityFormMinimum), max(c.height-priorityFormChrome-2, priorityFormMinimum))
-		}
+		natural, formOpen = c.activeChat.ElicitationCardHeight(c.width)
 	}
 	permission := formOpen && c.activeChat.ElicitationIsToolPermission()
 	headline := ""
@@ -399,6 +395,16 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 				headline = *request.Title
 			}
 		}
+	}
+	// The request's title stays above its form while it is answered: the
+	// borderless form draws the field and message, not the request title.
+	height := 0
+	if formOpen && c.height >= priorityFormChrome+priorityFormMinimum {
+		chrome := priorityFormChrome + 2
+		if headline != "" {
+			chrome++
+		}
+		height = min(max(natural, priorityFormMinimum), max(c.height-chrome, priorityFormMinimum))
 	}
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		badge := " " + l10n.T("QUESTION") + " "
@@ -429,12 +435,12 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(status, statusWidth-1, TruncatePlain), style))), uv.Rect(row.Max.X-statusWidth+1, row.Min.Y, statusWidth-1, 1))
 		}
 	})
+	if headline != "" {
+		stream.addLine(index, chat.StyledLine(headline, chat.Style{}.Add(chat.ModifierBold)))
+	}
 	if height > 0 {
 		c.addCardFormBlock(stream, index, entry, sessionID, height, true)
 	} else {
-		if headline != "" {
-			stream.addLine(index, chat.StyledLine(headline, chat.Style{}.Add(chat.ModifierBold)))
-		}
 		c.addWrappedText(stream, index, entry.sessionID, c.notificationCardText(entry, active, false, formOpen, false))
 	}
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {

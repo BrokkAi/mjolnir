@@ -1659,8 +1659,20 @@ func (d *elicitationDialog) editText(key tea.KeyMsg) {
 	if !ok {
 		return
 	}
-	activated := custom && d.activeCustomFields.insert(field)
+	if field >= len(d.values) {
+		panic("editable fields contain text values")
+	}
+	value, isText := d.values[field].(*fieldValueText)
+	if !isText {
+		panic("editable fields contain text values")
+	}
+	before := value.Input.Value()
+	value.Input.HandleKey(tea.KeyPressMsg(key.Key()))
+	if value.Input.Value() == before {
+		return
+	}
 	if custom {
+		d.activeCustomFields.insert(field)
 		display := d.displayFields[d.currentQuestion]
 		if single, ok := d.values[display.field].(*fieldValueSingle); ok && !display.alongside {
 			if display.customOption == nil {
@@ -1671,18 +1683,7 @@ func (d *elicitationDialog) editText(key tea.KeyMsg) {
 			}
 		}
 	}
-	if field >= len(d.values) {
-		panic("editable fields contain text values")
-	}
-	value, isText := d.values[field].(*fieldValueText)
-	if !isText {
-		panic("editable fields contain text values")
-	}
-	before := value.Input.Value()
-	value.Input.HandleKey(tea.KeyPressMsg(key.Key()))
-	if activated || value.Input.Value() != before {
-		d.confirmed.remove(d.currentQuestion)
-	}
+	d.confirmed.remove(d.currentQuestion)
 }
 
 // questionContent is the answer the question at displayIndex gives, keyed by
@@ -2438,8 +2439,10 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 			footer = l10n.T("Alt+1-9 or Space choose option · Enter confirms")
 		} else if dialog.currentQuestion+1 < len(dialog.displayFields) {
 			footer = l10n.F("Option %d chosen — Enter or Next continues.", *value.Selected+1)
-		} else {
+		} else if *value.Selected < 9 {
 			footer = l10n.F("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", *value.Selected+1, *value.Selected+1)
+		} else {
+			footer = l10n.F("Option %d chosen — Enter or Confirm sends it.", *value.Selected+1)
 		}
 		if maximumScroll > 0 {
 			footer = l10n.T("PgUp/PgDn scroll") + " · " + footer
