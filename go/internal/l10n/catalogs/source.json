@@ -2134,6 +2134,7 @@
       "in": [
         "internal/controller/controller_resume_restore.go",
         "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_session_move.go",
         "internal/reviewhost/review_host_persist.go"
       ]
     },
@@ -15777,6 +15778,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The automatic switch to profile %s after the quota stop failed: %s.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
+    "The automatic switch to profile %s after the quota stop failed: %s. %s": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
     "The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.": {
       "in": [
         "internal/targets/targets_container_upgrade.go"
@@ -19027,6 +19038,11 @@
     "detach": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "details are in the daemon log under reference %s": {
+      "in": [
+        "internal/daemon/daemon_session_move.go"
       ]
     },
     "detecting agent profiles": {
