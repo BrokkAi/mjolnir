@@ -1048,6 +1048,24 @@ func TestGoldenElicitationDialog(t *testing.T) {
 		"second Space: " + elResultContentDebug(detailSpace.questionContent(0)) + "; text=" + core.RustDebugString(secondText),
 	})
 
+	alternativeSpace := newElicitationDialog(elPairedRequest(1, false))
+	elKey(alternativeSpace, ' ', 0)
+	elKey(alternativeSpace, tea.KeyDown, 0)
+	elKey(alternativeSpace, tea.KeyDown, 0)
+	elKey(alternativeSpace, ' ', 0)
+	otherField := *alternativeSpace.displayFields[0].custom
+	otherFirst := alternativeSpace.values[otherField].(*fieldValueText).Input.Value()
+	otherActive := alternativeSpace.activeCustomFields.contains(otherField)
+	elKey(alternativeSpace, ' ', 0)
+	otherSecond := alternativeSpace.values[otherField].(*fieldValueText).Input.Value()
+	if otherFirst != "" || !otherActive || otherSecond != " " {
+		t.Fatalf("alternative Space: first %q (active %t), second %q", otherFirst, otherActive, otherSecond)
+	}
+	elAppendGoldenState(&output, "Space picks then edits the free-text alternative", elRenderedInPane(alternativeSpace, 100, 14), []string{
+		fmt.Sprintf("Space on Alpha, then Space on Other: text=%s, Other picked=%t", core.RustDebugString(otherFirst), otherActive),
+		"second Space: text=" + core.RustDebugString(otherSecond),
+	})
+
 	revise := elPlanReview(4)
 	elAppendGoldenState(&output, "plan review implement option selected", elRenderedInPane(revise, 100, 30), nil)
 	elKey(revise, tea.KeyDown, 0)

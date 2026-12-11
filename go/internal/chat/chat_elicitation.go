@@ -1029,14 +1029,20 @@ func (d *elicitationDialog) handleKeyInView(key tea.KeyMsg) *core.ElicitationRes
 		return nil
 	}
 	d.error = nil
-	// On an unpicked detail option, Space picks before it edits the detail.
+	// On an unpicked option that owns a text row (an option's detail, or the
+	// free-text alternative), Space picks it before it edits the text, as
+	// Alt+N and a click do.
 	if code == ' ' && modifiers == 0 && !d.confirmingUnanswered {
 		if focused, ok := d.view.form.Focused(); ok && focused.kind == elicitationControlKindField && focused.field < len(d.displayFields) {
 			display := d.displayFields[focused.field]
-			if display.customOption != nil && d.optionCursors[display.field] == *display.customOption {
-				if value, single := d.values[display.field].(*fieldValueSingle); single && (value.Selected == nil || *value.Selected != *display.customOption) {
+			if value, single := d.values[display.field].(*fieldValueSingle); single && display.custom != nil && !display.alongside {
+				count, _ := selectOptionCount(&d.req.Fields[display.field])
+				cursor := d.optionCursors[display.field]
+				detail := display.customOption != nil && cursor == *display.customOption && (value.Selected == nil || *value.Selected != cursor)
+				alternative := display.customOption == nil && cursor == count && !d.activeCustomFields.contains(*display.custom)
+				if detail || alternative {
 					d.view.form.CancelPointer()
-					d.pickOption(display, *display.customOption)
+					d.pickOption(display, cursor)
 					return nil
 				}
 			}

@@ -640,6 +640,24 @@ field value=Boolean(true)
 first Space: Ok({"question_0": String("revise")}); text=""
 second Space: Ok({"question_0": String("revise")}); text=" "
 
+=== Space picks then edits the free-text alternative (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Question 1                                                                                        │
+│Prompt 1                                                                                          │
+│                                                                                                  │
+│Input requested                                                                                   │
+│  2  Beta                                                                                         │
+│● 3  Other                                                                                        │
+│    Type your own answer instead of choosing an option above.                                     │
+│>                                                                                                 │
+│  Confirm     Decline     Cancel                                                                  │
+│                                                                                                  │
+│Alt+1-9 or Space choose option · Enter confirms                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Space on Alpha, then Space on Other: text="", Other picked=true
+second Space: text=" "
+
 === plan review implement option selected (100x30) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
 │ QUESTION  Plan review                                                                            │
