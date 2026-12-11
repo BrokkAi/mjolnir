@@ -66,7 +66,7 @@ func (h *ClientSessionHandle) TranscriptHistory(ctx context.Context, before *cor
 func (h *ClientSessionHandle) SearchPrompts(ctx context.Context, bundleID string, scope core.HistoryScope, query string, after *core.HistoryCursor, limit int) (core.PromptHistoryPage, error) {
 	sessionID := h.Handle.SessionID
 	page, err := relayBlocking(ctx, "history search task", func() (core.PromptHistoryPage, error) {
-		return store.SearchPromptPage(sessionID, bundleID, scope, query, after, limit)
+		return store.SearchPromptPage(ctx, sessionID, bundleID, scope, query, after, limit)
 	})
 	if err != nil {
 		return core.PromptHistoryPage{}, err
@@ -77,7 +77,7 @@ func (h *ClientSessionHandle) SearchPrompts(ctx context.Context, bundleID string
 func (h *ClientSessionHandle) SessionPrompts(ctx context.Context) ([]core.PromptHistoryEntry, error) {
 	sessionID := h.Handle.SessionID
 	prompts, err := relayBlocking(ctx, "session history task", func() ([]core.PromptHistoryEntry, error) {
-		return store.SessionPrompts(sessionID)
+		return store.SessionPrompts(ctx, sessionID)
 	})
 	if err != nil {
 		return nil, err

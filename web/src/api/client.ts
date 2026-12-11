@@ -167,8 +167,13 @@ async function waitForUpgrade(signal: AbortSignal | undefined, current: () => bo
   }
 }
 
-/** Fetch with credentials and upgrade handling; the caller reads the body. */
-export async function rawFetch(path: string, request: ApiRequest = {}): Promise<Response> {
+/**
+ * One request with credentials, upgrade handling and sign-in ownership.
+ * `read` turns the response into the caller's result; a request whose
+ * sign-in ended before that finished fails instead of handing its result,
+ * or its error, to the next sign-in.
+ */
+async function send<T>(path: string, request: ApiRequest, read: (response: Response) => Promise<T>): Promise<T> {
   const url = withQuery(path, request.query);
   const headers: Record<string, string> = { ...request.headers };
   let body = request.body;
@@ -204,8 +209,23 @@ export async function rawFetch(path: string, request: ApiRequest = {}): Promise<
       if (current()) hooks.onUnauthorized();
       throw new ApiError(t('unauthorized'), 401);
     }
-    return response;
+    const settled = await read(response).then(
+      value => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    if (!current()) throw new ApiError(t('unauthorized'), 401);
+    if (!settled.ok) throw settled.error;
+    return settled.value;
   }
+}
+
+/**
+ * Fetch with credentials and upgrade handling; the caller reads the body, so
+ * only the response, not the body, is checked against the sign-in. For
+ * streams outside the signed-in viewer (the desktop terminal window).
+ */
+export function rawFetch(path: string, request: ApiRequest = {}): Promise<Response> {
+  return send(path, request, async response => response);
 }
 
 async function failure(response: Response): Promise<ApiError> {
@@ -225,20 +245,22 @@ async function failure(response: Response): Promise<ApiError> {
 }
 
 /** JSON request. Resolves `undefined` for `202`/`204` (empty body). */
-export async function apiFetch<T>(path: string, request: ApiRequest = {}): Promise<T> {
-  const response = await rawFetch(path, request);
-  if (!response.ok) throw await failure(response);
-  if (response.status === 202 || response.status === 204) {
-    await drain(response);
-    return undefined as T;
-  }
-  return (await response.json()) as T;
+export function apiFetch<T>(path: string, request: ApiRequest = {}): Promise<T> {
+  return send(path, request, async response => {
+    if (!response.ok) throw await failure(response);
+    if (response.status === 202 || response.status === 204) {
+      await drain(response);
+      return undefined as T;
+    }
+    return (await response.json()) as T;
+  });
 }
 
-export async function apiFetchText(path: string, request: ApiRequest = {}): Promise<string> {
-  const response = await rawFetch(path, request);
-  if (!response.ok) throw await failure(response);
-  return response.text();
+export function apiFetchText(path: string, request: ApiRequest = {}): Promise<string> {
+  return send(path, request, async response => {
+    if (!response.ok) throw await failure(response);
+    return response.text();
+  });
 }
 
 const seg = encodeURIComponent;
@@ -422,19 +444,20 @@ export const getNotificationMessage = (
  * `POST /api/v1/actions`. Accepted actions answer `202` with an empty body;
  * `set-container-settings` may answer a `ContainerUpgradePreview` instead.
  */
-export async function dispatchAction(action: ControllerAction): Promise<ActionResult> {
-  const response = await rawFetch('/api/v1/actions', { method: 'POST', json: action });
-  if (!response.ok) throw await failure(response);
-  if (response.status === 202 || response.status === 204) {
+export function dispatchAction(action: ControllerAction): Promise<ActionResult> {
+  return send('/api/v1/actions', { method: 'POST', json: action }, async (response): Promise<ActionResult> => {
+    if (!response.ok) throw await failure(response);
+    if (response.status === 202 || response.status === 204) {
+      await drain(response);
+      return { accepted: true };
+    }
+    if (action.action === 'set-container-settings') {
+      const preview = (await response.json()) as ContainerUpgradePreview;
+      return { accepted: true, preview };
+    }
     await drain(response);
     return { accepted: true };
-  }
-  if (action.action === 'set-container-settings') {
-    const preview = (await response.json()) as ContainerUpgradePreview;
-    return { accepted: true, preview };
-  }
-  await drain(response);
-  return { accepted: true };
+  });
 }
 
 /** `ControllerAction::Destroy` is `#[serde(skip)]`; destroy has its own route. */

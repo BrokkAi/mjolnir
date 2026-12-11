@@ -65,7 +65,7 @@ func recordPromptTo(path, sessionID, bundleID string, eventOrdinal uint64, submi
 // searchPromptsFrom is every match in one page, for tests that check what a
 // search finds rather than how it pages.
 func searchPromptsFrom(path, sessionID, bundleID string, scope core.HistoryScope, query string) ([]core.PromptHistoryEntry, error) {
-	page, err := searchPromptPageFrom(path, sessionID, bundleID, scope, query, nil, 10_000)
+	page, err := searchPromptPageFrom(context.Background(), path, sessionID, bundleID, scope, query, nil, 10_000)
 	if err != nil {
 		return nil, err
 	}
@@ -105,14 +105,33 @@ func TestPromptWriterQueueAndPersistentConnection(t *testing.T) {
 		}
 		t.Fatal("enqueue blocked behind the writer")
 	}
+	// Recall right after a send shows it, though the prompt still waits
+	// behind the busy writer.
+	read := make(chan []core.PromptHistoryEntry, 1)
+	go func() {
+		entries, err := sessionPromptsFrom(context.Background(), database, "session-1")
+		if err != nil {
+			t.Error(err)
+		}
+		read <- entries
+	}()
+	select {
+	case entries := <-read:
+		close(release)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		t.Fatalf("prompt history read %v while its prompt was still queued", dtPromptTexts(entries))
+	case <-time.After(100 * time.Millisecond):
+	}
 	close(release)
 	dtOK(t, <-done)
-	dtOK(t, FlushUserPrompts(context.Background()))
+	dtEqual(t, dtPromptTexts(<-read), []string{"first"})
 	dtOK(t, RecordUserPrompt("session-1", "cmd-2", "second"))
-	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-1"))), []string{"second", "first"})
+	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(context.Background(), database, "session-1"))), []string{"second", "first"})
 	EnqueueUserPrompt("session-1", "cmd-3", "shutdown")
 	dtOK(t, owner.Shutdown())
-	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-1"))), []string{"shutdown", "second", "first"})
+	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(context.Background(), database, "session-1"))), []string{"shutdown", "second", "first"})
 
 	// With no writer installed, prompt history is refused like every other
 	// write instead of opening the database directly.
@@ -123,7 +142,7 @@ func TestPromptWriterQueueAndPersistentConnection(t *testing.T) {
 		t.Fatal("RecordAbandonedPrompt wrote without a writer")
 	}
 	EnqueueUserPrompt("session-1", "cmd-5", "queued after shutdown")
-	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-1"))), []string{"shutdown", "second", "first"})
+	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(context.Background(), database, "session-1"))), []string{"shutdown", "second", "first"})
 }
 
 // Verify strict FIFO ordering in both directions between EnqueueUserPrompt and

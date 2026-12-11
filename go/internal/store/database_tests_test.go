@@ -11,6 +11,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -469,11 +470,11 @@ func TestABoundedPromptSearchReportsThatItStoppedEarly(t *testing.T) {
 		dtOK(t, recordPromptTo(database, "session-1", "bundle-1", index, dtPtr("2026-01-01T00:00:00Z"), fmt.Sprintf("ship it %d", index)))
 	}
 
-	found := dtMust(searchPromptPageFrom(database, "session-1", "bundle-1", core.HistoryScopeSession, "ship", nil, 10))
+	found := dtMust(searchPromptPageFrom(context.Background(), database, "session-1", "bundle-1", core.HistoryScopeSession, "ship", nil, 10))
 	dtEqual(t, len(found.Entries), 10)
 	dtTrue(t, found.Next != nil, "a search that stopped early reported a complete answer")
 
-	all := dtMust(searchPromptPageFrom(database, "session-1", "bundle-1", core.HistoryScopeSession, "ship", nil, 100))
+	all := dtMust(searchPromptPageFrom(context.Background(), database, "session-1", "bundle-1", core.HistoryScopeSession, "ship", nil, 100))
 	dtEqual(t, len(all.Entries), 50)
 	dtTrue(t, all.Next == nil, "a complete answer reported itself partial")
 
@@ -484,7 +485,7 @@ func TestABoundedPromptSearchReportsThatItStoppedEarly(t *testing.T) {
 		}
 	}
 	// Hard-won: a58ad7eb8: a full page followed only by repeats claimed more matches existed
-	repeats := dtMust(searchPromptPageFrom(database, "session-1", "bundle-1", core.HistoryScopeSession, "repeat", nil, 10))
+	repeats := dtMust(searchPromptPageFrom(context.Background(), database, "session-1", "bundle-1", core.HistoryScopeSession, "repeat", nil, 10))
 	dtEqual(t, len(repeats.Entries), 10)
 	dtTrue(t, repeats.Next == nil, "repeated text is not another match")
 
@@ -494,7 +495,7 @@ func TestABoundedPromptSearchReportsThatItStoppedEarly(t *testing.T) {
 			dtOK(t, recordPromptTo(database, "session-1", "bundle-1", 100+round*10+index, dtPtr("2026-01-01T00:00:00Z"), fmt.Sprintf("repeat %d", index)))
 		}
 	}
-	repeated := dtMust(searchPromptPageFrom(database, "session-1", "bundle-1", core.HistoryScopeSession, "repeat", nil, 10))
+	repeated := dtMust(searchPromptPageFrom(context.Background(), database, "session-1", "bundle-1", core.HistoryScopeSession, "repeat", nil, 10))
 	dtEqual(t, len(repeated.Entries), 10)
 	dtTrue(t, repeated.Next == nil)
 }

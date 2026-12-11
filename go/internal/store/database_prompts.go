@@ -145,17 +145,20 @@ func recordPromptTextInTransaction(tx *Transaction, sessionID, bundleID string, 
 // scope first.
 //
 // after is the Next cursor of the previous page, or nil to start.
-func SearchPromptPage(sessionID, bundleID string, scope core.HistoryScope, query string, after *core.HistoryCursor, limit int) (core.PromptHistoryPage, error) {
-	return searchPromptPageFrom(DatabasePath(), sessionID, bundleID, scope, query, after, limit)
+func SearchPromptPage(ctx context.Context, sessionID, bundleID string, scope core.HistoryScope, query string, after *core.HistoryCursor, limit int) (core.PromptHistoryPage, error) {
+	return searchPromptPageFrom(ctx, DatabasePath(), sessionID, bundleID, scope, query, after, limit)
 }
 
 // SessionPrompts is this session's stored prompts, newest first, each text
 // once.
-func SessionPrompts(sessionID string) ([]core.PromptHistoryEntry, error) {
-	return sessionPromptsFrom(DatabasePath(), sessionID)
+func SessionPrompts(ctx context.Context, sessionID string) ([]core.PromptHistoryEntry, error) {
+	return sessionPromptsFrom(ctx, DatabasePath(), sessionID)
 }
 
-func sessionPromptsFrom(path, sessionID string) ([]core.PromptHistoryEntry, error) {
+func sessionPromptsFrom(ctx context.Context, path, sessionID string) ([]core.PromptHistoryEntry, error) {
+	if err := FlushUserPrompts(ctx); err != nil {
+		return nil, err
+	}
 	connection, err := openReader(path)
 	if err != nil {
 		return nil, err
@@ -261,7 +264,10 @@ func fulltextPhrase(query string) (string, bool) {
 // matches it still needs plus one, and the search stops as soon as it holds
 // limit matches. Each prompt text is listed once across all pages, at its
 // smallest scope.
-func searchPromptPageFrom(path, sessionID, bundleID string, scope core.HistoryScope, query string, after *core.HistoryCursor, limit int) (core.PromptHistoryPage, error) {
+func searchPromptPageFrom(ctx context.Context, path, sessionID, bundleID string, scope core.HistoryScope, query string, after *core.HistoryCursor, limit int) (core.PromptHistoryPage, error) {
+	if err := FlushUserPrompts(ctx); err != nil {
+		return core.PromptHistoryPage{}, err
+	}
 	phrase, ok := fulltextPhrase(query)
 	if !ok {
 		return core.PromptHistoryPage{Entries: []core.PromptHistoryEntry{}}, nil

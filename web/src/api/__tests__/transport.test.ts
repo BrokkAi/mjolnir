@@ -69,6 +69,27 @@ describe('apiFetch', () => {
     expect(upgrade.mock.calls).toEqual([[true]]);
   });
 
+  it('withholds a result whose sign-in ended while its body was read', async () => {
+    let signIn = 1;
+    configureApi({ signIn: () => signIn });
+    let finish!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        finish = () => {
+          controller.enqueue(new TextEncoder().encode('{"session_id":"s1"}'));
+          controller.close();
+        };
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status: 200 })));
+
+    const answer = apiFetch('/api/v1/sessions/s1/resume', { method: 'POST' }).catch(error => error);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    signIn = 2;
+    finish();
+    expect(await answer).toMatchObject({ status: 401 });
+  });
+
   it('waits out an upgrade 503 and sends the identical request body again', async () => {
     const upgrade = vi.fn();
     configureApi({ onUpgrade: upgrade });

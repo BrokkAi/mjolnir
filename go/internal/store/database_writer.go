@@ -617,6 +617,10 @@ func submitPromptHistory(ctx context.Context, label string, item queuedPromptHis
 	writer := slot.writer
 	if writer == nil {
 		slot.mu.Unlock()
+		if item.flushOnly {
+			// Without a writer this process accepted no prompt to wait for.
+			return nil
+		}
 		return errDatabaseWriterUnavailable(label)
 	}
 	writer.promptHistoryMu.Lock()
@@ -665,7 +669,9 @@ func EnqueueUserPrompt(sessionID, commandID, text string) {
 	}
 }
 
-// FlushUserPrompts waits for prompts accepted before this call.
+// FlushUserPrompts waits for prompts accepted before this call. Every
+// prompt-history read starts with it: a send returns while its prompt may
+// still wait in the queue, and recall right after must show it.
 func FlushUserPrompts(ctx context.Context) error {
 	return submitPromptHistory(ctx, "flush_user_prompts", queuedPromptHistory{
 		flushOnly: true,
