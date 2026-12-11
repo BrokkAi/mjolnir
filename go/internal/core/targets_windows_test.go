@@ -4,6 +4,7 @@ package core
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -87,7 +88,7 @@ func TestCancellingACommandStopsADescendantThatHoldsItsPipes(t *testing.T) {
 		cancelled.Store(true)
 		select {
 		case err := <-result:
-			if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+			if !errors.Is(err, ErrOperationCancelled) {
 				t.Fatalf("streamed=%v: %v", streamed, err)
 			}
 		case <-time.After(30 * time.Second):

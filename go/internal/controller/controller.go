@@ -730,9 +730,9 @@ func checkSSHLogin(id string, saved *core.ProjectRepository, requested string) e
 		} else {
 			described = core.RustDebugString(login)
 		}
-		return core.RefusalUnusable(fmt.Sprintf(
+		return core.RefusalUnusablef(
 			"Project %s uses a different SSH login (%s). Select project %s to use that login, or configure a project with a different checkout folder for the other login.",
-			core.RustDebugString(id), described, core.RustDebugString(id)))
+			core.RustDebugString(id), described, core.RustDebugString(id))
 	}
 	return nil
 }
@@ -910,7 +910,7 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 	}
 	if sourceIsWindows || destinationIsWindows {
 		// The person asked for it, so they are told why it cannot run.
-		return core.RefusalUnusable(fmt.Sprintf("%s is not yet supported on Windows targets", operation))
+		return core.RefusalUnusablef("%s is not yet supported on Windows targets", operation)
 	}
 	return nil
 }
@@ -1146,20 +1146,18 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && !core.IsBareProjectTarget(template) {
 		return SessionRegistration{}, errors.New("managed worktree creation requires a bare Git project")
 	}
-	if template.SSHHostOS().IsWindows() {
-		// Before any session record: a harness with no Windows launch
-		// would otherwise fail only when the worker starts.
-		if _, _, err := core.WindowsAmbientLaunch(profile.Kind, core.ExecutionPolicyConfiguredApprovals); err != nil {
-			return SessionRegistration{}, core.RefusalUnusable(err.Error())
-		}
+	// Before any session record: a harness with no launch on this host
+	// would otherwise fail only when the worker starts.
+	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
+		return SessionRegistration{}, core.RefusalUnusable(refusal)
 	}
 	if template.SSHHostOS().IsWindows() && (branch != nil || launchBase != nil) {
-		return SessionRegistration{}, core.RefusalUnusable(
+		return SessionRegistration{}, core.RefusalUnusablef(
 			"a Windows target runs in the selected checkout (managed clones are not yet " +
 				"supported, #1791), so `branch` and `base` cannot choose its starting revision")
 	}
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && template.SSHHostOS().IsWindows() {
-		return SessionRegistration{}, core.RefusalUnusable(
+		return SessionRegistration{}, core.RefusalUnusablef(
 			"a managed clone is not yet supported on Windows targets (#1791); " +
 				"omit `create_managed_worktree` to run in the selected checkout")
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -442,7 +443,7 @@ func (c *dashboardContext) drainQuotaUpdates() {
 	c.quotaCycles = cycles
 	c.dashboard.SetQuotaSnapshot(latest)
 	if daemonfeed.CompleteManualQuotaRefresh(&c.manualQuotaRefreshCycles, cycles) {
-		c.dashboard.ReplaceNoticeIf(quotaRefreshNotice, quotaRefreshedNotice)
+		c.dashboard.ReplaceNoticeIf(l10n.T(quotaRefreshNotice), l10n.T(quotaRefreshedNotice))
 	}
 }
 
@@ -494,7 +495,7 @@ func (c *dashboardContext) drainRuntimeState() {
 	if !maps.Equal(update.SubagentParents, c.runtimeSubagentParents.Borrow()) {
 		return
 	}
-	if notice, ok := c.dashboard.Notice(); ok && (notice == "Loading sub-agents…" || notice == "Loading reviewers…") {
+	if notice, ok := c.dashboard.Notice(); ok && (readsAs(notice, "Loading sub-agents…") || readsAs(notice, "Loading reviewers…")) {
 		c.dashboard.ClearNotice()
 	}
 	c.autoAfk.configure(c.controller.Config.Advanced.AutoAfkMinutes > 0, update.OperatorPresence.Away)
@@ -825,11 +826,11 @@ func (c *dashboardContext) drainImportTasks() {
 				)
 			case dashboardImportTaskResultImported:
 				c.dashboard.FinishImport()
-				c.dashboard.SetNotice("Saving imported session…")
+				c.dashboard.SetNotice(l10n.T("Saving imported session…"))
 				spawnImportedSessionApply(*result.success, update.pending, c.dashboardIoTx, c.criticalOperations)
 			case dashboardImportTaskResultCancelled:
 				c.dashboard.FinishImport()
-				c.dashboard.SetNotice("Import cancelled; no Mjolnir files were changed.")
+				c.dashboard.SetNotice(l10n.T("Import cancelled; no Mjolnir files were changed."))
 			}
 		}
 	}

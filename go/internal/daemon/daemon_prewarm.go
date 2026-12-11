@@ -315,7 +315,7 @@ func prewarmSpawn(state *RuntimeState, cancellation context.Context) *core.JoinH
 				slog.Warn("could not prewarm a reviewer profile", "host", plan.label, "profile", profile, "error", failureText)
 				key := failureKey{host: plan.key, profile: profile}
 				if previous, ok := lastFailures[key]; !ok || previous != failureText {
-					state.pushNotice(plan.representative, fmt.Sprintf("Could not prepare reviewer profile %s on %s: %s", profile, plan.label, failureText))
+					state.pushNoticef(plan.representative, "Could not prepare reviewer profile %s on %s: %s", profile, plan.label, failureText)
 					lastFailures[key] = failureText
 				}
 			}

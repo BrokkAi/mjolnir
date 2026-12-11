@@ -478,9 +478,9 @@ func (c *Controller) validateMoveBundleSources(operation *core.MoveOperation, ma
 			}
 		}
 	}
-	return core.RefusalPrecondition(fmt.Sprintf(
+	return core.RefusalPreconditionf(
 		"Git source %s is reachable only from %s, and Move clones from the source. Keep the existing environment on %s for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.",
-		core.DisplayURL(origin), host, host))
+		core.DisplayURL(origin), host, host)
 }
 
 func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core.MoveOperation, preparation *core.MovePreparation, manager *sessionruntime.SessionManagerControl, executor core.CommandExecutor) error {

@@ -366,7 +366,7 @@ func (r *DurableRelay) handleWithPreparation(envelope core.RelayRequestEnvelope,
 	// writes. The request itself already succeeded, so a journal failure here
 	// is reported rather than turned into its answer.
 	if err := r.settleHeldWrites(); err != nil {
-		slog.Error(fmt.Sprintf("could not journal writes held behind a checkpoint barrier: %v", err),
+		slog.Error("could not journal writes held behind a checkpoint barrier", "error", err,
 			"session_id", r.snapshot.SessionID)
 	}
 	persists := r.timing.journalAppends - before.journalAppends +

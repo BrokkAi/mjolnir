@@ -6,11 +6,10 @@ package cli
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -68,7 +67,7 @@ func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *str
 		return runWorkspaceDashboard(ctx, requestedWorkspace, false, nil, updateNotice, noSplash, hooks)
 	case commandGo:
 		if requestedWorkspace != nil {
-			return nil, errors.New("mj go selects its workspace from the folder; omit --workspace")
+			return nil, l10n.Errorf("mj go selects its workspace from the folder; omit --workspace")
 		}
 		args := parsed.args
 		setup := args.setup || args.globalDefault
@@ -77,7 +76,7 @@ func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *str
 			return preparedGoMode{mode: mode, err: err}
 		}).Join(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("prepare fast start: %w", err)
+			return nil, l10n.Errorf("prepare fast start: %w", err)
 		}
 		if prepared.err != nil {
 			return nil, prepared.err
@@ -86,7 +85,7 @@ func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *str
 		return runWorkspaceDashboard(ctx, nil, false, &dashboardGo{mode: prepared.mode, setup: setup}, nil, noSplash, hooks)
 	case commandSimple:
 		if requestedWorkspace != nil {
-			return nil, errors.New("mj simple selects its workspace from the folder; omit --workspace")
+			return nil, l10n.Errorf("mj simple selects its workspace from the folder; omit --workspace")
 		}
 		args := parsed.args
 		prepared, err := core.SpawnBlocking(func() preparedGoMode {
@@ -94,7 +93,7 @@ func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *str
 			return preparedGoMode{mode: mode, err: err}
 		}).Join(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("prepare simple mode: %w", err)
+			return nil, l10n.Errorf("prepare simple mode: %w", err)
 		}
 		if prepared.err != nil {
 			return nil, prepared.err

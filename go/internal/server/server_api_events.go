@@ -43,12 +43,12 @@ func events(ctx context.Context, state *serverState, r *http.Request) (*Response
 	if values := r.Header.Values("Last-Event-ID"); len(values) > 0 {
 		cursor, ok := parseRustU64(values[0])
 		if !ok {
-			return nil, ApiFailureBadRequest("Last-Event-ID must be an unsigned integer")
+			return nil, ApiFailureBadRequestf("Last-Event-ID must be an unsigned integer")
 		}
 		headerCursor = &cursor
 	}
 	if query.AfterSeq != nil && headerCursor != nil && *query.AfterSeq != *headerCursor {
-		return nil, ApiFailureBadRequest("after_seq and Last-Event-ID disagree")
+		return nil, ApiFailureBadRequestf("after_seq and Last-Event-ID disagree")
 	}
 	filter := core.ApiEventFilter{SessionID: query.SessionID, WorkspaceID: query.WorkspaceID}
 	if filter.SessionID != nil {
@@ -62,7 +62,7 @@ func events(ctx context.Context, state *serverState, r *http.Request) (*Response
 		afterSeq = headerCursor
 	}
 	if afterSeq != nil && *afterSeq > math.MaxInt64 {
-		return nil, ApiFailureBadRequest("event cursor exceeds the supported range")
+		return nil, ApiFailureBadRequestf("event cursor exceeds the supported range")
 	}
 	// Subscribe before reading history. Catch-up then reads the latest activity
 	// snapshot, so changes during that read cannot fall between two owners.
@@ -79,7 +79,7 @@ func events(ctx context.Context, state *serverState, r *http.Request) (*Response
 	}
 	if afterSeq != nil && *afterSeq > first.LatestSeq {
 		snapshots.Close()
-		return nil, ApiFailureBadRequest("event cursor is ahead of this database")
+		return nil, ApiFailureBadRequestf("event cursor is ahead of this database")
 	}
 	tx := make(chan SSEEvent, 32)
 	go streamEvents(ctx, state, backend, snapshots, filter, afterSeq, first, tx)

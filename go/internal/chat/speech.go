@@ -387,9 +387,9 @@ func driveVoiceWorker(child *exec.Cmd, stdin io.WriteCloser, stdout, stderr io.R
 	_ = stdout.Close()
 	if strings.TrimSpace(tail) != "" {
 		if outcome == nil || outcome.err != nil {
-			slog.Warn(fmt.Sprintf("voice worker stderr: %s", tail))
+			slog.Warn("voice worker stderr", "stderr", tail)
 		} else {
-			slog.Debug(fmt.Sprintf("voice worker stderr: %s", tail))
+			slog.Debug("voice worker stderr", "stderr", tail)
 		}
 	}
 	if outcome == nil {

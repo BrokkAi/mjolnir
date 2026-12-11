@@ -207,6 +207,9 @@ func TestTheConfigurationDecidesTheLanguageAndAutoFollowsTheEnvironment(t *testi
 	t.Cleanup(restore)
 	previous := detected
 	t.Cleanup(func() { detected = previous })
+	// A language that is not detected is never chosen for auto, however well
+	// the environment matches it.
+	detected = nil
 
 	environment := func(values map[string]string) func(string) string {
 		return func(name string) string { return values[name] }
@@ -307,5 +310,37 @@ func TestSystemLanguagesCountOnlyWhenTheEnvironmentNamesNone(t *testing.T) {
 		if got := Active(); got != test.want {
 			t.Errorf("%s: language %q, want %q", test.name, got, test.want)
 		}
+	}
+}
+
+// A message is stored as its English format and arguments and worded later, by
+// whichever client reads it: it must come back from storage saying the same
+// thing in every language, counted or in a context or not.
+func TestAMessageStoredAsJSONSaysTheSameThingWhenReadBack(t *testing.T) {
+	french := For("fr")
+	for _, words := range []Message{
+		Msg("Settings"),
+		Msg("%s (current)", "main"),
+		MsgC("workspace", "%s (current)", "main"),
+		CountMsg(3, "%d command", "%d commands", 3),
+		CountMsg(1, "%d command", "%d commands", 1),
+		Msg("Go to Session"),
+	} {
+		stored, err := json.Marshal(words)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read Message
+		if err := json.Unmarshal(stored, &read); err != nil {
+			t.Fatal(err)
+		}
+		if words.English() != read.English() || words.In(french) != read.In(french) {
+			t.Errorf("%s read back as %q (English %q), was %q (English %q)", stored, read.In(french), read.English(), words.In(french), words.English())
+		}
+	}
+	// An older reader's field and a message with no format both read as empty.
+	var empty Message
+	if err := json.Unmarshal([]byte(`{}`), &empty); err != nil || !empty.IsZero() {
+		t.Errorf("an empty object read as %+v (%v)", empty, err)
 	}
 }

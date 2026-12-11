@@ -551,19 +551,27 @@ func TestLocalStoragePathsFollowMbxCacheAndTargetRootResolution(t *testing.T) {
 }
 
 func TestLocalStoragePathsForEnvUsesProvidedEnvironmentAndRespectsIncludeDefault(t *testing.T) {
-	skipOnWindows(t, "LocalStoragePathsForEnv is Unix-only")
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	var configBase, cacheBase string
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		configBase = filepath.Join(home, "Library", "Application Support")
 		cacheBase = filepath.Join(home, "Library", "Caches")
-	} else {
+	case "windows":
+		configBase = filepath.Join(home, "AppData", "Roaming")
+		cacheBase = filepath.Join(home, "AppData", "Local")
+	default:
 		configBase = filepath.Join(home, ".config")
 		cacheBase = filepath.Join(home, ".cache")
 	}
 	env := map[string]string{"HOME": home}
-	if runtime.GOOS != "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
+	case "windows":
+		env["APPDATA"] = configBase
+		env["LOCALAPPDATA"] = cacheBase
+	default:
 		env["XDG_CONFIG_HOME"] = "relative/config"
 		env["XDG_CACHE_HOME"] = "relative/cache"
 	}
@@ -591,25 +599,27 @@ func TestLocalStoragePathsForEnvUsesProvidedEnvironmentAndRespectsIncludeDefault
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(configPath, []byte("cache_dir = \"/opt/mbx-cache\"\n[target]\nroot = \"views\"\n"), 0o600); err != nil {
+	// Absolute paths on this machine, in TOML literal strings.
+	configuredCache := filepath.Join(root, "mbx-cache")
+	if err := os.WriteFile(configPath, []byte("cache_dir = '"+configuredCache+"'\n[target]\nroot = \"views\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, err = LocalStoragePathsForEnv(env, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantConfig := []string{"/opt/mbx-cache", "/opt/mbx-cache/views"}
+	wantConfig := []string{configuredCache, filepath.Join(configuredCache, "views")}
 	if !slices.Equal(got, wantConfig) {
 		t.Fatalf("configured env = %q, want %q", got, wantConfig)
 	}
 
-	env["MBX_CACHE_DIR"] = "/override/cache"
-	env["MBX_TARGET_ROOT"] = "/override/targets"
+	env["MBX_CACHE_DIR"] = filepath.Join(root, "override", "cache")
+	env["MBX_TARGET_ROOT"] = filepath.Join(root, "override", "targets")
 	got, err = LocalStoragePathsForEnv(env, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantOverride := []string{"/override/cache", "/override/targets"}
+	wantOverride := []string{env["MBX_CACHE_DIR"], env["MBX_TARGET_ROOT"]}
 	if !slices.Equal(got, wantOverride) {
 		t.Fatalf("override env = %q, want %q", got, wantOverride)
 	}

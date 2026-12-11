@@ -119,12 +119,12 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 		}
 		spec, err := workerlaunch.ReconnectCommand(config, state, session.ID)
 		if err != nil {
-			slog.Warn("could not build credential sync target: "+err.Error(), "session_id", session.ID)
+			slog.Warn("could not build credential sync target", "error", err, "session_id", session.ID)
 			continue
 		}
 		awsCredentials, err := workerlaunch.AwsCredentialSyncSource(config, state, session.ID)
 		if err != nil {
-			slog.Warn("could not select AWS credential sync source: "+err.Error(), "session_id", session.ID)
+			slog.Warn("could not select AWS credential sync source", "error", err, "session_id", session.ID)
 			continue
 		}
 		skipsLogin, ok := schemes[session.LastProfile]

@@ -21,7 +21,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -370,11 +369,7 @@ func (e requestNotSentError) Unwrap() error { return e.err }
 // is bounded by ConnectTimeout; the reply must arrive within replyTimeout,
 // and a nil reply with no error reports that it did not, so a worker that
 // never answers turns into a bounded failure instead of an indefinite hang.
-// Workers run on Unix; elsewhere this says plainly that it cannot run.
 func SocketRequest[A any](socket string, request any, what string, replyTimeout time.Duration) (*A, error) {
-	if runtime.GOOS == "windows" {
-		return nil, requestNotSentError{fmt.Errorf("the %s socket %s needs a Unix platform", what, socket)}
-	}
 	body, err := jsonvalue.Marshal(request)
 	if err != nil {
 		return nil, requestNotSentError{err}
@@ -410,14 +405,14 @@ func SocketRequest[A any](socket string, request any, what string, replyTimeout 
 // mcpConnectWithTimeout connects on a helper goroutine so the wait is
 // bounded. A goroutine still blocked in connect after the timeout is
 // abandoned; it exits once the connect resolves.
-func mcpConnectWithTimeout(socket string) (*net.UnixConn, error) {
+func mcpConnectWithTimeout(socket string) (net.Conn, error) {
 	type connected struct {
-		conn *net.UnixConn
+		conn net.Conn
 		err  error
 	}
 	result := make(chan connected, 1)
 	go func() {
-		conn, err := core.ConnectUnixStream(socket)
+		conn, err := core.ConnectLocalStream(socket)
 		result <- connected{conn: conn, err: err}
 	}()
 	timeout := time.NewTimer(ConnectTimeout)

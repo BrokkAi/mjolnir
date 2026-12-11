@@ -1,7 +1,7 @@
 // Port of mj-worker/src/acp/tests.rs: its #[cfg(unix)] items, including
 // mod terminals.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -30,14 +29,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// acpTestsHasFifos says whether this platform has the FIFOs the fifo-load
-// phase stalls a read on (Rust: cfg(unix)).
-const acpTestsHasFifos = true
-
-func acpTestsMkfifo(path string) error {
-	return syscall.Mkfifo(path, 0o600)
-}
 
 // acpTestsPythonPath is a path as a Python string literal (Rust formats the
 // PathBuf with {:?}, whose quoting Python also reads).
@@ -1226,10 +1217,7 @@ func TestSessionInstructionsStalledReadDoesNotHoldRuntimeShutdown(t *testing.T) 
 	if err := os.MkdirAll(memoryRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	index := filepath.Join(memoryRoot, "MEMORY.md")
-	if err := syscall.Mkfifo(index, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	index, awaitReader := testStalledRead(t, filepath.Join(memoryRoot, "MEMORY.md"))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	exited := make(chan error, 1)
@@ -1247,10 +1235,7 @@ func TestSessionInstructionsStalledReadDoesNotHoldRuntimeShutdown(t *testing.T) 
 	}()
 	// Writer open proves the reader is inside the real filesystem call. Hold
 	// it open without bytes until after the reader has returned.
-	writer, err := os.OpenFile(index, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	writer := awaitReader()
 	defer writer.Close()
 	if err, returned := acpTestsTryRecv(exited); returned {
 		t.Fatalf("FIFO read ended before cancellation: %v", err)
@@ -1858,8 +1843,7 @@ func TestCancelKillsLiveClientTerminals(t *testing.T) {
 // zombie waiting for its parent — as gone; the parent died with it. Rust's
 // process_is_gone; prefixed because user_shell's tests have their own.
 func acpTestsProcessIsGone(pid int) bool {
-	// Signal 0 only probes whether the process exists.
-	if err := syscall.Kill(pid, 0); err != nil {
+	if !testProcessExists(pid) {
 		return true
 	}
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))

@@ -262,6 +262,8 @@ func TestIdleEventStreamReleasesSnapshotOnDisconnectOrShutdown(t *testing.T) {
 			server := newTestServer(t, ViewerSnapshot{})
 			server.options.SnapshotRx = snapshotRx
 			server.options.browser = testBrowserSource(snapshotRx)
+			released := make(chan struct{})
+			server.options.browser.WatchConversations = func() func() { return func() { close(released) } }
 			app := serve(server.options)
 			cookie := loginCookie(t, app)
 
@@ -298,6 +300,11 @@ func TestIdleEventStreamReleasesSnapshotOnDisconnectOrShutdown(t *testing.T) {
 			}
 			select {
 			case <-finished:
+				select {
+				case <-released:
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s: demand was not released", format)
+				}
 			case <-time.After(2 * time.Second):
 				t.Fatalf("%s: the stream did not end (shutdown %v)", format, shutdown)
 			}

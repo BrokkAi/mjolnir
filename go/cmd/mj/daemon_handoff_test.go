@@ -802,9 +802,6 @@ func TestAClientWaitingOnTheStartLockSeesTheFenceInsteadOfSpawning(t *testing.T)
 	// The Rust original was `#[cfg(unix)]`: it writes the fence row's data
 	// directory as the path's bytes, which is the stored form on Unix only
 	// (Windows stores UTF-16).
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust compiled this test for Unix only")
-	}
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	config := filepath.Join(storage.path(), "config")
@@ -840,11 +837,15 @@ func TestAClientWaitingOnTheStartLockSeesTheFenceInsteadOfSpawning(t *testing.T)
 	}
 
 	// The fence lands while the client is waiting.
+	// Written as the store writes it: a path is a blob in the platform's
+	// own encoding (UTF-16 on Windows), which raw UTF-8 bytes are not.
 	connection := openSQLite(t, filepath.Join(data, "mj.sqlite3"))
-	if _, err := connection.Exec(`INSERT INTO store_fence
-                 (singleton, destination, fenced_at, fenced_host, fenced_data_dir, note)
-             VALUES (1, 'ssh://b', '2026-11-25T00:00:00Z', ?1, ?2, NULL)`,
-		core.LocalHostName(), []byte(data)); err != nil {
+	if err := store.SetStoreFence(connection, &store.StoreFenceRecord{
+		Destination:   "ssh://b",
+		FencedAt:      "2026-11-25T00:00:00Z",
+		FencedHost:    core.LocalHostName(),
+		FencedDataDir: data,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := connection.Close(); err != nil {

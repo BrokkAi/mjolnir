@@ -490,7 +490,7 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 			s.endpoint = opened
 			endpoint = opened
 		}
-		if serveSocket && supportsWorkerIntegrations() && s.guard == nil {
+		if serveSocket && workerIntegrationRegistrationsReady() && s.guard == nil {
 			guard, err := subagentsServe(runtime, root, endpoint)
 			if err != nil {
 				return nil, err
@@ -863,7 +863,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	unpublished = nil
-	if supportsWorkerIntegrations() {
+	if workerIntegrationRegistrationsReady() {
 		if err := publishGitSetup(root, setup.gitSetup); err != nil {
 			return nil, err
 		}
@@ -891,7 +891,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		}
 	}()
 	var subagents *SubagentEndpoint
-	if supportsWorkerIntegrations() && (setup.subagentRole != nil || config.GithubSubscribe) {
+	if workerIntegrationRegistrationsReady() && (setup.subagentRole != nil || config.GithubSubscribe) {
 		subagents, err = setup.sharedSubagents.ensureEndpoint(setup.runtime, root, relay, config.SubagentKind, config.HandbackTool, setup.subagentRole != nil, nil)
 		if err != nil {
 			return nil, err
@@ -900,7 +900,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	utilMCPActive := false
-	if supportsWorkerIntegrations() {
+	if workerIntegrationRegistrationsReady() {
 		utilMCPActive, err = controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
 		if err != nil {
 			return nil, err
@@ -1817,7 +1817,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
 	config.TargetEnvironment = maps.Clone(config.TargetEnvironment)
-	if !supportsWorkerIntegrations() && config.ProjectMemory != nil {
+	if !workerIntegrationRegistrationsReady() && config.ProjectMemory != nil {
 		memory := *config.ProjectMemory
 		memory.HistorySocket = nil
 		config.ProjectMemory = &memory
@@ -1857,15 +1857,11 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	exists := statErr == nil
 	if exists {
 		core.LogSocketOperation(socket, "startup: exists", nil)
-		// Rust probes the socket only on Unix; the lock on the root already
-		// excludes a second worker.
-		if runtime.GOOS != "windows" {
-			connection, connectErr := core.ConnectUnixStream(socket)
-			core.LogSocketOperation(socket, "startup: connect", connectErr)
-			if connectErr == nil {
-				_ = connection.Close()
-				return fmt.Errorf("a worker is already running at %s", socket)
-			}
+		connection, connectErr := core.ConnectLocalStream(socket)
+		core.LogSocketOperation(socket, "startup: connect", connectErr)
+		if connectErr == nil {
+			_ = connection.Close()
+			return fmt.Errorf("a worker is already running at %s", socket)
 		}
 	} else {
 		core.LogSocketOperation(socket, "startup: absent", nil)
@@ -3071,6 +3067,20 @@ func applyProfileConfiguration(
 		}
 	}
 
+	linkCache := func() error {
+		cacheEnvironment := maps.Clone(baseEnvironment)
+		if cacheEnvironment == nil {
+			cacheEnvironment = map[string]string{}
+		}
+		maps.Copy(cacheEnvironment, config.Environment)
+		return linkBuildCacheConfiguration(ctx, cacheEnvironment)
+	}
+	// Do not advertise profile integrations while their endpoints and
+	// platform registrations are unavailable.
+	if !workerIntegrationRegistrationsReady() {
+		return false, false, nil, linkCache()
+	}
+
 	switch {
 	case config.Harness == core.HarnessKindCodex:
 		budget, err := preparationStep(ctx, root, status, "subagent-profile", localPreparationStepTimeout)
@@ -3320,12 +3330,7 @@ func applyProfileConfiguration(
 		}
 		profileRegistration = false
 	}
-	cacheEnvironment := maps.Clone(baseEnvironment)
-	if cacheEnvironment == nil {
-		cacheEnvironment = map[string]string{}
-	}
-	maps.Copy(cacheEnvironment, config.Environment)
-	if err := linkBuildCacheConfiguration(ctx, cacheEnvironment); err != nil {
+	if err := linkCache(); err != nil {
 		return false, false, nil, err
 	}
 	return profileRegistration, boundaryMailboxHookAvailable, mailboxDeliveryMode, nil
@@ -3528,7 +3533,7 @@ func prepareHarnessPrivate(
 			}
 		}
 		if slopcopErr != nil {
-			slog.Warn("slopcop wrapper not installed: " + slopcopErr.Error())
+			slog.Warn("slopcop wrapper not installed", "error", slopcopErr)
 		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome); err != nil {
 			return nil, err
 		}
@@ -5151,7 +5156,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 				return ctx.Err()
 			}
 			if err != nil {
-				slog.Error("relay request handling failed: "+err.Error(), "session_id", sessionID, "operation", operation)
+				slog.Error("relay request handling failed", "error", err, "session_id", sessionID, "operation", operation)
 				return err
 			}
 			if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {

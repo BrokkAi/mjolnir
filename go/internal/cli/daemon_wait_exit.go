@@ -55,18 +55,18 @@ func waitExitRun(args daemonWaitExitArgs) error {
 	if args.launchID != nil {
 		id := *args.launchID
 		if !core.ValidLaunchID(id) {
-			return errors.New("invalid daemon launch ID")
+			return errors.New("invalid daemon launch ID") //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 		}
 		dataDir := filepath.Dir(args.exitDir)
 		if dataDir == args.exitDir {
-			return errors.New("daemon exit directory has no parent")
+			return errors.New("daemon exit directory has no parent") //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 		}
 		path := core.DataLayoutAt(dataDir).DaemonLaunchWaiterLock(id)
 		file, err := os.OpenFile(path, os.O_RDWR, 0)
 		if errors.Is(err, fs.ErrNotExist) {
 			file = nil
 		} else if err != nil {
-			return fmt.Errorf("open daemon launch waiter lock: %w", err)
+			return fmt.Errorf("open daemon launch waiter lock: %w", err) //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 		}
 		observation := core.WaiterStartMissing
 		if file != nil {
@@ -88,12 +88,12 @@ func waitExitRun(args daemonWaitExitArgs) error {
 		}
 		waiterLockHeld = file
 		if _, err := fmt.Fprintf(file, "%d\n", os.Getpid()); err != nil {
-			return fmt.Errorf("write daemon exit waiter pid: %w", err)
+			return fmt.Errorf("write daemon exit waiter pid: %w", err) //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 		}
 	}
 
 	if len(args.command) == 0 {
-		return errors.New("missing daemon program")
+		return errors.New("missing daemon program") //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 	}
 	program, childArgs := args.command[0], args.command[1:]
 	arguments := append([]string(nil), childArgs...)
@@ -152,13 +152,13 @@ func waitExitRun(args daemonWaitExitArgs) error {
 	// state.
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := command.Start(); err != nil {
-		return fmt.Errorf("spawn daemon program %s: %w", core.RustDebugString(program), err)
+		return fmt.Errorf("spawn daemon program %s: %w", core.RustDebugString(program), err) //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 	}
 	childPID := uint32(command.Process.Pid)
 	err := command.Wait()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
-		return fmt.Errorf("wait for daemon process: %w", err)
+		return fmt.Errorf("wait for daemon process: %w", err) //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 	}
 	status := command.ProcessState
 	code, hasCode := exitCode(status)
@@ -195,7 +195,7 @@ func waitExitRun(args daemonWaitExitArgs) error {
 		record.ExitCode = &code
 	}
 	if _, err := core.WriteDaemonExitRecord(args.exitDir, &record); err != nil {
-		fmt.Fprintf(os.Stderr, "could not record exit of daemon %d: %s\n", childPID, err)
+		fmt.Fprintf(os.Stderr, "could not record exit of daemon %d: %s\n", childPID, err) //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 	}
 	return nil
 }
@@ -206,7 +206,7 @@ func waitExitRun(args daemonWaitExitArgs) error {
 func waiterStartObservation(file *os.File, path string) (core.WaiterStart, error) {
 	locked, err := core.TryLockFile(file, false)
 	if err != nil {
-		return 0, fmt.Errorf("lock daemon launch waiter: %w", err)
+		return 0, fmt.Errorf("lock daemon launch waiter: %w", err) //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 	}
 	if !locked {
 		return core.WaiterStartOccupied, nil
@@ -220,7 +220,7 @@ func waiterStartObservation(file *os.File, path string) (core.WaiterStart, error
 	}
 	info, err := file.Stat()
 	if err != nil {
-		return 0, fmt.Errorf("inspect daemon launch waiter file: %w", err)
+		return 0, fmt.Errorf("inspect daemon launch waiter file: %w", err) //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 	}
 	if info.Size() == 0 {
 		return core.WaiterStartAcquired, nil

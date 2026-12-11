@@ -1,6 +1,6 @@
 // Port of the `cfg(unix)` tests of mj-worker/src/checkpoint/codex_goal.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

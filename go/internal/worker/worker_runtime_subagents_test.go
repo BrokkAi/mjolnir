@@ -1,7 +1,7 @@
 // Port of the tests in mj-worker/src/worker_runtime/subagents.rs (its
 // `tests` and `review_gate_tests` modules) and their test-only helpers.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -17,7 +17,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -184,16 +183,8 @@ func subagentsExecutable(t *testing.T) string {
 // subagentsSocketPair is Rust's UnixStream::pair.
 func subagentsSocketPair(t *testing.T) (net.Conn, net.Conn) {
 	t.Helper()
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	subagentsMust(t, err)
-	conn := func(fd int, name string) net.Conn {
-		file := os.NewFile(uintptr(fd), name)
-		defer file.Close()
-		connection, err := net.FileConn(file)
-		subagentsMust(t, err)
-		return connection
-	}
-	return conn(fds[0], "client"), conn(fds[1], "server")
+	client, server := testUnixStreamPair(t)
+	return client, server
 }
 
 // subagentsServeOnce runs subagentsServeOne on its own goroutine; the

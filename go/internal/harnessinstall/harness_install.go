@@ -1248,9 +1248,9 @@ func removeAbandonedStaging(harnessRoot string) error {
 func warnLeftoverTree(path, what string, outcome core.RemoveOutcome, err error) {
 	switch {
 	case err != nil:
-		slog.Warn("could not remove "+what, "path", path, "error", err)
+		slog.Warn("could not remove item", "item", what, "path", path, "error", err)
 	case outcome.IsLeftovers():
-		slog.Warn("could not empty "+what+"; the next sweep will retry", "path", outcome.LeftoversPath)
+		slog.Warn("could not empty item; the next sweep will retry", "item", what, "path", outcome.LeftoversPath)
 	}
 }
 
@@ -2524,13 +2524,13 @@ func gcLeasedDirectories(root, keep, what string) error {
 			continue
 		}
 		if err != nil {
-			slog.Warn("could not inspect obsolete "+what, "error", err, "path", path)
+			slog.Warn("could not inspect obsolete item", "item", what, "error", err, "path", path)
 			continue
 		}
 		locked, err := harnessTryLock(leaseFile, false)
 		if err != nil {
 			leaseFile.Close()
-			slog.Warn("could not lock obsolete "+what, "error", err, "path", path)
+			slog.Warn("could not lock obsolete item", "item", what, "error", err, "path", path)
 			continue
 		}
 		if !locked {

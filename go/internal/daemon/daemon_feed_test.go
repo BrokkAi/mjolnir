@@ -923,7 +923,9 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 		key := func(ordinal uint64, digest string) conversationProjectionKey {
 			return conversationProjectionKey{ordinal: ordinal, digest: digest}
 		}
-		state.installBrowserConversation(id, key(2, "newer"), transcript(2, "newer-preview"))
+		generation, release := state.acquireBrowserConversations()
+		defer release()
+		state.installBrowserConversation(id, key(2, "newer"), transcript(2, "newer-preview"), generation)
 		if changed, err := revisions.HasChanged(); err != nil || !changed {
 			t.Fatalf("installing a preview published no revision: %v, %v", changed, err)
 		}
@@ -958,7 +960,7 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 			ordinal uint64
 			digest  string
 		}{{1, "older"}, {2, "obsolete-digest"}} {
-			state.installBrowserConversation(id, key(stale.ordinal, stale.digest), transcript(stale.ordinal, "obsolete-preview"))
+			state.installBrowserConversation(id, key(stale.ordinal, stale.digest), transcript(stale.ordinal, "obsolete-preview"), generation)
 		}
 		if changed, err := revisions.HasChanged(); err != nil || changed {
 			t.Fatalf("a stale preview published a revision: %v, %v", changed, err)
@@ -1842,4 +1844,448 @@ func TestTheTerminalFeedFollowsLiveSessionsAndDropsStoppedOnes(t *testing.T) {
 			t.Fatal("the dismissed view differs from scoping from scratch")
 		}
 	})
+}
+
+func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
+	id := "session"
+	records := core.NewStateState()
+	records.EnvironmentOwners.Insert(id, id)
+	records.Sessions.Insert(id, feedRecord(id, core.SessionStateRunning))
+	records.EnvironmentOwners.Insert("stopped", "stopped")
+	records.Sessions.Insert("stopped", feedRecord("stopped", core.SessionStateStopped))
+	state := testRuntimeStateHolding(t, records)
+	tail := core.MaterializedSessionEmpty(id)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.Insert(id, wiretypes.SessionTailOf(&tail, &core.ProjectionWindow{}, 20))
+		stoppedTail := core.MaterializedSessionEmpty("stopped")
+		owner.transcripts.Insert("stopped", wiretypes.SessionTailOf(&stoppedTail, &core.ProjectionWindow{}, 20))
+	})
+	stopped, err := state.projectBrowserConversation(t.Context(), t.Context(), "stopped")
+	if err != nil || stopped != nil {
+		t.Fatalf("inactive projection: %v %v", stopped, err)
+	}
+	projected, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+	if err != nil || projected == nil {
+		t.Fatalf("projection: %v %v", projected, err)
+	}
+	if other := defaultBrowserState(); other.incarnation == "" || other.incarnation == defaultBrowserState().incarnation {
+		t.Fatalf("expected distinct browser incarnation per state, got %q", other.incarnation)
+	}
+	state.browser.With(func(b *browserState) {
+		if b.inputs.conversations.Len() != 0 || b.transcripts.Borrow().Len() != 0 {
+			t.Error("on-demand read populated cache")
+		}
+	})
+	revisions := state.Revisions()
+	defer revisions.Close()
+	revisions.BorrowAndUpdate()
+	gen, release := state.acquireBrowserConversations()
+	raw := client.WebBrowserTranscript{LatestSeq: 5, PresentationKey: "raw"}
+	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), raw, gen)
+	var firstKey string
+	state.browser.With(func(b *browserState) {
+		first := b.transcripts.Borrow().GetShared(id)
+		firstKey = first.PresentationKey
+		if first.ResetThroughSeq != 5 {
+			t.Fatalf("first ResetThroughSeq = %d, want 5", first.ResetThroughSeq)
+		}
+	})
+	revisions.BorrowAndUpdate()
+	release()
+	release()
+	if changed, _ := revisions.HasChanged(); !changed {
+		t.Fatal("clearing cache did not publish")
+	}
+	state.browser.With(func(b *browserState) {
+		if b.inputs.conversations.Len() != 0 || b.transcripts.Borrow().Len() != 0 {
+			t.Error("release retained cache")
+		}
+	})
+	gen2, release2 := state.acquireBrowserConversations()
+	if gen2 == gen || gen2 == 0 {
+		t.Fatal("generation did not advance")
+	}
+	if _, err := state.projectBrowserConversation(t.Context(), t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), raw, gen)
+	state.browser.With(func(b *browserState) {
+		if b.transcripts.Borrow().Len() != 0 {
+			t.Error("stale or one-shot projection installed")
+		}
+	})
+	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), raw, gen2)
+	state.browser.With(func(b *browserState) {
+		second := b.transcripts.Borrow().GetShared(id)
+		if second == nil || second.PresentationKey == firstKey || second.PresentationKey == projected.PresentationKey {
+			t.Fatalf("gen2 PresentationKey = %v, first = %q, oneshot = %q", second, firstKey, projected.PresentationKey)
+		}
+	})
+	release2()
+	gen3, release3 := state.acquireBrowserConversations()
+	if gen3 == gen2 {
+		t.Fatal("third generation did not advance")
+	}
+	revisions.BorrowAndUpdate()
+	release3()
+	if changed, _ := revisions.HasChanged(); changed {
+		t.Fatal("empty release published revision")
+	}
+	permits := state.browserProjectionPermits()
+	held := make([]func(), maxConcurrentConversationProjections)
+	for i := range held {
+		releaseSlot, err := permits.acquire(t.Context(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held[i] = releaseSlot
+	}
+	waitForGateQueues := func(wantHigh, wantLow int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			permits.mu.Lock()
+			gotHigh, gotLow := len(permits.high), len(permits.low)
+			permits.mu.Unlock()
+			if gotHigh == wantHigh && gotLow == wantLow {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for gate queues high=%d low=%d", wantHigh, wantLow)
+	}
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+	errCh1 := make(chan error, 1)
+	errCh2 := make(chan error, 1)
+	go func() {
+		_, err := state.projectBrowserConversation(ctx1, t.Context(), id)
+		errCh1 <- err
+	}()
+	go func() {
+		_, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		errCh2 <- err
+	}()
+	waitForOneShots := func(wantFlights, wantWaiters int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			flights, waiters := 0, 0
+			state.browser.With(func(b *browserState) {
+				flights = len(b.oneShots)
+				for _, f := range b.oneShots {
+					waiters += f.waiters
+				}
+			})
+			if flights == wantFlights && waiters == wantWaiters {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for flights=%d waiters=%d", wantFlights, wantWaiters)
+	}
+	waitForOneShots(1, 2)
+	cancel1()
+	if err := <-errCh1; err != context.Canceled {
+		t.Fatalf("canceled waiter err = %v", err)
+	}
+	waitForOneShots(1, 1)
+	held[0]()
+	if err := <-errCh2; err != nil {
+		t.Fatalf("surviving waiter err = %v", err)
+	}
+	release0, err := permits.acquire(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { release0() }()
+	defer func() { held[1]() }()
+	ctx3, cancel3 := context.WithCancel(t.Context())
+	errCh3 := make(chan error, 1)
+	go func() {
+		_, err := state.projectBrowserConversation(ctx3, t.Context(), id)
+		errCh3 <- err
+	}()
+	waitForOneShots(1, 1)
+	cancel3()
+	if err := <-errCh3; err != context.Canceled {
+		t.Fatalf("sole canceled waiter err = %v", err)
+	}
+	waitForOneShots(0, 0)
+	waitForGateQueues(0, 0)
+
+	// Publishing a satisfying dispatcher projection unblocks queued reads even
+	// while every projection slot remains occupied.
+	gen4, release4 := state.acquireBrowserConversations()
+	defer release4()
+	type projResult struct {
+		transcript *client.WebBrowserTranscript
+		err        error
+	}
+	pubCh := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		pubCh <- projResult{tr, err}
+	}()
+	waitForOneShots(1, 1)
+	waitForGateQueues(1, 0)
+	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), raw, gen4)
+	pubRes := <-pubCh
+	var installedKey string
+	state.browser.With(func(b *browserState) {
+		installedKey = b.transcripts.Borrow().GetShared(id).PresentationKey
+	})
+	if pubRes.err != nil || pubRes.transcript == nil || pubRes.transcript.PresentationKey != installedKey {
+		t.Fatalf("publish wakeup got (%v, %v), want key %q", pubRes.transcript, pubRes.err, installedKey)
+	}
+	waitForOneShots(0, 0)
+	waitForGateQueues(0, 0)
+
+	// High-priority interactive acquires bypass queued low-priority warmup.
+	lowCtx, cancelLow := context.WithCancel(t.Context())
+	defer cancelLow()
+	lowGot := make(chan func(), 1)
+	highGot := make(chan func(), 1)
+	go func() {
+		rel, err := permits.acquire(lowCtx, false)
+		if err == nil {
+			lowGot <- rel
+		}
+	}()
+	waitForGateQueues(0, 1)
+	go func() {
+		rel, err := permits.acquire(t.Context(), true)
+		if err == nil {
+			highGot <- rel
+		}
+	}()
+	waitForGateQueues(1, 1)
+	release0()
+	releaseHigh := <-highGot
+	defer releaseHigh()
+	select {
+	case rel := <-lowGot:
+		rel()
+		t.Fatal("low-priority waiter acquired slot ahead of high-priority waiter")
+	default:
+	}
+	cancelLow()
+	waitForGateQueues(0, 0)
+
+	// Capturing the shared SessionTail stays isolated when a newer snapshot is
+	// published through GetMut copy-on-write before deferred materialization.
+	v1 := core.MaterializedSessionEmpty(id)
+	v1.AppliedEventOrdinal = 1
+	v1.AppliedEventDigest = "d1"
+	v1.Transcript = []*core.TranscriptItem{{StableID: "item-1", Position: 1}}
+	v2 := core.MaterializedSessionEmpty(id)
+	v2.AppliedEventOrdinal = 2
+	v2.AppliedEventDigest = "d2"
+	v2.Transcript = []*core.TranscriptItem{
+		{StableID: "item-1", Position: 1},
+		{StableID: "item-2", Position: 2},
+	}
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&v1, &core.ProjectionWindow{}, 20)
+	})
+	var captured browserProjectionCapture
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		captured = captureBrowserProjectionLocked(owner, id)
+	})
+	if !captured.found || captured.key != (conversationProjectionKey{ordinal: 1, digest: "d1"}) {
+		t.Fatalf("captured = %+v, want ordinal 1 digest d1", captured)
+	}
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&v2, &core.ProjectionWindow{}, 20)
+	})
+	materialized := captured.tail.Materialized()
+	if materialized.AppliedEventOrdinal != 1 || materialized.AppliedEventDigest != "d1" ||
+		len(materialized.Transcript) != 1 || materialized.Transcript[0].StableID != "item-1" {
+		t.Fatalf("materialized captured tail mutated: ordinal=%d digest=%q len=%d",
+			materialized.AppliedEventOrdinal, materialized.AppliedEventDigest, len(materialized.Transcript))
+	}
+
+	// Superseded warmup snapshots must not install behind a returned or active
+	// one-shot projection while the owner tail is already newer, but matching
+	// the floor or matching latest after a rollback installs and clears the floor.
+	release4()
+	releaseHigh()
+	held[1]()
+	v1Key := conversationProjectionKeyOf(&v1)
+	v2Key := conversationProjectionKeyOf(&v2)
+	rawV1 := client.WebBrowserTranscript{LatestSeq: 1, PresentationKey: "raw-1"}
+	rawV2 := client.WebBrowserTranscript{LatestSeq: 2, PresentationKey: "raw-2"}
+	gen5, release5 := state.acquireBrowserConversations()
+	defer release5()
+	if _, err := state.projectBrowserConversation(t.Context(), t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	state.installBrowserConversation(id, v1Key, rawV1, gen5)
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got != nil {
+			t.Fatalf("stale warmup installed after newer one-shot: %+v", got)
+		}
+	})
+	state.installBrowserConversation(id, v2Key, rawV2, gen5)
+	state.browser.With(func(b *browserState) {
+		got := b.transcripts.Borrow().GetShared(id)
+		if got == nil || got.LatestSeq != 2 || b.oneShotFloor != nil {
+			t.Fatalf("caught-up warmup = %+v, floor = %+v", got, b.oneShotFloor)
+		}
+	})
+	release5()
+	gen6, release6 := state.acquireBrowserConversations()
+	defer release6()
+	for i := range held {
+		rel, err := permits.acquire(t.Context(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held[i] = rel
+		defer rel()
+	}
+	rollbackCh := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		rollbackCh <- projResult{tr, err}
+	}()
+	waitForOneShots(1, 1)
+	state.installBrowserConversation(id, v1Key, rawV1, gen6)
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got != nil {
+			t.Fatalf("stale warmup installed during newer one-shot flight: %+v", got)
+		}
+	})
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&v1, &core.ProjectionWindow{}, 20)
+	})
+	state.installBrowserConversation(id, v1Key, rawV1, gen6)
+	rollbackRes := <-rollbackCh
+	if rollbackRes.err != nil || rollbackRes.transcript == nil || rollbackRes.transcript.LatestSeq != 1 {
+		t.Fatalf("rollback wakeup = (%+v, %v), want seq 1", rollbackRes.transcript, rollbackRes.err)
+	}
+	state.browser.With(func(b *browserState) {
+		if b.oneShotFloor != nil {
+			t.Fatalf("oneShotFloor retained after rollback install: %+v", b.oneShotFloor)
+		}
+	})
+
+	// Equal-ordinal digest repairs follow owner capture order even when renders
+	// finish in reverse or a later capture (A -> B -> A) joins an active flight.
+	release6()
+	repairA := core.MaterializedSessionEmpty(id)
+	repairA.AppliedEventOrdinal = 5
+	repairA.AppliedEventDigest = "a"
+	repairB := core.MaterializedSessionEmpty(id)
+	repairB.AppliedEventOrdinal = 5
+	repairB.AppliedEventDigest = "b"
+	afterRepair := core.MaterializedSessionEmpty(id)
+	afterRepair.AppliedEventOrdinal = 6
+	afterRepair.AppliedEventDigest = "c"
+	keyA := conversationProjectionKeyOf(&repairA)
+	keyB := conversationProjectionKeyOf(&repairB)
+	fkA := browserOneShotKey{sessionID: id, key: keyA}
+	fkB := browserOneShotKey{sessionID: id, key: keyB}
+	rawA := client.WebBrowserTranscript{LatestSeq: 5, PresentationKey: "raw-a"}
+	rawB := client.WebBrowserTranscript{LatestSeq: 5, PresentationKey: "raw-b"}
+
+	gen7, release7 := state.acquireBrowserConversations()
+	defer release7()
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&repairA, &core.ProjectionWindow{}, 20)
+	})
+	resA := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		resA <- projResult{tr, err}
+	}()
+	waitForOneShots(1, 1)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&repairB, &core.ProjectionWindow{}, 20)
+	})
+	resB := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		resB <- projResult{tr, err}
+	}()
+	waitForOneShots(2, 2)
+	state.browser.With(func(b *browserState) {
+		b.finishOneShot(fkB, b.oneShots[fkB], rawB, nil)
+		b.finishOneShot(fkA, b.oneShots[fkA], rawA, nil)
+	})
+	<-resB
+	<-resA
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&afterRepair, &core.ProjectionWindow{}, 20)
+	})
+	if retry := state.installBrowserConversation(id, keyA, rawA, gen7); retry == nil || conversationProjectionKeyOf(&retry.Header) != conversationProjectionKeyOf(&afterRepair) {
+		t.Fatalf("rejected warmup A retry tail = %+v, want afterRepair", retry)
+	}
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got != nil {
+			t.Fatalf("pre-repair warmup A overwrote post-repair floor B: %+v", got)
+		}
+	})
+	if retry := state.installBrowserConversation(id, keyB, rawB, gen7); retry != nil {
+		t.Fatalf("accepted warmup B returned unexpected retry tail: %+v", retry)
+	}
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got == nil || b.oneShotFloor != nil {
+			t.Fatalf("post-repair warmup B = %+v, floor = %+v", got, b.oneShotFloor)
+		}
+	})
+	release7()
+
+	gen8, release8 := state.acquireBrowserConversations()
+	defer release8()
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&repairA, &core.ProjectionWindow{}, 20)
+	})
+	resA1 := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		resA1 <- projResult{tr, err}
+	}()
+	waitForOneShots(1, 1)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&repairB, &core.ProjectionWindow{}, 20)
+	})
+	resB2 := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		resB2 <- projResult{tr, err}
+	}()
+	waitForOneShots(2, 2)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&repairA, &core.ProjectionWindow{}, 20)
+	})
+	resA2 := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		resA2 <- projResult{tr, err}
+	}()
+	waitForOneShots(2, 3)
+	state.browser.With(func(b *browserState) {
+		b.finishOneShot(fkA, b.oneShots[fkA], rawA, nil)
+		b.finishOneShot(fkB, b.oneShots[fkB], rawB, nil)
+	})
+	<-resA1
+	<-resA2
+	<-resB2
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&afterRepair, &core.ProjectionWindow{}, 20)
+	})
+	state.installBrowserConversation(id, keyB, rawB, gen8)
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got != nil {
+			t.Fatalf("superseded warmup B installed after A -> B -> A rejoin: %+v", got)
+		}
+	})
+	state.installBrowserConversation(id, keyA, rawA, gen8)
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got == nil || b.oneShotFloor != nil {
+			t.Fatalf("latest warmup A = %+v, floor = %+v", got, b.oneShotFloor)
+		}
+	})
+	waitForGateQueues(0, 0)
 }

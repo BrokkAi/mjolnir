@@ -647,6 +647,18 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 	panic(fmt.Sprintf("unknown harness kind %v", harness))
 }
 
+// TargetLaunchRefusal is why a harness cannot launch on template's host, if
+// it cannot. Registration refuses on it, and automatic placement leaves such
+// profiles out of its draw.
+func TargetLaunchRefusal(harness HarnessKind, template TargetTemplate) (string, bool) {
+	if template.SSHHostOS().IsWindows() {
+		if _, _, err := WindowsAmbientLaunch(harness, ExecutionPolicyConfiguredApprovals); err != nil {
+			return err.Error(), true
+		}
+	}
+	return "", false
+}
+
 // WindowsAmbientLaunch is the command that starts harness's ACP server on a
 // Windows host, which has no `sh`: the harness's own executable, found on
 // `PATH` (`Ambient`), with the arguments it takes everywhere.

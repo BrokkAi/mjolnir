@@ -568,7 +568,7 @@ func prepareProjectMemory(memory *core.ProjectMemoryLaunchConfig, sessionID stri
 		return err
 	}
 	if err := recoverProjectMemory(memory); err != nil {
-		slog.Error("project-memory recovery failed; will retry on snapshot",
+		slog.Warn("project-memory recovery failed; will retry on snapshot",
 			"session_id", sessionID, "error", err.Error())
 	}
 	return nil

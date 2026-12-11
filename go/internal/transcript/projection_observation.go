@@ -500,7 +500,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			stableID = "system:notice:" + *event.CommandID
 		}
 		if index.get(stableID) == nil {
-			pushSystemWithID(mutation, event, stableID, observation.Message)
+			pushSystemWithWords(mutation, event, stableID, observation.Message, observation.Words)
 		}
 	case core.RelayObservationMailboxEventsDelivered:
 		mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
