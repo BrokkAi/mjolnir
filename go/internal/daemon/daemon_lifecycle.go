@@ -1020,9 +1020,14 @@ func (t *lifecycleTask) run() {
 	}
 	if err := state.ReloadController(ctx); err != nil {
 		reloadError := fmt.Sprintf("reload daemon state after lifecycle operation for %s: %s", sessionID, errorChainText(err))
-		slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "error", reloadError)
 		if result.Err == nil {
+			// The reload failure becomes the operation's result, which
+			// the outcome log below reports once.
 			result = failedLifecycleResult(lifecycleFailureInternal(reloadError))
+		} else {
+			// The result keeps the operation's own failure, so the reload
+			// failure is reported here.
+			slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "error", reloadError)
 		}
 	}
 	failure, failed := lifecycleFailureOfResult(result)
@@ -1132,7 +1137,10 @@ func (t *lifecycleTask) run() {
 			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		case cancelled:
 			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
-		case stopped && failure.cancellationOnly:
+		case stopped:
+			// Daemon exit stopped the work. Whatever the work returned is
+			// an expected interruption here, even when a rollback turned
+			// the cancellation into text (#2050).
 			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", failure.detail)
 		default:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
@@ -1144,6 +1152,8 @@ func (t *lifecycleTask) run() {
 			detail = *moved.value.PublicError
 		}
 		switch {
+		case stopped && !cancelledForFailure:
+			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", detail)
 		case cancelledForFailure || (moved.value.Outcome == "failed" && !cancelled):
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", detail)
 		case moved.value.Outcome == "cancelled":

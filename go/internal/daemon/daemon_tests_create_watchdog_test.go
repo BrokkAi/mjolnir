@@ -442,7 +442,6 @@ func TestAPrimaryOrWorkerCreateCanRunAStagePastTheStallBound(t *testing.T) {
 	}
 }
 
-// Hard-won: #1989: a watchdog must not relabel an already accepted person cancel.
 func TestPersonCancellationWinsBeforeCreateWatchdog(t *testing.T) {
 	isolateTestStore(t)
 	synctest.Test(t, func(t *testing.T) {

@@ -145,7 +145,6 @@ func TestFailureCancelAndPersonCancelKeepTheFirstCause(t *testing.T) {
 	}
 }
 
-// Hard-won: #1989: an unpublished create cancellation was logged as a lifecycle failure.
 func TestUnpublishedCreateCancellationLogsAtDebug(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -203,7 +202,6 @@ func TestUnpublishedCreateCancellationLogsAtDebug(t *testing.T) {
 	}
 }
 
-// Hard-won: #1989: publication failures were logged as ordinary cancellations.
 func TestUnpublishedCreatePublicationFailureLogsAtError(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -258,7 +256,6 @@ func TestUnpublishedCreatePublicationFailureLogsAtError(t *testing.T) {
 	}
 }
 
-// Hard-won: #1989: a failed Move value with no Go error skipped the failure log.
 func TestFailedMoveValueLogsErrorAndReachesCaller(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -303,7 +300,6 @@ func TestFailedMoveValueLogsErrorAndReachesCaller(t *testing.T) {
 	}
 }
 
-// Hard-won: #1989: a reload failure after cancellation was only a warning.
 func TestCancelledLifecycleReportsReloadFailureSeparately(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -369,12 +365,46 @@ func TestSuccessfulLifecycleReportsReloadFailure(t *testing.T) {
 	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil {
 		t.Fatal("reload failure not returned")
 	}
-	if !strings.Contains(logs.String(), "level=ERROR msg=\"could not reload the controller after a lifecycle operation\"") {
-		t.Fatalf("missing reload failure: %s", logs.String())
+	// One fault, one ERROR: the reload failure is the operation's result.
+	logText := logs.String()
+	if got := strings.Count(logText, "level=ERROR"); got != 1 || !strings.Contains(logText, "level=ERROR msg=\"lifecycle operation failed\"") || !strings.Contains(logText, "fixture reload failure") {
+		t.Fatalf("want exactly one lifecycle ERROR carrying the reload failure, got %d:\n%s", got, logText)
 	}
 }
 
-// Hard-won: #1989: phone publication failures lost their cause when cancellation reached the create first.
+func TestDaemonExitStoppedResumeWithTextRollbackLogsInfo(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	session := runtimeTestSession("stopped-resume", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindResume, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		if !control.cancelForShutdown() {
+			t.Error("shutdown cancellation was refused")
+		}
+		// A rollback that reports the interrupted resume as text, as
+		// applyFailedResumeRollbackWithOwnership does.
+		return nil, errors.New("resume interrupted during destination provisioning; rolled back")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil {
+		t.Fatal("the interrupted resume did not report its error")
+	}
+	logText := logs.String()
+	if strings.Contains(logText, "level=ERROR") || strings.Contains(logText, "level=WARN") || !strings.Contains(logText, "level=INFO msg=\"lifecycle operation stopped by daemon exit\"") {
+		t.Fatalf("want the daemon-exit INFO line and no WARN or ERROR:\n%s", logText)
+	}
+}
+
 func TestPhonePublicationFailureLogsCauseInBothOrderings(t *testing.T) {
 	isolateTestStore(t)
 	previous := slog.Default()
@@ -448,7 +478,6 @@ func TestPhonePublicationFailureLogsCauseInBothOrderings(t *testing.T) {
 	}
 }
 
-// Hard-won: #1989: a scheduled Move destination cleanup retry logged every failed attempt at ERROR.
 func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !startupPromptTestStore(t) {
@@ -502,7 +531,6 @@ func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 	}
 }
 
-// Hard-won: #1989: a cancelled restart can still report its release failure.
 func TestCancelledRestartIntentReleaseFailureLogsInfo(t *testing.T) {
 	const marker = "MJ_TEST_CANCELLED_RESTART_RELEASE_FAILURE"
 	if _, child := os.LookupEnv(marker); !child {
