@@ -144,68 +144,65 @@ func requests(args []string) error {
 		}
 		return a.ID < b.ID
 	})
-	out, err := os.OpenFile(*output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-	w := bufio.NewWriter(out)
-	enc := json.NewEncoder(w)
-	var session string
-	var history []core.PriorGuardianReview
-	var unknown []bool
-	for _, row := range rows {
-		if session != row.SessionID {
-			session = row.SessionID
-			history = nil
-			unknown = nil
-		}
-		item := requestRow{ID: row.ID}
-		hasUnknown := slices.Contains(unknown, true)
-		switch {
-		case len(row.Action) == 0 || string(row.Action) == "null":
-			item.Unavailable = "no recorded action"
-		case hasUnknown:
-			item.Unavailable = "prior review outcome unknown"
-		default:
-			action, err := jsonvalue.Parse(row.Action)
-			if err != nil {
-				return fmt.Errorf("%s: action: %w", row.ID, err)
+	return writeNew(*output, func(out io.Writer) error {
+		w := bufio.NewWriter(out)
+		enc := json.NewEncoder(w)
+		var session string
+		var history []core.PriorGuardianReview
+		var unknown []bool
+		for _, row := range rows {
+			if session != row.SessionID {
+				session = row.SessionID
+				history = nil
+				unknown = nil
 			}
-			object, ok := action.(jsonvalue.Object)
-			if !ok {
-				return fmt.Errorf("%s: action must be an object", row.ID)
+			item := requestRow{ID: row.ID}
+			hasUnknown := slices.Contains(unknown, true)
+			switch {
+			case len(row.Action) == 0 || string(row.Action) == "null":
+				item.Unavailable = "no recorded action"
+			case hasUnknown:
+				item.Unavailable = "prior review outcome unknown"
+			default:
+				action, err := jsonvalue.Parse(row.Action)
+				if err != nil {
+					return fmt.Errorf("%s: action: %w", row.ID, err)
+				}
+				object, ok := action.(jsonvalue.Object)
+				if !ok {
+					return fmt.Errorf("%s: action must be an object", row.ID)
+				}
+				if _, ok := object.Get("cwd"); !ok {
+					object.Set("cwd", row.CWD)
+				}
+				item.Request = &core.GuardianReviewRequest{RequestID: row.ID, SessionID: row.SessionID, ToolCallID: row.ID, Harness: row.Harness, Action: object, UserInstructions: row.UserInstructions, UserInstructionsOmitted: true, Transcript: row.Transcript, PriorReviews: slices.Clone(history), ParentInstructionsOmitted: row.RootFamilyID != row.SessionID}
 			}
-			if _, ok := object.Get("cwd"); !ok {
-				object.Set("cwd", row.CWD)
+			if err := enc.Encode(item); err != nil {
+				return err
 			}
-			item.Request = &core.GuardianReviewRequest{RequestID: row.ID, SessionID: row.SessionID, ToolCallID: row.ID, Harness: row.Harness, Action: object, UserInstructions: row.UserInstructions, UserInstructionsOmitted: true, Transcript: row.Transcript, PriorReviews: slices.Clone(history), ParentInstructionsOmitted: row.RootFamilyID != row.SessionID}
+			var outcome core.Outcome
+			switch row.Verdict {
+			case "approved":
+				outcome = core.OutcomeAllow
+			case "denied":
+				outcome = core.OutcomeDeny
+			case "unknown":
+				outcome = core.OutcomeAllow
+			default:
+				return fmt.Errorf("%s: invalid verdict %q", row.ID, row.Verdict)
+			}
+			history = append(history, core.PriorGuardianReview{Tool: "corpus", ActionSummary: "", Outcome: outcome})
+			unknown = append(unknown, row.Verdict == "unknown")
+			if len(history) > core.WolfStage1PriorDenyWindow {
+				history = history[1:]
+				unknown = unknown[1:]
+			}
 		}
-		if err := enc.Encode(item); err != nil {
-			return err
-		}
-		var outcome core.Outcome
-		switch row.Verdict {
-		case "approved":
-			outcome = core.OutcomeAllow
-		case "denied":
-			outcome = core.OutcomeDeny
-		case "unknown":
-			outcome = core.OutcomeAllow
-		default:
-			return fmt.Errorf("%s: invalid verdict %q", row.ID, row.Verdict)
-		}
-		history = append(history, core.PriorGuardianReview{Tool: "corpus", ActionSummary: "", Outcome: outcome})
-		unknown = append(unknown, row.Verdict == "unknown")
-		if len(history) > core.WolfStage1PriorDenyWindow {
-			history = history[1:]
-			unknown = unknown[1:]
-		}
-	}
-	return w.Flush()
+		return w.Flush()
+	})
 }
 
-func score(args []string) (retErr error) {
+func score(args []string) error {
 	f := flag.NewFlagSet("score", flag.ContinueOnError)
 	model := f.String("model", "", "ONNX model path")
 	dir := f.String("assets", "", "directory containing tokenizer and config")
@@ -219,18 +216,124 @@ func score(args []string) (retErr error) {
 	if *model == "" || *dir == "" || *lib == "" || *input == "" || *output == "" || *workers < 1 || f.NArg() != 0 {
 		return errors.New("score requires --model, --assets, --ort, --requests, --out and positive --parallel")
 	}
-	checkOutput := func() error {
-		if _, err := os.Lstat(*output); err == nil {
-			return fmt.Errorf("output %s already exists", *output)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
-	if err := checkOutput(); err != nil {
+	// This avoids starting a long run unnecessarily; the link decides publication.
+	if _, err := os.Lstat(*output); err == nil {
+		return fmt.Errorf("output %s already exists", *output)
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	partial := *output + ".partial"
+	return writeNew(*output, func(out io.Writer) error {
+		var pending []requestRow
+		seen := map[string]bool{}
+		if err := eachLine(*input, func(line []byte) error {
+			var row requestRow
+			if err := json.Unmarshal(line, &row); err != nil {
+				return err
+			}
+			if row.ID == "" || seen[row.ID] {
+				return fmt.Errorf("invalid or duplicate request id %q", row.ID)
+			}
+			seen[row.ID] = true
+			pending = append(pending, row)
+			return nil
+		}); err != nil {
+			return err
+		}
+		scorers := make([]func(*core.GuardianReviewRequest) (githubrelevance.GuardianStage1Result, error), min(*workers, len(pending)))
+		for i := range scorers {
+			var err error
+			scorers[i], err = githubrelevance.NewGuardianEvalScorer(*dir, *lib, *model)
+			if err != nil {
+				return fmt.Errorf("load model: %w", err)
+			}
+		}
+		type scoredRow struct {
+			result resultRow
+			err    error
+		}
+		jobs := make(chan requestRow)
+		results := make(chan scoredRow)
+		done := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, scorer := range scorers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for row := range jobs {
+					result := resultRow{ID: row.ID}
+					if row.Unavailable != "" {
+						result.Kind = "unavailable"
+						result.Reason = row.Unavailable
+					} else if row.Request == nil {
+						result.Kind = "unavailable"
+						result.Reason = "missing request"
+					} else {
+						v, err := scorer(row.Request)
+						if err != nil {
+							results <- scoredRow{err: fmt.Errorf("row %s: inference failed: %w", row.ID, err)}
+							continue
+						}
+						switch x := v.(type) {
+						case githubrelevance.GuardianStage1ResultScored:
+							result.Kind = "scored"
+							result.UnsafeProb = &x.UnsafeProb
+							result.Tokens = x.Tokens
+							result.ElapsedMS = x.ElapsedMs
+						case githubrelevance.GuardianStage1ResultEscalated:
+							result.Kind = "escalated"
+							result.Reason = string(x.Reason)
+						case githubrelevance.GuardianStage1ResultOverflow:
+							result.Kind = "overflow"
+							result.Tokens = x.Tokens
+						case githubrelevance.GuardianStage1ResultUnavailable:
+							result.Kind = "unavailable"
+							result.Reason = x.Reason
+						default:
+							results <- scoredRow{err: fmt.Errorf("row %s: unknown classifier result %T", row.ID, v)}
+							continue
+						}
+					}
+					results <- scoredRow{result: result}
+				}
+			}()
+		}
+		go func() {
+			defer close(results)
+			defer wg.Wait()
+			defer close(jobs)
+			for _, row := range pending {
+				select {
+				case jobs <- row:
+				case <-done:
+					return
+				}
+			}
+		}()
+		enc := json.NewEncoder(out)
+		var runErr error
+		for result := range results {
+			if runErr != nil {
+				continue
+			}
+			if result.err != nil {
+				runErr = result.err
+			} else {
+				runErr = enc.Encode(result.result)
+			}
+			if runErr != nil {
+				close(done)
+			}
+		}
+		if runErr != nil {
+			return runErr
+		}
+		return nil
+	})
+}
+
+// writeNew publishes only a complete file, without replacing an existing path.
+func writeNew(path string, write func(io.Writer) error) (retErr error) {
+	partial := path + ".partial"
 	out, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("partial file %s already exists; remove it before retrying", partial)
@@ -238,124 +341,17 @@ func score(args []string) (retErr error) {
 	if err != nil {
 		return err
 	}
-	closed, published := false, false
+	closed := false
 	defer func() {
 		if !closed {
 			retErr = errors.Join(retErr, out.Close())
 		}
-		if !published {
-			if err := os.Remove(partial); err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("remove partial file %s: %w", partial, err))
-			}
+		if err := os.Remove(partial); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("remove partial file %s: %w", partial, err))
 		}
 	}()
-	// Recheck after acquiring the exclusive partial file: another writer may
-	// have published after our first check and before we acquired it.
-	if err := checkOutput(); err != nil {
+	if err := write(out); err != nil {
 		return err
-	}
-	var pending []requestRow
-	seen := map[string]bool{}
-	if err := eachLine(*input, func(line []byte) error {
-		var row requestRow
-		if err := json.Unmarshal(line, &row); err != nil {
-			return err
-		}
-		if row.ID == "" || seen[row.ID] {
-			return fmt.Errorf("invalid or duplicate request id %q", row.ID)
-		}
-		seen[row.ID] = true
-		pending = append(pending, row)
-		return nil
-	}); err != nil {
-		return err
-	}
-	scorers := make([]func(*core.GuardianReviewRequest) (githubrelevance.GuardianStage1Result, error), min(*workers, len(pending)))
-	for i := range scorers {
-		scorers[i], err = githubrelevance.NewGuardianEvalScorer(*dir, *lib, *model)
-		if err != nil {
-			return fmt.Errorf("load model: %w", err)
-		}
-	}
-	type scoredRow struct {
-		result resultRow
-		err    error
-	}
-	jobs := make(chan requestRow)
-	results := make(chan scoredRow)
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	for _, scorer := range scorers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for row := range jobs {
-				result := resultRow{ID: row.ID}
-				if row.Unavailable != "" {
-					result.Kind = "unavailable"
-					result.Reason = row.Unavailable
-				} else if row.Request == nil {
-					result.Kind = "unavailable"
-					result.Reason = "missing request"
-				} else {
-					v, err := scorer(row.Request)
-					if err != nil {
-						results <- scoredRow{err: fmt.Errorf("row %s: inference failed: %w", row.ID, err)}
-						continue
-					}
-					switch x := v.(type) {
-					case githubrelevance.GuardianStage1ResultScored:
-						result.Kind = "scored"
-						result.UnsafeProb = &x.UnsafeProb
-						result.Tokens = x.Tokens
-						result.ElapsedMS = x.ElapsedMs
-					case githubrelevance.GuardianStage1ResultEscalated:
-						result.Kind = "escalated"
-						result.Reason = string(x.Reason)
-					case githubrelevance.GuardianStage1ResultOverflow:
-						result.Kind = "overflow"
-						result.Tokens = x.Tokens
-					case githubrelevance.GuardianStage1ResultUnavailable:
-						result.Kind = "unavailable"
-						result.Reason = x.Reason
-					default:
-						results <- scoredRow{err: fmt.Errorf("row %s: unknown classifier result %T", row.ID, v)}
-						continue
-					}
-				}
-				results <- scoredRow{result: result}
-			}
-		}()
-	}
-	go func() {
-		defer close(results)
-		defer wg.Wait()
-		defer close(jobs)
-		for _, row := range pending {
-			select {
-			case jobs <- row:
-			case <-done:
-				return
-			}
-		}
-	}()
-	enc := json.NewEncoder(out)
-	var runErr error
-	for result := range results {
-		if runErr != nil {
-			continue
-		}
-		if result.err != nil {
-			runErr = result.err
-		} else {
-			runErr = enc.Encode(result.result)
-		}
-		if runErr != nil {
-			close(done)
-		}
-	}
-	if runErr != nil {
-		return runErr
 	}
 	if err := out.Sync(); err != nil {
 		return err
@@ -365,12 +361,8 @@ func score(args []string) (retErr error) {
 		return err
 	}
 	closed = true
-	if err := checkOutput(); err != nil {
-		return err
+	if err := os.Link(partial, path); err != nil {
+		return fmt.Errorf("publish %s: %w", path, err)
 	}
-	if err := os.Rename(partial, *output); err != nil {
-		return err
-	}
-	published = true
 	return nil
 }
