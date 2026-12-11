@@ -220,7 +220,7 @@ func TestPhoneDestroyChildFailureSettlesParent(t *testing.T) {
 	}
 	action := server.ControllerActionDestroy{SessionID: parent.ID}
 	done := async.NewUnbounded[phoneActionDone]()
-	spawnPhoneAction(t.Context(), phoneActionSpawn{action: action, actionID: 1, control: phoneActionControlForAction(action), sessionID: &parent.ID, upgradeWork: hold, lifecycleFailurePrefix: core.DestructionFailurePrefix, sessions: state.sessionManager, daemonRuntime: state, done: done})
+	spawnPhoneAction(t.Context(), phoneActionSpawn{action: action, actionID: 1, control: phoneActionControlForAction(action), sessionID: &parent.ID, upgradeWork: hold, lifecycleFailureKind: core.SessionFailureDestruction, sessions: state.sessionManager, daemonRuntime: state, done: done})
 	pollDaemonTest(t, daemonTestWait, "phone destroy joins child", func() bool { return accepted.ReceiverCount() > baseline })
 	close(release)
 	waitCtx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
@@ -232,6 +232,12 @@ func TestPhoneDestroyChildFailureSettlesParent(t *testing.T) {
 	current, err := store.LoadSessionRecord(parent.ID)
 	if err != nil || current == nil || current.State != core.SessionStateError {
 		t.Fatalf("parent did not settle in Error: %+v, %v", current, err)
+	}
+	if current.FailureKind() != core.SessionFailureDestruction {
+		t.Fatalf("phone destroy failure kind = %q", current.FailureKind())
+	}
+	if _, public := current.PublicError(); !public {
+		t.Fatal("phone destroy failure is not public")
 	}
 }
 

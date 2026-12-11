@@ -293,7 +293,7 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 		t.Fatalf("public error = %q (%v), want the container upgrade failure", message, public)
 	}
 	restored := *saved
-	restored.LastError = nil
+	restored.LastError, restored.LastFailure = nil, nil
 	restored.UpdatedAt = session.UpdatedAt
 	// Recording the failure advanced the database-owned generation.
 	restored.FailureGeneration = session.FailureGeneration

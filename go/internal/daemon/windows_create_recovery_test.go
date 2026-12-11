@@ -263,10 +263,10 @@ esac
 					if oldHost || repointed {
 						pollDaemonTest(t, 10*time.Second, "changed access settings refusal", func() bool {
 							record, err := store.ReadDurableSessionRecord(session.ID)
-							return err == nil && record != nil && record.LastError != nil && strings.Contains(*record.LastError, "Target access settings changed before provisioning")
+							return err == nil && record != nil && record.State == core.SessionStateError && record.LastError != nil
 						})
 						record, err := store.ReadDurableSessionRecord(session.ID)
-						if err != nil || !strings.Contains(*record.LastError, "Destroy the session and create it again") {
+						if err != nil || !strings.Contains(*record.LastError, "Target access settings changed before provisioning") || !strings.Contains(*record.LastError, "Destroy the session and create it again") {
 							t.Fatalf("changed target guidance: %+v, %v", record, err)
 						}
 						if !replay || failedPreparation {

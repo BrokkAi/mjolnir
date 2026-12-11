@@ -462,8 +462,7 @@ func (c *Controller) recordChildStartupFailure(ctx context.Context, sessionID st
 	record := c.State.Sessions.GetMut(sessionID)
 	record.State = core.SessionStateStartupCleanup
 	record.UpdatedAt = now()
-	lastError := "sub-agent startup failed: " + diagnostic
-	record.LastError = &lastError
+	record.SetLastFailure("", "sub-agent startup failed: "+diagnostic)
 	if err := c.persistSessionTransitionOrRestore(sessionID, &previous, "record failed startup before teardown"); err != nil {
 		return err
 	}
@@ -512,7 +511,7 @@ func (c *Controller) resetInterruptedCreate(ctx context.Context, sessionID strin
 
 	}
 	record.State = core.SessionStateProvisioning
-	record.LastError = nil
+	record.LastError, record.LastFailure = nil, nil
 	record.ACPSessionTitle = nil
 	record.NativeSessionID = nil
 	record.UpdatedAt = now()
@@ -578,16 +577,16 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 			} else {
 				record.State = core.SessionStateError
 			}
-			record.LastError = nil
+			record.LastError, record.LastFailure = nil, nil
 			if !retryAfterStop {
-				record.LastError = &cause
+				record.SetLastFailure("", cause)
 			}
 			if ownsEnvironment {
 				record.Target = nil
 			}
 		} else {
 			failed := fmt.Sprintf("%s; startup cleanup failed: %s", cause, alternateErrorText(outcome))
-			record.LastError = &failed
+			record.SetLastFailure("", failed)
 		}
 		archive := outcome == nil && child && !retryAfterStop
 		if archive {
@@ -1604,8 +1603,7 @@ func applyFailedNewSessionLaunch(state *core.StateState, sessionID string, recor
 	record := state.Sessions.GetMut(sessionID)
 	record.State = core.SessionStateStartupCleanup
 	record.UpdatedAt = now()
-	lastError := "worker bootstrap failed: " + recordedError
-	record.LastError = &lastError
+	record.SetLastFailure("", "worker bootstrap failed: "+recordedError)
 }
 
 func applyFailedNewSessionRollback(state *core.StateState, sessionID string, recordedError string, cleanupError *string) error {
@@ -1614,15 +1612,13 @@ func applyFailedNewSessionRollback(state *core.StateState, sessionID string, rec
 		record.State = core.SessionStateError
 		record.Target = nil
 		record.UpdatedAt = now()
-		lastError := "worker bootstrap failed: " + recordedError
-		record.LastError = &lastError
+		record.SetLastFailure("", "worker bootstrap failed: "+recordedError)
 		return fmt.Errorf("%s; partial target removed and failed session retained", recordedError)
 	}
 	cleanup := "; cleanup of the failed session target failed: " + *cleanupError
 	record.State = core.SessionStateStartupCleanup
 	record.UpdatedAt = now()
-	lastError := "worker bootstrap failed: " + recordedError + cleanup
-	record.LastError = &lastError
+	record.SetLastFailure("", "worker bootstrap failed: "+recordedError+cleanup)
 	return errors.New(recordedError + cleanup)
 }
 

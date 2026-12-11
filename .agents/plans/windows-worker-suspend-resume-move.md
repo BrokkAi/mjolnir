@@ -12,7 +12,9 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
-- [ ] Speculative round 21 follow-up: fresh Windows Create carries its checked registration configuration into provisioning while loading current session state after lifecycle admission; pending the user’s decision.
+- [x] Master merge audit: phone Destroy records the typed destruction failure; failed-startup raw errors clear any previous lifecycle failure kind.
+
+- [x] Fresh Windows Create carries its checked registration configuration into provisioning while loading current session state after lifecycle admission; its review finding was overridden by the parent.
 
 - [x] Round 20: Retry Launch checks the recorded access settings using provisioning's shared comparison before preparing any host, including after a destination change.
 
@@ -49,6 +51,10 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 
 ## Decision Log
+
+- Decision: the previously unassigned archive-preview and container-upgrade daemon test fixtures use `SessionFailureKind` and clear the paired failure value when clearing its text, matching the merged typed-failure contract.
+
+- Decision: fix master’s newly non-exhaustive `SessionFailureKind` switches in `core/state.go` while merging typed lifecycle failures; explicitly listing deferred cleanup preserves the existing default results and makes lint pass.
 
 - Decision (2026-12-11, user): Windows Retry Launch refuses a repointed target as POSIX does, superseding the round-9 connection rewrite. Stopped-proof local cleanup checks cancellation before each removal; in-progress removal remains #2036.
 

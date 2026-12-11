@@ -3365,6 +3365,8 @@ func (k SessionFailureKind) Public() bool {
 	case SessionFailureClose, SessionFailureRestart, SessionFailureMove,
 		SessionFailureContainerUpgrade, SessionFailureDestruction:
 		return true
+	case SessionFailureDeferredCleanup:
+		return false
 	}
 	return false
 }
@@ -3382,6 +3384,8 @@ func (k SessionFailureKind) Prefix() string {
 		return ContainerUpgradeFailurePrefix
 	case SessionFailureDestruction:
 		return DestructionFailurePrefix
+	case SessionFailureDeferredCleanup:
+		return ""
 	}
 	return ""
 }
