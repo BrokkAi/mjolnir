@@ -1153,9 +1153,15 @@ func (t *lifecycleTask) run() {
 	// An in-place Move interrupted while awaiting reconciliation in ordinary
 	// operation also reports "interrupted"; only the first is logged here.
 	if moved, ok := outcome.Value.(daemonLifecycleResultMove); !handedOff && !outcomeFailed && ok && (moved.value.Outcome == "failed" || moved.value.Outcome == "cancelled" || (moved.value.Outcome == "interrupted" && stopped)) {
+		// The public sentence when the Move has one; otherwise the error
+		// text it stored, so the line says what needs attention. This is
+		// the local log only: the notice uses the public sentence alone,
+		// and telemetry never sends error text.
 		var detail string
 		if moved.value.PublicError != nil {
 			detail = *moved.value.PublicError
+		} else if moved.value.Error != nil {
+			detail = *moved.value.Error
 		}
 		switch {
 		case stopped && !cancelledForFailure:

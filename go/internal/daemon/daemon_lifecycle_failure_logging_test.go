@@ -742,3 +742,39 @@ func TestMoveInterruptedByDaemonExitLogsInfo(t *testing.T) {
 		t.Fatalf("want the daemon-exit INFO line for a Move that yielded:\n%s", logText)
 	}
 }
+
+func TestFailedMoveWithoutPublicSentenceLogsItsStoredError(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	session := runtimeTestSession("failed-move-reload", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	// An in-place Move that committed and whose replacement harness then
+	// failed to reload has no public sentence, only its stored error.
+	stored := "replacement harness failed to reload"
+	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		return daemonLifecycleResultMove{value: core.MoveOutcome{SessionID: session.ID, Outcome: "failed", Error: &stored}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "msg=\"lifecycle operation failed\"") && strings.Contains(line, stored) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want the failed Move's ERROR line to carry its stored error:\n%s", logs.String())
+	}
+}
