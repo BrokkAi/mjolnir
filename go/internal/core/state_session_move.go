@@ -17,10 +17,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
-// BareTargetFixedResources is the refusal for a resource allocation aimed at
-// a bare target. Callers match on it to add their own remedy (a flag, a
-// checkbox).
-const BareTargetFixedResources = "bare targets have fixed host resources"
+// BareTargetFixedResourcesCode is the code of the refusal for a resource
+// allocation aimed at a bare target. A surface reads the code to add its own
+// remedy (a flag, a checkbox); the refusal's words are free to change.
+const BareTargetFixedResourcesCode = "bare_target_fixed_resources"
 
 type ResumeQueueDisposition string
 
@@ -71,13 +71,13 @@ func (r TransferRoute) IsPulled() bool { return r == TransferRouteDirectPull }
 func (r TransferRoute) Label() string {
 	switch r {
 	case TransferRouteSameHost:
-		return "same-host pipe"
+		return l10n.Tc("transfer route", "same-host pipe")
 	case TransferRouteDirectPush:
-		return "direct push"
+		return l10n.Tc("transfer route", "direct push")
 	case TransferRouteDirectPull:
-		return "direct pull"
+		return l10n.Tc("transfer route", "direct pull")
 	case TransferRouteDaemonStream:
-		return "daemon stream"
+		return l10n.Tc("transfer route", "daemon stream")
 	}
 	panic(fmt.Sprintf("unclassified transfer route %v", r))
 }
@@ -603,7 +603,12 @@ type MoveOutcome struct {
 	// cannot erase the notice. In-process only (serde-skipped): older clients
 	// reject unknown fields, so this must not join the wire shape.
 	PublicError *string `json:"-"`
-	Recovery    *string `json:"recovery"`
+	// PublicWords is PublicError in pieces, when it was made in pieces.
+	PublicWords *l10n.Message `json:"-"`
+	Recovery    *string       `json:"recovery"`
+	// RecoveryWords is Recovery in pieces, for the notice the daemon pushes
+	// to each client in its language. In-process only, as PublicError is.
+	RecoveryWords *l10n.Message `json:"-"`
 }
 
 func (o *MoveOutcome) UnmarshalJSON(data []byte) error {

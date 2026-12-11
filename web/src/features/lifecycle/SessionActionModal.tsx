@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import type { SessionRow, ViewerSession, ViewerTarget, ViewerWorkspace } from '../../api/types';
 import { t, tf } from '../../l10n';
-import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { ContainerSettingsDialog } from './ContainerSettingsDialog';
 import { DestroyDialog } from './DestroyDialog';
@@ -35,10 +35,10 @@ export function SessionActionModal() {
     modal ? selectSessionRow(state, modal.sessionId) : undefined,
   );
   const detailLoading = useSessionStore(state =>
-    modal ? state.detailLoadingIds[modal.sessionId] === true : false,
+    modal ? selectDetailLoading(state, modal.sessionId) : false,
   );
   const detailError = useSessionStore(state =>
-    modal ? state.detailErrors[modal.sessionId] : undefined,
+    modal ? selectDetailError(state, modal.sessionId) : undefined,
   );
   const meta = useSessionStore(state => state.meta);
   const workspaces = meta?.workspaces ?? EMPTY_WORKSPACES;
@@ -62,7 +62,16 @@ export function SessionActionModal() {
         title={TITLES[modal.kind]()}
         subtitle={modal.sessionId}
         onClose={closeModal}
-        footer={<DialogButton onClick={closeModal}>{t('Close')}</DialogButton>}
+        footer={
+          <>
+            {detailError && (
+              <DialogButton onClick={() => void useSessionStore.getState().ensureSessionDetail(modal.sessionId, { force: true }).catch(() => {})}>
+                {t('Retry')}
+              </DialogButton>
+            )}
+            <DialogButton onClick={closeModal}>{t('Close')}</DialogButton>
+          </>
+        }
       >
         {detailError ? (
           <p role="alert" className="rounded-lg bg-danger/10 p-2.5 text-sm text-danger">

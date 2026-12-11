@@ -2683,6 +2683,39 @@ func TestAWarningTheWorkerObservedBecomesASystemLineWordedForEachReader(t *testi
 	}
 }
 
+// A shell command's line changes state by replacing an argument of its stored
+// message, so a reworded or translated status cannot stop the change, and a
+// line stored by a build that recorded no words still changes in its English.
+func TestAUserShellLineChangesStatusThroughItsStoredWordsNotItsText(t *testing.T) {
+	french := l10n.For("fr")
+	stored, err := json.Marshal(core.TranscriptItem{StableID: "shell", Position: 1,
+		Body: userShellBody("make test", userShellQueued(), "out\n", "", true, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item core.TranscriptItem
+	if err := json.Unmarshal(stored, &item); err != nil {
+		t.Fatal(err)
+	}
+	queued := item.Body.(core.TranscriptBodySystem)
+	wantQueued := "Shell · queued\n$ make test\n\nstdout:\nout\n\n[output continues; final tail will be shown on completion]"
+	if queued.Text != wantQueued {
+		t.Fatalf("the queued line reads %q, want %q", queued.Text, wantQueued)
+	}
+	interrupted := userShellInterrupted(userShellWithStatus(queued, userShellRunning(), "running"), "worker stopped")
+	if want := strings.Replace(wantQueued, "queued", "interrupted", 1) + "\nerror: worker stopped"; interrupted.Text != want {
+		t.Errorf("the interrupted line reads %q, want %q", interrupted.Text, want)
+	}
+	inFrench := interrupted.Words.In(french)
+	if !strings.Contains(inFrench, french.Fc("shell command", "interrupted")) || !strings.Contains(inFrench, "$ make test") || inFrench == interrupted.Text {
+		t.Errorf("the interrupted line in French reads %q", inFrench)
+	}
+	legacy := userShellInterrupted(core.TranscriptBodySystem{Text: "Shell · running\n$ echo Shell · queued"}, "worker stopped")
+	if want := "Shell · interrupted\n$ echo Shell · queued\nerror: worker stopped"; legacy.Text != want || legacy.Words != nil {
+		t.Errorf("a line stored without words reads %q, want %q", legacy.Text, want)
+	}
+}
+
 func TestWindowedCurrentTurnKeepsStreamingAndToolUpdatesIdenticalToFullHistory(t *testing.T) {
 	full := core.MaterializedSessionEmpty("window-stream")
 	// Multiple settled turns, with enough text to exceed a pipe buffer too.

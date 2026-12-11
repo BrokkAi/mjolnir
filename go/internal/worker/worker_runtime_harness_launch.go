@@ -179,10 +179,8 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		if err != nil {
 			return nil, err
 		}
-		removeEnvKey(environment, name)
-		environment[name] = path
-		removeEnvKey(spec.Environment, name)
-		spec.Environment[name] = path
+		applyEnvOverrides(environment, map[string]string{name: path})
+		applyEnvOverrides(spec.Environment, map[string]string{name: path})
 	}
 	if linkCache && supportsToolCache() {
 		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
@@ -216,7 +214,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		}
 		for name, value := range environment {
 			if previous, ok := before[name]; !ok || previous != value {
-				spec.Environment[name] = value
+				applyEnvOverrides(spec.Environment, map[string]string{name: value})
 			}
 		}
 	}
@@ -286,8 +284,7 @@ func applyHarnessNodePath(environment map[string]string, spec *AcpSupervisorSpec
 	if !ok {
 		return errors.New("selected Node.js runtime did not produce PATH")
 	}
-	removeEnvKey(spec.Environment, "PATH")
-	spec.Environment[key] = path
+	applyEnvOverrides(spec.Environment, map[string]string{key: path})
 	spec.NodeLease = node.LeasePath()
 	return nil
 }
@@ -325,7 +322,8 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 			return err
 		}
 		if found {
-			launch.environment[name], launch.Spec.Environment[name] = resolved, resolved
+			applyEnvOverrides(launch.environment, map[string]string{name: resolved})
+			applyEnvOverrides(launch.Spec.Environment, map[string]string{name: resolved})
 			paths = append(paths, resolved)
 		}
 	}
@@ -351,18 +349,18 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 }
 
 // launchEnvironment is the environment a launch starts from: the login
-// environment with the overrides on Unix, and the worker's own on Windows,
-// which has no login shell.
+// environment with the overrides on Unix, and the account's environment on
+// Windows, which has no login shell. The caller applies overrides on Windows.
 func launchEnvironment(ctx context.Context, overrides map[string]string) (map[string]string, error) {
 	if runtime.GOOS != "windows" {
 		return loginEnvironmentWith(ctx, overrides)
 	}
-	environment := map[string]string{}
-	for _, entry := range os.Environ() {
-		if name, value, found := strings.Cut(entry, "="); found && name != "" {
-			environment[name] = value
-		}
+	account, err := resolveLoginEnvironment(ctx)
+	if err != nil {
+		return nil, err
 	}
+	environment := map[string]string{}
+	applyEnvOverrides(environment, account)
 	return environment, nil
 }
 
@@ -465,8 +463,8 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 		launch.environment = map[string]string{}
 	}
 	for _, launcher := range launchers {
-		launch.environment[launcher.name] = launcher.path
-		launch.Spec.Environment[launcher.name] = launcher.path
+		applyEnvOverrides(launch.environment, map[string]string{launcher.name: launcher.path})
+		applyEnvOverrides(launch.Spec.Environment, map[string]string{launcher.name: launcher.path})
 	}
 	return nil
 }
@@ -572,11 +570,11 @@ func resolveCommand(command string, environment map[string]string) (string, erro
 // repository's review gate.
 func primarySupervisorSpec(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	spec := AcpSupervisorSpecFrom(config)
-	delete(spec.Environment, "MJ_REVIEW_GATE")
+	removeEnvKey(spec.Environment, "MJ_REVIEW_GATE")
 	if config.ReviewGate() {
-		spec.ExcludedEnvironment = slices.DeleteFunc(spec.ExcludedEnvironment, func(name string) bool { return name == "MJ_REVIEW_GATE" })
-		spec.Environment["MJ_REVIEW_GATE"] = "1"
-	} else if !slices.Contains(spec.ExcludedEnvironment, "MJ_REVIEW_GATE") {
+		spec.ExcludedEnvironment = slices.DeleteFunc(spec.ExcludedEnvironment, func(name string) bool { return envKeyMatches(name, "MJ_REVIEW_GATE") })
+		applyEnvOverrides(spec.Environment, map[string]string{"MJ_REVIEW_GATE": "1"})
+	} else if !slices.ContainsFunc(spec.ExcludedEnvironment, func(name string) bool { return envKeyMatches(name, "MJ_REVIEW_GATE") }) {
 		spec.ExcludedEnvironment = append(spec.ExcludedEnvironment, "MJ_REVIEW_GATE")
 	}
 	return spec

@@ -201,7 +201,6 @@ func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl
 		}
 		return policy
 	}
-	windowsSkipped := map[string]struct{}{}
 	inFlight := 0
 	closing := false
 	for {
@@ -222,15 +221,6 @@ func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl
 			}
 			observation := event.observation
 			sessionID := observation.Session.ID
-			// A Windows worker is never replaced in place, so nothing here
-			// prepares or reserves it.
-			if runtimeSettings := observation.Session.TargetRuntime; runtimeSettings != nil && runtimeSettings.HostOS().IsWindows() {
-				if _, seen := windowsSkipped[sessionID]; !seen {
-					windowsSkipped[sessionID] = struct{}{}
-					slog.Info("worker upgrade skipped: replacing a worker on a Windows target is not yet supported", "session_id", sessionID)
-				}
-				continue
-			}
 			policy := policyOf(sessionID)
 			policy.observe(&observation)
 			if !policy.due(&observation, time.Now()) {

@@ -44,7 +44,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 		if err != nil {
 			return core.ProfileConfig{}, err
 		}
-		environment[key] = path
+		applyEnvOverrides(environment, map[string]string{key: path})
 	}
 	prepared := PreparedHarnessLaunch{harness: spec.Harness, usesBridgeProviders: true}
 	defer prepared.Release()
@@ -80,11 +80,11 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 		leasePath = located.Managed.LeasePath
 		prepared.managed = located.Managed
 	}
-	maps.Copy(environment, located.Environment)
+	applyEnvOverrides(environment, located.Environment)
 	sessionEnvironment := maps.Clone(environment)
 	excludeFromHarnessEnvironment(spec.Harness, spec.ExcludedEnvironment, sessionEnvironment, environment)
 	for _, name := range spec.ExcludedEnvironment {
-		delete(sessionEnvironment, name)
+		removeEnvKey(sessionEnvironment, name)
 	}
 	supervisor := filepath.Join(spec.Cwd, "acp-supervisor.json")
 	// The installation leases stay with their defers above, which the probe
@@ -154,8 +154,8 @@ func freezeDiscoveryEntrypoints(ctx context.Context, prepared *PreparedHarnessLa
 		return "", err
 	}
 	for name, value := range prepared.Spec.Environment {
-		if previous, ok := before[name]; !ok || previous != value {
-			sessionEnvironment[name] = value
+		if previous, ok := core.LookupEnvironment(before, name); !ok || previous != value {
+			applyEnvOverrides(sessionEnvironment, map[string]string{name: value})
 		}
 	}
 	return setup, nil

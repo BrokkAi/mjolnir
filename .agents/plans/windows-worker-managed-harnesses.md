@@ -14,6 +14,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) Recovery preparation: the user dropped pre-start recovery preparation in [#2015](https://github.com/BrokkAi/mjolnir/issues/2015); restarted workers prepare their harness during startup on every platform. The Windows disk-full recognition and recovery gap is tracked in [#2038](https://github.com/BrokkAi/mjolnir/issues/2038).
 - [x] (2026-12-11) M5 round 7: the Windows runner exits itself after the observer verifies and acknowledges its child identities. The native venv test passes; disabling the runner job makes the suspended-child case fail as expected. Full pinned checks pass on Windows and Linux.
 - [x] (2026-12-11) M5 round 6: the Windows observer requires every recorded process to be verified and running before killing the runner; complete newline-terminated readiness records prevent partial reads. A deliberately early-exiting child is rejected natively.
 
@@ -28,7 +29,7 @@ This plan is the critical path for three other plans running in parallel: their 
 - [x] (2026-12-11) Milestone 5: the stripped-credentials check passes against pinned managed Claude and its ACP bridge on minastirith and on Linux, including its refresh-token positive control.
 - [x] (2026-12-11) M4 round 1: resume repair retains its Windows preparation skip; definite helper non-start cleans private staging, while transport loss and incomplete execution retain it.
 - [x] (2026-12-11) M2 Windows CI follow-up: two home-mapping fixtures use native target paths, matching the target-aware home calculation on Windows and POSIX.
-- [x] (2026-12-11) M4 upgrade preparation: Windows uses the prospective candidate to prepare its managed harness before replacement, and checkpoint-only launches skip preparation. Recovery preparation is split into its own #2015 change.
+- [x] (2026-12-11) M4 upgrade preparation: Windows uses the prospective candidate to prepare its managed harness before replacement, and checkpoint-only launches skip preparation. The separate recovery preparation proposed in #2015 was subsequently dropped.
 
 - [x] (2026-12-11) M2 round 6: target parent and join preserve textual dot components; shared memory-path tests, POSIX symlink resolution and native Windows Muse home coverage pass.
 
@@ -54,10 +55,10 @@ This plan is the critical path for three other plans running in parallel: their 
 - [x] (2026-12-11) Round 18: login and container fixtures answer the combined Node probe, image toolchain selection rejects symlinks into managed caches, and cache hits sweep abandoned staging under the install lock.
 - [x] (2026-12-11) Round 19: image Node demand follows the resolved program, with bundled harness version bounds and no npm requirement; custom native and JavaScript launches retain their distinct requirements.
 - [x] (2026-12-11) Round 20: provider inspection and freezing follow the selected bridge, and cache housekeeping errors warn without rejecting a healthy leased runtime.
-- [ ] Milestone 2 (including Windows session-creation preparation; Windows storage tracking is #1967): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
+- [x] Milestone 2: managed Windows bridges and session-creation preparation landed as bdae69479. Claude and Codex answered on `minastirith`, and a second Claude session reused the cache. Windows storage tracking is #1967.
 - [ ] Milestone 3: native Kimi Code, Grok and Muse Windows artifact support was folded into Milestone 2 after review; their live answer proof remains pending usable account quota and login.
-- [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
-- [ ] Milestone 5: Claude stripped-credentials check ported to Windows and run.
+- [ ] Milestone 4: managed upgrade preparation landed as 56bbea098; the upgrade track's Milestone 3 joint live proof remains. Windows space measurements are deferred to #1967.
+- [x] Milestone 5: Claude stripped-credentials check landed as b5bd902d7 and passed on Windows and Linux.
 
 
 ## Surprises & Discoveries
@@ -65,7 +66,7 @@ This plan is the critical path for three other plans running in parallel: their 
 - The pinned Windows Claude executable honors the proxy for its refresh endpoint: the synthetic refresh-token control reaches the local refusing proxy. No real credentials are used.
 - On Windows SSH, loss of a helper's completion marker is ambiguous: the target process may still use its private files. The candidate and configuration remain registered for the daemon's lifetime so the existing sweep leaves them alone.
 
-- Master gained native Windows credential launchers (#1994). The merge keeps those launchers with M2's inherited-variable exclusions and local managed-cache fixture. A native comparison found Git Bash can bypass the launcher through PATH; #2018 tracks it. The cold-cache recovery review finding is deferred to M4 under #2015.
+- Master gained native Windows credential launchers (#1994). The merge keeps those launchers with M2's inherited-variable exclusions and local managed-cache fixture. A native comparison found Git Bash can bypass the launcher through PATH; #2018 tracks it. The proposed pre-start cold-cache recovery work in #2015 was subsequently dropped.
 
 - M2 review found Codex can select any named permissions profile and inherited Git environment variables can be reintroduced by launch composition. The staged filter now visits every permissions profile; the credential-free setup records removed names in the existing supervisor exclusion list, including inherited indexed Git config and GitHub tokens.
 
@@ -99,17 +100,18 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Decision Log
 
+- Decision: recovery prepares the managed harness during the restarted worker's startup on every platform, as on Linux; do not add a separate pre-start recovery preparation. The user dropped [#2015](https://github.com/BrokkAi/mjolnir/issues/2015) on 2026-12-11. [#2038](https://github.com/BrokkAi/mjolnir/issues/2038) tracks the Windows disk-full recognition and recovery gap.
 - Decision: test runner death with a verified-child handshake followed by the runner's own immediate exit, avoiding a Windows venv redirector's PID. EOF releases the fixture if the observer fails; the grandchild records the actual interpreter identity. Repository owner via M5 review check-in, 2026-12-11.
 - Decision: assign the Windows test runner itself to an unnamed kill-on-close job, with breakaway disabled, before the first child is created. Per-child jobs and explicit normal-shutdown checks remain in place. Repository owner via M5 review check-in, 2026-12-11.
 
 - Decision: on Windows, the stripped-credentials test uses a local refusing HTTP proxy for the token endpoint and verifies it with a synthetic refresh-token positive control. Child processes start suspended and enter a Windows job before resuming, so cleanup stops their whole tree before removing test homes. Milestone 5 implementation, 2026-12-11.
-- Decision: the caller distinguishes upgrade preparation from resume repair; Windows resume is currently refused before repair, and its preparation stays at baseline until the relevant resume or #2015 work explicitly changes it. A Windows helper's definite non-start cleans its candidate and config; uncertain completion retains both. Parent, M4 round 1, 2026-12-11.
+- Decision: the caller distinguishes upgrade preparation from resume repair; Windows resume is currently refused before repair, and its preparation stays at baseline until resume work explicitly changes it. A Windows helper's definite non-start cleans its candidate and config; uncertain completion retains both. Parent, M4 round 1, 2026-12-11.
 - Decision: keep the home-mapping tests platform-neutral by constructing native paths instead of expecting POSIX spellings from the local-platform helper. Windows CI run 48816447376, 2026-12-11.
-- Decision: ship Windows upgrade preparation independently of #2015 recovery preparation, which remains open. Keep checkpoint-only launches free of harness installation and defer Windows free-space measurements to #1967. An ambiguous SSH completion retains the private `hel.prepared-*` and `.store-harness-config` registration for the daemon's lifetime; the Windows sweep preserves registered names. Repository owner via M4 review check-in, 2026-12-11.
+- Decision: ship Windows upgrade preparation independently of the proposed #2015 recovery preparation, later dropped. Keep checkpoint-only launches free of harness installation and defer Windows free-space measurements to #1967. An ambiguous SSH completion retains the private `hel.prepared-*` and `.store-harness-config` registration for the daemon's lifetime; the Windows sweep preserves registered names. Repository owner via M4 review check-in, 2026-12-11.
 
 - Decision: keep target paths textual through the shared SSH parent and join helpers so symlinks are resolved before `..` by the target filesystem. POSIX target text also keeps backslashes as filename characters on a Windows controller. Both Muse XDG roots derive from the same staged home. Parent, M2 round 5 review, 2026-12-11; the tools track's memory paths share these helpers.
 
-- Decision: merge the native Windows credential launchers into M2, retaining inherited-variable exclusion and the local managed-cache fixture; defer cold-cache recovery preparation to M4 (#2015). Use master's single `ReadNodeEntrypoint` parser for Windows bridge interpreter flags (#1985). Repository owner via M2 review check-in, 2026-12-11.
+- Decision: merge the native Windows credential launchers into M2, retaining inherited-variable exclusion and the local managed-cache fixture; the proposed cold-cache recovery preparation (#2015) was later dropped. Use master's single `ReadNodeEntrypoint` parser for Windows bridge interpreter flags (#1985). Repository owner via M2 review check-in, 2026-12-11.
 
 - Decision: use the tools track's shared `core.ParentForSSH` for target profile homes. Credential-free launch carries its removed variable names through the existing `ExcludedEnvironment` mechanism in `worker_runtime.go` and its launch setup, including names inherited from the worker process and its resolved login environment. Parent, 2026-12-11, after M2 round 2.
 
@@ -213,7 +215,7 @@ Milestone 2 moves the bridge harnesses to the managed installation, including th
 
 Milestone 3 adds the native harnesses. Add Windows entries to `assets/kimi/runtime.json` and `assets/grok/runtime.json` with targets and SHA-256 values taken from the upstream artifacts (download each once and hash it; Kimi's release lists digests). Extend the artifact layouts in `runtime_manifests.go`: Grok is `grok-<version>-windows-x86_64.exe.zst` (a zstd-compressed executable), native Muse uses the `muse-x86-windows.exe` layout added in Milestone 2, Kimi publishes `.zip` and `.tar.gz` (use the zip support from Milestone 1 or the format the Kimi path already handles). Each installed executable must end in `.exe`. Grok's `agent` symlink must not be created on Windows; find what it is for and give Windows an equivalent that is not a symlink, or show that Windows does not need it. Mcode and npm Muse are npm packages covered by Milestone 2.
 
-Milestone 4 lets worker upgrade prepare the managed harness on Windows. It starts after the upgrade track's Milestone 2 is on `master`. Implement `PrepareManagedHarness` for Windows (move the Unix implementation to a shared file if it has no POSIX dependency, otherwise add a Windows one) so the worker can prepare the pinned harness on request without starting it. Remove the two Windows skips in `worker_binary_upgrade.go` (303-307 and 479-483). Give the free-space probe in `target_storage.go` a Windows form that measures the Windows cache root, using the upgrade track's Windows command function. The upgrade track's Milestone 3 live run proves this milestone.
+Milestone 4 lets worker upgrade prepare the managed harness on Windows before the old worker stops. The implementation landed; the upgrade track's Milestone 3 live run remains the joint proof. Windows free-space measurements are deferred to #1967. Recovery continues to prepare the harness during worker startup, as on Linux; #2015 was dropped.
 
 Milestone 5 ports the Claude stripped-credentials check. `tests/e2e/claude_stripped_credentials.py` cannot simply be adapted: it imports `fcntl` (line 40), requires `unshare` or `sandbox-exec` to isolate the network and refuses other systems (lines 70-78), assumes the POSIX cache and `.bin` paths (lines 100-113), and Python must run on the computer where Claude Code runs. Find out whether `minastirith` has Python (`where python py`); if not, ask the parent before installing anything. For network isolation on Windows without administrator rights, route Claude Code through a local proxy (`HTTPS_PROXY`) that refuses the token endpoint, first checking that the pinned Claude Code honors the proxy; if it does not, propose another method to the parent. The checks to reproduce are the script's: a session login without a refresh token is never refreshed or rewritten by Claude Code; a 401 leaves the file intact; Claude Code rereads a login file the daemon replaces; and a positive control with a refresh token does refresh (issues #1490 and #1491; `AGENTS.md` "Harness pins").
 
@@ -288,6 +290,7 @@ The installer is designed to be rerun: a failed or cancelled install leaves no p
 
 ## Artifacts and Notes
 
+- The landed M5 Windows job test and full credential check passed again on minastirith after review (agent report: `m5-landed-job.log`, `m5-landed-windows.log`). Native Windows disk-full messages and the exit-record gap are documented in #2038 (`windows-disk-error-strings.log`).
 - The full stripped-credentials test passed on minastirith using managed Claude Code 2.1.326, its pinned ACP bridge and managed Node, and on Linux using the private network namespace. It checked no-refresh-token preservation, synthetic 401 and replacement behavior through both the CLI and long-lived bridge, and the refresh-token positive control. Logs: `m5-final-windows.log` and `m5-final-linux.log` in the agent report directory.
 - The upgrade-only split passed native Windows simulated no-space, checkpoint-only and lost-completion tests, plus the focused Linux checks, build and cross-platform vet. Logs are in the agent report directory under `m4-split-*`; the upgrade track's joint live proof follows after this change lands.
 

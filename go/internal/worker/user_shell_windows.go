@@ -76,7 +76,7 @@ func userShellCommand(environment map[string]string, text string) (*exec.Cmd, st
 	}
 	environment = maps.Clone(environment)
 	if _, ok := userShellEnvironmentValue(environment, "SystemRoot"); !ok {
-		environment["SystemRoot"] = userShellSystemRoot(environment)
+		applyEnvOverrides(environment, map[string]string{"SystemRoot": userShellSystemRoot(environment)})
 	}
 	return childCommand(shell, []string{
 		"-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-OutputFormat", "Text",

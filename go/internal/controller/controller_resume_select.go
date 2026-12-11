@@ -770,18 +770,19 @@ func (v *verifiedResumeArchive) nativeSessionToLoadOf(nativeContinuity bool) (st
 	return "", false
 }
 
-func loadInPlaceSubagentPromptDataOf(sessionID string) (*string, *string, error) {
+func loadInPlaceSubagentPromptDataOf(sessionID string) (*string, *l10n.Message, error) {
 	state, err := store.LoadState()
 	if err != nil {
 		return nil, nil, fmt.Errorf("load current retained sub-agents for the in-place resume: %w", err)
 	}
 	children := moveChildren(&state, sessionID)
-	var prompt, notice *string
+	var prompt *string
+	var notice *l10n.Message
 	if text, ok := core.InPlaceSubagentsPromptContext(children); ok {
 		prompt = &text
 	}
-	if text, ok := core.InPlaceSubagentsNotice(children); ok {
-		notice = &text
+	if words, ok := core.InPlaceSubagentsNotice(children); ok {
+		notice = &words
 	}
 	return prompt, notice, nil
 }

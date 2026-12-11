@@ -174,6 +174,8 @@ func (r *WorkerExitRecordRead) Read(executor core.CommandExecutor) ([]byte, erro
 	return output.Stdout, nil
 }
 
+var errLocalWorkerNotRegular = errors.New("worker executable is not a regular file")
+
 // LocalWorkerBinaryExists is whether a root on this machine has its worker
 // binary: a root whose create failed before staging has none, and no
 // control command can run there.
@@ -185,5 +187,8 @@ func LocalWorkerBinaryExists(workerRoot string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return info.Mode().IsRegular(), nil
+	if !info.Mode().IsRegular() {
+		return false, errLocalWorkerNotRegular
+	}
+	return true, nil
 }

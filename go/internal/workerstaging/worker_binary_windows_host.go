@@ -76,6 +76,15 @@ func EnsureWindowsWorkerPublished(executor core.CommandExecutor, locator *core.T
 	return windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe"), nil
 }
 
+// EnsureWindowsRecoverySource publishes an already verified startup pin.
+func EnsureWindowsRecoverySource(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source RecoveryWorkerSource) error {
+	ssh := WindowsHost(locator)
+	if ssh == nil {
+		return errors.New("worker publication requires a Windows SSH target")
+	}
+	return installWindowsWorkerBinaryWithDigest(executor, ssh, locator, "", source.Path, "", source.Digest)
+}
+
 // installWindowsWorkerBinary checks a published build before starting it, or
 // uploads and checks an executable before using it to publish and link itself.
 type windowsStagingSweep struct {
@@ -89,6 +98,10 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	if err != nil {
 		return err
 	}
+	return installWindowsWorkerBinaryWithDigest(executor, ssh, locator, sessionID, source, destination, digest, sweep...)
+}
+
+func installWindowsWorkerBinaryWithDigest(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination, digest string, sweep ...windowsStagingSweep) error {
 	store := WindowsWorkerStoreRoot()
 	if sessionID != "" {
 		root, err := StoreRoot(locator, sessionID)

@@ -109,12 +109,87 @@ func IsProjectAbsolute(path string) bool {
 	return IsAbsoluteOnHostOrTarget(path) || IsWindowsAbsolute(path)
 }
 
+// windowsVolumeNameLen follows Go's Windows filepath volume rules without
+// using the controller's operating system. It does not clean components.
+func windowsVolumeNameLen(path string) int {
+	separator := func(c byte) bool { return c == '/' || c == '\\' }
+	prefix := func(path, want string) bool {
+		if len(path) < len(want) {
+			return false
+		}
+		for i := range want {
+			if separator(want[i]) {
+				if !separator(path[i]) {
+					return false
+				}
+			} else if !strings.EqualFold(path[i:i+1], want[i:i+1]) {
+				return false
+			}
+		}
+		return len(path) == len(want) || separator(path[len(want)])
+	}
+	uncLen := func(start int) int {
+		count := 0
+		for i := start; i < len(path); i++ {
+			if separator(path[i]) {
+				count++
+				if count == 2 {
+					return i
+				}
+			}
+		}
+		return len(path)
+	}
+	valid := func(length int) int {
+		for _, part := range strings.FieldsFunc(path[:length], func(r rune) bool { return r == '/' || r == '\\' }) {
+			if part == ".." {
+				return 0
+			}
+		}
+		return length
+	}
+	switch {
+	case len(path) >= 2 && path[1] == ':':
+		return 2
+	case len(path) == 0 || !separator(path[0]):
+		return 0
+	case prefix(path, `\\.`) || prefix(path, `\\?`) || prefix(path, `\??`):
+		if len(path) == 3 {
+			return 3
+		}
+		if prefix(path[4:], `UNC`) {
+			return valid(uncLen(8))
+		}
+		for i := 4; i < len(path); i++ {
+			if separator(path[i]) {
+				return valid(i)
+			}
+		}
+		return valid(len(path))
+	case len(path) >= 2 && separator(path[1]):
+		return valid(uncLen(2))
+	default:
+		return 0
+	}
+}
+
 // IsWindowsAbsolute is whether `path` starts at a drive root of a Windows
 // target (`C:\` or `C:/`), whatever this controller's operating system is.
 func IsWindowsAbsolute(path string) bool {
 	return len(path) >= 3 &&
 		(path[0] >= 'a' && path[0] <= 'z' || path[0] >= 'A' && path[0] <= 'Z') &&
 		path[1] == ':' && (path[2] == '\\' || path[2] == '/')
+}
+
+func windowsPathIsAbsolute(path string) bool {
+	volume := windowsVolumeNameLen(path)
+	if volume == 0 {
+		return false
+	}
+	if len(path) >= 2 && isPathSeparatorForOS(path[0], true) && isPathSeparatorForOS(path[1], true) {
+		return true
+	}
+	return len(path) > volume && isPathSeparatorForOS(path[volume], true)
 }
 
 // HasParentDirForSSH is whether `path` has a `..` component when read as
@@ -299,6 +374,22 @@ func JoinForSSH(os SshHostOs, base, relative string) string {
 	panic("unclassified SSH host os " + string(os))
 }
 
+// ResolveChildDirectoryForSSH folds a borrowed child's working directory using
+// the target machine's component rules without cleaning dot components.
+func ResolveChildDirectoryForSSH(os SshHostOs, base, relative string) string {
+	if os != SshHostOsWindows {
+		return JoinForSSH(os, base, relative)
+	}
+	joined := base
+	if !windowsPathIsAbsolute(base) {
+		joined = TextForSSH(os, base)
+	}
+	for _, component := range pathComponentsForOS(relative, true) {
+		joined = rustPathPushForOS(joined, component.text, true)
+	}
+	return joined
+}
+
 // Normalize is `path` with `.` removed and `..` resolved lexically, without
 // touching the filesystem. A `..` at the root is dropped, as the OS does; a
 // leading `..` of a relative path is kept. Use it before comparing target
@@ -466,6 +557,51 @@ func pathComponents(path string) []pathComponent {
 	return components
 }
 
+func isPathSeparatorForOS(b byte, windows bool) bool {
+	return b == '/' || (windows && b == '\\')
+}
+
+// pathComponentsForOS applies the same component rules to a target path.
+func pathComponentsForOS(path string, windows bool) []pathComponent {
+	var components []pathComponent
+	position := 0
+	if windows {
+		length := windowsVolumeNameLen(path)
+		if length != 0 {
+			volume := strings.ReplaceAll(path[:length], "/", `\`)
+			components = append(components, pathComponent{kind: pathComponentPrefix, text: volume, start: 0, end: length})
+			position = length
+		}
+	}
+	hasRoot := position < len(path) && isPathSeparatorForOS(path[position], windows)
+	if hasRoot {
+		components = append(components, pathComponent{kind: pathComponentRootDir, text: path[position : position+1], start: position, end: position + 1})
+		position++
+	}
+	first := true
+	for position <= len(path) {
+		end := position
+		for end < len(path) && !isPathSeparatorForOS(path[end], windows) {
+			end++
+		}
+		part := path[position:end]
+		switch {
+		case part == "":
+		case part == ".":
+			if first && len(components) == 0 {
+				components = append(components, pathComponent{kind: pathComponentCurDir, text: part, start: position, end: end})
+			}
+		case part == "..":
+			components = append(components, pathComponent{kind: pathComponentParentDir, text: part, start: position, end: end})
+		default:
+			components = append(components, pathComponent{kind: pathComponentNormal, text: part, start: position, end: end})
+		}
+		first = false
+		position = end + 1
+	}
+	return components
+}
+
 // rustPathPush is Rust's `PathBuf::push` (and so `Path::join`): an absolute
 // part replaces the base, otherwise a separator is added unless the base is
 // empty or already ends in one. It does not clean the result.
@@ -478,6 +614,28 @@ func rustPathPush(base, part string) string {
 			return filepath.VolumeName(base) + part
 		}
 		if base != "" && !isPathSeparator(base[len(base)-1]) {
+			base += `\`
+		}
+		return base + part
+	}
+	if strings.HasPrefix(part, "/") {
+		return part
+	}
+	if base != "" && !strings.HasSuffix(base, "/") {
+		base += "/"
+	}
+	return base + part
+}
+
+func rustPathPushForOS(base, part string, windows bool) string {
+	if windows {
+		if windowsPathIsAbsolute(part) || windowsVolumeNameLen(part) != 0 {
+			return part
+		}
+		if part != "" && isPathSeparatorForOS(part[0], true) {
+			return strings.ReplaceAll(base[:windowsVolumeNameLen(base)], "/", `\`) + part
+		}
+		if base != "" && !isPathSeparatorForOS(base[len(base)-1], true) {
 			base += `\`
 		}
 		return base + part

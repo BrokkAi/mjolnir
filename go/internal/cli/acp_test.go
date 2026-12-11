@@ -66,6 +66,8 @@ type fakeLook struct {
 	state     string
 	chatPhase string
 	err       *string
+	// errKind is the failure kind the daemon publishes beside err.
+	errKind string
 }
 
 var (
@@ -200,8 +202,9 @@ func reply(w http.ResponseWriter, status int, body any) {
 // fakeSessionJSON is the session shape the API answers, which the fake has to
 // honor in full: it is the daemon's contract, not something a test gets to
 // simplify.
-func fakeSessionJSON(sessionID, lifecycle, state, chatPhase string, err *string) map[string]any {
+func fakeSessionJSON(sessionID, lifecycle, state, chatPhase string, err *string, errKind string) map[string]any {
 	return map[string]any{
+		"error_kind":   errKind,
 		"id":           sessionID,
 		"workspace_id": "default",
 		"title":        "adapter session",
@@ -239,7 +242,7 @@ func (d *acpFakeDaemon) recordLook(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, map[string]any{"error": "unknown session"})
 		return
 	}
-	reply(w, http.StatusOK, fakeSessionJSON(sessionID, look.lifecycle, look.state, look.chatPhase, look.err))
+	reply(w, http.StatusOK, fakeSessionJSON(sessionID, look.lifecycle, look.state, look.chatPhase, look.err, look.errKind))
 }
 
 // recordLifecycle records a suspension or a destruction, with the body as it
@@ -326,7 +329,7 @@ func (d *acpFakeDaemon) recordWait(w http.ResponseWriter, r *http.Request) {
 		outcome = "cancelled"
 	}
 	// A wait answers with the session's public view as well as the outcome.
-	session := fakeSessionJSON(sessionID, "live", "running", "idle", nil)
+	session := fakeSessionJSON(sessionID, "live", "running", "idle", nil, "")
 	pending := []any{}
 	if d.turn.pendingMessage != nil {
 		pending = append(pending, map[string]any{"id": "q1", "message": *d.turn.pendingMessage, "fields": []any{}})
@@ -908,7 +911,7 @@ func TestAFailedSuspensionIsReportedRatherThanClaimed(t *testing.T) {
 	daemon.script("session-1",
 		lookIdle,
 		lookSuspending,
-		fakeLook{lifecycle: "live", state: "running", chatPhase: "idle", err: &failure},
+		fakeLook{lifecycle: "live", state: "running", chatPhase: "idle", err: &failure, errKind: "close"},
 	)
 	adapter := adapterWith(client, exitPolicySuspend, "session-1")
 

@@ -142,6 +142,7 @@ function seedStore(sessions: ViewerSession[], targets?: ViewerTarget[], profiles
 }
 
 beforeEach(() => {
+  useSessionStore.setState({ auth: 'signed_in' });
   location.hash = '';
   useUiStore.setState({
     toasts: [],
@@ -210,7 +211,7 @@ describe('resume and session history', () => {
     expect(screen.queryByText(/no longer in the snapshot/i)).not.toBeInTheDocument();
 
     await act(async () => resolvePage(jsonResponse({ error: 'catalog unavailable' }, { status: 500 })));
-    await act(async () => resolveDetail(jsonResponse({ error: 'row missing' }, { status: 404 })));
+    await act(async () => resolveDetail(jsonResponse({ error: 'row missing' }, { status: 500 })));
     expect(await screen.findByText('catalog unavailable')).toBeInTheDocument();
     expect(screen.getByText('row missing')).toBeInTheDocument();
     expect(screen.queryByText(/No suspended sessions/)).not.toBeInTheDocument();
@@ -223,6 +224,52 @@ describe('resume and session history', () => {
     render(<SuspendedSessions workspaceId="w1" />);
     expect(await screen.findByText('No suspended sessions in this workspace.')).toBeInTheDocument();
     expect(screen.getByText('0 suspended sessions')).toBeInTheDocument();
+  });
+
+  it('stops showing the catalog row once the selected session turns out to be gone', async () => {
+    seedStore([]);
+    const { urls } = mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+    });
+    const rowReads = () => urls().filter(url => url === '/api/v1/sessions/s1/row').length;
+
+    render(<SuspendedSessions workspaceId="w1" sessionId="s1" />);
+    expect(await screen.findByText('This session no longer exists.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Loading session details…')).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Resume session' })).not.toBeInTheDocument();
+    // Retry asks the server again even though the session is marked missing.
+    const before = rowReads();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(rowReads()).toBe(before + 1));
+  });
+
+  it('hides a missing selection through retry and reselection while the catalog refresh waits', async () => {
+    seedStore([]);
+    let catalogCalls = 0;
+    let releaseCatalog!: (response: Response) => void;
+    let releaseRetry!: (response: Response) => void;
+    let detailCalls = 0;
+    mockFetch({
+      '/api/v1/viewer/sessions': () => ++catalogCalls === 1
+        ? jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false })
+        : new Promise<Response>(resolve => { releaseCatalog = resolve; }),
+      '/api/v1/sessions/s1/row': () => ++detailCalls === 1
+        ? jsonResponse({ error: 'gone' }, { status: 404 })
+        : new Promise<Response>(resolve => { releaseRetry = resolve; }),
+    });
+    const view = render(<SuspendedSessions workspaceId="w1" sessionId="s1" />);
+    expect(await screen.findByText('This session no longer exists.')).toBeInTheDocument();
+    await waitFor(() => expect(catalogCalls).toBe(2));
+    expect(screen.queryByRole('button', { name: /Paused work/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(screen.queryByRole('button', { name: 'Resume session' })).not.toBeInTheDocument();
+    view.rerender(<SuspendedSessions workspaceId="w1" />);
+    view.rerender(<SuspendedSessions workspaceId="w1" sessionId="s1" />);
+    expect(screen.queryByRole('button', { name: 'Resume session' })).not.toBeInTheDocument();
+    await act(async () => releaseRetry(jsonResponse({ row: suspendedDetail() })));
+    await act(async () => releaseCatalog(jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false })));
+    expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
   });
 
   it('runs the resume preflight, shows a raw-checkout conversion, and acknowledges before resuming', async () => {

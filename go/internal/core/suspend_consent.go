@@ -297,7 +297,7 @@ func (k *GitOperationKind) UnmarshalJSON(data []byte) error {
 }
 
 // String is Rust's Display: the Git command's name.
-func (k GitOperationKind) String() string {
+func (k GitOperationKind) String() string { //l10n:ignore Git's own name for the operation
 	switch k {
 	case GitOperationKindMerge:
 		return "merge"

@@ -15,7 +15,7 @@ import {
   type SessionResourceAllocation,
 } from '../../api/types';
 import { t, tc, tf, tfc, tn } from '../../l10n';
-import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -91,8 +91,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const navigate = useUiStore(state => state.navigate);
 
   const detail = row && !isSummaryRow(row) ? row : undefined;
-  const loading = useSessionStore(state => state.detailLoadingIds[sessionId] === true);
-  const detailError = useSessionStore(state => state.detailErrors[sessionId] ?? '');
+  const loading = useSessionStore(state => selectDetailLoading(state, sessionId));
+  const detailError = useSessionStore(state => selectDetailError(state, sessionId) ?? '');
   // The store owns the detail error: a failed fetch records it and a later
   // successful refresh clears it.
   useRetainedSessionDetail(sessionId);
@@ -386,8 +386,15 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         </p>
       )}
       {detailError && (
-        <p className="text-sm text-danger" role="alert">
+        <p className="flex items-center gap-2 text-sm text-danger" role="alert">
           {detailError}
+          <button
+            type="button"
+            onClick={() => void useSessionStore.getState().ensureSessionDetail(sessionId, { force: true }).catch(() => {})}
+            className="rounded-md border border-danger/40 px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10"
+          >
+            {t('Retry')}
+          </button>
         </p>
       )}
 

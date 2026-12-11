@@ -196,6 +196,9 @@ func TestSnapshotWireCursorAndDetailRouteShareRevisionAndResolveInternedFields(t
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", missing.Code)
 	}
+	if got := missing.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("missing Cache-Control = %q, want no-store", got)
+	}
 }
 
 func conversationEntry(id, updatedSeq uint64, role, label, line, glyph, tone string) *client.BrowserTranscriptEntry {

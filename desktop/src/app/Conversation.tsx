@@ -6,10 +6,9 @@ import { Composer } from '@/features/conversation/Composer';
 import { LiveActivityBars } from '@/features/conversation/LiveActivityBars';
 import { TranscriptFeed } from '@/features/conversation/TranscriptFeed';
 import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion } from '@/features/conversation/conversationData';
-import { describeError } from '@/features/conversation/format';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
-import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -99,7 +98,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const session = useSessionStore(state => selectSessionRow(state, sessionId));
   const parent = useSessionStore(state => (session?.subagent_parent_id ? selectSessionRow(state, session.subagent_parent_id) : undefined));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
-  const detailError = useSessionStore(state => state.detailErrors[sessionId]);
+  const detailError = useSessionStore(state => selectDetailError(state, sessionId));
   const split = useDesktop(state => state.splitId !== null);
   const focused = useDesktop(state => state.focused === pane);
   const { focus, open } = useDesktop.getState();
@@ -130,11 +129,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
 
   const retry = useCallback(() => {
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
-    const store = useSessionStore.getState();
-    const row = selectSessionRow(store, sessionId);
-    if (!row || !store.sessionsById[sessionId] || row.detail === false || store.staleDetailIds[sessionId]) {
-      void store.ensureSessionDetail(sessionId, { force: true }).catch(error => console.warn('Could not load session detail', describeError(error)));
-    }
+    refreshSessionDetail(sessionId);
   }, [sessionId]);
 
   let body: ReactNode;

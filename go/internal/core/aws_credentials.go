@@ -127,7 +127,7 @@ func (s *AwsCredentialSource) Equal(other *AwsCredentialSource) bool {
 }
 
 // String is Rust's Debug form, which leaves the environment's values out.
-func (s AwsCredentialSource) String() string {
+func (s AwsCredentialSource) String() string { //l10n:ignore debug form for logs and test failures
 	names := slices.Sorted(maps.Keys(s.Environment))
 	role := "None"
 	if s.Role != nil {
@@ -246,7 +246,7 @@ func (c *AwsCredentials) UnmarshalJSON(data []byte) error {
 }
 
 // String names only the profile.
-func (c AwsCredentials) String() string { return "AwsCredentials { profile: " + c.profile + " }" }
+func (c AwsCredentials) String() string { return "AwsCredentials { profile: " + c.profile + " }" } //l10n:ignore debug form for logs and test failures
 
 // GoString keeps %#v from printing the secrets.
 func (c AwsCredentials) GoString() string { return c.String() }

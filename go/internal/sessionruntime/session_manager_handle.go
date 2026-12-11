@@ -28,7 +28,7 @@ type FinalSyncReceipt struct {
 }
 
 // String is Rust's Debug.
-func (r FinalSyncReceipt) String() string {
+func (r FinalSyncReceipt) String() string { //l10n:ignore debug form for logs and test failures
 	return fmt.Sprintf("FinalSyncReceipt { generation: %d, worker_fields_ordinal: %d, published_at_ms: %d, .. }",
 		r.Generation, r.WorkerFieldsOrdinal, r.PublishedAtMs)
 }

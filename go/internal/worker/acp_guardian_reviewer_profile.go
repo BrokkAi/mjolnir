@@ -32,7 +32,7 @@ var reviewerSessionEnvironment = []string{
 
 func reviewerRemoveSessionEnvironment(environment map[string]string) {
 	for _, name := range reviewerSessionEnvironment {
-		delete(environment, name)
+		removeEnvKey(environment, name)
 	}
 }
 
@@ -46,7 +46,7 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 	if harness == core.HarnessKindOpenCode || harness == core.HarnessKindDsh || harness == core.HarnessKindMcode {
 		return "", nil
 	}
-	value, ok := environment[harness.HomeEnv()]
+	value, ok := core.LookupEnvironment(environment, harness.HomeEnv())
 	if !ok {
 		// Standalone bridges can supply a self-contained command instead of
 		// a worker-staged harness profile.
