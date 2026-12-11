@@ -23,7 +23,7 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 - [x] (2026-12-11) User decision on the residual software-adapter gap: ship gated, document the gap, push an upstream fix (see `Decision Log`).
 - [ ] Milestone 2: Linux `-webgpu` bundles, plugin binding, hardware gate, GPU failure transition, calibration tooling, full calibration; CUDA retired.
 - [ ] Milestone 3: macOS arm64 `-webgpu` bundle (macOS 14+), validated and calibrated on the Mac test host.
-- [ ] Milestone 4: Windows on `minastirith` (NVIDIA T1000): qualify WebGPU, then review a Windows loading design, then implement it; or keep DirectML with evidence.
+- [x] (2026-12-11) Milestone 4: WebGPU does not qualify on Windows yet; Windows keeps DirectML on ORT 1.23 (#2052). See `Outcomes & Retrospective`.
 - [ ] Milestone 5: live install through normal daemon replacement, measurement, follow-up issues.
 
 
@@ -73,6 +73,9 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 
 - Observation: with one `malloc_trim(0)` after load, and `measure` scavenging Go pages before its snapshots, host memory added at load is 68.6 MiB on WebGPU and 627 MiB on CPU. Inference re-grows it. Absolute idle anonymous RSS after 146, 2,048 and 6,099 tokens was 167, 240 and 251 MiB on WebGPU, and 667, 840 and 1,224 MiB on CPU. The CPU growth predates this work and is tracked in #2045.
   Evidence: `.mj/agents/c235b97cd1041bc6aa57a74502c620ea/trim-cpu.log`, `trim-gpu.log`.
+
+- Observation: on `minastirith` (NVIDIA T1000 8 GB, driver 538.67, Developer Mode off, about 4.4 GB of GPU memory already used by desktop applications), D3D12 WebGPU worked for short and medium inputs. That held with the bundled `D3D12/` Agility folder removed too: Dawn logged that it skipped the Agility SDK without Developer Mode. Scores at 146 and 1,000 tokens matched the CPU within 1e-4. Both 6,099-token attempts lost the device, and the session then could not score a short request. Against DirectML on ORT 1.23, WebGPU was slower on short requests (63 vs 53 ms p50) and used more process memory at load (+1,048 vs +741 MiB). DirectML scored 6,099 tokens at 3.0 s p50. `dawnBackendType=Vulkan` failed to load `vulkan-1.dll` (Windows error 87). An earlier loss of contact with the machine turned out to be a user-initiated restart followed by an OS-upgrade restart, not a crash.
+  Evidence: `.mj/agents/e021acbaf31ea8bf6087873630e3e816/windows-qualify.md` and the adjacent logs.
 
 ## Decision Log
 
@@ -143,6 +146,10 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 - Decision: after the Wolf session loads, call glibc's `malloc_trim(0)` once, on Linux, for every provider. Do not force a Go GC in the daemon. `guardian_eval measure` scavenges Go pages with `debug.FreeOSMemory()` before both of its snapshots.
   Rationale: the trim returns about 290 MiB (WebGPU) or 180 MiB (CPU) of native memory that glibc would otherwise keep for the daemon's lifetime, at the cost of one call per load. It goes through purego, so no cgo is needed, and it is a no-op where glibc is absent. Freed Go pages are reused by the daemon or returned by the runtime's background scavenger, so forcing a GC in the daemon would only shrink RSS briefly; in `measure`, scavenging makes the figure count live memory only. Memory regrowth after inference is a separate, pre-existing CPU-path issue (#2045).
   Date/Author: 2026-12-11, agent, under the user's direction to take reasonable steps without a hard threshold.
+
+- Decision: Windows keeps DirectML on ORT 1.23, and its device selection returns exactly to the behavior before this branch: the default adapter, with `gpu_device` ignored. The settings screen offers Automatic, plus clearing a stale `gpu_device`, on every platform. #2052 revisits WebGPU on Windows (device loss on long inputs, the Vulkan load error) and DirectML adapter selection.
+  Rationale: WebGPU failed the Milestone 4 qualification and the side-by-side rule. Rounds 4, 5 and 9 of the Milestone 2 review kept extending a Windows device choice that had never worked and that cannot be tested on hardware here; returning to the previous behavior gives up nothing users had.
+  Date/Author: 2026-12-11, user (review check-in after round 9), with the Windows qualification evidence.
 
 ## Outcomes & Retrospective
 
@@ -275,7 +282,7 @@ Both are described in the `Decision Log`.
 
 In `onnxruntime.go`, add the plugin slots (301, 302, 303, 304, 312) and two environment methods, one to register a provider library and one to find an EP device by provider name. Add a WebGPU case to provider registration that appends the device through slot 304 with the Milestone 1 options. Register the plugin under the name `webgpu` when the environment is created with the `-webgpu` target. If registration fails, the loader reports it and builds a CPU session on the same core.
 
-`loadSession` returns the provider it actually used alongside the session: WebGPU, DirectML while it exists, or CPU after a failed GPU attempt. It keeps honoring the device index on the DirectML path. The classifier logs it when a session loads, and `guardian_eval` reports it.
+`loadSession` returns the provider it actually used alongside the session: WebGPU, DirectML while it exists, or CPU after a failed GPU attempt. DirectML keeps its pre-branch behavior: it always uses the default adapter and ignores `gpu_device`. It never honored the index, because the binding calls `OrtDmlApi`'s DML2 entry with the default preference. Adapter selection for DirectML is tracked in #2052.
 
 Add the engine's failure handling exactly as the `Decision Log` describes:
 
@@ -509,7 +516,7 @@ In `guardian_classifier.go`, `loadSession` returns the provider it actually used
     type sessionProvider int // CPU, WebGPU, or DirectML while it exists
     func loadSession(environment *ortEnvironment, model string, gpu runtimeGPU, gpuDevice *uint32) (*ortSession, sessionProvider, error)
 
-The `gpuDevice` argument is honored only on the DirectML path.
+No provider honors the `gpuDevice` argument. WebGPU treats a set value as a reason to stay on the CPU, and DirectML ignores it, as it always has.
 
 The engine state gains the ready-to-failed transition described in the `Decision Log`.
 
@@ -545,3 +552,5 @@ Revision note (2026-12-11, Milestone 2 review check-in): `guardian_eval measure`
 Revision note (2026-12-11, Milestone 2 gate decision): the 450 MiB host-memory gate is replaced by an investigation and reasonable reductions, with the measured figures recorded. The latency gate is kept, measured on a lightly loaded host.
 
 Revision note (2026-12-11, memory investigation): most of the apparent load memory was freed pages. The daemon now trims glibc once after load, and `measure` scavenges Go pages before measuring. WebGPU adds about 69 MiB at load and CPU about 627 MiB. Memory regrowth after inference is #2045.
+
+Revision note (2026-12-11, Milestone 4 outcome and round-9 check-in): WebGPU did not qualify on Windows, so Windows keeps DirectML (#2052). DirectML device selection returns to its pre-branch behavior (default adapter, index ignored), and the plan no longer claims DirectML honors `gpu_device`.
