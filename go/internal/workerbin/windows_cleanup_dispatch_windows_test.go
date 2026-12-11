@@ -32,7 +32,7 @@ func TestWindowsCleanupDispatchReportsMarkers(t *testing.T) {
 	command := exec.Command(exe, "-test.run=^TestWindowsCleanupDispatchHelper$")
 	command.Env = append(os.Environ(), "MJ_TEST_CLEANUP_DISPATCH=1", "MJ_TEST_CLEANUP_ROOT="+root, "MJ_TEST_CLEANUP_PATH="+path)
 	output, err := core.RunWithInput(command, nil)
-	if err != nil || !output.Status.Success() || string(output.Stderr) != "hel-run-start\nhel-run-exit: 0\n" || len(output.Stdout) != 0 {
+	if err != nil || !output.Status.Success() || string(output.Stderr) != "hel-run-start\n\nhel-run-exit: 0\n" || len(output.Stdout) != 0 {
 		t.Fatalf("status=%v stdout=%q stderr=%q err=%v", output.Status, output.Stdout, output.Stderr, err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

@@ -12,7 +12,6 @@ const (
 	windowsLacksInPlaceReload      = "#1794: a Windows worker does not reload its harness in place or switch its profile"
 	windowsLacksClientTerminals    = "#1797: a Windows worker runs no ACP client terminals; they need Unix process groups (terminal_windows.go)"
 	windowsLacksCheckpointAndMove  = "#1795: a Windows worker does not checkpoint, suspend or move live"
-	windowsLacksReviewGate         = "#1796: a Windows worker has no pre-push review gate or review capture"
 	windowsLacksGhRules            = "#1796: a Windows worker stages no gh rules into a harness profile"
 	windowsHasNoBashLoginShell     = "the test drives /bin/bash -l with a .bash_profile; a Windows session's shells are PowerShell and cmd.exe, which the launchers serve (worker_launchers_test.go)"
 	windowsShellFakeReordersPath   = "the fake git is a sh script, and the MSYS shell puts Git's own bin ahead of it on PATH, so the real git is found first and nothing recurses (TestGitLauncherStopsWhenTheGitOnPathRunsItAgain covers the launcher)"

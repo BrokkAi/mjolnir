@@ -289,6 +289,14 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 		}
 		return localWindowsCleanupPlan("clean up sub-agent worker "+childSessionID, cleanup), nil
 	}
+	if _, windows := WindowsTargetOf(locator); windows {
+		args := []string{"windows-cleanup", "--root", workerRoot}
+		if stopped == nil {
+			args = append(args, "--stop")
+		}
+		args = append(args, "--path", workerRoot, "--path", sessionProfileRoot(locator, childSessionID))
+		return windowsStoreOperationPlan("clean up sub-agent worker "+childSessionID, locator, args), nil
+	}
 	if err := EnsureNotWindows(locator, "cleaning up a sub-agent worker"); err != nil {
 		return WorkerControlPlan{}, err
 	}
