@@ -2776,6 +2776,11 @@
         "internal/tui/ui_requests.go"
       ]
     },
+    "%s set to %s": {
+      "in": [
+        "internal/transcript/transcript.go"
+      ]
+    },
     "%s staged %s. Review and press Save to keep, or Esc to discard.": {
       "in": [
         "internal/tui/ui_requests.go"
@@ -19299,7 +19304,8 @@
     },
     "harness session started": {
       "in": [
-        "internal/transcript/projection_observation.go"
+        "internal/transcript/projection_observation.go",
+        "internal/transcript/transcript.go"
       ]
     },
     "history": {
@@ -23551,7 +23557,8 @@
       "in": [
         "internal/cli/api_commands.go",
         "internal/cli/main.go",
-        "internal/transcript/projection_observation.go"
+        "internal/transcript/projection_observation.go",
+        "internal/transcript/transcript.go"
       ]
     },
     "warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.": {
