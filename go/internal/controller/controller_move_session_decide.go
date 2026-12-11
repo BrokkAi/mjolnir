@@ -78,7 +78,6 @@ func legacyShimMoveOperation(sessionID string, legacy *core.LegacyMoveOperation,
 			AdditionalMounts:        nil,
 			ResourceAllocation:      nil,
 			Subagents:               nil,
-			Oracle:                  nil,
 			OracleChoice:            nil,
 		},
 		SourceProfileID:             legacy.SourceProfileID,
@@ -155,7 +154,6 @@ func moveChangesNothing(source *core.SessionRecord, selection *core.MoveSelectio
 func moveKeepsProfileAndPolicy(source *core.SessionRecord, selection *core.MoveSelection) bool {
 	return selection.ProfileID != nil && *selection.ProfileID == source.LastProfile &&
 		preparePolicyEqual(moveSubagentPolicy(source, selection), prepareUnwrapOrDefaultPolicy(source.Subagents)) &&
-		(selection.Oracle == nil || *selection.Oracle == source.Oracle) &&
 		(selection.OracleChoice == nil ||
 			(source.OracleChoice != nil && prepareChoiceEqual(selection.OracleChoice, source.OracleChoice)))
 }

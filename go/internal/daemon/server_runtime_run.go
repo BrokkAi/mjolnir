@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -162,7 +163,11 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		daemonRuntime.browserConversations(),
 		server.ServerRequests{ActionTx: actionTx},
 		server.BrowserSource{
-			Revisions: daemonRuntime.revisions.subscribe(),
+			Revisions:          daemonRuntime.revisions.subscribe(),
+			WatchConversations: func() func() { _, release := daemonRuntime.acquireBrowserConversations(); return release },
+			ProjectConversation: func(reqCtx context.Context, id string) (*client.WebBrowserTranscript, error) {
+				return daemonRuntime.projectBrowserConversation(reqCtx, terminationCtx, id)
+			},
 			Views: func(cursor *wiretypes.RuntimeCursor) (server.BrowserViews, error) {
 				return daemonRuntime.browserViews(cursor)
 			},
@@ -256,18 +261,37 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		actionReplies := pendingActionReplies{}
 		launchWorkspaces := map[uint64]string{}
 		conversationProjectionTx, conversationProjectionRx := async.NewMpsc[conversationProjectionResult](conversationProjectionChannelCapacity)
-		conversationProjections := newConversationProjectionDispatcher(conversationProjectionTx, projectionShutdown)
+		conversationProjections := newConversationProjectionDispatcherWithGate(conversationProjectionTx, projectionShutdown, daemonRuntime.browserProjectionPermits())
 		defer func() {
 			// The loop owns the probes: every one still running stops.
 			projectSources.Drop()
 			projectSources.jobs.AbortAll()
 		}()
 		transcripts := initial.Transcripts
-		for id, tail := range transcripts.All() {
-			if record := controllerArg.State.Sessions.GetShared(id); record != nil && record.State.IsActive() {
-				conversationProjections.enqueue(tail.Materialized())
+		browserDemandRx := daemonRuntime.browserConversationDemandWatch()
+		defer browserDemandRx.Close()
+		defer conversationProjections.clear(0)
+		var activeDemandGen uint64
+		syncDemand := func(demand browserConversationDemand) {
+			if !demand.active {
+				if activeDemandGen != 0 {
+					conversationProjections.clear(0)
+					activeDemandGen = 0
+				}
+				return
+			}
+			if demand.generation == activeDemandGen {
+				return
+			}
+			conversationProjections.clear(demand.generation)
+			activeDemandGen = demand.generation
+			for id, tail := range transcripts.All() {
+				if record := controllerArg.State.Sessions.GetShared(id); record != nil && record.State.IsActive() {
+					conversationProjections.enqueue(tail)
+				}
 			}
 		}
+		syncDemand(browserDemandRx.BorrowAndUpdate())
 	loop:
 		for {
 			projectSources.synchronize(&controllerArg)
@@ -302,6 +326,12 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				if id, source, found := projectSources.complete(resolved.Value); found {
 					daemonRuntime.installBrowserProjectSource(id, source)
 				}
+			case <-browserDemandRx.ChangedReady():
+				if err := browserDemandRx.Changed(termination); err != nil {
+					failure = feedStopped(termination.Err() != nil, "the browser demand feed stopped")
+					break loop
+				}
+				syncDemand(browserDemandRx.BorrowAndUpdate())
 			case <-daemonRevisions.ChangedReady():
 				if err := daemonRevisions.Changed(termination); err != nil {
 					failure = feedStopped(
@@ -316,20 +346,22 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					failure = err
 					break loop
 				}
-				for id, record := range controllerArg.State.Sessions.Changes(published.Records, deepEqualValues[core.SessionRecord]) {
-					if record == nil || !record.State.IsActive() {
-						conversationProjections.forget(id)
-					} else if before := controllerArg.State.Sessions.GetShared(id); before == nil || !before.State.IsActive() {
-						if tail := published.Transcripts.GetShared(id); tail != nil {
-							conversationProjections.enqueue(tail.Materialized())
+				if activeDemandGen != 0 {
+					for id, record := range controllerArg.State.Sessions.Changes(published.Records, deepEqualValues[core.SessionRecord]) {
+						if record == nil || !record.State.IsActive() {
+							conversationProjections.forget(id)
+						} else if before := controllerArg.State.Sessions.GetShared(id); before == nil || !before.State.IsActive() {
+							if tail := published.Transcripts.GetShared(id); tail != nil {
+								conversationProjections.enqueue(tail)
+							}
 						}
 					}
-				}
-				for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
-					if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
-						conversationProjections.enqueue(tail.Materialized())
-					} else {
-						conversationProjections.forget(id)
+					for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
+						if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
+							conversationProjections.enqueue(tail)
+						} else {
+							conversationProjections.forget(id)
+						}
 					}
 				}
 				transcripts = published.Transcripts
@@ -353,11 +385,13 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				if state, found := daemonRuntime.SessionState(projected.sessionID); found {
 					sessionActive = state.IsActive()
 				}
-				if !sessionActive {
+				if !sessionActive && projected.demandGeneration == activeDemandGen && activeDemandGen != 0 {
 					conversationProjections.forget(projected.sessionID)
 				}
-				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive); finished {
-					daemonRuntime.installBrowserConversation(sessionID, key, transcript)
+				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive && activeDemandGen != 0 && projected.demandGeneration == activeDemandGen); finished {
+					if retryTail := daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration); retryTail != nil {
+						conversationProjections.retryAfterRejection(sessionID, key, retryTail)
+					}
 				}
 				// SessionManagerUpdates has a synchronous pending fast
 				// path. Yield after each completion so a hot stream of
@@ -493,7 +527,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					case accepted:
 						outcome = server.AcceptedOutcome()
 					case !known:
-						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusable(fmt.Sprintf("no target named %s is configured", targetID))}
+						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no target named %s is configured", targetID)}
 					default:
 						outcome = server.ActionOutcomeFailed{Reference: "capacity-poller"}
 					}
@@ -512,7 +546,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					if known {
 						outcome = server.AcceptedOutcome()
 					} else {
-						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusable(fmt.Sprintf("no enabled profile named %s is configured", profileID))}
+						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no enabled profile named %s is configured", profileID)}
 					}
 					if !request.Reply.Send(outcome) {
 						slog.Debug("phone quota refresh reply dropped after client disconnect", "profile_id", profileID)
@@ -619,18 +653,18 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				default:
 					actionReplies.accept(actionID, action, reply)
 				}
-				noticeAction := ""
+				noticeAction := phoneNoticeNone
 				switch action.(type) {
 				case server.ControllerActionSetConfig:
-					noticeAction = "Configuration change"
+					noticeAction = phoneNoticeConfigurationChange
 				case server.ControllerActionInterruptTurn, server.ControllerActionInterruptAll:
-					noticeAction = "Cancellation"
+					noticeAction = phoneNoticeCancellation
 				case server.ControllerActionCancelShell:
-					noticeAction = "Shell cancellation"
+					noticeAction = phoneNoticeShellCancellation
 				case server.ControllerActionRemoveQueuedPrompt:
-					noticeAction = "Queued prompt removal"
+					noticeAction = phoneNoticeQueuedPromptRemoval
 				case server.ControllerActionRespondElicitation:
-					noticeAction = "Answer"
+					noticeAction = phoneNoticeAnswer
 				default:
 				}
 				lifecycleFailurePrefix := ""
@@ -865,8 +899,8 @@ type phoneActionSpawn struct {
 	upgradeWork    *core.UpgradeWork
 	admissionReply *async.OneshotSender[server.ActionOutcome]
 	// noticeAction names the action in the conversation notice of its
-	// failure; empty for an action that records none.
-	noticeAction string
+	// failure; phoneNoticeNone for an action that records none.
+	noticeAction phoneNoticeAction
 	// lifecycleFailurePrefix is the prefix a failed close records, or empty.
 	lifecycleFailurePrefix string
 	sessions               sessionruntime.SessionManagerControl
@@ -918,11 +952,12 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 				reason:  failure.reason,
 			}, spawn.lifecycleFailurePrefix)
 		}
-		var noticeSession, noticeText string
-		notices := failure != nil && spawn.noticeAction != "" && spawn.sessionID != nil
+		var noticeSession string
+		var noticeWords l10n.Message
+		notices := failure != nil && spawn.noticeAction != phoneNoticeNone && spawn.sessionID != nil
 		if notices {
 			noticeSession = *spawn.sessionID
-			noticeText = failure.conversationNotice(spawn.noticeAction, spawn.actionID)
+			noticeWords = failure.conversationNotice(spawn.noticeAction, spawn.actionID)
 		}
 		// Commit the notice's identity before the action result
 		// becomes visible, so a following action cannot leave
@@ -930,7 +965,7 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 		pendingNotice := false
 		if notices {
 			persisted, joinErr := core.SpawnBlocking(func() error {
-				_, err := store.EnqueueSessionNotice(noticeSession, noticeText)
+				_, err := store.EnqueueSessionNoticeOf(noticeSession, noticeWords)
 				return err
 			}).Join(context.Background())
 			switch {
@@ -958,7 +993,7 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 					if err != nil {
 						return err
 					}
-					_, err = session.Submit(actionCtx, commandID, core.RelayCommandRecordNotice{Text: noticeText})
+					_, err = session.Submit(actionCtx, commandID, core.RecordNoticeOf(noticeWords))
 					return err
 				}()
 				if recorded != nil {

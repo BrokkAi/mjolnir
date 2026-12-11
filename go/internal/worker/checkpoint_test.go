@@ -1,7 +1,7 @@
 // Port of the recovery_tests of mj-worker/src/checkpoint.rs
 // (`cfg(all(test, unix))`).
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

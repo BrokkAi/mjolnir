@@ -1,4 +1,6 @@
-// The `cfg(unix)` inode check of mj-worker/src/exit_record.rs's tests.
+// The `cfg(unix)` inode check of mj-worker/src/exit_record.rs's tests: a
+// Unix file's identity is its inode (exit_record_windows_test.go has the
+// Windows file index).
 
 //go:build unix
 

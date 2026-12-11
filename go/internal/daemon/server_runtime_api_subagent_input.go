@@ -182,7 +182,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 		state := &loaded.State
 		sender, found := state.Sessions.Get(senderSessionID)
 		if !found {
-			return authorization{}, core.RefusalUnusable(fmt.Sprintf("sender session %s does not exist", senderSessionID))
+			return authorization{}, core.RefusalUnusablef("sender session %s does not exist", senderSessionID)
 		}
 		targetID, err := resolveSessionTarget(state, targetResolutionScopeAgentPeer{}, requestedTargetID)
 		if err != nil {
@@ -214,14 +214,14 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 			return authorization{}, err
 		}
 		if relation != nil && relation.Kind.IsHiddenFromAgents() {
-			return authorization{}, core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedTargetID))
+			return authorization{}, core.RefusalUnusablef("target session %s does not exist or was destroyed", requestedTargetID)
 		}
 		target, found := state.Sessions.Get(targetID)
 		if !found {
-			return authorization{}, core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedTargetID))
+			return authorization{}, core.RefusalUnusablef("target session %s does not exist or was destroyed", requestedTargetID)
 		}
 		if senderSessionID == targetID {
-			return authorization{}, core.RefusalUnusable("a session cannot send a message to itself")
+			return authorization{}, core.RefusalUnusablef("a session cannot send a message to itself")
 		}
 		ownChild := false
 		if state.IsSubagentSession(targetID) {
@@ -242,19 +242,19 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 			switch core.Admit(target.State, ownChild, managedChild, moving) {
 			case core.AdmissionAllowed:
 			case core.AdmissionDestroyed:
-				return authorization{}, core.RefusalPrecondition("target session was destroyed and cannot receive messages")
+				return authorization{}, core.RefusalPreconditionf("target session was destroyed and cannot receive messages")
 			case core.AdmissionStopped:
-				return authorization{}, core.RefusalPrecondition("target session is stopped (suspended); resume it before sending a message")
+				return authorization{}, core.RefusalPreconditionf("target session is stopped (suspended); resume it before sending a message")
 			case core.AdmissionUnavailable:
-				suffix := ""
+				stateName := sessionStateVariantName(target.State)
 				switch target.State {
 				case core.SessionStateError, core.SessionStateLost:
-					suffix = ". An error or lost session cannot be re-prompted; close a failed child and spawn a replacement if needed."
+					return authorization{}, core.RefusalPreconditionf("target session is %s and cannot receive messages. An error or lost session cannot be re-prompted; close a failed child and spawn a replacement if needed.", stateName)
 				case core.SessionStateStartupCleanup, core.SessionStateClosing:
-					suffix = ". Wait for cleanup to finish (check list_agents with child_session_id) before replacing it."
+					return authorization{}, core.RefusalPreconditionf("target session is %s and cannot receive messages. Wait for cleanup to finish (check list_agents with child_session_id) before replacing it.", stateName)
 				default:
+					return authorization{}, core.RefusalPreconditionf("target session is %s and cannot receive messages", stateName)
 				}
-				return authorization{}, core.RefusalPrecondition(fmt.Sprintf("target session is %s and cannot receive messages%s", sessionStateVariantName(target.State), suffix))
 			}
 		}
 		return authorization{target: &authorized{
@@ -1128,16 +1128,16 @@ func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, r
 	}
 	if state.Sessions.ContainsKey(requestedID) {
 		if !human && hiddenFromAgents(requestedID) {
-			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+			return "", core.RefusalUnusablef("target session %s does not exist or was destroyed", requestedID)
 		}
 		if ownScope && !isOwnWorkerChild(requestedID) {
-			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+			return "", core.RefusalUnusablef("target session %s does not exist or was destroyed", requestedID)
 		}
 		return requestedID, nil
 	}
 
 	if len(requestedID) < minSessionIDPrefixLength {
-		return "", core.RefusalUnusable(fmt.Sprintf("session id must be a full id or a prefix of at least %d hexadecimal characters", minSessionIDPrefixLength))
+		return "", core.RefusalUnusablef("session id must be a full id or a prefix of at least %d hexadecimal characters", minSessionIDPrefixLength)
 	}
 
 	isHex := func(text string) bool {
@@ -1193,20 +1193,20 @@ func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, r
 	case len(permittedMatches) == 0 && len(refusedMatches) == 1:
 		switch refusedMatches[0] {
 		case refusedSelf:
-			return "", core.RefusalUnusable("a session cannot send a message to itself")
+			return "", core.RefusalUnusablef("a session cannot send a message to itself")
 		case refusedForeignSubagent:
-			return "", core.RefusalUnusable("a session cannot message another session's sub-agent")
+			return "", core.RefusalUnusablef("a session cannot message another session's sub-agent")
 		}
 		panic("all refused prefix matches have a refusal kind")
 	case len(permittedMatches) == 0:
-		return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+		return "", core.RefusalUnusablef("target session %s does not exist or was destroyed", requestedID)
 	}
 	candidates := make([]string, 0, len(permittedMatches))
 	for _, match := range permittedMatches {
 		candidates = append(candidates, fmt.Sprintf("%s (%s)", match.id, core.RustDebugString(match.record.MessageName())))
 	}
-	return "", core.RefusalUnusable(fmt.Sprintf("session id prefix %s is ambiguous; matching sessions: %s",
-		core.RustDebugString(requestedID), strings.Join(candidates, ", ")))
+	return "", core.RefusalUnusablef("session id prefix %s is ambiguous; matching sessions: %s",
+		core.RustDebugString(requestedID), strings.Join(candidates, ", "))
 }
 
 // isASCIIHexDigit is `u8::is_ascii_hexdigit`.

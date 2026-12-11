@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 // Port of mj-worker/src/acp/muse_tests.rs.
 
@@ -284,6 +284,7 @@ func containsString(list []string, value string) bool {
 // Hard-won: c5deb2a: Older Muse containers stopped working after upgrades when their adapter withheld MCP servers.
 // Hard-won: 46a1cb7a5: standing guidance advertised tools withheld by the adapter.
 func TestMuseSessionsReceiveMcpServersAndSaySoWhenTheHostWithholdsThem(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	opened := openMuse(t, "granted")
 	if opened.outcome != nil {
 		t.Fatal(opened.outcome)

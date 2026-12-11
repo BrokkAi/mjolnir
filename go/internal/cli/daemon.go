@@ -49,6 +49,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -72,11 +73,11 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		return execInContainer(ctx, args, interactive)
 	}
 	if placement.Host == nil {
-		return false, errors.New("[daemon] host is required for SSH placement")
+		return false, l10n.Errorf("[daemon] host is required for SSH placement")
 	}
 	host := *placement.Host
 	if strings.HasPrefix(host, "-") {
-		return false, errors.New("[daemon] host cannot be an SSH option")
+		return false, l10n.Errorf("[daemon] host cannot be an SSH option")
 	}
 	instance, hasInstance := placement.RemoteInstance()
 	var instancePointer *string
@@ -85,15 +86,15 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 	}
 	var discoveryError error
 	if slices.Equal(args, []string{"daemon", "status"}) {
-		fmt.Printf("Daemon host: %s\n", host)
+		fmt.Println(l10n.F("Daemon host: %s", host))
 		if hasInstance {
-			fmt.Printf("Daemon instance: %s\n", instance)
+			fmt.Println(l10n.F("Daemon instance: %s", instance))
 		} else {
-			fmt.Println("Daemon instance: the remote's own")
+			fmt.Println(l10n.T("Daemon instance: the remote's own"))
 		}
-		fmt.Printf("Client config: %s\n", core.ConfigPath())
+		fmt.Println(l10n.F("Client config: %s", core.ConfigPath()))
 		this := client.ThisBuild()
-		fmt.Printf("Client build: %s\n", this.Published())
+		fmt.Println(l10n.F("Client build: %s", this.Published()))
 		endpoint, err := client.Discover(ctx, placement, instancePointer, client.DiscoveryIntentExisting)
 		if err != nil {
 			discoveryError = err
@@ -102,10 +103,10 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 			if err != nil {
 				return false, err
 			}
-			fmt.Printf("Daemon build: %s\n", remote.Published())
-			fmt.Printf("Daemon protocol: %d\n", endpoint.ProtocolVersion)
-			fmt.Printf("Client protocol: %d\n", client.ProtocolVersion)
-			fmt.Printf("same_source: %t\n", this.SameSource(remote))
+			fmt.Println(l10n.F("Daemon build: %s", remote.Published()))
+			fmt.Println(l10n.F("Daemon protocol: %d", endpoint.ProtocolVersion))
+			fmt.Println(l10n.F("Client protocol: %d", client.ProtocolVersion))
+			fmt.Printf("same_source: %t\n", this.SameSource(remote)) //l10n:ignore a field name that scripts read
 		}
 	}
 	argv := []string{placement.RemoteCommandOrDefault()}
@@ -118,7 +119,7 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 	if runtime.GOOS == "windows" && !interactive && (!stdoutTTY || !stderrTTY) {
 		status, err = client.RunRemoteForwarded(ctx, placement, host, argv, stdoutTTY, stderrTTY)
 		if err != nil {
-			return false, fmt.Errorf("run SSH command: %w", err)
+			return false, l10n.Errorf("run SSH command: %w", err)
 		}
 	} else {
 		status, err = runRemoteInherited(placement, host, argv, interactive)
@@ -127,8 +128,8 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		}
 	}
 	if status.ExitCode() == 127 {
-		fmt.Fprintf(os.Stderr, "[daemon] remote_command %s was not found on %s; install mj on that host through its own installation channel\n",
-			core.RustDebugString(placement.RemoteCommandOrDefault()), host)
+		fmt.Fprintln(os.Stderr, l10n.F("[daemon] remote_command %s was not found on %s; install mj on that host through its own installation channel",
+			core.RustDebugString(placement.RemoteCommandOrDefault()), host))
 	}
 	if !status.Success() {
 		code := status.ExitCode()
@@ -138,7 +139,7 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		os.Exit(code)
 	}
 	if discoveryError != nil {
-		fmt.Fprintf(os.Stderr, "Daemon build unavailable: %s\n", discoveryError)
+		fmt.Fprintln(os.Stderr, l10n.F("Daemon build unavailable: %s", discoveryError))
 	}
 	return true, nil
 }
@@ -327,6 +328,15 @@ func startupNoticeInterval() time.Duration {
 	return 30 * time.Second
 }
 
+type daemonDialFunc func(context.Context, client.DaemonMetadata) (*client.DaemonClient, error)
+
+func daemonDial(dials []daemonDialFunc) daemonDialFunc {
+	if len(dials) > 0 && dials[0] != nil {
+		return dials[0]
+	}
+	return client.DaemonClientConnect
+}
+
 // daemonStartGuard is the daemon startup lock held exclusively: the only
 // hold under which a client may start, stop or replace the daemon.
 type daemonStartGuard struct {
@@ -375,7 +385,13 @@ func releaseStartLock(lock **core.FileLock) {
 }
 
 // errDaemonRestartCancelled is how cancelled work ends.
-var errDaemonRestartCancelled = errors.New("daemon restart cancelled")
+var errDaemonRestartCancelled error = daemonRestartCancelled{}
+
+// daemonRestartCancelled is the cancellation's error. It words itself when it
+// is read: the variable above is built before the language is chosen.
+type daemonRestartCancelled struct{}
+
+func (daemonRestartCancelled) Error() string { return l10n.T("daemon restart cancelled") }
 
 // runCancellable runs work, which ends with errDaemonRestartCancelled as
 // soon as the caller sets cancelled (nil: it never ends that way). The flag
@@ -461,15 +477,16 @@ func acquireStartGuard(ctx context.Context, path string) (*daemonStartGuard, err
 	return &daemonStartGuard{lock: lock}, nil
 }
 
-func acquireSharedStartGuard(ctx context.Context, path string) (*sharedStartGuard, error) {
-	lock, err := acquireStartLock(ctx, path, true)
+func acquireSharedStartGuard(ctx context.Context, path string, dials ...daemonDialFunc) (*sharedStartGuard, error) {
+	lock, err := acquireStartLock(ctx, path, true, dials...)
 	if err != nil {
 		return nil, err
 	}
 	return &sharedStartGuard{lock: lock}, nil
 }
 
-func acquireStartLock(ctx context.Context, path string, shared bool) (*core.FileLock, error) {
+func acquireStartLock(ctx context.Context, path string, shared bool, dials ...daemonDialFunc) (*core.FileLock, error) {
+	query := func(ctx context.Context) []string { return runningDaemonBlockers(ctx, dials...) }
 	asked := time.Now()
 	prewarmAt := asked.Add(startNoticeDelay - blockerPrewarmLead)
 	noticeAt := asked.Add(startNoticeDelay)
@@ -489,10 +506,10 @@ func acquireStartLock(ctx context.Context, path string, shared bool) (*core.File
 		}
 		now := time.Now()
 		if !now.Before(noticeAt) {
-			startupNotice(sharedHandoffNotice(blockers.refresh(ctx, runningDaemonBlockers)))
+			startupNotice(sharedHandoffNotice(blockers.refresh(ctx, query)))
 			noticeAt = now.Add(startupNoticeInterval())
 		} else if !now.Before(prewarmAt) {
-			blockers.ensureStarted(ctx, runningDaemonBlockers)
+			blockers.ensureStarted(ctx, query)
 		}
 		if err := sleepContext(ctx, client.RetryDelay); err != nil {
 			return nil, err
@@ -510,12 +527,12 @@ func tryStartLock(path string, shared bool) (*core.FileLock, error) {
 	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("open daemon startup lock: %w", err)
+		return nil, l10n.Errorf("open daemon startup lock: %w", err)
 	}
 	locked, err := core.TryLockFile(file, shared)
 	if err != nil {
 		file.Close()
-		return nil, fmt.Errorf("lock daemon startup: %w", err)
+		return nil, l10n.Errorf("lock daemon startup: %w", err)
 	}
 	if !locked {
 		file.Close()
@@ -530,10 +547,10 @@ func tryStartLock(path string, shared bool) (*core.FileLock, error) {
 // nothing), so this client can say it too.
 func sharedHandoffNotice(blockers []string) string {
 	if blockers != nil {
-		return fmt.Sprintf("Mjolnir is waiting for another client to finish the daemon handoff; the running daemon is finishing: %s.",
+		return l10n.F("Mjolnir is waiting for another client to finish the daemon handoff; the running daemon is finishing: %s.",
 			strings.Join(blockers, ", "))
 	}
-	return "Mjolnir is waiting for another client to finish the daemon handoff."
+	return l10n.T("Mjolnir is waiting for another client to finish the daemon handoff.")
 }
 
 // daemonWasReplaced is whether the daemon identified by instanceID has
@@ -553,12 +570,12 @@ func daemonWasReplaced(ctx context.Context, instanceID string) bool {
 
 // runningDaemonBlockers is what the running daemon, if any, reports as
 // holding a handoff open; nil when it reports nothing.
-func runningDaemonBlockers(ctx context.Context) []string {
+func runningDaemonBlockers(ctx context.Context, dials ...daemonDialFunc) []string {
 	metadata, err := client.ReadMetadataAny()
 	if err != nil {
 		return nil
 	}
-	return upgradeBlockers(ctx, &metadata)
+	return upgradeBlockers(ctx, &metadata, dials...)
 }
 
 // loggedPhase: startup phases shorter than this are not logged; longer ones
@@ -703,7 +720,7 @@ func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *
 				if !time.Now().Before(deadline) {
 					switch core.LaunchReadiness(core.ReadinessDeadlineExpired) {
 					case core.ReadinessDecisionFailed:
-						return nil, fmt.Errorf("controller store is still owned by another process after %ds; daemon startup was not attempted",
+						return nil, l10n.Errorf("controller store is still owned by another process after %ds; daemon startup was not attempted",
 							int64(client.StopTimeout/time.Second))
 					default:
 						panic("unreachable")
@@ -746,6 +763,7 @@ func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *
 	launchedAt := time.Now()
 	label := launched.label()
 	slog.Info("launched the daemon", "daemon", label)
+	shown := launched.describe()
 
 	outcome := waitForReadyDaemon(ctx,
 		launched.isAlive,
@@ -777,7 +795,7 @@ func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *
 			return readyLaunch{client: daemon}, nil
 		},
 		func(waited time.Duration) {
-			startupNotice(fmt.Sprintf("Mjolnir daemon %s has been starting for %ds; still waiting.", label, int64(waited/time.Second)))
+			startupNotice(l10n.F("Mjolnir daemon %s has been starting for %ds; still waiting.", shown, int64(waited/time.Second)))
 		},
 	)
 	if admission != nil {
@@ -819,9 +837,9 @@ func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *
 		launched.stopFailedService(ctx)
 		// An engine may still finish an interrupted exec. Keep its
 		// credentials.
-		reason = fmt.Sprintf("Mjolnir daemon %s exited before it was ready", label)
+		reason = l10n.F("Mjolnir daemon %s exited before it was ready", shown)
 	case startupOutcomeStillStarting:
-		reason = startupWaitFailure(label, outcome.lastError, outcome.probePending)
+		reason = startupWaitFailure(shown, outcome.lastError, outcome.probePending)
 	}
 	outputPath, output := launched.outputSinceLaunch(ctx, logPath)
 	return nil, launched.failure(reason, output, outputPath)
@@ -842,12 +860,12 @@ func (r readyLaunch) Close() {
 }
 
 func startupWaitFailure(label string, lastError error, probePending bool) string {
-	reason := fmt.Sprintf("Mjolnir daemon %s is still starting after %ds", label, int64(startTimeout/time.Second))
+	reason := l10n.F("Mjolnir daemon %s is still starting after %ds", label, int64(startTimeout/time.Second))
 	if probePending {
-		reason += ". A readiness probe is still pending"
+		reason += ". " + l10n.T("A readiness probe is still pending")
 	}
 	if lastError != nil {
-		reason += ". Last completed probe failed: " + lastError.Error()
+		reason += ". " + l10n.F("Last completed probe failed: %s", lastError)
 	}
 	return reason
 }
@@ -897,7 +915,7 @@ func writeLauncherMetadata(metadata *client.DaemonMetadata) error {
 	path := client.MetadataPath()
 	parent := filepath.Dir(path)
 	if parent == path {
-		return errors.New("container daemon metadata path has no parent")
+		return errors.New("container daemon metadata path has no parent") //l10n:ignore invariant: daemon.json always has a directory
 	}
 	if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
 		return err
@@ -909,7 +927,7 @@ func writeLauncherMetadata(metadata *client.DaemonMetadata) error {
 	}
 	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("create %s: %w", temporary, err)
+		return l10n.Errorf("create %s: %w", temporary, err)
 	}
 	if _, err := file.Write(body); err != nil {
 		file.Close()
@@ -925,11 +943,11 @@ func writeLauncherMetadata(metadata *client.DaemonMetadata) error {
 	if runtime.GOOS == "windows" {
 		// Windows does not replace an existing destination with rename.
 		if err := client.RemoveFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("replace daemon metadata %s: %w", path, err)
+			return l10n.Errorf("replace daemon metadata %s: %w", path, err)
 		}
 	}
 	if err := os.Rename(temporary, path); err != nil {
-		return fmt.Errorf("publish daemon metadata %s: %w", path, err)
+		return l10n.Errorf("publish daemon metadata %s: %w", path, err)
 	}
 	return nil
 }
@@ -1015,7 +1033,7 @@ func loadDaemonConfig(ctx context.Context) (core.DaemonConfig, error) {
 func daemonRunsThisBuild(identity *client.DaemonIdentity) (*bool, error) {
 	daemon, err := client.BuildIdentityParse(identity.BuildVersion)
 	if err != nil {
-		return nil, fmt.Errorf("parse daemon build version: %w", err)
+		return nil, l10n.Errorf("parse daemon build version: %w", err)
 	}
 	this := client.ThisBuild()
 	var runs bool
@@ -1078,7 +1096,7 @@ func (p *preparedDaemonLaunch) resolve(ctx context.Context, discover hostLoginDi
 			return discovered{environment, found, err}
 		}).Join(ctx)
 		if joinErr != nil {
-			return fmt.Errorf("prepare host daemon login environment task failed: %w", joinErr)
+			return fmt.Errorf("prepare host daemon login environment task failed: %w", joinErr) //l10n:ignore internal failure of a helper goroutine, never a condition a person causes
 		}
 		if result.err != nil {
 			return result.err
@@ -1113,7 +1131,7 @@ func hostDaemonLoginEnvironment() (environment map[string]string, found bool, er
 	if restoreDaemonLogin(id || bashEnv, configDir || dataDir, clientInSession) {
 		environment, err := harnessinstall.Discover()
 		if err != nil {
-			return nil, false, fmt.Errorf("restore account login environment for the daemon: %w", err)
+			return nil, false, l10n.Errorf("restore account login environment for the daemon: %w", err)
 		}
 		return environment, true, nil
 	}
@@ -1208,9 +1226,9 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 		if resolved.reason != nil {
 			engine, ok := daemon.Runtime.Engine()
 			if !ok {
-				engine = "a container"
+				engine = l10n.T("a container")
 			}
-			startupNotice(fmt.Sprintf("Settings run the Mjolnir daemon in %s, but %s. It runs on this computer instead.", engine, *resolved.reason))
+			startupNotice(l10n.F("Settings run the Mjolnir daemon in %s, but %s. It runs on this computer instead.", engine, *resolved.reason))
 		}
 	case configuredPlacementContainer:
 		launched, err := launchContainerDaemon(ctx, resolved.spec, priorUnpublished)
@@ -1227,7 +1245,7 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 		}
 	}
 	if launchIDArg == nil {
-		return nil, errors.New("host launch has no admission lock")
+		return nil, errors.New("host launch has no admission lock") //l10n:ignore invariant: a host launch always has its admission
 	}
 	launchID := *launchIDArg
 	if prepared.loginEnvironment == nil {
@@ -1567,13 +1585,13 @@ func probeUserManagerWithTimeout(environment map[string]string, timeout time.Dur
 	output, err := runSystemdCommand(userSystemctl(environment, "--user", "show-environment"), timeout, "systemd command")
 	switch {
 	case err != nil:
-		return fmt.Errorf("start user manager probe: %w", err)
+		return fmt.Errorf("start user manager probe: %w", err) //l10n:ignore only logged: the probe result goes to the log
 	case output.Status == nil:
 		// Bound only the live bus probe; daemon startup has its own
 		// readiness wait.
-		return errors.New("user manager probe timed out")
+		return errors.New("user manager probe timed out") //l10n:ignore only logged: the probe result goes to the log
 	case !output.Status.Success():
-		return fmt.Errorf("user manager probe exited %s", client.ExitStatusDisplay(output.Status))
+		return fmt.Errorf("user manager probe exited %s", client.ExitStatusDisplay(output.Status)) //l10n:ignore only logged: the probe result goes to the log
 	}
 	return nil
 }
@@ -1593,11 +1611,11 @@ func probeSystemdOomSupport(systemdRun string, environment map[string]string) sy
 		}
 		managerVersion, err := systemdVersion(manager, false)
 		if err != nil {
-			return systemdOomSupport{}, fmt.Errorf("read user manager version: %w", err)
+			return systemdOomSupport{}, fmt.Errorf("read user manager version: %w", err) //l10n:ignore only logged
 		}
 		clientVersion, err := systemdVersion(runClient, true)
 		if err != nil {
-			return systemdOomSupport{}, fmt.Errorf("read systemd-run version: %w", err)
+			return systemdOomSupport{}, fmt.Errorf("read systemd-run version: %w", err) //l10n:ignore only logged
 		}
 		version := min(managerVersion, clientVersion)
 		return systemdOomSupport{
@@ -1622,19 +1640,19 @@ func systemdVersion(command *exec.Cmd, isClient bool) (uint32, error) {
 		return 0, err
 	}
 	if output.Status == nil {
-		return 0, errors.New("systemd version query timed out")
+		return 0, errors.New("systemd version query timed out") //l10n:ignore only logged
 	}
 	if !output.Status.Success() {
-		return 0, fmt.Errorf("systemd version query exited %s", client.ExitStatusDisplay(output.Status))
+		return 0, fmt.Errorf("systemd version query exited %s", client.ExitStatusDisplay(output.Status)) //l10n:ignore only logged
 	}
 	if !utf8.Valid(output.Stdout) {
-		return 0, errors.New("systemd version is not UTF-8")
+		return 0, errors.New("systemd version is not UTF-8") //l10n:ignore only logged
 	}
 	text := string(output.Stdout)
 	if isClient {
 		stripped, ok := strings.CutPrefix(text, "systemd ")
 		if !ok {
-			return 0, errors.New("unexpected systemd-run version")
+			return 0, errors.New("unexpected systemd-run version") //l10n:ignore only logged
 		}
 		text = stripped
 	}
@@ -1642,7 +1660,7 @@ func systemdVersion(command *exec.Cmd, isClient bool) (uint32, error) {
 	digits := len(text) - len(strings.TrimLeft(text, "0123456789"))
 	version, err := strconv.ParseUint(text[:digits], 10, 32)
 	if err != nil {
-		return 0, fmt.Errorf("unrecognized systemd version: %w", err)
+		return 0, fmt.Errorf("unrecognized systemd version: %w", err) //l10n:ignore only logged
 	}
 	return uint32(version), nil
 }
@@ -1657,7 +1675,7 @@ func prepareDaemonLog(path string) error {
 	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("open daemon log %s: %w", path, err)
+		return l10n.Errorf("open daemon log %s: %w", path, err)
 	}
 	defer file.Close()
 	info, err := file.Stat()
@@ -1666,7 +1684,7 @@ func prepareDaemonLog(path string) error {
 	}
 	if mode := info.Mode().Perm(); mode&0o077 != 0 {
 		if err := file.Chmod(mode &^ 0o077); err != nil {
-			return fmt.Errorf("restrict daemon log permissions %s: %w", path, err)
+			return l10n.Errorf("restrict daemon log permissions %s: %w", path, err)
 		}
 	}
 	return nil
@@ -1812,7 +1830,7 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 		args = append(args, "-p", "UnsetEnvironment="+name)
 	}
 	if waiter.Dir == "" {
-		return nil, errors.New("daemon waiter has no working directory")
+		return nil, errors.New("daemon waiter has no working directory") //l10n:ignore invariant: the waiter command always has a directory
 	}
 	args = append(args, "--working-directory="+waiter.Dir)
 	absoluteLog, err := core.AbsolutePath(logPath)
@@ -1944,7 +1962,7 @@ func queryServiceStateWithTimeout(environment map[string]string, unit string, ti
 			return nil, errors.New(strings.TrimSpace(stderr))
 		}
 		if reason := probeUserManager(environment); reason != nil {
-			return nil, fmt.Errorf("%w; systemctl: %s", reason, strings.TrimSpace(stderr))
+			return nil, fmt.Errorf("%w; systemctl: %s", reason, strings.TrimSpace(stderr)) //l10n:ignore only logged
 		}
 		return nil, nil
 	}
@@ -2014,7 +2032,7 @@ func retireLegacyNode() {
 func randomToken() (string, error) {
 	bytes := make([]byte, 32)
 	if _, err := rand.Read(bytes); err != nil {
-		return "", fmt.Errorf("generate the daemon token: %v", err)
+		return "", l10n.Errorf("generate the daemon token: %v", err)
 	}
 	return core.LowerHex(bytes), nil
 }
@@ -2029,7 +2047,7 @@ func pingDaemon(ctx context.Context, daemon *client.DaemonClient) error {
 		return err
 	}
 	if _, ok := reply.(client.DaemonReplyPong); !ok {
-		return fmt.Errorf("unexpected startup reply %s", client.DaemonReplyDebug(reply))
+		return l10n.Errorf("unexpected startup reply %s", client.DaemonReplyDebug(reply))
 	}
 	return nil
 }
@@ -2059,7 +2077,7 @@ func (b daemonBuild) daemonIsNewer() bool {
 func daemonBuildOf(metadata *client.DaemonMetadata, placement *client.DaemonPlacement) (daemonBuild, error) {
 	daemon, err := client.BuildIdentityParse(metadata.BuildVersion)
 	if err != nil {
-		return daemonBuild{}, fmt.Errorf("parse daemon build version: %w", err)
+		return daemonBuild{}, l10n.Errorf("parse daemon build version: %w", err)
 	}
 	this := client.ThisBuild()
 	// A daemon in a container runs the image's `mj`, whose file times are
@@ -2087,7 +2105,7 @@ func daemonBuildNotice(metadata *client.DaemonMetadata, decision string) string 
 	if build, err := client.BuildIdentityParse(metadata.BuildVersion); err == nil {
 		daemon = build.Describe()
 	}
-	return fmt.Sprintf("The running daemon is build %s; this client is build %s. %s", daemon, client.ThisBuild().Describe(), decision)
+	return l10n.F("The running daemon is build %s; this client is build %s. %s", daemon, client.ThisBuild().Describe(), decision)
 }
 
 // keptDaemonNoticeSaid is whether keptDaemonNotice has spoken.
@@ -2099,8 +2117,6 @@ var keptDaemonNoticeSaid atomic.Bool
 func keptDaemonNotice(message string) {
 	if !keptDaemonNoticeSaid.Swap(true) {
 		startupNotice(message)
-	} else {
-		slog.Info(message)
 	}
 }
 
@@ -2187,13 +2203,11 @@ func matchingContainerOwner(metadata *client.DaemonMetadata) (*client.ContainerD
 }
 
 func missingContainerOwnerReason(err error) string {
-	detail := ""
+	record := l10n.T("daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record.")
 	if err != nil {
-		detail = " (" + err.Error() + ")"
+		record = l10n.F("daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record (%s).", err)
 	}
-	return "daemon.json records a container daemon (pid: 0) without a matching daemon-container.json " +
-		"owner record" + detail + ". Mjolnir cannot verify whether it exited. Verify that no container " +
-		"daemon is running, then run `mj daemon stop --force` to clear the stale record."
+	return record + " " + l10n.T("Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.")
 }
 
 func probeDaemonRelease(ctx context.Context, metadata *client.DaemonMetadata) (daemonRelease, error) {
@@ -2241,12 +2255,16 @@ func probeDaemonRelease(ctx context.Context, metadata *client.DaemonMetadata) (d
 	panic(fmt.Sprintf("unclassified container daemon status %v", status.kind))
 }
 
-const unreadableContainerOwnerRecovery = "Verify that no container daemon is running, then run `mj daemon stop --force` to clear the unreadable daemon-container.json"
+// unreadableContainerOwnerError is the refusal to go on past a
+// daemon-container.json that cannot be read, with what to do about it.
+func unreadableContainerOwnerError(cause error) error {
+	return l10n.Errorf("Verify that no container daemon is running, then run `mj daemon stop --force` to clear the unreadable daemon-container.json: %w", cause)
+}
 
 func unpublishedContainer(ctx context.Context) (existingDaemon, error) {
 	record, err := client.ReadContainerOwner()
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", unreadableContainerOwnerRecovery, err)
+		return nil, unreadableContainerOwnerError(err)
 	}
 	if record == nil {
 		return existingDaemonAbsent{}, nil
@@ -2281,10 +2299,10 @@ func decideExistingDaemon(ctx context.Context) (existingDaemon, error) {
 		if _, stopped := client.DaemonNotRunningOf(err); !stopped {
 			guard, guardErr := controller.ControllerStoreGuardTryAcquire()
 			if guardErr != nil {
-				return nil, fmt.Errorf("check controller ownership after failing to read daemon.json: %w", guardErr)
+				return nil, l10n.Errorf("check controller ownership after failing to read daemon.json: %w", guardErr)
 			}
 			if guard == nil {
-				return nil, fmt.Errorf("the controller store is owned but daemon.json is unreadable: %w", err)
+				return nil, l10n.Errorf("the controller store is owned but daemon.json is unreadable: %w", err)
 			}
 			guard.Drop()
 		}
@@ -2324,8 +2342,8 @@ func decideExistingDaemon(ctx context.Context) (existingDaemon, error) {
 			return nil, err
 		}
 		if build.daemonIsNewer() {
-			return nil, fmt.Errorf("refusing to replace a newer daemon with this client: %s",
-				daemonBuildNotice(&metadata, "Run the daemon's build instead."))
+			return nil, l10n.Errorf("refusing to replace a newer daemon with this client: %s",
+				daemonBuildNotice(&metadata, l10n.T("Run the daemon's build instead.")))
 		}
 		return existingDaemonReplace{metadata: metadata, placement: placement}, nil
 	}
@@ -2351,7 +2369,7 @@ func decideExistingDaemon(ctx context.Context) (existingDaemon, error) {
 	identity, err := requestDaemonIdentity(ctx, daemon)
 	if err != nil {
 		daemon.Close()
-		return nil, fmt.Errorf("read the running daemon's identity: %w", err)
+		return nil, l10n.Errorf("read the running daemon's identity: %w", err)
 	}
 	placement := daemonPlacement(&metadata, &identity.Placement)
 	build, err := daemonBuildOf(&metadata, &placement)
@@ -2373,7 +2391,7 @@ func decideExistingDaemon(ctx context.Context) (existingDaemon, error) {
 				return nil, err
 			}
 			if build.daemonIsNewer() {
-				return nil, fmt.Errorf("a newer daemon has not completed database initialization: %w", err)
+				return nil, l10n.Errorf("a newer daemon has not completed database initialization: %w", err)
 			}
 			return existingDaemonReplace{metadata: metadata, placement: placement}, nil
 		}
@@ -2399,26 +2417,26 @@ func decideExistingDaemon(ctx context.Context) (existingDaemon, error) {
 		if configuredKnown && (configuredInContainer != runningInContainer || configured != running) {
 			var notice string
 			if configuredInContainer {
-				notice = fmt.Sprintf("Settings run the Mjolnir daemon in container %s; moving it there.", configured)
+				notice = l10n.F("Settings run the Mjolnir daemon in container %s; moving it there.", configured)
 			} else {
-				notice = "Settings run the Mjolnir daemon on this computer; moving it out of its container."
+				notice = l10n.T("Settings run the Mjolnir daemon on this computer; moving it out of its container.")
 			}
 			daemon.Close()
 			return existingDaemonReplace{metadata: metadata, placement: placement, notice: &notice}, nil
 		}
 	case client.DaemonBuildOrderOlder:
-		notice := daemonBuildNotice(&metadata, "This client's build is newer; replacing the daemon.")
+		notice := daemonBuildNotice(&metadata, l10n.T("This client's build is newer; replacing the daemon."))
 		daemon.Close()
 		return existingDaemonReplace{metadata: metadata, placement: placement, notice: &notice}, nil
 	// Same release, protocol and readable store: the older client can use
 	// the newer daemon, and must not replace it.
 	case client.DaemonBuildOrderNewer:
 		keptDaemonNotice(daemonBuildNotice(&metadata,
-			"The daemon's build is newer, so it keeps running and this client uses it."))
+			l10n.T("The daemon's build is newer, so it keeps running and this client uses it.")))
 	case client.DaemonBuildOrderUnknown:
 		keptDaemonNotice(daemonBuildNotice(&metadata,
-			"Mjolnir cannot tell which build is newer, so the daemon keeps running and this "+
-				"client uses it. Run `mj daemon restart` to replace it with this build."))
+			l10n.T("Mjolnir cannot tell which build is newer, so the daemon keeps running and this "+
+				"client uses it. Run `mj daemon restart` to replace it with this build.")))
 	}
 	return existingDaemonUse{daemon: daemon}, nil
 }
@@ -2487,7 +2505,7 @@ func prepareExistingDaemon(ctx context.Context, startup startLockHeld, prepared 
 					"pid", existing.metadata.Pid,
 					"address", existing.metadata.Address.String(),
 					"waited_s", waited)
-				startupNotice(fmt.Sprintf("The Mjolnir daemon at %s has not answered for %ds and is still running; waiting for it to answer or exit.",
+				startupNotice(l10n.F("The Mjolnir daemon at %s has not answered for %ds and is still running; waiting for it to answer or exit.",
 					existing.metadata.Address, waited))
 				noticeAt = time.Now().Add(startupNoticeInterval())
 			}
@@ -2542,7 +2560,7 @@ func requestDaemonIdentity(ctx context.Context, daemon *client.DaemonClient) (cl
 	if identity, ok := reply.(client.DaemonReplyIdentity); ok {
 		return identity.Identity, nil
 	}
-	return client.DaemonIdentity{}, fmt.Errorf("unexpected daemon identity reply %s", client.DaemonReplyDebug(reply))
+	return client.DaemonIdentity{}, l10n.Errorf("unexpected daemon identity reply %s", client.DaemonReplyDebug(reply))
 }
 
 func containerDaemonMayBeAlive(ctx context.Context, runtime core.DaemonRuntime, id string) bool {
@@ -2579,7 +2597,7 @@ func adoptContainerDaemon(ctx context.Context, record *client.ContainerDaemonRec
 			return requestDaemonIdentity(ctx, daemon)
 		},
 		func(waited time.Duration) {
-			startupNotice(fmt.Sprintf("Mjolnir daemon container %s has been starting for %ds; still waiting.",
+			startupNotice(l10n.F("Mjolnir daemon container %s has been starting for %ds; still waiting.",
 				record.ContainerName, int64(waited/time.Second)))
 		},
 	)
@@ -2608,17 +2626,32 @@ func adoptContainerDaemon(ctx context.Context, record *client.ContainerDaemonRec
 	case startupOutcomeExited:
 		return containerAdoptionExited, nil
 	case startupOutcomeStillStarting:
-		return 0, errors.New(startupWaitFailure("container "+record.ContainerName, outcome.lastError, outcome.probePending))
+		return 0, errors.New(startupWaitFailure(l10n.F("container %s", record.ContainerName), outcome.lastError, outcome.probePending))
 	}
 	panic(fmt.Sprintf("unclassified startup outcome %v", outcome.kind))
 }
 
+// configChange is what stopping the running daemon is for: a restart, or a
+// replacement by another build.
+type configChange int
+
+const (
+	configChangeRestart configChange = iota
+	configChangeReplace
+)
+
 // ensureConfigLoads refuses to stop a daemon when the one that would replace
 // it cannot read the configuration and would exit at startup, leaving the
-// instance stopped. action finishes "The Mjolnir daemon was not ...".
-func ensureConfigLoads(configPath, action string) error {
+// instance stopped. change says which of the two the refusal is for.
+func ensureConfigLoads(configPath string, change configChange) error {
 	if _, err := core.ConfigLoadFrom(configPath); err != nil {
-		return fmt.Errorf("%s. The Mjolnir daemon was not %s; fix the configuration and try again.", err, action)
+		switch change {
+		case configChangeRestart:
+			return l10n.Errorf("%s. The Mjolnir daemon was not restarted; fix the configuration and try again.", err)
+		case configChangeReplace:
+			return l10n.Errorf("%s. The Mjolnir daemon was not replaced; fix the configuration and try again.", err)
+		}
+		panic("unclassified configuration change")
 	}
 	return nil
 }
@@ -2719,7 +2752,7 @@ stopping:
 				stopped = true
 				break stopping
 			case ownerErr != nil:
-				return false, fmt.Errorf("%s: %w", unreadableContainerOwnerRecovery, ownerErr)
+				return false, unreadableContainerOwnerError(ownerErr)
 			}
 			free, err := fencedStoreIsFree()
 			if err != nil {
@@ -2741,7 +2774,7 @@ stopping:
 					return false, err
 				}
 			case core.StopProbeDecisionReportStillRunning:
-				return false, errors.New("daemon store is still owned after the stop deadline")
+				return false, l10n.Errorf("daemon store is still owned after the stop deadline")
 			default:
 				panic("unreachable")
 			}
@@ -2782,12 +2815,12 @@ func cleanupLaunchFiles() error {
 				continue
 			}
 			if err != nil {
-				return fmt.Errorf("open old daemon waiter lock: %w", err)
+				return l10n.Errorf("open old daemon waiter lock: %w", err)
 			}
 			locked, err := core.TryLockFile(file, false)
 			if err != nil {
 				_ = file.Close()
-				return fmt.Errorf("lock old daemon waiter: %w", err)
+				return l10n.Errorf("lock old daemon waiter: %w", err)
 			}
 			if !locked {
 				_ = file.Close()
@@ -2801,7 +2834,7 @@ func cleanupLaunchFiles() error {
 				return err
 			}
 		} else if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("remove stale daemon admission %s: %w", path, err)
+			return l10n.Errorf("remove stale daemon admission %s: %w", path, err)
 		}
 	}
 	return nil
@@ -2867,22 +2900,22 @@ func createLaunchAdmission() (*launchAdmission, error) {
 	path := layout.DaemonLaunchLock(id)
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("create daemon launch lock: %w", err)
+		return nil, l10n.Errorf("create daemon launch lock: %w", err)
 	}
 	locked, err := core.TryLockFile(file, false)
 	if err != nil {
 		_ = file.Close()
-		return nil, fmt.Errorf("lock daemon launch admission: %w", err)
+		return nil, l10n.Errorf("lock daemon launch admission: %w", err)
 	}
 	if !locked {
 		_ = file.Close()
-		return nil, errors.New("lock daemon launch admission: try_lock failed because the operation would block")
+		return nil, l10n.Errorf("lock daemon launch admission: try_lock failed because the operation would block")
 	}
 	lock := core.NewFileLock(file)
 	waiter, err := os.OpenFile(layout.DaemonLaunchWaiterLock(id), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
 		dropFileLock(lock)
-		return nil, fmt.Errorf("create daemon launch waiter lock: %w", err)
+		return nil, l10n.Errorf("create daemon launch waiter lock: %w", err)
 	}
 	_ = waiter.Close()
 	return &launchAdmission{id: id, path: path, lock: lock}, nil
@@ -2896,7 +2929,7 @@ func (a *launchAdmission) clear() error {
 		return err
 	}
 	if err := os.Remove(a.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove daemon launch lock: %w", err)
+		return l10n.Errorf("remove daemon launch lock: %w", err)
 	}
 	return nil
 }
@@ -2923,7 +2956,7 @@ func waitForExitWaiter(ctx context.Context, id string, callerCancelled *atomic.B
 	if errors.Is(err, fs.ErrNotExist) {
 		file = nil
 	} else if err != nil {
-		return fmt.Errorf("open daemon exit waiter lock: %w", err)
+		return l10n.Errorf("open daemon exit waiter lock: %w", err)
 	}
 	observation := core.StopObservationExitedWaiterGone
 	if file != nil {
@@ -2931,10 +2964,10 @@ func waitForExitWaiter(ctx context.Context, id string, callerCancelled *atomic.B
 		switch {
 		case err != nil:
 			_ = file.Close()
-			return fmt.Errorf("lock daemon exit waiter: %w", err)
+			return l10n.Errorf("lock daemon exit waiter: %w", err)
 		case locked:
 			if err := releaseFileLock(core.NewFileLock(file)); err != nil {
-				return fmt.Errorf("unlock daemon exit waiter: %w", err)
+				return l10n.Errorf("unlock daemon exit waiter: %w", err)
 			}
 			file = nil
 		default:
@@ -2950,9 +2983,9 @@ func waitForExitWaiter(ctx context.Context, id string, callerCancelled *atomic.B
 	}
 	pid, _ := os.ReadFile(path)
 	if waiter := strings.TrimSpace(core.LossyUTF8(pid)); waiter == "" {
-		fmt.Fprintln(os.Stderr, "waiting for the daemon exit waiter to finish")
+		fmt.Fprintln(os.Stderr, l10n.T("waiting for the daemon exit waiter to finish"))
 	} else {
-		fmt.Fprintf(os.Stderr, "waiting for the daemon exit waiter (pid %s) to finish\n", waiter)
+		fmt.Fprintln(os.Stderr, l10n.F("waiting for the daemon exit waiter (pid %s) to finish", waiter))
 	}
 	lock, err := core.AcquireFileLockCancellable(file, func() bool {
 		return ctx.Err() != nil || callerCancelled != nil && callerCancelled.Load()
@@ -2973,9 +3006,9 @@ func isDaemonNotRunning(err error) bool {
 func clearUnreadableContainerOwner() error {
 	path := client.ContainerOwnerPath()
 	if err := client.RemoveFile(path); err != nil {
-		return fmt.Errorf("remove %s: %w", path, err)
+		return l10n.Errorf("remove %s: %w", path, err)
 	}
-	fmt.Fprintf(os.Stderr, "Cleared the unreadable container daemon record in %s.\n", path)
+	fmt.Fprintln(os.Stderr, l10n.F("Cleared the unreadable container daemon record in %s.", path))
 	return nil
 }
 
@@ -3034,7 +3067,7 @@ func restartDaemonCancellableWith(ctx context.Context, cancelled *atomic.Bool, d
 	}
 	// A daemon that cannot read its configuration exits at once. Find that
 	// out while the old one still runs.
-	if err := ensureConfigLoads(core.ConfigPath(), "restarted"); err != nil {
+	if err := ensureConfigLoads(core.ConfigPath(), configChangeRestart); err != nil {
 		return RestartedDaemon{}, err
 	}
 	startup, err := runCancellable(ctx, cancelled, func(ctx context.Context) (*daemonStartGuard, error) {
@@ -3083,9 +3116,9 @@ func restartDaemonCancellableWith(ctx context.Context, cancelled *atomic.Bool, d
 			}
 			if build.daemonIsNewer() {
 				return RestartedDaemon{}, errors.New(daemonBuildNotice(&metadata,
-					"The daemon's build is newer, so it was not restarted. Run `mj daemon "+
+					l10n.T("The daemon's build is newer, so it was not restarted. Run `mj daemon "+
 						"restart` from the daemon's build, or run `mj daemon stop` first to "+
-						"start this older build instead."))
+						"start this older build instead.")))
 			}
 			if err := runCancellableStep(ctx, cancelled, func(ctx context.Context) error {
 				return ensureContainerOwnerRecorded(ctx, held, &metadata, &identity.Placement)
@@ -3144,7 +3177,7 @@ func restartVerdict(pid uint32, identity *client.DaemonIdentity, runsThisBuild *
 		if build, err := client.BuildIdentityParse(identity.BuildVersion); err == nil {
 			daemon = build.Describe()
 		}
-		return RestartedDaemon{}, fmt.Errorf("Mjolnir daemon %d runs build %s, not this build (%s). "+
+		return RestartedDaemon{}, l10n.Errorf("Mjolnir daemon %d runs build %s, not this build (%s). "+
 			"Another attached client started it. Close clients from the "+
 			"previous build, then run `mj daemon restart` again.",
 			pid, daemon, client.ThisBuild().Describe())
@@ -3376,6 +3409,8 @@ type daemonServiceUnit struct {
 	environment map[string]string
 }
 
+// label names the launched daemon in the log, in English; describe names it
+// for a person.
 func (d *launchedDaemon) label() string {
 	if d.container != nil {
 		return "container " + d.container.containerName
@@ -3387,6 +3422,20 @@ func (d *launchedDaemon) label() string {
 		return "(waiter PID unknown)"
 	}
 	return fmt.Sprintf("(waiter PID %d)", d.pid)
+}
+
+// describe is label as a person reads it.
+func (d *launchedDaemon) describe() string {
+	if d.container != nil {
+		return l10n.F("container %s", d.container.containerName)
+	}
+	if d.servicePIDUnknown {
+		if d.serviceUnit != nil {
+			return l10n.F("(waiter unit %s, PID unknown)", d.serviceUnit.unit)
+		}
+		return l10n.T("(waiter PID unknown)")
+	}
+	return l10n.F("(waiter PID %d)", d.pid)
 }
 
 func (d *launchedDaemon) isAlive(ctx context.Context) bool {
@@ -3430,27 +3479,27 @@ func (d *launchedDaemon) stopFailedService(ctx context.Context) {
 			return err
 		}
 		if state.Status == nil {
-			return errors.New("query service load state timed out")
+			return errors.New("query service load state timed out") //l10n:ignore only logged
 		}
 		if !state.Status.Success() {
-			return fmt.Errorf("query service load state: %s", core.LossyUTF8(state.Stderr))
+			return fmt.Errorf("query service load state: %s", core.LossyUTF8(state.Stderr)) //l10n:ignore only logged
 		}
 		switch loadState := strings.TrimSpace(core.LossyUTF8(state.Stdout)); loadState {
 		case "not-found":
 			return nil
 		case "loaded":
 		default:
-			return fmt.Errorf("unknown service load state %q", loadState)
+			return fmt.Errorf("unknown service load state %q", loadState) //l10n:ignore only logged
 		}
 		output, err := runSystemdCommand(userSystemctl(environment, "--user", "stop", unit), systemdQueryTimeout, "systemd command")
 		if err != nil {
 			return err
 		}
 		if output.Status == nil {
-			return errors.New("stop service timed out")
+			return errors.New("stop service timed out") //l10n:ignore only logged
 		}
 		if !output.Status.Success() {
-			return fmt.Errorf("stop service: %s", core.LossyUTF8(output.Stderr))
+			return fmt.Errorf("stop service: %s", core.LossyUTF8(output.Stderr)) //l10n:ignore only logged
 		}
 		return nil
 	}).Join(ctx)
@@ -3472,12 +3521,12 @@ func (d *launchedDaemon) outputSinceLaunch(ctx context.Context, logPath string) 
 			panic("a daemon container has an engine")
 		}
 		log := containerLogTail(ctx, program, d.container.containerID)
-		return "container " + d.container.containerName, log
+		return l10n.F("container %s", d.container.containerName), log
 	}
 	path, output, err := func() (string, string, error) {
 		directory := filepath.Dir(logPath)
 		if directory == logPath {
-			return "", "", errors.New("daemon stderr path has no parent")
+			return "", "", errors.New("daemon stderr path has no parent") //l10n:ignore invariant: the daemon log always has a directory
 		}
 		diagnostics, exit, err := launchDiagnostics(directory, d.launchID, d.pid, d.startedAt, d.priorDaemonLogs)
 		if err != nil {
@@ -3497,7 +3546,7 @@ func (d *launchedDaemon) outputSinceLaunch(ctx context.Context, logPath string) 
 		}
 		if stderr != "" {
 			if output.Len() > 0 {
-				output.WriteString("\nDaemon stderr:\n")
+				output.WriteString("\n" + l10n.T("Daemon stderr:") + "\n")
 			}
 			output.WriteString(stderr)
 		}
@@ -3515,7 +3564,7 @@ func (d *launchedDaemon) outputSinceLaunch(ctx context.Context, logPath string) 
 	}()
 	if err != nil {
 		slog.Warn("could not read the daemon logs after a failed launch", "error", err)
-		return logPath, "could not read daemon logs: " + err.Error()
+		return logPath, l10n.F("could not read daemon logs: %s", err)
 	}
 	return path, output
 }
@@ -3523,11 +3572,11 @@ func (d *launchedDaemon) outputSinceLaunch(ctx context.Context, logPath string) 
 func (d *launchedDaemon) failure(reason, output, logPath string) error {
 	var inner error
 	if output == "" {
-		inner = fmt.Errorf("%s; it wrote nothing to %s", reason, logPath)
+		inner = l10n.Errorf("%s; it wrote nothing to %s", reason, logPath)
 	} else {
-		inner = fmt.Errorf("%s; it reported:\n%s", reason, output)
+		inner = l10n.Errorf("%s; it reported:\n%s", reason, output)
 	}
-	return fmt.Errorf("start Mjolnir daemon; details are in %s: %w", logPath, inner)
+	return l10n.Errorf("start Mjolnir daemon; details are in %s: %w", logPath, inner)
 }
 
 // launchDiagnostics finds the launched daemon's diagnostic log (nil when it
@@ -3626,7 +3675,7 @@ func launchDiagnostics(directory string, launchID *string, pid uint32, startedAt
 func launchLogTail(path string, offset uint64) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("open daemon log %s: %w", path, err)
+		return "", l10n.Errorf("open daemon log %s: %w", path, err)
 	}
 	defer file.Close()
 	info, err := file.Stat()
@@ -3665,7 +3714,7 @@ func daemonLaunchExecutable() (string, error) {
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("find current mj executable: %w", err)
+		return "", l10n.Errorf("find current mj executable: %w", err)
 	}
 	return executable, nil
 }
@@ -3695,7 +3744,7 @@ func developmentWorkersChangedSince(
 		}
 		info, err := os.Stat(local.Path)
 		if err != nil {
-			return false, fmt.Errorf("inspect development worker %s: %w", local.Path, err)
+			return false, l10n.Errorf("inspect development worker %s: %w", local.Path, err)
 		}
 		if info.ModTime().After(started) {
 			return true, nil
@@ -3741,7 +3790,7 @@ func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup startLockHe
 		}
 		started, err := time.Parse(time.RFC3339Nano, metadata.StartedAt)
 		if err != nil {
-			return fmt.Errorf("parse development daemon start time: %w", err)
+			return l10n.Errorf("parse development daemon start time: %w", err)
 		}
 		stale, err := runCancellable(ctx, *cancelled, func(context.Context) (bool, error) {
 			runs, err := daemonRunsThisBuild(&identity)
@@ -3759,7 +3808,7 @@ func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup startLockHe
 		if !stale {
 			return nil
 		}
-		startupNotice(fmt.Sprintf("Mjolnir daemon %d is using an older development build; restarting it.", metadata.Pid))
+		startupNotice(l10n.F("Mjolnir daemon %d is using an older development build; restarting it.", metadata.Pid))
 		if err := checkCancelled(*cancelled); err != nil {
 			return err
 		}
@@ -3785,7 +3834,7 @@ func replaceDaemonWithResolver(ctx context.Context, startup startLockHeld, metad
 		fmt.Sprintf("replace Mjolnir daemon %d (build %s)", metadata.Pid, metadata.BuildVersion)); err != nil {
 		return err
 	}
-	if err := ensureConfigLoads(core.ConfigPath(), "replaced"); err != nil {
+	if err := ensureConfigLoads(core.ConfigPath(), configChangeReplace); err != nil {
 		return err
 	}
 	if err := prepared.resolve(ctx, discover); err != nil {
@@ -3823,10 +3872,10 @@ func replaceDaemonWithResolver(ctx context.Context, startup startLockHeld, metad
 }
 
 // handOffDaemon asks the daemon to hand off and follows it until it exits.
-func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
+func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata, dials ...daemonDialFunc) error {
 	asked := time.Now()
 	slog.Info("asking the daemon to hand off to this build", "pid", metadata.Pid, "build", metadata.BuildVersion)
-	outcome, err := askForHandoff(ctx, metadata)
+	outcome, err := askForHandoff(ctx, metadata, dials...)
 	if err != nil {
 		return err
 	}
@@ -3835,7 +3884,7 @@ func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
 	switch outcome {
 	case handoffAskAccepted:
 		if err := waitForDaemonRelease(ctx, metadata, client.StopTimeout); err != nil {
-			return fmt.Errorf("the daemon accepted the handoff but did not exit: %w", err)
+			return l10n.Errorf("the daemon accepted the handoff but did not exit: %w", err)
 		}
 	case handoffAskGone:
 		if metadata.Pid == 0 {
@@ -3872,8 +3921,8 @@ const (
 	blockerPrewarmLead = time.Second
 )
 
-func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata) (client.DaemonReply, error) {
-	daemon, err := client.DaemonClientConnect(ctx, *metadata)
+func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata, dials ...daemonDialFunc) (client.DaemonReply, error) {
+	daemon, err := daemonDial(dials)(ctx, *metadata)
 	if err != nil {
 		return nil, err
 	}
@@ -3881,7 +3930,7 @@ func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata) (cl
 	return daemon.RequestSingle(ctx, client.DaemonActionPrepareUpgrade{})
 }
 
-func askForHandoff(ctx context.Context, owner *client.DaemonMetadata) (handoffAskOutcome, error) {
+func askForHandoff(ctx context.Context, owner *client.DaemonMetadata, dials ...daemonDialFunc) (handoffAskOutcome, error) {
 	// The askers below can still be running when this returns: they end at
 	// their next look at the cancelled context. They read a copy this call
 	// owns, never the caller's record, which the caller is free to change
@@ -3898,7 +3947,7 @@ func askForHandoff(ctx context.Context, owner *client.DaemonMetadata) (handoffAs
 	observed := make(chan answer, 1)
 	go func() {
 		for {
-			reply, err := askPrepareUpgrade(waiting, metadata)
+			reply, err := askPrepareUpgrade(waiting, metadata, dials...)
 			if waiting.Err() != nil {
 				return
 			}
@@ -3909,7 +3958,7 @@ func askForHandoff(ctx context.Context, owner *client.DaemonMetadata) (handoffAs
 					return
 				case client.DaemonReplyUpgradePending:
 				default:
-					asked <- answer{err: fmt.Errorf("unexpected upgrade admission reply %s", client.DaemonReplyDebug(reply))}
+					asked <- answer{err: l10n.Errorf("unexpected upgrade admission reply %s", client.DaemonReplyDebug(reply))}
 					return
 				}
 			} else {
@@ -3946,7 +3995,7 @@ func askForHandoff(ctx context.Context, owner *client.DaemonMetadata) (handoffAs
 	go func() {
 		blockers := &pendingBlockers{}
 		defer blockers.close()
-		query := func(ctx context.Context) []string { return upgradeBlockers(ctx, metadata) }
+		query := func(ctx context.Context) []string { return upgradeBlockers(ctx, metadata, dials...) }
 		prewarm := startNoticeDelay - blockerPrewarmLead
 		if sleepContext(waiting, prewarm) != nil {
 			return
@@ -4051,7 +4100,7 @@ func removeMatchingMetadata(previous *client.DaemonMetadata) (bool, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return false, nil
 	default:
-		return false, fmt.Errorf("remove %s: %w", path, err)
+		return false, l10n.Errorf("remove %s: %w", path, err)
 	}
 }
 
@@ -4062,7 +4111,7 @@ func waitForDaemonRelease(ctx context.Context, metadata *client.DaemonMetadata, 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("could not verify release of the Mjolnir daemon at %s within %ds: deadline has elapsed",
+		return l10n.Errorf("could not verify release of the Mjolnir daemon at %s within %ds: deadline has elapsed",
 			metadata.Address, int64(timeout/time.Second))
 	}
 	exited := false
@@ -4097,9 +4146,9 @@ func waitForDaemonRelease(ctx context.Context, metadata *client.DaemonMetadata, 
 // the old daemon (blockers nil when the daemon named none).
 func upgradeWaitNotice(blockers []string) string {
 	if blockers != nil {
-		return fmt.Sprintf("Mjolnir upgrade is waiting for: %s; existing sessions remain available.", strings.Join(blockers, ", "))
+		return l10n.F("Mjolnir upgrade is waiting for: %s; existing sessions remain available.", strings.Join(blockers, ", "))
 	}
-	return "Mjolnir upgrade is waiting for ongoing work; existing sessions remain available."
+	return l10n.T("Mjolnir upgrade is waiting for ongoing work; existing sessions remain available.")
 }
 
 // pendingBlockers is a background observation scoped to one wait for the
@@ -4149,8 +4198,8 @@ func (b *pendingBlockers) close() {
 // upgradeBlockers asks the daemon what holds its handoff open. Older
 // daemons close the connection for an unknown action. With no labels (nil),
 // the wait notice describes the handoff without naming any specific work.
-func upgradeBlockers(ctx context.Context, metadata *client.DaemonMetadata) []string {
-	daemon, err := client.DaemonClientConnect(ctx, *metadata)
+func upgradeBlockers(ctx context.Context, metadata *client.DaemonMetadata, dials ...daemonDialFunc) []string {
+	daemon, err := daemonDial(dials)(ctx, *metadata)
 	if err != nil {
 		return nil
 	}
@@ -4187,7 +4236,7 @@ func ensureContainerOwnerRecorded(ctx context.Context, startup startLockHeld, me
 			return err
 		}
 		if !found {
-			return fmt.Errorf("container %s was not listed by the engine", name)
+			return l10n.Errorf("container %s was not listed by the engine", name)
 		}
 		protocol := metadata.ProtocolVersion
 		return client.WriteContainerOwner(&client.ContainerDaemonRecord{
@@ -4202,7 +4251,7 @@ func ensureContainerOwnerRecorded(ctx context.Context, startup startLockHeld, me
 		})
 	}()
 	if err != nil {
-		return fmt.Errorf("The daemon was left running because its container owner record could not be established: %w", err)
+		return l10n.Errorf("The daemon was left running because its container owner record could not be established: %w", err)
 	}
 	return nil
 }
@@ -4267,10 +4316,10 @@ func fenceStore(ctx context.Context, destination string, note *string) (fencedSt
 	// Checked here, before the daemon is stopped, so a bad argument changes
 	// nothing.
 	if strings.TrimSpace(destination) == "" {
-		return fencedStore{}, errors.New("`mj daemon fence --to` needs a destination, such as the new host's name")
+		return fencedStore{}, l10n.Errorf("`mj daemon fence --to` needs a destination, such as the new host's name")
 	}
 	if daemonConfiguredForContainer(ctx) {
-		return fencedStore{}, errors.New("this instance runs its daemon in a container, so its store is in the container's volume " +
+		return fencedStore{}, l10n.Errorf("this instance runs its daemon in a container, so its store is in the container's volume " +
 			"and `mj daemon fence` cannot mark it")
 	}
 	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
@@ -4348,11 +4397,10 @@ func stopDaemon(ctx context.Context, startup startLockHeld, metadata *client.Dae
 	if hostPIDOf(metadata.Pid) != hostPIDNotDaemon {
 		switch core.StopAfterSignal(core.StopObservationStillRunning) {
 		case core.StopDecisionReportStillRunning:
-			message := fmt.Sprintf("daemon process %d is still running", metadata.Pid)
 			if result != nil {
-				return false, fmt.Errorf("%s: %w", message, result)
+				return false, l10n.Errorf("daemon process %d is still running: %w", metadata.Pid, result)
 			}
-			return false, errors.New(message)
+			return false, l10n.Errorf("daemon process %d is still running", metadata.Pid)
 		default:
 			panic("unreachable")
 		}
@@ -4371,7 +4419,7 @@ func stopDaemon(ctx context.Context, startup startLockHeld, metadata *client.Dae
 		}
 		switch core.StopAfterSignal(observation) {
 		case core.StopDecisionReportStoppedUnconfirmed:
-			fmt.Fprintln(os.Stderr, "daemon stopped; its exit waiter could not be confirmed")
+			fmt.Fprintln(os.Stderr, l10n.T("daemon stopped; its exit waiter could not be confirmed"))
 		case core.StopDecisionReportStopped:
 		default:
 			panic("daemon exit observation")
@@ -4424,7 +4472,7 @@ func stopDaemonInner(ctx context.Context, startup startLockHeld, metadata *clien
 				cancel()
 				if err != nil {
 					if timedOut {
-						return errors.New("time out reading the legacy container daemon's identity: deadline has elapsed")
+						return l10n.Errorf("time out reading the legacy container daemon's identity: deadline has elapsed")
 					}
 					return err
 				}
@@ -4453,7 +4501,7 @@ func stopDaemonInner(ctx context.Context, startup startLockHeld, metadata *clien
 	switch {
 	case decision == core.StopRequestDecisionDrain && err == nil:
 		if err := waitForDaemonRelease(ctx, metadata, client.StopDrainTimeout); err != nil {
-			return false, fmt.Errorf("the daemon accepted the stop but its release could not be verified: %w", err)
+			return false, l10n.Errorf("the daemon accepted the stop but its release could not be verified: %w", err)
 		}
 		return true, nil
 	case (decision == core.StopRequestDecisionForce || decision == core.StopRequestDecisionFail) && err != nil:
@@ -4479,7 +4527,7 @@ func stopDaemonInner(ctx context.Context, startup startLockHeld, metadata *clien
 			}
 			return true, nil
 		}
-		return false, fmt.Errorf("The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w", err)
+		return false, l10n.Errorf("The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w", err)
 	case daemonReleaseUnknown:
 		if fallback == stopFallbackForce && metadata.Pid == 0 && !answering {
 			cleared, clearErr := clearUnreachableContainerRecord(ctx, metadata)
@@ -4525,7 +4573,7 @@ func clearUnreachableContainerRecord(ctx context.Context, metadata *client.Daemo
 		return false, err
 	}
 	if !removed {
-		return false, errors.New("The daemon.json record changed while stopping the Mjolnir daemon. Run the stop command again.")
+		return false, l10n.Errorf("The daemon.json record changed while stopping the Mjolnir daemon. Run the stop command again.")
 	}
 	if err := client.RemoveAPIEndpointIfMatching(func(endpoint *client.APIEndpointMetadata) bool {
 		return endpoint.Pid == 0 && !(otherOwner != nil &&
@@ -4534,7 +4582,7 @@ func clearUnreachableContainerRecord(ctx context.Context, metadata *client.Daemo
 	}); err != nil {
 		return false, err
 	}
-	fmt.Fprintf(os.Stderr, "Cleared the stale container daemon record in %s.\n", client.MetadataPath())
+	fmt.Fprintln(os.Stderr, l10n.F("Cleared the stale container daemon record in %s.", client.MetadataPath()))
 	if ownerErr != nil {
 		if err := clearUnreadableContainerOwner(); err != nil {
 			return false, err
@@ -4556,7 +4604,7 @@ func signalDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
 			return err
 		}
 		if record == nil {
-			return errors.New("the container daemon no longer has a matching daemon-container.json owner record")
+			return l10n.Errorf("the container daemon no longer has a matching daemon-container.json owner record")
 		}
 		// Forcing the container to stop also stops its workers.
 		if err := stopContainer(ctx, record.Runtime, record.ContainerID); err != nil {
@@ -4574,7 +4622,7 @@ func signalDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
 	if err := signalHostDaemon(metadata.Pid); err != nil {
 		return err
 	}
-	return waitForDaemonRelease(ctx, metadata, client.StopTimeout)
+	return waitForDaemonRelease(ctx, metadata, client.StopTimeoutDuration())
 }
 
 // hostPID is what runs at a daemon's recorded PID, judged by its command
@@ -4620,7 +4668,7 @@ func hostPIDIsDaemon(pid uint32) (bool, error) {
 	case hostPIDNotDaemon:
 		return false, nil
 	case hostPIDUnreadable:
-		return false, fmt.Errorf("could not read the command line for Mjolnir daemon PID %d", pid)
+		return false, l10n.Errorf("could not read the command line for Mjolnir daemon PID %d", pid)
 	}
 	panic(fmt.Sprintf("unclassified host PID state for %d", pid))
 }
@@ -4636,8 +4684,8 @@ type DaemonPresence interface{ isDaemonPresence() }
 // attached.
 type DaemonPresenceAttached struct{}
 
-// DaemonPresenceMissing: no daemon answered. Reason is for the person
-// reading it.
+// DaemonPresenceMissing: no daemon answered. Reason goes to the log, never to
+// the screen, so it stays English.
 type DaemonPresenceMissing struct{ Reason string }
 
 // DaemonPresenceUpgraded: a newer installed daemon owns the instance. The
@@ -4702,13 +4750,13 @@ func MaintainAttachment(cancellation context.Context, clientID string) Attachmen
 				return struct{}{}
 			}
 			if timedOut {
-				err = errors.New("Err(Elapsed(()))")
+				err = errors.New("Err(Elapsed(()))") //l10n:ignore only logged: the reason of DaemonPresenceMissing goes to the log
 			} else if err != nil {
-				err = fmt.Errorf("Ok(Err(%s))", err)
+				err = fmt.Errorf("Ok(Err(%s))", err) //l10n:ignore only logged: the reason of DaemonPresenceMissing goes to the log
 			}
 			if err != nil {
 				reason := "could not refresh daemon attachment: " + err.Error()
-				slog.Warn(reason)
+				slog.Warn("could not refresh daemon attachment", "error", err)
 				observed, observedBuild = DaemonPresenceMissing{Reason: reason}, ""
 			}
 			// Only a change is sent, so a daemon that keeps answering does
@@ -4769,18 +4817,18 @@ type UpgradeTarget struct {
 func continueUnderUpgradedBuild(target *UpgradeTarget, args []string) error {
 	slog.Info("continuing this command under the daemon's newer build",
 		"executable", target.Executable, "args", fmt.Sprintf("%q", args))
-	fmt.Fprintf(os.Stderr, "Mjolnir upgraded; continuing with %s.\n", target.Executable)
+	fmt.Fprintln(os.Stderr, l10n.F("Mjolnir upgraded; continuing with %s.", target.Executable))
 	environment := setCommandEnv(os.Environ(), "MJ_UPGRADE_DAEMON", target.Generation)
 	environment = setCommandEnv(environment, "MJOLNIR_NO_UPDATE_CHECK", "1")
 	if runtime.GOOS != "windows" {
 		err := syscall.Exec(target.Executable, append([]string{target.Executable}, args...), environment)
-		return fmt.Errorf("continue under the upgraded build %s: %w", target.Executable, err)
+		return l10n.Errorf("continue under the upgraded build %s: %w", target.Executable, err)
 	}
 	command := exec.Command(target.Executable, args...)
 	command.Env = environment
 	status, err := core.RunInteractive(command)
 	if err != nil {
-		return fmt.Errorf("continue under the upgraded build %s: %w", target.Executable, err)
+		return l10n.Errorf("continue under the upgraded build %s: %w", target.Executable, err)
 	}
 	code := status.ExitCode()
 	if code < 0 {
@@ -4842,18 +4890,20 @@ func upgradedDaemonExecutable(ctx context.Context) (*UpgradeTarget, error) {
 // In particular, an SSH placement here must not recursively launch another
 // SSH client.
 func printEndpoint(ctx context.Context, existing bool) error {
+	// The output, and the errors a launcher reads beside it, are for programs.
+	speakEnglish()
 	path := core.ConfigPath()
 	placement, err := core.DaemonConfigLoadPlacement(path)
 	if err != nil {
 		return err
 	}
 	if placement.Runtime == core.DaemonRuntimeSsh {
-		return fmt.Errorf("%s: daemon endpoint cannot follow SSH placement; choose host, docker or podman on this machine", path)
+		return fmt.Errorf("%s: daemon endpoint cannot follow SSH placement; choose host, docker or podman on this machine", path) //l10n:ignore the command speaks English: its output is for programs
 	}
 	var daemon *client.DaemonClient
 	if existing {
 		if daemon, err = client.ConnectExisting(ctx); err != nil {
-			return fmt.Errorf("no running daemon available for daemon endpoint --existing: %w", err)
+			return fmt.Errorf("no running daemon available for daemon endpoint --existing: %w", err) //l10n:ignore the command speaks English: its output is for programs
 		}
 	} else if daemon, err = ConnectOrStart(ctx); err != nil {
 		return err

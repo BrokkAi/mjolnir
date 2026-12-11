@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -139,6 +140,9 @@ type ExportRuntime interface {
 	CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error)
 	// (Rust provides a default body.)
 	PushNotice(sessionID string, message string)
+	// PushNoticef is PushNotice for a notice each client's language words:
+	// format and args are what l10n.F takes.
+	PushNoticef(sessionID string, format l10n.Text, args ...any)
 	// (Rust provides a default body.)
 	WorkspaceAdmission(ctx context.Context, sessionID string, cancelled *atomic.Bool) (core.SessionAdmission, error)
 	// (Rust provides a default body.)
@@ -405,6 +409,11 @@ func (r *RuntimeState) CreateViewerBundle(ctx context.Context, source string, ex
 // Rust: `ExportRuntime::push_notice`.
 func (r *RuntimeState) PushNotice(sessionID string, message string) {
 	r.pushNotice(sessionID, message)
+}
+
+// PushNoticef is PushNotice for a notice each client's language words.
+func (r *RuntimeState) PushNoticef(sessionID string, format l10n.Text, args ...any) {
+	r.pushNoticef(sessionID, format, args...)
 }
 
 // Rust: `ExportRuntime::workspace_admission`.
@@ -1023,7 +1032,10 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 				V1 string
 			}{entry[0], entry[1]})
 		}
-		return accounts.SubagentCandidates{}, fmt.Errorf("no %s profile is available: %s", candidateKind, formatUnavailableReasons(reasons))
+		return accounts.SubagentCandidates{}, &server.NoAvailableProfilesError{
+			Unavailable: candidates.Unavailable,
+			Message:     fmt.Sprintf("no %s profile is available: %s", candidateKind, formatUnavailableReasons(reasons)),
+		}
 	}
 	return candidates, nil
 }
@@ -2880,7 +2892,7 @@ func (a *ApiBackend) resolveOwnedChild(ctx context.Context, parentID string, req
 			return "", err
 		}
 		if relation != nil && relation.Kind.IsHiddenFromAgents() {
-			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+			return "", core.RefusalUnusablef("target session %s does not exist or was destroyed", requestedID)
 		}
 		if owned, found := loaded.State.Subagents.Get(childID); !found || owned.ParentSessionID != parentID || owned.Kind != core.SubagentKindWorker {
 			return "", fmt.Errorf("session %s does not belong to parent %s", requestedID, parentID)
@@ -3380,9 +3392,20 @@ func loadChildTurns(childID string) (*uint64, bool, error) {
 		return nil, false, err
 	}
 	if committed != nil {
-		if turn := committed.Turns.GetShared(childID); turn != nil {
-			held := turn.State
-			state = &held
+		session := committed.State.Sessions.GetShared(childID)
+		if session == nil {
+			return nil, false, nil
+		}
+		if store.SessionRuntimeStateRetained(session) {
+			if turn := committed.Turns.GetShared(childID); turn != nil {
+				held := turn.State
+				state = &held
+			}
+		} else {
+			state, err = store.LoadMaterializedTurnOutcome(childID)
+			if err != nil {
+				return nil, false, err
+			}
 		}
 	} else {
 		state, err = store.LoadMaterializedTurnOutcome(childID)
@@ -4738,7 +4761,7 @@ func (a *ApiBackend) preflightSlot(ctx context.Context) (*async.SemaphorePermit,
 }
 
 func viewerUnavailable() *server.ApiFailure {
-	return server.ApiFailureUnavailable("controller unavailable")
+	return server.ApiFailureUnavailablef("controller unavailable")
 }
 
 func viewerActivity(label string) (*core.UpgradeWork, error) {
@@ -5363,6 +5386,10 @@ func (a *ApiBackend) StopBackgroundTask(ctx context.Context, sessionID string, b
 }
 
 // Rust: `SubagentBackend::push_notice`.
+func (a *ApiBackend) PushNoticef(sessionID string, format l10n.Text, args ...any) {
+	a.exports.PushNoticef(sessionID, format, args...)
+}
+
 func (a *ApiBackend) PushNotice(sessionID string, message string) {
 	a.exports.PushNotice(sessionID, message)
 }
@@ -5499,23 +5526,21 @@ func (a *ApiBackend) SubagentReport(ctx context.Context, sessionID string) (*ser
 		if record == nil {
 			return nil, nil
 		}
-		var report core.SubagentReport
-		if recorded := committed.SubagentReports.GetShared(sessionID); recorded != nil {
-			report = *recorded
+		if store.SessionRuntimeStateRetained(committed.State.Sessions.GetShared(sessionID)) {
+			var report core.SubagentReport
+			if recorded := committed.SubagentReports.GetShared(sessionID); recorded != nil {
+				report = *recorded
+			}
+			return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
 		}
-		return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
 	}
 	return apiBlocking(ctx, "load sub-agent report", func() (*server.SubagentReportRecord, error) {
-		record, err := store.LoadSubagent(sessionID)
+		record, report, err := store.LoadSubagentWithReport(sessionID)
 		if err != nil {
 			return nil, err
 		}
 		if record == nil {
 			return nil, nil
-		}
-		report, err := store.LoadSubagentReport(sessionID)
-		if err != nil {
-			return nil, err
 		}
 		return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
 	})
@@ -6075,17 +6100,23 @@ func (a *ApiBackend) TurnState(ctx context.Context, sessionID string) (*server.T
 		return nil, err
 	}
 	if committed != nil {
-		turn := committed.Turns.GetShared(sessionID)
-		if turn == nil {
+		session := committed.State.Sessions.GetShared(sessionID)
+		if session == nil {
 			return nil, nil
 		}
-		return &server.TurnState{
-			Execution:         turn.State.Execution,
-			ActiveTurn:        turn.State.ActiveTurn,
-			LastTurnOutcome:   turn.State.LastTurnOutcome,
-			QueuedCommandIDs:  slices.Clone(turn.QueuedCommandIDs),
-			LastCommandResult: turn.LastCommandResult,
-		}, nil
+		if store.SessionRuntimeStateRetained(session) {
+			turn := committed.Turns.GetShared(sessionID)
+			if turn == nil {
+				return nil, nil
+			}
+			return &server.TurnState{
+				Execution:         turn.State.Execution,
+				ActiveTurn:        turn.State.ActiveTurn,
+				LastTurnOutcome:   turn.State.LastTurnOutcome,
+				QueuedCommandIDs:  slices.Clone(turn.QueuedCommandIDs),
+				LastCommandResult: turn.LastCommandResult,
+			}, nil
+		}
 	}
 	loaded, err := apiBlocking(ctx, "load turn outcome", func() (*store.MaterializedTurnWithQueue, error) {
 		return store.LoadMaterializedTurnWithQueue(sessionID)

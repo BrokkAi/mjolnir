@@ -492,7 +492,6 @@ func TestOwnedChildLaunchUsesItsCheckoutAndReportWithoutParentPlacement(t *testi
 	parent.LastProfile = "missing-profile"
 	workerLaunchMust(t, store.SaveSession(&parent))
 	child := store.CheckpointTestSession(childID)
-	child.Oracle = true
 	oracleChoice := choice
 	child.OracleChoice = &oracleChoice
 	var review core.SessionReview = core.SessionReviewPush{Reviewers: nil}
@@ -699,10 +698,9 @@ func (h *windowsLaunchHost) Execute(command *core.CommandSpec) (core.CommandOutp
 	if len(command.Args) > 0 {
 		line = command.Args[len(command.Args)-1]
 	}
-	script, _ := core.DecodePowershellCommand(line)
 	stdout := []byte{}
-	if strings.Contains(script, "DefaultShell") {
-		stdout = []byte("Windows AMD64")
+	if line == "echo %PROCESSOR_ARCHITECTURE%" {
+		stdout = []byte("AMD64\r\n")
 	}
 	return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, nil
 }

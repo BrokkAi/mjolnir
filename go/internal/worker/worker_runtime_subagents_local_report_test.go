@@ -1,7 +1,7 @@
 // Port of the local_report_tests and local_handback_retry_tests modules of
 // mj-worker/src/worker_runtime/subagents.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

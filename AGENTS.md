@@ -503,6 +503,18 @@ and measure a label's width instead of assuming the English one. Text for the
 agent (prompts, tool descriptions), logs, and anything a person types or a
 file stores stay English.
 
+The daemon serves several clients at once, each in its own language, so text
+it writes for a person is not worded when it is written. Make it an
+`l10n.Message` (`l10n.Msg`, `MsgC`, `CountMsg`) and let the request or the
+connection that delivers it word it: refusals (`core.RefusalPreconditionf`),
+API failures (`apiError…f`, `ApiFailure…f`) and broadcast notices
+(`pushNoticef`). A line stored for later readers (a conversation's system
+line, `session_notices`) keeps the message beside its English text
+(`core.RecordNoticeOf`), and each reader words it. Clients state their
+language with `Accept-Language`. Never match a message's words to decide
+anything: read the typed fact. Conventions and the stored forms:
+`.agents/plans/interface-languages.md`, "How the daemon's answers are worded".
+
 Both checkers also fail on text nobody marked: a plain string literal passed
 to a call that draws text (in Go, the calls in the table in
 `go/scripts/l10ncheck/drawing.go`; on the web, JSX text and the `aria-label`,

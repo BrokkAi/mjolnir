@@ -637,7 +637,7 @@ func sshMachineID(machines map[MachineID]Machine, ssh SshConnection, workspacePr
 	if current, ok := machine.(MachineSsh); ok && workspacePrefix != nil &&
 		current.WorkspacePrefix != *workspacePrefix {
 		slog.Warn("keeping the workspace directory already set for this machine and ignoring the one on this runtime",
-			"machine", string(id), "target", targetID)
+			"machine_id", string(id), "target_id", targetID)
 	}
 	foldBuildCache(&machine, buildCache, string(id), targetID)
 	machines[id] = machine
@@ -657,7 +657,7 @@ func foldBuildCache(machine *Machine, buildCache *TargetBuildCache, machineID, t
 		machineSetBuildCache(machine, cloneTargetBuildCache(buildCache))
 	case !targetBuildCacheEqual(*existing, *buildCache):
 		slog.Warn("keeping the build cache settings already set for this machine and ignoring the ones on this runtime",
-			"machine", machineID, "target", targetID)
+			"machine_id", machineID, "target_id", targetID)
 	}
 }
 

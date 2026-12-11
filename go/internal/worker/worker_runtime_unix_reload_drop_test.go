@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -73,6 +73,7 @@ func reloadDropAwaitRefusal(t *testing.T, root string, responses <-chan core.Rel
 }
 
 func TestAReloadDroppedAtShutdownAnswersItsRequesterAtOnce(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	commands := newCommandChannel(1)
 	responses, _ := reloadDropRequest(t, context.Background(), root, commands)
@@ -102,6 +103,7 @@ func TestAReloadDroppedAtShutdownAnswersItsRequesterAtOnce(t *testing.T) {
 }
 
 func TestAReloadStillQueuedWhenTheRuntimeEndsAnswersItsRequesterAtOnce(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	commands := newCommandChannel(1)
 	responses, _ := reloadDropRequest(t, context.Background(), root, commands)
@@ -130,6 +132,7 @@ func TestAReloadStillQueuedWhenTheRuntimeEndsAnswersItsRequesterAtOnce(t *testin
 // then stays the coordinator's, and its Git setup must go with the reload
 // when the coordinator drops it, not with the requester.
 func TestAReloadDroppedAfterItsRequesterGaveUpDiscardsItsGitSetup(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	commands := newCommandChannel(1)
 	ctx, cancel := context.WithCancel(context.Background())

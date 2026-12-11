@@ -209,9 +209,6 @@ func TestARoleOnAProfileThatIsNotBedrockManagesItsSessionsWithoutMinting(t *test
 // Hard-won: #1385: copying profile selection left isolated Bedrock workers without credentials.
 // Hard-won: #1390: background installation omitted the native process-provider configuration.
 func TestAwsCliResolvesStagedCredentialsAndTheirRenewal(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only, as in Rust")
-	}
 	if os.Getenv(IncludeIgnoredEnv) != "1" {
 		t.Skip("requires AWS CLI v2; uses isolated fixture credentials without network access")
 	}

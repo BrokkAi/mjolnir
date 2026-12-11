@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -113,8 +114,6 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 	}
 	declined := review.BoundTail(strings.Join(declinedEntries, "\n"), noticeOverridesBytes, "overrides")
 	synthesis := review.BoundTail(findings.Synthesis, 16*1024, "overridden findings")
-	notice := fmt.Sprintf("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n",
-		declined, review.BoundTail(findings.ReviewID, 512, "review id"), synthesis)
 	var repositories strings.Builder
 	for _, delta := range deltas {
 		base, head := "?", "?"
@@ -132,7 +131,12 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 			review.BoundTail(head, 128, "head commit"),
 			review.BoundTail(delta.CurrentTree, 128, "tree"))
 	}
-	notice += review.BoundTail(repositories.String(), 8*1024, "repositories")
+	// One sentence, the data between its headings as arguments: the
+	// findings, the synthesis and the repositories are what the reviewers and
+	// git wrote.
+	notice := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
+		declined, review.BoundTail(findings.ReviewID, 512, "review id"), synthesis,
+		review.BoundTail(repositories.String(), 8*1024, "repositories"))
 	handle, err := control.Session(ctx, sessionID)
 	if err != nil {
 		return nil, StartRefusal(err.Error())
@@ -141,7 +145,7 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 	if err != nil {
 		return nil, StartRefusal(err.Error())
 	}
-	if _, err := handle.Submit(ctx, commandID, core.RelayCommandRecordNotice{Text: notice}); err != nil {
+	if _, err := handle.Submit(ctx, commandID, core.RecordNoticeOf(notice)); err != nil {
 		return nil, StartRefusal(fmt.Sprintf("could not record override notice: %s", err))
 	}
 

@@ -622,31 +622,16 @@ func queryStoredTranscriptItems(connection Queryer, sessionID string, query stri
 		return nil, err
 	}
 	defer rows.Close()
-	type stored struct {
-		item core.TranscriptItem
-		body string
-	}
-	var bodies []stored
+	items := []*core.TranscriptItem{}
 	for rows.Next() {
-		var row stored
-		if err := rows.Scan(&row.item.StableID, &row.item.Position, &row.item.LatestContentEventOrdinal,
-			&row.item.CreatedAtMs, &row.item.LastChangedAtMs, &row.body); err != nil {
-			return nil, err
-		}
-		bodies = append(bodies, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	items := make([]*core.TranscriptItem, 0, len(bodies))
-	for i := range bodies {
-		body, err := decodeTranscriptBody(bodies[i].body, sessionID)
+		item, err := scanStoredTranscriptItem(rows.Scan, sessionID)
 		if err != nil {
 			return nil, err
 		}
-		item := bodies[i].item
-		item.Body = body
-		items = append(items, &item)
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
@@ -2845,6 +2830,18 @@ func installLiveSessionBaselineWith(tx *sql.Tx, materialized *core.MaterializedS
 	if err := writeMaterializedSession(tx, materialized, false, false); err != nil {
 		return false, err
 	}
+	for _, pin := range baseline.FinishedKeyPins {
+		if pin.PinID == "" || !core.IsSubagentFinishedKey(pin.EventKey) {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,pin_id) VALUES (?1,?2,?3,0,?4)
+ ON CONFLICT(session_id,event_key) DO UPDATE SET pin_id=excluded.pin_id, accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal)`, materialized.SessionID, pin.EventKey, baseline.State.LatestOrdinal, pin.PinID); err != nil {
+			return false, err
+		}
+		if _, err := reconcileProjectedReceiptWith(tx, materialized.SessionID, pin.EventKey); err != nil {
+			return false, err
+		}
+	}
 	// The baseline carries the worker's full operational state at this cut, so
 	// its steering is known even when no steering event was projected yet.
 	steeringJSON, err := databaseMarshalJSON(baseline.State.Steering)
@@ -3005,6 +3002,14 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 					return 0, err
 				}
 			}
+		}
+	}
+	for _, pin := range mutation.FinishedKeyPins {
+		if pin.PinID == "" || !core.IsSubagentFinishedKey(pin.EventKey) {
+			continue
+		}
+		if _, err := p.transaction.Exec("UPDATE mailbox_delivery_state SET pin_id=?3 WHERE session_id=?1 AND event_key=?2", sessionID, pin.EventKey, pin.PinID); err != nil {
+			return 0, err
 		}
 	}
 	if mutation.NativeAgent != nil {

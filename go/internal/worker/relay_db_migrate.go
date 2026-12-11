@@ -560,7 +560,7 @@ func relayDBReadLegacy(root, sessionID string, source relayDBSource, tx relayDBE
 		}
 		if len(missingQuestions) != 0 {
 			if scanErr != nil {
-				slog.Warn(fmt.Sprintf("could not read legacy pending question history; preserving recovered and unavailable IDs: %v", scanErr),
+				slog.Warn("could not read legacy pending question history; preserving recovered and unavailable IDs", "error", scanErr,
 					"session_id", snapshot.SessionID)
 			}
 			applyRecoveredPendingElicitations(&snapshot, missingQuestions, recoveredQuestions)
@@ -702,7 +702,7 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 		case err == nil:
 			existing = conn
 		case mayRecoverCorruptDB && relayDBIsCorrupt(err):
-			slog.Warn(fmt.Sprintf("discarding corrupt partial relay database while recovery source exists: %v", err),
+			slog.Warn("discarding corrupt partial relay database while recovery source exists", "error", err,
 				"session_id", sessionID, "root", root)
 		default:
 			return nil, core.RelaySnapshot{}, err
@@ -716,7 +716,7 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 		// rather than taken for a corrupt partial import.
 		discard := func(err error) error {
 			if mayRecoverCorruptDB && relayDBIsCorrupt(err) {
-				slog.Warn(fmt.Sprintf("discarding corrupt partial relay database while recovery source exists: %v", err),
+				slog.Warn("discarding corrupt partial relay database while recovery source exists", "error", err,
 					"session_id", sessionID, "root", root)
 				return nil
 			}

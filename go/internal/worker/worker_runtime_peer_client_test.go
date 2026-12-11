@@ -1,7 +1,7 @@
 // Port of the tests and test_support of
 // mj-worker/src/worker_runtime/peer_client.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -123,10 +124,7 @@ func startTestPeer(t *testing.T, root, sessionID string, steps []peerStep, once,
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := core.BindUnixListener(filepath.Join(root, peerControlSocket))
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testListenLocal(t, filepath.Join(root, peerControlSocket))
 	ctx, cancel := context.WithCancel(context.Background())
 	peer := &testPeer{relay: relay, steps: steps, attempts: make(chan peerAttempt, 64), cancel: cancel}
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
@@ -337,8 +335,8 @@ type workerPair struct {
 
 func newWorkerPair(t *testing.T, instanceID string) workerPair {
 	t.Helper()
-	// Under /tmp, so parallel macOS tests stay below sun_path's 104 bytes.
-	temporary, err := os.MkdirTemp("/tmp", "")
+	// Short (testShortTempRoot), so parallel macOS tests stay below sun_path's 104 bytes.
+	temporary, err := os.MkdirTemp(testShortTempRoot(), "")
 	if err != nil {
 		t.Fatalf("short peer socket directory: %v", err)
 	}
@@ -527,7 +525,10 @@ func TestMissingOrOlderIdentityDisablesTheAcceleratorCleanly(t *testing.T) {
 }
 
 func TestConnectPeerSocketHandlesLongPathsWithoutChangingCurrentDirectory(t *testing.T) {
-	peerRoot, err := os.MkdirTemp("/tmp", "")
+	if runtime.GOOS == "windows" {
+		t.Skip("a Unix socket path's sun_path limit: a Windows worker's socket is a loopback port named by a descriptor file, whose path has no such limit")
+	}
+	peerRoot, err := os.MkdirTemp(testShortTempRoot(), "")
 	if err != nil {
 		t.Fatalf("short peer socket test root: %v", err)
 	}
@@ -544,7 +545,7 @@ func TestConnectPeerSocketHandlesLongPathsWithoutChangingCurrentDirectory(t *tes
 		t.Fatalf("socket path %d bytes", len(socket))
 	}
 
-	shortRoot, err := os.MkdirTemp("/tmp", "")
+	shortRoot, err := os.MkdirTemp(testShortTempRoot(), "")
 	if err != nil {
 		t.Fatalf("short socket alias directory: %v", err)
 	}

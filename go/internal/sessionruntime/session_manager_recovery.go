@@ -201,6 +201,10 @@ func RefreshWorkerLaunchIfStale(executor core.CommandExecutor, plan *sessiontype
 var allowRecoveryWithoutSession bool
 
 func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string) (WorkerRecoveryOutcome, error) {
+	return recoverWorkerForSession(ctx, gate, plan, restartUnresponsive, sessionID, func(executor core.CancellableProcessExecutor) core.CommandExecutor { return executor })
+}
+
+func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor) (WorkerRecoveryOutcome, error) {
 	var attempt *core.RecoveryAttempt
 	if sessionID != nil {
 		started, refusal := gate.TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
@@ -224,7 +228,7 @@ func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			admission = &held
 		}
 		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout)
-		return RecoverWorkerAdmitted(work, plan, restartUnresponsive, sessionID, admission, executor)
+		return RecoverWorkerAdmitted(work, plan, restartUnresponsive, sessionID, admission, wrap(executor))
 	})
 }
 

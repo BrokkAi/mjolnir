@@ -224,7 +224,7 @@ func (c *ActiveChat) publishConversationNotices() {
 			slog.Warn("could not queue conversation notice", "error", "no available capacity")
 			continue
 		}
-		permit.send(chatRemoteOperationRecordNotice{ID: notice.ID, Text: notice.Text})
+		permit.send(chatRemoteOperationRecordNotice{ID: notice.ID, Text: notice.Text, Words: notice.Words})
 		notice.Submitted = true
 		notice.SentAt = appliedOrdinal
 	}

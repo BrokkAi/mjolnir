@@ -47,7 +47,7 @@ func (s *SuspendRelayReservation) ConfirmIdle(ctx context.Context) error {
 		return err
 	}
 	if busy != nil {
-		return core.RefusalPrecondition(fmt.Sprintf("cannot suspend: %s; retry later or pass --interrupt", busy))
+		return core.RefusalPreconditionf("cannot suspend: %s; retry later or pass --interrupt", busy)
 	}
 	return nil
 }

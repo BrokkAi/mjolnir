@@ -192,10 +192,9 @@ func TestANewerBuildsConfigNeverAsksTheUserToFixConfigToml(t *testing.T) {
 	}
 }
 
-// Rust: `#[cfg_attr(windows, ignore = "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")]`.
 func TestDoctorAcceptsOlderSharedContainerHostMbx(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+		t.Skip("#1293: checks the build cache on this machine as a Linux host, which a Windows controller's own machine is not")
 	}
 	config := configWith(
 		targetEntry{"podman", core.TargetTemplateLocalPodman{ContainerTemplate: container("ubuntu:24.04")}},
@@ -257,10 +256,9 @@ func TestDoctorAcceptsOlderSharedContainerHostMbx(t *testing.T) {
 	}
 }
 
-// Rust: `#[cfg_attr(windows, ignore = "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")]`.
 func TestDoctorDistinguishesCompatibleAbsentAndUncheckableHostMbx(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+		t.Skip("#1293: checks the build cache on this machine as a Linux host, which a Windows controller's own machine is not")
 	}
 	config := configWith(targetEntry{"podman", core.TargetTemplateLocalPodman{ContainerTemplate: container("ubuntu:24.04")}})
 	for _, expected := range []struct {

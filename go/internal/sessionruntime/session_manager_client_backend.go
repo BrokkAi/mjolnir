@@ -313,7 +313,7 @@ func (c SessionManagerControl) WaitForSession(ctx context.Context, sessionID str
 		if err == nil {
 			return handle, nil
 		}
-		slog.Debug(fmt.Sprintf("waiting for session actor: %v", err), "session_id", sessionID)
+		slog.Debug("waiting for session actor", "error", err, "session_id", sessionID)
 		select {
 		case <-time.After(25 * time.Millisecond):
 		case <-bounded.Done():

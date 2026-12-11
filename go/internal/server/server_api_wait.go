@@ -145,7 +145,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 		timeout = *request.TimeoutSecs
 	}
 	if timeout == 0 || timeout > MaxWaitSecs {
-		return WaitResponse{}, ApiFailureBadRequest(fmt.Sprintf("timeout_secs must be between 1 and %d", MaxWaitSecs))
+		return WaitResponse{}, ApiFailureBadRequestf("timeout_secs must be between 1 and %d", MaxWaitSecs)
 	}
 	backend, err := backend(state)
 	if err != nil {
@@ -181,7 +181,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 		snapshot := snapshotRx.Borrow()
 		session := snapshot.Sessions.getShared(sessionID)
 		if session == nil {
-			return nil, nil, snapshot, ApiFailureNotFound("unknown session")
+			return nil, nil, snapshot, ApiFailureNotFoundf("unknown session")
 		}
 		return session, launchFailureFor(&snapshot, sessionID), snapshot, nil
 	}
@@ -347,7 +347,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 		// because a closed watch reports "changed" immediately and forever.
 		case <-snapshotRx.ChangedReady():
 			if snapshotRx.Changed(ctx) != nil {
-				failure = ApiFailureUnavailable("the controller stopped publishing session state")
+				failure = ApiFailureUnavailablef("the controller stopped publishing session state")
 			}
 			current = wakePublished
 		case <-deadline.C:

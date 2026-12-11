@@ -12,12 +12,12 @@ package cli
 import (
 	"bufio"
 	"context"
-	"errors"
 	"os"
 	"runtime"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/spf13/cobra"
 )
 
@@ -116,15 +116,16 @@ func (args *migrateArgs) bind(cmd *cobra.Command, run func() error) {
 	leaf(cmd, run)
 }
 
-// errMigrateNotUnix is the refusal on a host that is not Unix.
-var errMigrateNotUnix = errors.New("host migration only supports Unix hosts")
+// errMigrateNotUnix is the refusal on a host that is not Unix. It is worded
+// when it is asked for, in the language of the moment.
+func errMigrateNotUnix() error { return l10n.Errorf("host migration only supports Unix hosts") }
 
 // runMigratePin runs the pin helper on the database args.db, reading
 // standard input and writing standard output (mj-controller's
 // migrate::pin::run_pin_helper).
 func runMigratePin(args migratePinArgs) error {
 	if runtime.GOOS == "windows" {
-		return errMigrateNotUnix
+		return errMigrateNotUnix()
 	}
 	return controller.RunPinHelper(args.db, bufio.NewReader(os.Stdin), os.Stdout)
 }
@@ -152,7 +153,7 @@ func applyMigrateReceiveEnv(args migrateReceiveArgs, instance *string) error {
 // published.
 func runMigrateReceive(args migrateReceiveArgs) error {
 	if runtime.GOOS == "windows" {
-		return errMigrateNotUnix
+		return errMigrateNotUnix()
 	}
 	return controller.RunReceive(func() error {
 		daemon, err := connectOrStartWithHeldStartLock(context.Background())
@@ -168,7 +169,7 @@ func runMigrateReceive(args migrateReceiveArgs) error {
 // runMigrate moves this Mjolnir store to another Unix host over SSH.
 func runMigrate(ctx context.Context, args migrateArgs) error {
 	if runtime.GOOS == "windows" {
-		return errMigrateNotUnix
+		return errMigrateNotUnix()
 	}
 	return controller.Run(ctx, args.options(), cliDaemon{})
 }

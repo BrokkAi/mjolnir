@@ -769,9 +769,9 @@ func removeRemoteTemporary(host CacheHost, path string, executor core.CommandExe
 	output, err := executor.ExecuteCleanup(&command)
 	switch {
 	case err != nil:
-		slog.Warn(fmt.Sprintf("could not remove a partial mbx installation upload: %s", alternate(err)))
+		slog.Warn("could not remove a partial mbx installation upload", "error", alternate(err))
 	case output.Status != 0:
-		slog.Warn(fmt.Sprintf("could not remove a partial mbx installation upload: %s", trimmedLossy(output.Stderr)),
+		slog.Warn("could not remove a partial mbx installation upload", "stderr", trimmedLossy(output.Stderr),
 			"status", output.Status)
 	}
 }

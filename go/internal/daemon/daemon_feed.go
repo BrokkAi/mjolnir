@@ -730,6 +730,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			if entry.publicText != nil {
 				visible := entry.notice
 				visible.Text = *entry.publicText
+				visible.Words = entry.publicWords
 				public = append(public, visible)
 			}
 		}

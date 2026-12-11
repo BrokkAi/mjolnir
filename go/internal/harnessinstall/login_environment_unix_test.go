@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/charmbracelet/x/xpty"
 	"golang.org/x/sys/unix"
 )
@@ -136,7 +137,7 @@ func loginCaptureTerminalChild(t *testing.T) {
 				if result.err != nil {
 					t.Fatal(result.err)
 				}
-				if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+				if !errors.Is(err, core.ErrOperationCancelled) {
 					t.Fatalf("%v", err)
 				}
 				assertForeground()

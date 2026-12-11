@@ -1,4 +1,7 @@
 // Port of the tests of mj-worker/src/worker_stop/process_table.rs.
+//
+// Linux only: they parse /proc/<pid>/stat. A Windows worker stops its tree
+// through its job object instead of a process table.
 
 package worker
 

@@ -1140,9 +1140,6 @@ func TestSnapshotAndEstimateOverrideConfiguredPackSplitting(t *testing.T) {
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestIntegrationSnapshotFetchHonorsRepositorySSHCommand(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	root := newSnapRepo(t)
 	staging := root.provision("staging")
 	root.commit("published after the seed was cloned\n")
@@ -1172,11 +1169,13 @@ func TestIntegrationSnapshotFetchHonorsRepositorySSHCommand(t *testing.T) {
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestIntegrationReviewLegacyGitPreservesQuotedNestedWorktreePaths(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	root := newSnapRepo(t)
 	relative := "lanes/tab\tquote\"slash\\café"
+	if runtime.GOOS == "windows" {
+		// A Windows file name holds no tab, `"` or `\`. It may hold DEL and
+		// non-ASCII bytes, which Git still quotes (as octal escapes).
+		relative = "lanes/del\x7fquote'café"
+	}
 	nested := filepath.Join(root.checkout, relative)
 	snapGit(root.checkout, "worktree", "add", "--detach", nested)
 	snapMustDo(os.WriteFile(filepath.Join(nested, "file"), []byte("unpublished nested commit\n"), 0o644))

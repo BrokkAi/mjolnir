@@ -1362,26 +1362,6 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 		category, kind  *string
 		isChild         bool
 	}
-	var demandRows []demandRow
-	err := func() error {
-		rows, err := connection.Query(hourlyRoleDemandSQL, sinceMs, untilMs)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var row demandRow
-			if err := rows.Scan(&row.sessionID, &row.body, &row.selection.Model, &row.selection.Effort,
-				&row.profileID, &row.category, &row.kind, &row.isChild); err != nil {
-				return err
-			}
-			demandRows = append(demandRows, row)
-		}
-		return rows.Err()
-	}()
-	if err != nil {
-		return nil, err
-	}
 	buckets := map[hourlyDemandKey]*accum{}
 	pricedModel := func(profileID *string, model *string) *string {
 		if model == nil {
@@ -1390,7 +1370,17 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 		priced := catalogs.PricedModel(profileID, *model)
 		return &priced
 	}
-	for _, row := range demandRows {
+	rows, err := connection.Query(hourlyRoleDemandSQL, sinceMs, untilMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row demandRow
+		if err := rows.Scan(&row.sessionID, &row.body, &row.selection.Model, &row.selection.Effort,
+			&row.profileID, &row.category, &row.kind, &row.isChild); err != nil {
+			return nil, err
+		}
 		turn, err := deserializeTurnOutcome(row.body)
 		if err != nil {
 			return nil, err
@@ -1442,6 +1432,9 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 		} else {
 			bucket.unpricedTurns++
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	keys := slices.SortedFunc(maps.Keys(buckets), hourlyDemandKey.compare)
 	result := make([]HourlyRoleDemandBucket, 0, len(keys))

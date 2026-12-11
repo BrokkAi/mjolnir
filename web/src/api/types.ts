@@ -487,7 +487,6 @@ export interface NativeAgent {
 /** `go/internal/sessiontypes/viewer_move_recovery.go` `ViewerMoveRecovery`. */
 export interface ViewerMoveRecovery {
   failure_notice?: string;
-  oracle?: boolean;
   oracle_choice?: SubagentChoice;
   operation_id: string;
   source_profile_id: string;
@@ -600,7 +599,6 @@ export interface ViewerSession {
   notification_card: NotificationCard | null;
   form_holder?: string;
   notifications_ignored?: boolean;
-  oracle: boolean;
   oracle_choice?: SubagentChoice;
   review_trigger: ReviewTrigger;
   review_count: number;
@@ -960,7 +958,6 @@ export interface SnapshotMetadata {
   language?: string;
   profile_capabilities: ProfileCapabilitiesSnapshot;
   last_subagent_policies: Record<string, SubagentPolicy>;
-  last_oracle_choices: Record<string, boolean>;
   oracle_configured: boolean;
   orchestrators_configured: boolean;
   subagents_configured: boolean;
@@ -1436,7 +1433,6 @@ export interface MoveSelection {
   additional_mounts?: AdditionalMountWire[] | null;
   resource_allocation?: SessionResourceAllocation | null;
   subagents?: SubagentPolicy;
-  oracle?: boolean | null;
   oracle_choice?: SubagentChoice | null;
 }
 
@@ -1918,7 +1914,6 @@ export interface NewSessionAction {
   base?: string;
   no_later_history?: boolean;
   subagents?: SubagentPolicy | null;
-  oracle?: boolean;
   oracle_choice?: SubagentChoice;
   review?: SessionReview | null;
   no_project_memory?: boolean;

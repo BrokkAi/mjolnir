@@ -652,7 +652,7 @@ func (g *RecoveryGate) enter(ctx context.Context, sessionID, label string, cance
 	for {
 		if cancelled.Load() || notices.CancellationRequested() {
 			admission.Release()
-			return nil, errors.New("operation cancelled while waiting for session admission")
+			return nil, fmt.Errorf("%w while waiting for session admission", ErrOperationCancelled)
 		}
 		if err := ctx.Err(); err != nil {
 			admission.Release()

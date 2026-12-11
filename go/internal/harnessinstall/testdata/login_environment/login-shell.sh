@@ -6,10 +6,9 @@
 # interactive startup files. Exiting 80 makes a dropped flag fail every test
 # that uses this fixture instead of quietly changing what they exercise.
 #
-# This file is checked in and never written at run time. A test's temporary home
-# links to it instead of writing a copy, because a sibling thread that forks
-# while the write descriptor is open leaves a child holding it and the exec
-# fails with ETXTBSY -- see loginEnvironmentFixture in go/internal/harnessinstall/login_environment_test.go.
+# loginEnvironmentFixture in go/internal/harnessinstall/login_environment_test.go
+# installs this file as the behaviour of a fake command
+# (core.InstallFakeCommand), so it is only ever read by sh, never executed.
 [ "$1" = -l ] && [ "$2" = -i ] && [ "$3" = -c ] || exit 80
 . "$HOME/.profile"
 [ -f "$HOME/.shellrc" ] && . "$HOME/.shellrc"

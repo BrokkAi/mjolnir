@@ -8,7 +8,7 @@
 // own protocol entry points, not a mock, so the test proves the pieces agree
 // rather than that a stub was called.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -108,10 +108,7 @@ func colocatedWaitUntil(t *testing.T, what string, condition func() bool) {
 // protocol until the returned abort runs, which also joins every connection.
 func colocatedServeRoot(t *testing.T, root string, relay *RelayCell, endpoint *SubagentEndpoint, presence *DaemonPresence) func() {
 	t.Helper()
-	listener, err := core.BindUnixListener(filepath.Join(root, peerControlSocket))
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testListenLocal(t, filepath.Join(root, peerControlSocket))
 	ctx, cancel := context.WithCancel(context.Background())
 	wake := newDispatchWakeChannel()
 	fatal := make(chan error, 8)
@@ -120,7 +117,7 @@ func colocatedServeRoot(t *testing.T, root string, relay *RelayCell, endpoint *S
 	served.Go(func() {
 		defer stop()
 		for {
-			stream, err := listener.AcceptUnix()
+			stream, err := listener.Accept()
 			if err != nil {
 				return
 			}

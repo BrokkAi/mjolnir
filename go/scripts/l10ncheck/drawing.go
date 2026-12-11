@@ -26,6 +26,16 @@ var drawingScope = map[string]func(file string) bool{
 	modulePath + "/internal/tui":   func(string) bool { return true },
 	modulePath + "/internal/cli":   func(string) bool { return true },
 	modulePath + "/internal/setup": func(string) bool { return true },
+	// What the daemon sends a client in words: refusals, failures, notices.
+	modulePath + "/internal/server":         func(string) bool { return true },
+	modulePath + "/internal/daemon":         func(string) bool { return true },
+	modulePath + "/internal/controller":     func(string) bool { return true },
+	modulePath + "/internal/core":           func(string) bool { return true },
+	modulePath + "/internal/sessionruntime": func(string) bool { return true },
+	modulePath + "/internal/targets":        func(string) bool { return true },
+	modulePath + "/internal/store":          func(string) bool { return true },
+	modulePath + "/internal/buildcache":     func(string) bool { return true },
+	modulePath + "/internal/profilecatalog": func(string) bool { return true },
 	modulePath + "/internal/client": func(file string) bool {
 		name := path.Base(file)
 		return strings.HasPrefix(name, "settings") || strings.HasSuffix(name, "_format.go")
@@ -53,7 +63,6 @@ var drawing = map[string][]string{
 
 	// Notices and errors shown in the footer or a dialog.
 	"chat.ChatState.SetNotice":                {"notice"},
-	"chat.ChatState.conversationNotice":       {"text"},
 	"chat.ChatState.setConnectionNotice":      {"text"},
 	"chat.Notices.Set":                        {"notice"},
 	"chat.Notices.SetFailure":                 {"notice"},
@@ -108,6 +117,46 @@ var drawing = map[string][]string{
 	// The command line: what it prints, and the sentence of its errors.
 	"cli.printLines": {"lines"},
 	"cli.UsageError": {"Message"},
+
+	// The doctor's checks: what a check says in `mj doctor`'s report, which
+	// is worded in the language of whoever runs it, and the reasons its
+	// machine and profile probes carry to the dashboard.
+	"setup.DoctorCheck":                    {"Title", "Detail", "Remediation"},
+	"setup.doctorCheckReady":               {"title", "detail"},
+	"setup.doctorCheckWarning":             {"title", "detail", "remediation"},
+	"setup.DoctorCheckFixable":             {"title", "detail", "remediation"},
+	"setup.doctorCheckUnsupported":         {"title", "detail"},
+	"setup.newerConfigSkip":                {"title"},
+	"setup.workerSourceCheck":              {"title"},
+	"setup.appleContainerObservationCheck": {"title"},
+	"setup.githubAccessCheck":              {"title"},
+	"setup.gitVersionCheck":                {"location"},
+	"setup.notChecked":                     {"reason"},
+	"setup.CatalogsNotChecked":             {"Value"},
+	"setup.httpsCredentialsUnavailable":    {"value"},
+	"setup.SshConnectivityFailed":          {"Detail", "Remediation"},
+	"setup.MachineProbeOutcomeUnreachable": {"Detail", "Remediation"},
+	"setup.RuntimeProbe":                   {"Detail"},
+	"setup.ProfilePresenceFailure":         {"Detail", "BrowserReason"},
+
+	// What the daemon answers a client with: a refusal, an API failure and a
+	// notice are sentences the client's language words, so they are made with
+	// the f constructors (core.RefusalPreconditionf, server.ApiFailureConflictf,
+	// ...) or, for a notice, with a l10n.Message.
+	"core.RefusalPrecondition":             {"message"},
+	"core.RefusalUnusable":                 {"message"},
+	"server.apiErrorBadRequest":            {"message"},
+	"server.apiErrorNotFound":              {"message"},
+	"server.newApiError":                   {"message"},
+	"server.NewApiFailure":                 {"message"},
+	"server.ApiFailureBadRequest":          {"message"},
+	"server.ApiFailureConflict":            {"message"},
+	"server.ApiFailureNotFound":            {"message"},
+	"server.ApiFailureUnavailable":         {"message"},
+	"daemon.RuntimeState.pushNotice":       {"text"},
+	"daemon.RuntimeState.PushNotice":       {"message"},
+	"daemon.ApiBackend.PushNotice":         {"message"},
+	"daemon.RuntimeState.pushPublicNotice": {"text"},
 }
 
 // libraryDrawing is the standard library calls the command line (and only
@@ -132,10 +181,7 @@ const libraryScope = "/internal/cli"
 
 // unconverted is the packages of the drawing scope whose text is not all
 // translated yet, which a run reports only with -strict.
-var unconverted = map[string]bool{
-	modulePath + "/internal/cli":   true,
-	modulePath + "/internal/setup": true,
-}
+var unconverted = map[string]bool{}
 
 // optOut is the comment that excuses a literal on its line from the check.
 const optOut = "//l10n:ignore"
@@ -160,7 +206,7 @@ func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File
 	if inScope == nil || !inScope(filePath) {
 		return
 	}
-	// The command line and the doctor are converted a package at a time;
+	// Packages are converted a package at a time;
 	// until a package is done a run checks its text only when asked
 	// (-strict).
 	if unconverted[pkg.PkgPath] && !c.strict {
@@ -278,8 +324,16 @@ func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File
 }
 
 // reportDrawn reports expression if it is a plain string constant a person
-// reads and its line does not opt out.
+// reads (or the constant format of a fmt.Sprintf that builds one) and its line
+// does not opt out.
 func (c *collector) reportDrawn(pkg *packages.Package, filePath string, excused map[int]bool, what string, expression ast.Expr) {
+	if call, ok := expression.(*ast.CallExpr); ok {
+		// fmt.Sprintf("... %s", x) as the text: the format is the message.
+		if function := callee(pkg.TypesInfo, call); function != nil && function.Pkg() != nil &&
+			function.Pkg().Path() == "fmt" && function.Name() == "Sprintf" && len(call.Args) > 0 {
+			expression = call.Args[0]
+		}
+	}
 	tv, ok := pkg.TypesInfo.Types[expression]
 	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String || isText(tv.Type) {
 		return

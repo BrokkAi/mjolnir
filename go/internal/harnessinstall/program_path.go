@@ -28,25 +28,41 @@ func namesWithExtensions(program, pathext string) []string {
 	if filepath.Ext(program) != "" {
 		names = append(names, program)
 	}
+	for _, extension := range executableExtensions(pathext) {
+		names = append(names, program+extension)
+	}
+	return names
+}
+
+// executableExtensions is the extensions listed in pathext, each with one
+// leading dot, in order.
+func executableExtensions(pathext string) []string {
+	var extensions []string
 	for _, extension := range strings.Split(pathext, ";") {
 		extension = strings.TrimSpace(extension)
 		if extension == "" {
 			continue
 		}
-		names = append(names, program+"."+strings.TrimLeft(extension, "."))
+		extensions = append(extensions, "."+strings.TrimLeft(extension, "."))
 	}
-	return names
+	return extensions
+}
+
+// pathext is this machine's `PATHEXT`, or the extensions Windows tries when
+// it is unset.
+func pathext() string {
+	pathext := os.Getenv("PATHEXT")
+	if strings.TrimSpace(pathext) == "" {
+		return defaultPathext
+	}
+	return pathext
 }
 
 func candidateNames(program string) []string {
 	if runtime.GOOS != "windows" {
 		return []string{program}
 	}
-	pathext := os.Getenv("PATHEXT")
-	if strings.TrimSpace(pathext) == "" {
-		pathext = defaultPathext
-	}
-	return namesWithExtensions(program, pathext)
+	return namesWithExtensions(program, pathext())
 }
 
 // FindProgramOnPath is the first file named program (with the platform's
@@ -72,13 +88,24 @@ func FindProgramOnPath(program string, path string, pathOK bool) (string, bool) 
 }
 
 // IsExecutableFile reports whether path is a file this process could run: on
-// Unix, one with an execute bit set.
+// Unix, one with an execute bit set; on Windows, which has no execute bit,
+// one whose extension `PATHEXT` lists (an extensionless shell shim, such as
+// npm installs beside `tool.cmd`, does not run there).
 func IsExecutableFile(path string) bool {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	return runtime.GOOS == "windows" || info.Mode().Perm()&0o111 != 0
+	if runtime.GOOS == "windows" {
+		extension := filepath.Ext(path)
+		for _, executable := range executableExtensions(pathext()) {
+			if strings.EqualFold(extension, executable) {
+				return true
+			}
+		}
+		return false
+	}
+	return info.Mode().Perm()&0o111 != 0
 }
 
 // FindExecutableOnPath is the program a spawn of program with path as its
@@ -116,7 +143,7 @@ func FindAntigravityProgram(ctx context.Context, environment map[string]string) 
 		search[key] = value
 	}
 	result, err := core.SpawnBlockingIn(ctx, func() found {
-		path, pathOK := search["PATH"]
+		path, pathOK := core.LookupEnvironment(search, "PATH")
 		if !pathOK {
 			path, pathOK = os.LookupEnv("PATH")
 		}
@@ -127,7 +154,7 @@ func FindAntigravityProgram(ctx context.Context, environment map[string]string) 
 			}
 			return found{path: resolved, ok: true}
 		}
-		home, homeOK := search["HOME"]
+		home, homeOK := core.LookupEnvironment(search, "HOME")
 		if !homeOK {
 			home, homeOK = core.UserHome()
 		}

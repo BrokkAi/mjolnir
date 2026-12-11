@@ -1,7 +1,7 @@
 // Port of the tests of mj-worker/src/worker_runtime/unix.rs: its
 // history_tests and preparation_tests modules.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -22,7 +22,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -37,20 +36,7 @@ import (
 // runtimeUnixStreamPair is tokio's UnixStream::pair.
 func runtimeUnixStreamPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	t.Helper()
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	connection := func(fd int, name string) *net.UnixConn {
-		file := os.NewFile(uintptr(fd), name)
-		defer file.Close()
-		conn, err := net.FileConn(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return conn.(*net.UnixConn)
-	}
-	return connection(fds[0], "server"), connection(fds[1], "client")
+	return testUnixStreamPair(t)
 }
 
 // runtimeUnixSend writes one request frame.
@@ -213,7 +199,7 @@ type preparationControlServer struct {
 	accept *core.JoinHandle[error]
 	abort  context.CancelFunc
 	reader *bufio.Reader
-	conn   *net.UnixConn
+	conn   net.Conn
 }
 
 func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, dispatchWake *dispatchWakeChannel, preparation *async.WatchCell[preparationSnapshot], preparationCancel context.CancelFunc) preparationControlServer {
@@ -239,7 +225,7 @@ func startControlServer(t *testing.T, root string, relay *RelayCell, dispatchWak
 	accept := core.Spawn(func() error {
 		return acceptWorkerClients(ctx, listener, guard, relay, dispatchWake, credentials, runtime, fatal)
 	})
-	conn, err := core.ConnectUnixStream(socket)
+	conn, err := core.ConnectLocalStream(socket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,6 +262,7 @@ func preparationPrompt(text string) []acpschema.ContentBlock {
 // home patch for a session that has none, and must rewrite it when the
 // effective policy changes.
 func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *testing.T) {
+	skipOnWindows(t, windowsLacksNativeDsh)
 	root := t.TempDir()
 	home := filepath.Join(root, "profile")
 	if err := os.Mkdir(home, 0o777); err != nil {
@@ -393,7 +380,7 @@ func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *test
 			}
 			reader, conn := server.reader, server.conn
 			if mode == "another-waiter" {
-				peer, err := core.ConnectUnixStream(filepath.Join(temp, "control.sock"))
+				peer, err := core.ConnectLocalStream(filepath.Join(temp, "control.sock"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -598,100 +585,6 @@ func TestAnAbortedAcceptLoopLeavesItsConnectionsRelayStateAlone(t *testing.T) {
 	}
 }
 
-func TestFailingProjectRecipeRecordsNoticeAndContinuesPreparation(t *testing.T) {
-	root := t.TempDir()
-	checkout := filepath.Join(root, "checkout")
-	bin := filepath.Join(root, "bin")
-	for _, directory := range []string{checkout, bin} {
-		if err := os.MkdirAll(directory, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(checkout, "mise.toml"), []byte("[tools]\nmissing = '1'\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mise := filepath.Join(bin, "mise")
-	// More than 64KB catches pipe truncation/deadlocks; both streams belong
-	// in the log even when installation exits unsuccessfully.
-	if err := os.WriteFile(mise, []byte("#!/bin/sh\n/usr/bin/head -c 131072 /dev/zero\nprintf 'recipe failed\\n' >&2\nexit 42\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	relay := preparationTestRelay(t, root)
-	status := async.NewWatchCell(preparationSnapshot{})
-	config := launchConfig(root)
-	if config.Environment == nil {
-		config.Environment = map[string]string{}
-	}
-	config.Environment["PATH"] = bin
-	config.Environment["MISE_DATA_DIR"] = filepath.Join(root, "mise")
-	_, install, err := prepareProjectTools(context.Background(), root, []string{checkout}, &config, map[string]string{}, status, relay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// mise failing its status commands falls back to naming the recipe
-	// files; the installation then runs after preparation returns.
-	if install == nil {
-		t.Fatal("installation planned")
-	}
-	install.run(context.Background(), root, relay)
-	relay.Write(func(guard *DurableRelay) {
-
-		payload, err := guard.DrainMailbox("PostToolBatch", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
-		if !ok || drained.Text == nil {
-			t.Fatalf("drain returned another payload: %#v", payload)
-		}
-		text := *drained.Text
-		if drained.Count != 2 {
-			t.Fatalf("%d items: %s", drained.Count, text)
-		}
-		started := strings.Index(text, "being installed in the background")
-		finished := strings.Index(text, "did not finish")
-		if started < 0 || finished < 0 || started >= finished {
-			t.Fatal(text)
-		}
-		if !strings.Contains(text, "mise.toml") || !strings.Contains(text, "second message") {
-			t.Fatal(text)
-		}
-		if !strings.Contains(text, "42") || !strings.Contains(text, "project-tools.log") || !strings.Contains(text, "rerun `mise install`") {
-			t.Fatal(text)
-		}
-		events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var notices []string
-		for _, event := range events {
-			if notice, ok := event.Observation.(core.RelayObservationNotice); ok {
-				notices = append(notices, notice.Message)
-			}
-		}
-		if len(notices) != 2 {
-			t.Fatalf("notices %#v", notices)
-		}
-		found := false
-		for _, message := range notices {
-			found = found || (strings.Contains(message, "mise install") && strings.Contains(message, "42") && strings.Contains(message, "project-tools.log"))
-		}
-		if !found {
-			t.Fatalf("notices %#v", notices)
-		}
-		log, err := os.ReadFile(filepath.Join(root, projectToolsLogFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(log) <= 262144 {
-			t.Fatalf("the log holds %d bytes", len(log))
-		}
-		if !strings.Contains(string(log), "recipe failed") {
-			t.Fatal("the log lacks the recipe's stderr")
-		}
-	})
-}
-
 func preparationStartedServices(t *testing.T, root string, relay *RelayCell, commands *commandChannel) preparedConnectionServices {
 	return preparedConnectionServices{
 		commands: commands,
@@ -801,7 +694,7 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 
 	abort()
 	_, _ = coordinator.Join(context.Background())
-	_ = server.conn.CloseWrite()
+	_ = closeLocalStreamWrite(server.conn)
 	server.abort()
 }
 
@@ -964,7 +857,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 				if cancellation.Err() != nil {
 					t.Fatal("a started preparation was cancelled")
 				}
-				_ = server.conn.CloseWrite()
+				_ = closeLocalStreamWrite(server.conn)
 				server.abort()
 				return
 			}
@@ -1022,7 +915,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 			if dispatchWakes == nil {
 				t.Fatal("the sealed relay lost its dispatch wakes")
 			}
-			_ = server.conn.CloseWrite()
+			_ = closeLocalStreamWrite(server.conn)
 			server.abort()
 		})
 	}
@@ -1119,7 +1012,7 @@ func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 		t.Fatalf("%#v", status.Borrow().state)
 	}
 	killed := time.Now().Add(2 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
+	for testProcessExists(pid) {
 		if time.Now().After(killed) {
 			t.Fatal("preparation cancellation terminates its process group")
 		}
@@ -1136,7 +1029,7 @@ func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 	if _, failed := final.State.HarnessPreparation.(core.HarnessPreparationFailed); failed {
 		t.Fatal("a sealed relay reported a startup failure")
 	}
-	_ = server.conn.CloseWrite()
+	_ = closeLocalStreamWrite(server.conn)
 	server.abort()
 }
 
@@ -1562,10 +1455,12 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 
 // Hard-won: #1672: in-place Move restarted the harness without the session Git setup
 func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	exerciseGitSetupRestart(t, false)
 }
 
 func TestRejectedOptOutRestartPreservesLiveGitSetupAndToken(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	exerciseGitSetupRestart(t, true)
 }
 
@@ -1755,6 +1650,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 }
 
 func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	// Rust tracks the blocking work of every step, whether the step itself
 	// is a blocking one or an async one that spawns blocking work. Go runs
 	// both kinds on goroutines, so the stalled writer is each kind in turn.
@@ -2180,6 +2076,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 
 // Hard-won: d796c7d91: in-place reload discarded the new MCP registration mode.
 func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	durable, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
@@ -2355,6 +2252,7 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 }
 
 func TestSubscriptionOnlyEndpointDoesNotExposeSubagentSocket(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
 	shared := &sharedSubagents{}
@@ -2432,6 +2330,7 @@ func TestSubscriptionOnlyEndpointDoesNotExposeSubagentSocket(t *testing.T) {
 
 // Hard-won: e2c147489: an in-place profile switch discarded Claude's agent and review tools.
 func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
 	launchPath := filepath.Join(root, "launch.json")
@@ -3011,9 +2910,16 @@ func TestControlSocketModeAndLongPathGuardCleanup(t *testing.T) {
 		return
 	}
 	temp := t.TempDir()
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chdir(temp); err != nil {
 		t.Fatal(err)
 	}
+	// Windows does not remove a process's working directory: leave it
+	// before the temporary directory is removed (cleanups run last first).
+	t.Cleanup(func() { _ = os.Chdir(original) })
 	if err := os.WriteFile("control.sock", []byte("keep"), 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -3033,7 +2939,7 @@ func TestControlSocketModeAndLongPathGuardCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
+	if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o600 {
 		t.Fatalf("mode %o", mode)
 	}
 	// The listener and the guard are dropped in Rust's order.

@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -133,18 +134,18 @@ func hasKey[V any](values map[string]V, key string) bool {
 	return ok
 }
 
-func mirrorRestoreNoticeOf(generation *selectedMirror) (string, bool) {
+func mirrorRestoreNoticeOf(generation *selectedMirror) (l10n.Message, bool) {
 	if generation.IsSealed {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return fmt.Sprintf("Restored from the live checkpoint taken at %s; work after that time isn't included.", generation.PublishedAt), true
+	return l10n.Msg("Restored from the live checkpoint taken at %s; work after that time isn't included.", generation.PublishedAt), true
 }
 
-func mirrorMissingRepositoriesNoticeOf(missing []string) (string, bool) {
+func mirrorMissingRepositoriesNoticeOf(missing []string) (l10n.Message, bool) {
 	if len(missing) == 0 {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return fmt.Sprintf("The mirror did not restore these repositories: %s.", strings.Join(missing, ", ")), true
+	return l10n.Msg("The mirror did not restore these repositories: %s.", strings.Join(missing, ", ")), true
 }
 
 func ensureMirrorCheckoutOwnedBy(source restoreSource, checkout core.Checkout) error {
@@ -156,26 +157,31 @@ func ensureMirrorCheckoutOwnedBy(source restoreSource, checkout core.Checkout) e
 	return nil
 }
 
-func destinationSettingsOf(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, *string) {
+func destinationSettingsOf(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, *l10n.Message) {
 	bare := core.IsBareProjectTarget(target)
 	_, inheritedContainer := inheritedSize.(core.SessionResourceAllocationContainer)
 	dropSize := bare && requestedSize == nil && inheritedContainer
 	dropMounts := bare && requestedMounts == nil && len(inheritedMounts) > 0
-	var dropped []string
-	if dropSize {
-		dropped = append(dropped, "container size")
-	}
+	var sources string
 	if dropMounts {
-		sources := make([]string, len(inheritedMounts))
+		paths := make([]string, len(inheritedMounts))
 		for index, mount := range inheritedMounts {
-			sources[index] = mount.Source
+			paths[index] = mount.Source
 		}
-		dropped = append(dropped, "attached directories "+strings.Join(sources, ", "))
+		sources = strings.Join(paths, ", ")
 	}
-	var notice *string
-	if len(dropped) > 0 {
-		text := fmt.Sprintf("This session's %s don't apply on a bare target and were dropped.", strings.Join(dropped, " and "))
-		notice = &text
+	// One whole sentence for each thing dropped, so a translation can word it.
+	var notice *l10n.Message
+	switch {
+	case dropSize && dropMounts:
+		words := l10n.Msg("This session's container size and attached directories %s don't apply on a bare target and were dropped.", sources)
+		notice = &words
+	case dropSize:
+		words := l10n.Msg("This session's container size don't apply on a bare target and were dropped.")
+		notice = &words
+	case dropMounts:
+		words := l10n.Msg("This session's attached directories %s don't apply on a bare target and were dropped.", sources)
+		notice = &words
 	}
 	size := requestedSize
 	if size == nil && !dropSize {
@@ -722,14 +728,14 @@ func (c *Controller) ensureMirrorSessionOwnedBy(source restoreSource, sessionID 
 	return ensureMirrorCheckoutOwned(source, checkout)
 }
 
-func moveDestinationNoticeOf(target core.TargetTemplate, operation *core.MoveOperation) (string, bool) {
+func moveDestinationNoticeOf(target core.TargetTemplate, operation *core.MoveOperation) (l10n.Message, bool) {
 	source := operation.RecoverySession
 	if source == nil {
-		return "", false
+		return l10n.Message{}, false
 	}
 	_, _, notice := destinationSettings(target, source.ResourceAllocation, slices.Clone(source.AdditionalMounts), nil, nil)
 	if notice == nil {
-		return "", false
+		return l10n.Message{}, false
 	}
 	return *notice, true
 }

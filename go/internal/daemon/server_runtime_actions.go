@@ -159,9 +159,9 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			// Both are preconditions the caller can fix, so each says
 			// so in its own words rather than becoming a generic 500.
 			case 0:
-				return core.RefusalPrecondition("this instance has no workspace yet; create one before starting a session")
+				return core.RefusalPreconditionf("this instance has no workspace yet; create one before starting a session")
 			default:
-				return core.RefusalPrecondition("this instance holds more than one workspace; name the one to start the session in")
+				return core.RefusalPreconditionf("this instance holds more than one workspace; name the one to start the session in")
 			}
 		}
 		title, sessionTitleOverride := newSessionTitles(action.Title, action.ProjectDirectory, action.BundleID, action.ProfileID)
@@ -178,7 +178,6 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			Base:                  action.Base,
 			NoLaterHistory:        action.NoLaterHistory,
 			Subagents:             action.Subagents,
-			Oracle:                action.Oracle,
 			OracleChoice:          action.OracleChoice,
 			Review:                action.Review,
 			NoProjectMemory:       action.NoProjectMemory,
@@ -422,9 +421,9 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		// Report the number without exposing worker diagnostics. The
 		// successfully interrupted members are already settling.
 		if failed != 0 {
-			return core.RefusalPrecondition(fmt.Sprintf(
+			return core.RefusalPreconditionf(
 				"Could not interrupt %d of the tree's sessions. Open the remaining sessions to use their turn or goal controls, answer their questions, or stop them.",
-				failed))
+				failed)
 		}
 		return nil
 	// Refreshes are handled by the phone control loop, which owns the

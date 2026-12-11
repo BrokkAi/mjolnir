@@ -500,9 +500,10 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			stableID = "system:notice:" + *event.CommandID
 		}
 		if index.get(stableID) == nil {
-			pushSystemWithID(mutation, event, stableID, observation.Message)
+			pushSystemWithWords(mutation, event, stableID, observation.Message, observation.Words)
 		}
 	case core.RelayObservationMailboxEventsDelivered:
+		mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
 		for i := range observation.Events {
 			acceptMailboxEvent(mutation, &observation.Events[i], event.Ordinal)
 		}
@@ -556,6 +557,10 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		core.RelayObservationQuestionLocatorFinished,
 		core.RelayObservationTurnAssessmentUpdated,
 		core.RelayObservationRetryAssessmentResolved:
+	case core.RelayObservationFinishedKeysRetired:
+		// Daemon housekeeping, often replayed long after the session was
+		// last active: it must not make an idle session look recent.
+		mutation.LastActivityAtMs = nil
 	}
 	if outcome := mutation.LastTurnOutcome; outcome != nil {
 		outcome.AnsweredThrough = answeredThrough(current, event, outcome.CommandID)
@@ -571,6 +576,7 @@ func projectCommandQueued(
 	mutation *core.MaterializedSessionMutation,
 ) error {
 	commandID := observation.CommandID
+	mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
 	switch command := observation.Command.(type) {
 	case core.RelayCommandInstallPromptContext:
 		if state, ok := ParseHandoff(command.Text); ok {

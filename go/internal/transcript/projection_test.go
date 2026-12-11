@@ -16,6 +16,7 @@ import (
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func projectionEvent(t testing.TB, previous *core.MaterializedSession, observation core.RelayObservation) core.RelayEvent {
@@ -1936,6 +1937,13 @@ func TestBackwardRelayClockNeverRegressesTranscriptChangeTimes(t *testing.T) {
 	if activity := session.GetLastActivityAtMs(); activity == nil || *activity != 1_000 {
 		t.Fatalf("last activity = %v", activity)
 	}
+	retired := projectionEvent(t, &session, core.RelayObservationFinishedKeysRetired{EventKeys: []string{core.SubagentReportKey("parent", "child", nil)}})
+	retired.RecordedAtMs = 2_000
+	projectionRedigest(t, &retired)
+	projectionApply(t, &session, retired)
+	if activity := session.GetLastActivityAtMs(); activity == nil || *activity != 1_000 {
+		t.Fatalf("retirement changed last activity = %v", activity)
+	}
 }
 
 func TestToolUpdateWithoutAnInitialCallIsIgnoredAndAdvancesTheFrontier(t *testing.T) {
@@ -2630,6 +2638,30 @@ func TestClearPreservesHistoryAndAddsOneDurableContextBoundary(t *testing.T) {
 	}
 	if boundaries() != 1 {
 		t.Fatalf("boundaries = %d", boundaries())
+	}
+}
+
+// A notice the relay journal holds with its words becomes a system line that
+// keeps them, so each reader words it; one without words stays plain text.
+func TestARecordedNoticeBecomesASystemLineThatKeepsItsWords(t *testing.T) {
+	session := core.MaterializedSessionEmpty("notice-words")
+	words := l10n.Msg("Settings")
+	projectionApplyObservation(t, &session, core.RelayObservationNotice{Message: words.English(), Words: &words})
+	projectionApplyObservation(t, &session, core.RelayObservationNotice{Message: "Written without words"})
+	var lines []core.TranscriptBodySystem
+	for _, item := range session.Transcript {
+		if body, ok := item.Body.(core.TranscriptBodySystem); ok {
+			lines = append(lines, body)
+		}
+	}
+	if len(lines) != 2 {
+		t.Fatalf("the transcript holds %d system lines, want 2: %+v", len(lines), lines)
+	}
+	if lines[0].Text != "Settings" || lines[0].Words == nil || lines[0].Words.In(l10n.For("fr")) != "Paramètres" {
+		t.Errorf("the recorded line is %+v, want its English text and its words", lines[0])
+	}
+	if lines[1].Text != "Written without words" || lines[1].Words != nil {
+		t.Errorf("the plain line is %+v, want English text only", lines[1])
 	}
 }
 
@@ -3602,5 +3634,26 @@ func TestUnqueuedClearRejectionLeavesAcceptedOrdinalNone(t *testing.T) {
 	}
 	if result.AcceptedOrdinal != nil {
 		t.Fatalf("accepted ordinal = %d", *result.AcceptedOrdinal)
+	}
+}
+
+func TestFinishedPinsProjectFromBothDeliveryPaths(t *testing.T) {
+	current := core.MaterializedSessionEmpty("pins")
+	pin := core.FinishedKeyPin{EventKey: "subagent-finished-example", PinID: "pin-123"}
+	event := core.MailboxEvent{Key: pin.EventKey, Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "done"}}
+	for name, observation := range map[string]core.RelayObservation{
+		"wake": core.RelayObservationCommandQueued{CommandID: "mailbox-wake-test", Command: core.RelayCommandMailboxWake{Events: []core.MailboxEvent{event}}, CreatedAtMs: 1, FinishedKeyPins: []core.FinishedKeyPin{pin}},
+		"hook": core.RelayObservationMailboxEventsDelivered{EventKeys: []string{pin.EventKey}, Events: []core.MailboxEvent{event}, Path: core.MailboxDeliveryPathToolHook, FinishedKeyPins: []core.FinishedKeyPin{pin}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := projectionEvent(t, &current, observation)
+			projected, err := ProjectRelayEvent(&current, &e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(projected.Mutation.FinishedKeyPins, []core.FinishedKeyPin{pin}) {
+				t.Fatalf("pins %v", projected.Mutation.FinishedKeyPins)
+			}
+		})
 	}
 }

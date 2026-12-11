@@ -1,7 +1,7 @@
 ---
 title: "Referencia de configuración"
 description: "Referencia completa de config.toml de Mjolnir, incluidos los perfiles, los secretos, los bundles, las máquinas, los entornos de ejecución, la revisión, el visor, las rutas y las sustituciones mediante variables de entorno."
-sourceHash: "cde0532b59e5"
+sourceHash: "44ac988cc1f8"
 ---
 
 Mjolnir guarda la configuración de cada usuario en `config.toml`. Los espacios
@@ -99,7 +99,7 @@ Las claves de nivel superior se enumeran a continuación. El antiguo interruptor
 | --- | --- | --- | --- | --- |
 | `version` | entero | sí | ninguno | Versión del esquema de configuración; usa `25`. |
 | `sidebar_size` | enumeración de cadenas | no | `"standard"` | Tamaño compartido de la barra lateral Sesiones: `minimized`, `standard` o `maximized`. |
-| `language` | enumeración de cadenas | no | `"auto"` | Idioma de la interfaz del terminal: `auto`, `en`, `fr`, `es` o `pt-BR`. La traducción está en curso: el texto aún no traducido sigue en inglés, y `auto` muestra inglés hasta que un idioma esté completo, así que indica un idioma para usarlo ya. |
+| `language` | enumeración de cadenas | no | `"auto"` | Idioma de la interfaz (terminal, visor web y aplicación de escritorio): `auto`, `en`, `fr`, `es` o `pt-BR`. `auto` sigue la configuración regional del equipo o del navegador (`LC_ALL`, `LC_MESSAGES`, `LANG` o `LANGUAGE`, o el ajuste de idioma del propio sistema en Windows y macOS) cuando Mjolnir está traducido a ella, y muestra inglés en caso contrario. |
 | `sessions_side` | enumeración de cadenas | no | `"left"` | Coloca la barra lateral Sesiones en el lado `left` o `right`. |
 | `show_stopped_sessions` | booleano | no | se ignora | Retirado. Se acepta al leer archivos de configuración, pero no tiene efecto y se omite en el siguiente guardado. Las sesiones suspendidas aparecen en el cuadro de diálogo de reanudación. Una sesión detenida cuyo fallo te necesita también permanece en Sesiones hasta que se descarta, se reanuda o se destruye. |
 | `spinner` | enumeración de cadenas | no | `"scan"` | Animación de actividad: `scan`, `pulse`, `wave`, `bars`, `shimmer` o `globe`. |
@@ -611,10 +611,9 @@ Cuando `[[subagents.primary]]` está configurado, `mj new` sin más (sin
 principales configuradas.
 `[[subagents.oracle]]` es opcional e independiente de las demás categorías: se
 puede definir sin la sencilla. Indica el asesor de solo lectura que hay detrás
-de la herramienta `ask_oracle`, que se ofrece a todas las sesiones de nivel
-superior sea cual sea su elección de delegación. También se le pide una segunda
-opinión cuando la revisión antes del push se detiene en una consulta. Las
-antiguas tablas singulares
+de la herramienta `ask_oracle`, que se ofrece automáticamente a todas las sesiones propietarias de un espacio de
+trabajo, sea cual sea su elección de delegación. También se le pide una segunda opinión cuando la revisión
+antes del push se detiene en una consulta. Las antiguas tablas singulares
 `[subagents.<category>]` se siguen cargando como listas de un elemento, y las
 claves retiradas `[subagents.yolo.*]` / `use_same_on_all_targets` se ignoran al
 cargar y se omiten al guardar.
@@ -658,15 +657,7 @@ opciones retiradas `--subagent-model` y `--subagent-effort` fallan con
 indicaciones para usar las cuatro opciones por tipo. `none` (solo en la CLI)
 deja a una sesión sin herramientas de delegación, sea cual sea su harness.
 
-`mj new` y `mj move` aceptan `--oracle enabled|disabled` y
-`--subagent-oracle M` (con `--subagent-oracle-effort E` opcional, que requiere
-el modelo y rechaza `adaptive`). La opción de modelo implica `enabled` y se
-rechaza con `--oracle disabled`; ninguna de ellas necesita
-`--subagents mjolnir`. `mj new` sin `--oracle` usa la última elección hecha para
-el perfil, que al principio es activado; `mj move` sin ella conserva la elección
-de la sesión, y desactivar el oráculo conserva su sustitución de modelo. Pedir el
-oráculo cuando no hay ningún modelo configurado ni indicado inicia o mueve la
-sesión con el oráculo desactivado y un aviso.
+Cuando `[subagents].oracle` está configurado, todas las sesiones que poseen un espacio de trabajo reciben automáticamente el oráculo de solo lectura, independientemente de la política de delegación. `--subagent-oracle M` reemplaza el modelo del oráculo para esta sesión; `--subagent-oracle-effort E` es opcional, requiere el modelo y no admite `adaptive`.
 
 | Campo | Tipo TOML | Obligatorio | Valor predeterminado | Validación y comportamiento |
 | --- | --- | --- | --- | --- |

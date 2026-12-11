@@ -1,7 +1,7 @@
 // Port of the quiescence tests of mj-worker/src/worker_runtime/unix.rs
 // preparation_tests that go through a relay connection.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

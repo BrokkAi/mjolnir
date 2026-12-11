@@ -1184,7 +1184,6 @@ type CreateSessionRequest struct {
 	// read under its old name, `mjolnir_subagents`, through
 	// core.DeserializeOptionalPolicy.
 	Subagents    *core.SubagentPolicy `json:"subagents" serde:"default"`
-	Oracle       *bool                `json:"oracle,omitempty" serde:"default"`
 	OracleChoice *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
 	// Review: omitted (nil) follows `[review]`.
 	Review core.SessionReview `json:"review,omitempty" serde:"default"`
@@ -1208,11 +1207,17 @@ type CreateSessionRequest struct {
 	// `[[subagents.primary]]`. A named profile with a provider keeps that
 	// automatic selection pinned; creation still validates its target
 	// eligibility and accounts for its placement. Nil is none.
-	Provider         core.QuotaProvider     `json:"provider,omitempty"`
-	BundleID         string                 `json:"bundle_id"`
-	ProjectDirectory *string                `json:"project_directory"`
-	TargetTemplateID string                 `json:"target_template_id"`
-	AdditionalMounts []core.AdditionalMount `json:"additional_mounts"`
+	Provider core.QuotaProvider `json:"provider,omitempty"`
+	// ProviderOfProfile is decided once at admission. The daemon resolves the
+	// source profile's provider through the same configuration path and draws
+	// from that pool as for Provider. If it cannot start a session, it widens
+	// to weaker delegation, then any enabled profile, with one combined notice.
+	// Mid-create configuration consistency is the same as Provider (#1970).
+	ProviderOfProfile *string                `json:"provider_of_profile,omitempty" serde:"default"`
+	BundleID          string                 `json:"bundle_id"`
+	ProjectDirectory  *string                `json:"project_directory"`
+	TargetTemplateID  string                 `json:"target_template_id"`
+	AdditionalMounts  []core.AdditionalMount `json:"additional_mounts"`
 	// ResourceAllocation is nil for none (Rust's Option).
 	ResourceAllocation   core.SessionResourceAllocation `json:"resource_allocation" serde:"default"`
 	Title                string                         `json:"title"`
@@ -2165,6 +2170,11 @@ type DaemonClient struct {
 	nextRequestID uint64
 }
 
+// NewDaemonClient returns a DaemonClient speaking over an existing stream.
+func NewDaemonClient(metadata DaemonMetadata, stream net.Conn) *DaemonClient {
+	return &DaemonClient{metadata: metadata, stream: stream, nextRequestID: 1}
+}
+
 // DaemonClientConnect dials the daemon metadata advertises, within one
 // second.
 func DaemonClientConnect(ctx context.Context, metadata DaemonMetadata) (*DaemonClient, error) {
@@ -3074,7 +3084,7 @@ func (m *ManagementClient) Status(ctx context.Context) (DaemonStatus, error) {
 // Stop asks the daemon to stop, waiting up to StopTimeout for it to
 // acknowledge.
 func (m *ManagementClient) Stop(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, StopTimeout)
+	ctx, cancel := context.WithTimeout(ctx, stopTimeout())
 	defer cancel()
 	err := m.inner.Stop(ctx)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -3082,6 +3092,9 @@ func (m *ManagementClient) Stop(ctx context.Context) error {
 	}
 	return err
 }
+
+// StopTimeoutDuration is the deadline for stopping a daemon.
+func StopTimeoutDuration() time.Duration { return stopTimeout() }
 
 // ConnectManagement dials whatever daemon the metadata file advertises.
 func ConnectManagement(ctx context.Context) (*ManagementClient, error) {
@@ -3239,10 +3252,11 @@ const (
 	// sshHostBareProtocol: SshHostBare adds a locator variant that older
 	// clients cannot decode.
 	sshHostBareProtocol = preHTTPSessionActionsProtocol + 7
-	// ProtocolVersion: the runtime feed's view error gains the
-	// unverified_events kind, which older clients reject; they get the
-	// incompatibility error instead of an undecodable feed.
-	ProtocolVersion = sshHostBareProtocol + 1
+	// unverifiedFeedErrorProtocol adds the unverified_events view error.
+	unverifiedFeedErrorProtocol = sshHostBareProtocol + 1
+	// Older daemons silently ignore provider_of_profile with an empty profile_id,
+	// launching Auto (Primary) instead of placing the copied session.
+	ProtocolVersion = unverifiedFeedErrorProtocol + 1
 	MaxFrameBytes   = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.

@@ -18,9 +18,9 @@ Not done, in the order to do them:
 
 1. (Done 2026-12-10, second agent.) The forgotten-text checks.
 2. (Done 2026-12-10, second agent.) GitHub issue #1948, the cleanup found along the way: every item is done or answered in the issue; what the work found is listed there under "Found while doing the above". The owner considers new polish found while working to be scope creep: add it to #1948 (or a new issue) rather than widening the current step.
-3. Milestone 4, the `mj` command line.
-4. Milestone 6, the daemon's own messages.
-5. Milestone 7, automatic detection.
+3. (Done 2026-12-11, second agent.) Milestone 4, the `mj` command line.
+4. Milestone 6, the daemon's own messages: answers and broadcasts done; the stored formats (6d) in progress, see Progress.
+5. Milestone 7, automatic detection: switched on, acceptance pending.
 
 No questions are open for the owner. Documenting the MiniMax Code harness is out of scope here and tracked in issue #1949.
 
@@ -38,9 +38,10 @@ No questions are open for the owner. Documenting the MiniMax Code harness is out
 - [x] (2026-12-10) French catalogs (terminal and web) aligned with the glossary and with each other (2f83a89e7). Spanish and Portuguese not yet (Remaining work).
 - [x] (2026-12-10) Catch forgotten text. The Go check (`go/scripts/l10ncheck/drawing.go`, 456060129) and the web check (`collectUntranslated` in `web/scripts/l10ncheck.mjs`, 5e6d7dacc; its 23 findings were product names, commands, example paths and key names, each opted out with its reason) both pass on master. The pseudo-language `l10n.Pseudo` (`en-XA`, `go/internal/l10n/pseudo.go`) marks, accents and lengthens every message; `TestDashboardInPseudoLanguageGolden` (`go/internal/tui/pseudo_language_test.go`, golden `dashboard-pseudo.txt`) draws the dashboard, palette, a working session, the narrow screen, a resuming session, the welcome dialog and four settings pages in it, and `web/src/__tests__/pseudo-language.test.tsx` draws the five viewer screens in the web's equivalent (`web/src/l10n/__tests__/pseudo.ts`) and fails on any text outside the marks. Neither found forgotten text; what stays plain is data the fixtures supply and glyph or value names (`mic`, `scan`). `AGENTS.md` "Interface text" says how the checks fail and how to opt out.
 - [x] (2026-12-10) Cleanup from issue #1948, ticked in the issue with the commits: the docs and catalogs of Spanish and Portuguese aligned with the glossary (four workers, disjoint files), the three contexts (`%s (current)`, `Launch`, the web's `Straightforward subagents`), the open glossary choices decided, the typed reasons that code matched by their English (import scan, discovery blockers, quota provider placeholders), Localizer forms for theme and pull-policy labels, the English singulars, and the two wrong English docs sentences. The flaky web tests: the part that was a defect (first import of a lazy screen counted in a test's wait) is fixed; see Surprises & Discoveries.
-- [ ] Milestone 4: the `mj` command line (help text and runtime messages).
-- [ ] Milestone 6: text the daemon writes for a person (refusals, notices, setup checks, transcript system lines).
-- [ ] Milestone 7: turn on automatic detection for the finished languages; add further languages.
+- [x] (2026-12-11) Milestone 4: the `mj` command line. Help, usage errors and the runtime messages of every command are messages in the three languages; `cli.FollowConfiguredLanguage` reads the instance's `language` before parsing; `go -C go/scripts/l10ncheck run . -only internal/cli -strict ../..` and the full strict run find nothing unconverted; `TestCommandLineHelpAndUsageErrorsInFrenchGolden` pins a French help golden. Verified with the real binary in an isolated instance (`language = "fr"`). Conventions: "How the command line is converted".
+- [x] (2026-12-11) Milestone 6a to 6c: what the daemon answers and broadcasts. `l10n.Message` (with a JSON form), `Accept-Language` on every client request (`?language=` on the browser's live feed), `requestLocalizer`, refusals and API failures worded per request, `RuntimeNotice.Words` worded per connection (viewer snapshot, terminal runtime frames, session notices), the setup checks, about 400 daemon sites converted, and the places that matched the daemon's English now read a typed fact (`IsInterruptSuspendRefusal` matches the flag). Conventions: "How the daemon's answers are worded".
+- [ ] Milestone 6d: text the daemon stores (transcript system lines, recorded notices, `session_notices`, `last_error`). Foundation done 2026-12-11: relay protocol 118 (`RelayNoticeWordsProtocol`), `Words` beside the English on `RelayCommandRecordNotice`, `RelayObservationNotice` and `TranscriptBodySystem`, stripped for older workers at `RelayClient.Submit`. Producers and the `session_notices` column are converted by a separate worker; the renderers (terminal transcript, web system entries) word stored `Words` per reader. Rows written before stay in English.
+- [ ] Milestone 7: turn on automatic detection for the finished languages (switched on 2026-12-11; acceptance with the real build pending); add further languages.
 
 ## Surprises & Discoveries
 
@@ -73,6 +74,12 @@ No questions are open for the owner. Documenting the MiniMax Code harness is out
 
 - Observation: translators found real errors in the English docs (outdated features, a dead link, a contradiction about EC2 build caches, wrong versions). Twenty-one were fixed after checking each against the code; the rest are in Remaining work.
   Evidence: commits fd1dd4ee4 through 53967002c.
+
+- Observation: a cleanup script that deleted Go cache files not modified for an hour broke every long test run. Go does not touch an entry it keeps using, so the standard library's archives were "old" and vanished mid-run (`could not import log/slog … no such file or directory`, "build failed" in six packages).
+  Evidence: 2026-12-11; the janitor now deletes only files over 100 MB (linked test binaries) after ten minutes. With the load of parallel workers, `internal/worker` takes 1,000 seconds: run it with `-timeout 45m`.
+
+- Observation: on 2026-12-11 `Checks` on master was red from other contributors' commits, not from this work: the inbox browser test still expects no `Dismiss` button after the Activity cards brought it back, and the relay wire test lacked a body for the new `pinned_finished_keys` response (fixed upstream since).
+  Evidence: issue #1980.
 
 ## Decision Log
 
@@ -188,6 +195,25 @@ No questions are open for the owner. Documenting the MiniMax Code harness is out
   Rationale: sessions on the person's machine inherit their `MJ_CONFIG_DIR`, so an agent calling `mj sessions` or `mj wait` would otherwise read French because its user does; the plan already keeps text addressed to the agent in English, and the commands agents use are the same ones a person types. The help and usage errors of a command are parsed before anything can be known about the reader, and stay in the process's language.
   Date/Author: 2026-12-10, Claude.
 
+- Decision: a stored line keeps its message beside the English text, and the reader words it. The wire and the database carry `Words` (an `l10n.Message`: the English format, the plural form, the context, the count, string-or-integer arguments) in `RelayCommandRecordNotice`, `RelayObservationNotice`, `TranscriptBodySystem` and the new nullable `session_notices.words` column; the English text stays in its old field, so an older reader shows what it always showed. Relay protocol 118 gates the command: `RelayClient.Submit`, the one place commands pass, strips `Words` for a worker older than 118 because worker commands are decoded strictly. The materialized transcript body is decoded leniently, so the new field is a compatible addition to the stored JSON; the migration of `session_notices` is classified compatible beside its code.
+  Rationale: the daemon serves several readers at once and a row outlives the client that caused it, so the sentence cannot be worded when it is written. Rows written before stay English.
+  Date/Author: 2026-12-11, Claude.
+
+- Decision: the canonical (archive) transcript body does not carry `Words`. `CanonicalTranscriptBodySystem` is decoded strictly, and archives move between hosts that may run different builds, so adding a field there would make an older build refuse the archive. A conversation restored from an archive shows its recorded notices in English.
+  Rationale: a one-way degradation of old history is better than an archive an older host cannot read; revisit when archives gain a versioned field.
+  Date/Author: 2026-12-11, Claude.
+
+- Decision: each reader words a stored system line where its language is known. The terminal builds its entries in the `mj` process and words the line with that process's language (`client.SystemLineText`). The web viewer's conversation is projected once, in English, for every viewer, and the projected entries are shared; the entry keeps the words (`BrowserTranscriptEntry.Words`, never sent) and the conversation endpoint words a copy for the request's language, leaving the shared entry alone.
+  Rationale: per-request wording at the single response point keeps one projection and needs no per-language cache.
+  Date/Author: 2026-12-11, Claude.
+
+- Decision: the chat's conversation notices are recorded with their words (`noticeMessage`, then `core.RecordNoticeOf`); text a worker wrote is recorded as it stands. Free text passed as an argument (an error's text) stays in the language it arrived in: arguments are not worded again.
+  Rationale: the notices were English by decision in Milestone 2 because the transcript stores them for every client; the stored words remove that reason.
+  Date/Author: 2026-12-11, Claude.
+
+- Decision: `auto` follows the environment from 2026-12-11 (`detected` in `go/internal/l10n/l10n.go`, `DETECTED` in `web/src/l10n/index.ts`: `fr`, `es`, `pt-BR`). The terminal order is `LC_ALL`, `LC_MESSAGES`, `LANG`, then `LANGUAGE`, with the system's own setting on macOS and Windows when those are unset; a session's `mj` (`MJ_SESSION_ID` set) stays English. Checked with the real build in an isolated instance: `fr_FR`, `es_ES` and `pt_BR` print the three languages, `de_DE` and `C` print English, `LC_ALL` beats `LANG`, and a configured language beats the locale.
+  Date/Author: 2026-12-11, Claude.
+
 ## Outcomes & Retrospective
 
 Milestone 1 (2026-12-10): the mechanism worked end to end on the command palette; converting a file is mostly mechanical once fields and literals are typed `l10n.Text`, because the compiler then lists every consumer.
@@ -261,6 +287,12 @@ The runtime text is converted file by file. What a person reads is a message: wh
 ### Milestone 6: text the daemon writes
 
 Refusals, errors and notices reach clients as finished English sentences. The response shapes stay as they are: each client states its language on every request with the standard `Accept-Language` header — the Go client in `go/internal/client/http.go`, and the web viewer's `fetch` calls in `web/src/api/client.ts` set it to the language they resolved. The browser's live feed (`/api/v1/viewer/events`) uses `EventSource`, which cannot set headers, so it carries `?language=` instead; the terminal's feed connection sends the header. A server middleware turns the header or parameter into an `l10n.Localizer` on the request context; an absent or unknown language is English, so an older client reads English as today. Request errors and refusals (`core.RefusalPrecondition`/`RefusalUnusable` at about 146 sites, about 210 `apiError…` sites in `go/internal/server`) take `l10n.Text` formats and arguments and are worded with the request's Localizer when the response is written. A notice the daemon broadcasts (`wiretypes.RuntimeNotice{Text}`, about 49 producers in `go/internal/daemon`) keeps its message and arguments until delivery and is worded per connection. Text the daemon stores and shows later — transcript system lines (`TranscriptBodySystem`, `go/internal/transcript`), recorded notices (`RelayCommandRecordNotice`), queued session notices (table `session_notices`), a session's `last_error` — needs its message and arguments stored instead of the sentence: a stored-format change. Follow `AGENTS.md` and `.agents/docs/schema-migrations.md`: classify the migration as compatible or breaking, keep older readers working (keep writing the English sentence beside the new form if older daemons read the column), and keep startup migrations O(1) on large tables. Rows written before stay in the English they were written in. Also convert `go/internal/setup` (the doctor checks the daemon runs for availability) and the conversation notices `chat` sends through the relay (`conversationNotice`, stored for every client).
+
+#### How the daemon's answers are worded (Milestone 6 conventions)
+
+A client states its language on every request: the Go client sends `Accept-Language` with its active language (`setAcceptLanguage` in `go/internal/client/http.go`), the web viewer sends it on every `fetch` (`rawFetch` in `web/src/api/client.ts`) and `language=` on the live feed's URL (an `EventSource` cannot set headers). The middleware `requestLanguage` (`go/internal/server/server_language.go`, the outermost layer of `routesRoutes`) turns either into a `l10n.Localizer` on the request context (`requestLocalizer(ctx)`; none, or a language no catalog serves, is English, so an older client reads what it always has). A sentence the daemon makes for a client is a `l10n.Message` (`l10n.Msg`, `MsgC`, `CountMsg`: the English format and its arguments) kept until delivery: `core.Refusal` made with `RefusalPreconditionf` / `RefusalUnusablef`, `ApiFailure` with `NewApiFailureMsg` and the `ApiFailure…f` constructors, `apiError` with the `apiError…f` constructors. `ErrorResponse` words the failure with the request's localizer (`ApiFailure.wordedIn`); `Message` and `Error()` stay the English sentence, which logs and older readers use. The checker treats any function with `format l10n.Text, args ...any` parameters like `l10n.F`, so each `…f` call's format is a catalog entry and its argument count is checked.
+
+A notice the daemon broadcasts (`RuntimeState.pushNotice` and its variants; `wiretypes.RuntimeNotice`) keeps its `Words` (not serialized) beside `Text`, and each delivery to a client (the viewer snapshot for the web, the runtime feed for the terminal, `sessions/{id}/notices`) words it with that connection's localizer. Text the daemon stores for later (transcript system lines, `session_notices`, a session's `last_error`, recorded notices) needs its own stored form, designed and migrated separately from this; rows written before stay in English.
 
 ### Milestone 7: detection on, more languages
 
