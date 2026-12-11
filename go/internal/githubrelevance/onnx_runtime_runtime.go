@@ -507,10 +507,6 @@ var runtimeEnvironment struct {
 
 // environment loads the ORT library at path. Only called after every native
 // payload and its notices have been verified.
-func environment(path string) (*ortEnvironment, error) {
-	return environmentWithContext(context.Background(), path, http.DefaultClient)
-}
-
 func environmentWithContext(ctx context.Context, path string, client *http.Client) (*ortEnvironment, error) {
 	if err := checkWindowsRuntime(); err != nil {
 		return nil, err

@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -67,6 +68,8 @@ func run(args []string) error {
 		return requests(args[1:])
 	case "score":
 		return score(args[1:])
+	case "measure":
+		return measure(args[1:])
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -207,11 +210,13 @@ func score(args []string) error {
 	dir := f.String("data-dir", "", "scratch data directory for verified pinned assets, not the live instance data directory")
 	input := f.String("requests", "", "request JSONL file")
 	output := f.String("out", "", "new result JSONL file; existing output or .partial prevents scoring")
+	gpu := f.Bool("gpu", false, "require WebGPU")
+	cpuBundle := f.Bool("cpu-in-webgpu-bundle", false, "use CPU in WebGPU bundle")
 	workers := f.Int("parallel", 4, "parallel inference sessions (four ORT threads each)")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if *model == "" || *dir == "" || *input == "" || *output == "" || *workers < 1 || f.NArg() != 0 {
+	if *model == "" || *dir == "" || *input == "" || *output == "" || *workers < 1 || f.NArg() != 0 || (*gpu && *cpuBundle) {
 		return errors.New("score requires --model, --data-dir, --requests, --out and positive --parallel")
 	}
 	// This avoids starting a long run unnecessarily; the link decides publication.
@@ -243,17 +248,50 @@ func score(args []string) error {
 		}); err != nil {
 			return err
 		}
-		factory, err := githubrelevance.NewGuardianEvalScorer(context.Background(), *dir, *model)
+		if len(pending) == 0 {
+			return errors.New("request file is empty")
+		}
+		factory, err := githubrelevance.NewGuardianEvalScorer(context.Background(), *dir, *model, *gpu, *cpuBundle)
 		if err != nil {
 			return fmt.Errorf("prepare scorer: %w", err)
 		}
 		scorers := make([]func(*core.GuardianReviewRequest) (githubrelevance.GuardianStage1Result, error), min(*workers, len(pending)))
+		var metadata githubrelevance.GuardianEvalMetadata
 		for i := range scorers {
 			var err error
-			scorers[i], err = factory()
+			var scorer githubrelevance.GuardianEvalScorer
+			scorer, metadata, err = factory()
+			scorers[i] = scorer.Score
 			if err != nil {
 				return fmt.Errorf("load model: %w", err)
 			}
+		}
+		metadata.Digests["model"] = modelDigest
+		commit := "unknown"
+		if info, ok := debug.ReadBuildInfo(); ok {
+			for _, setting := range info.Settings {
+				if setting.Key == "vcs.revision" {
+					commit = setting.Value
+				}
+			}
+		}
+		meta := struct {
+			githubrelevance.GuardianEvalMetadata
+			Commit string `json:"guardian_eval_commit"`
+		}{metadata, commit}
+		metadataBytes, err := json.MarshalIndent(meta, "", "  ")
+		if err != nil {
+			return err
+		}
+		metadataPath := filepath.Join(filepath.Dir(*output), "metadata.json")
+		existing, err := os.ReadFile(metadataPath)
+		if errors.Is(err, os.ErrNotExist) {
+			err = os.WriteFile(metadataPath, append(metadataBytes, '\n'), 0600)
+		} else if err == nil && !bytes.Equal(bytes.TrimSpace(existing), metadataBytes) {
+			return errors.New("existing metadata does not match this run")
+		}
+		if err != nil {
+			return err
 		}
 		afterDigest, err := core.FileSHA256(*model)
 		if err != nil {

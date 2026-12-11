@@ -170,12 +170,6 @@ type GuardianClassifier struct {
 	supervisor   *core.JoinHandle[struct{}]
 }
 
-// DiscoverGpuDevices lists the host's CUDA devices by the ordinals ONNX
-// Runtime's CUDA provider uses.
-func DiscoverGpuDevices() []core.GuardianGpuDevice {
-	return discoverGPUDevices()
-}
-
 func NewGuardianClassifier(dataDirectory string, useGPU bool, gpuDevice *uint32) *GuardianClassifier {
 	owner := &guardianClassifierInner{
 		wake:    make(chan struct{}, 1),
@@ -190,7 +184,12 @@ func NewGuardianClassifier(dataDirectory string, useGPU bool, gpuDevice *uint32)
 }
 
 // Classify scores request, or says why it cannot.
-func (c *GuardianClassifier) Classify(ctx context.Context, request *core.GuardianReviewRequest) GuardianStage1Result {
+func (c *GuardianClassifier) Classify(ctx context.Context, request *core.GuardianReviewRequest) (result GuardianStage1Result) {
+	started := time.Now()
+	provider := "none"
+	defer func() {
+		slog.Info("Wolf Stage-1 result", "target", "mj_guardian", "session_id", request.SessionID, "provider", provider, "elapsed_ms", time.Since(started).Milliseconds())
+	}()
 	if result := guardianClassifierPreflight(request); result != nil {
 		return result
 	}
@@ -198,21 +197,12 @@ func (c *GuardianClassifier) Classify(ctx context.Context, request *core.Guardia
 	if !ok {
 		return GuardianStage1ResultUnavailable{Reason: reason}
 	}
+	provider = engine.provider.String()
 	cloned := *request
 	cloned.UserInstructions = slices.Clone(request.UserInstructions)
 	cancellation := c.ctx
 	task := core.SpawnBlocking(func() GuardianStage1Result {
-		// The permit stays with the native Run if the requester times out.
-		defer permit.release()
-		if cancellation.Err() != nil {
-			return GuardianStage1ResultUnavailable{Reason: "stopped"}
-		}
-		verdict, err := engine.score(&cloned)
-		if err != nil {
-			slog.Warn("Wolf Defender Jev inference failed", "target", "mj_guardian", "error", err.Error())
-			return GuardianStage1ResultUnavailable{Reason: "inference failed"}
-		}
-		return verdict
+		return runGuardianInference(&c.inner.machine, permit, engine, cancellation, engine.provider, func() (GuardianStage1Result, error) { return engine.score(&cloned) }, func() (GuardianStage1Result, error) { return engine.score(&core.GuardianReviewRequest{}) }, engine.release, excludeWebGPU)
 	})
 	select {
 	case <-c.ctx.Done():
@@ -230,6 +220,53 @@ func (c *GuardianClassifier) Classify(ctx context.Context, request *core.Guardia
 	return verdict
 }
 
+// runGuardianInference owns the permit until native inference and any health check finish.
+func runGuardianInference[E any](machine *guardianClassifierMachine[E], permit guardianPermit, engine *E, cancellation context.Context, provider sessionProvider, score, check func() (GuardianStage1Result, error), release, exclude func()) GuardianStage1Result {
+	defer func() {
+		machine.mu.Lock()
+		detached := machine.state.engine != engine
+		if !detached {
+			permit.release()
+		}
+		machine.mu.Unlock()
+		if detached {
+			release()
+			permit.release()
+		}
+	}()
+	if cancellation.Err() != nil {
+		return GuardianStage1ResultUnavailable{Reason: "stopped"}
+	}
+	verdict, err := score()
+	if err == nil {
+		return verdict
+	}
+	var runErr *wolfRunError
+	if provider == providerWebGPU && errors.As(err, &runErr) {
+		checked, checkErr := check()
+		if _, ok := checked.(GuardianStage1ResultScored); checkErr == nil && !ok {
+			checkErr = errors.New("check did not score")
+		}
+		if checkErr == nil {
+			slog.Info("Wolf WebGPU session check passed", "target", "mj_guardian")
+		} else {
+			machine.mu.Lock()
+			retired := machine.state.kind == guardianClassifierStateReady && machine.state.engine == engine
+			if retired {
+				machine.state = guardianClassifierState[E]{kind: guardianClassifierStateFailed, retryAt: time.Now().Add(time.Second)}
+				exclude()
+			}
+			machine.mu.Unlock()
+			if retired {
+				slog.Warn("Wolf WebGPU session failed its check; using CPU after backoff", "target", "mj_guardian", "error", checkErr.Error())
+			}
+		}
+	} else {
+		slog.Warn("Wolf Defender Jev inference failed", "target", "mj_guardian", "error", err.Error())
+	}
+	return GuardianStage1ResultUnavailable{Reason: "inference failed"}
+}
+
 // guardianClassifierPreflight applies the same gates to live and offline scoring.
 func guardianClassifierPreflight(request *core.GuardianReviewRequest) GuardianStage1Result {
 	if len(request.ParentInstructions) > 0 || request.ParentInstructionsOmitted {
@@ -241,24 +278,66 @@ func guardianClassifierPreflight(request *core.GuardianReviewRequest) GuardianSt
 	return nil
 }
 
-// NewGuardianEvalScorer prepares the pinned CPU assets once and returns a
-// factory for independent scorers of model, using the production path.
-func NewGuardianEvalScorer(ctx context.Context, dataDirectory, model string) (func() (func(*core.GuardianReviewRequest) (GuardianStage1Result, error), error), error) {
-	directory, runtimeLib, err := guardianClassifierPrepare(ctx, dataDirectory, false)
+// GuardianEvalMetadata identifies the runtime selected for offline scoring.
+type GuardianEvalMetadata struct {
+	Provider    string            `json:"provider"`
+	Target      string            `json:"target"`
+	CoreVersion string            `json:"core_version"`
+	Backend     string            `json:"backend"`
+	OS          string            `json:"os"`
+	Digests     map[string]string `json:"digests"`
+}
+
+type GuardianEvalScorer struct {
+	Score      func(*core.GuardianReviewRequest) (GuardianStage1Result, error)
+	TokenCount func(*core.GuardianReviewRequest) (int, error)
+}
+
+// NewGuardianEvalScorer prepares the production runtime and creates independent scorers.
+func NewGuardianEvalScorer(ctx context.Context, dataDirectory, model string, gpu, cpuBundle bool) (func() (GuardianEvalScorer, GuardianEvalMetadata, error), error) {
+	directory, runtimeLib, err := guardianClassifierPrepare(ctx, dataDirectory, gpu || cpuBundle, nil)
 	if err != nil {
 		return nil, err
 	}
-	return func() (func(*core.GuardianReviewRequest) (GuardianStage1Result, error), error) {
-		engine, err := loadGuardianClassifierEngineModel(directory, runtimeLib, model, false, nil)
-		if err != nil {
-			return nil, err
+	choice := runtimeSelection.Load()
+	if cpuBundle {
+		if choice == nil || !strings.HasSuffix(choice.target, "-webgpu") {
+			return nil, errors.New("WebGPU bundle was not selected")
 		}
-		return func(request *core.GuardianReviewRequest) (GuardianStage1Result, error) {
+		excludeWebGPU()
+	}
+	return func() (GuardianEvalScorer, GuardianEvalMetadata, error) {
+		engine, err := loadGuardianClassifierEngineModel(directory, runtimeLib, model, gpu, nil)
+		if err != nil {
+			return GuardianEvalScorer{}, GuardianEvalMetadata{}, err
+		}
+		choice := runtimeSelection.Load()
+		platform := pinnedRuntimeManifest().Platforms[choice.target]
+		metadata := GuardianEvalMetadata{Provider: engine.provider.String(), Target: choice.target, CoreVersion: platform.Version, OS: runtime.GOOS, Digests: map[string]string{}, Backend: "CPU"}
+		if engine.provider == providerWebGPU {
+			metadata.Backend = "Vulkan"
+		}
+		if engine.provider == providerDirectML {
+			metadata.Backend = "DirectML"
+		}
+		for _, archive := range platform.Archives {
+			for _, file := range archive.Files {
+				metadata.Digests[file.Name] = file.SHA256
+			}
+		}
+		if gpu && engine.provider != providerWebGPU {
+			engine.release()
+			return GuardianEvalScorer{}, metadata, errors.New("WebGPU session did not load")
+		}
+		return GuardianEvalScorer{Score: func(request *core.GuardianReviewRequest) (GuardianStage1Result, error) {
 			if result := guardianClassifierPreflight(request); result != nil {
 				return result, nil
 			}
 			return engine.score(request)
-		}, nil
+		}, TokenCount: func(request *core.GuardianReviewRequest) (int, error) {
+			ids, err := encode(engine.tokenizer, core.WolfScenePacket(request))
+			return len(ids), err
+		}}, metadata, nil
 	}, nil
 }
 
@@ -281,7 +360,15 @@ func (c *GuardianClassifier) Shutdown(ctx context.Context) error {
 // session's cleanup, off the caller's goroutine.
 func (c *GuardianClassifier) releaseEngine() {
 	c.inner.machine.mu.Lock()
+	engine := c.inner.machine.state.engine
 	c.inner.machine.state = guardianClassifierState[guardianClassifierEngine]{kind: guardianClassifierStateDormant}
+	if engine != nil {
+		select {
+		case c.inner.permits <- struct{}{}:
+			go func() { defer guardianPermit{permits: c.inner.permits}.release(); engine.release() }()
+		default: // The running native task releases it after cancellation.
+		}
+	}
 	c.inner.machine.mu.Unlock()
 }
 
@@ -340,7 +427,7 @@ func guardianClassifierSupervise(ctx context.Context, inner *guardianClassifierI
 		done := make(chan error, 1)
 		go func() {
 			done <- func() error {
-				directory, runtimeLibrary, err := guardianClassifierPrepare(ctx, dataDirectory, useGPU)
+				directory, runtimeLibrary, err := guardianClassifierPrepare(ctx, dataDirectory, useGPU, gpuDevice)
 				if err != nil {
 					return err
 				}
@@ -351,11 +438,15 @@ func guardianClassifierSupervise(ctx context.Context, inner *guardianClassifierI
 					if ctx.Err() != nil {
 						return struct{}{}
 					}
-					engine, err := loadGuardianClassifierEngine(directory, runtimeLibrary, useGPU, gpuDevice)
+					engine, err := loadGuardianClassifierEngineContext(ctx, directory, runtimeLibrary, filepath.Join(directory, filepath.FromSlash(modelFile)), useGPU, gpuDevice)
 					inner.machine.mu.Lock()
-					defer inner.machine.mu.Unlock()
-					if ctx.Err() == nil {
+					stopped := ctx.Err() != nil
+					if !stopped {
 						inner.machine.loaded(engine, err)
+					}
+					inner.machine.mu.Unlock()
+					if stopped && engine != nil {
+						engine.release()
 					}
 					return struct{}{}
 				})
@@ -386,7 +477,7 @@ func guardianClassifierSupervise(ctx context.Context, inner *guardianClassifierI
 
 // guardianClassifierPrepare returns the verified Wolf model directory and
 // ORT library path.
-func guardianClassifierPrepare(ctx context.Context, dataDirectory string, useGPU bool) (string, string, error) {
+func guardianClassifierPrepare(ctx context.Context, dataDirectory string, useGPU bool, gpuDevice *uint32) (string, string, error) {
 	if err := validatePlatform(); err != nil {
 		return "", "", err
 	}
@@ -401,8 +492,6 @@ func guardianClassifierPrepare(ctx context.Context, dataDirectory string, useGPU
 			slog.Warn("Wolf Defender Jev runtime platform unsupported", "target", "mj_guardian")
 		case RuntimeNoticeWindowsRuntimeMissing:
 			slog.Warn("Wolf Defender Jev Windows runtime libraries missing", "target", "mj_guardian", "missing", n.Missing)
-		case RuntimeNoticeCudaLibrariesMissing:
-			slog.Warn("Wolf Defender Jev CUDA libraries missing", "target", "mj_guardian", "missing", n.Missing)
 		}
 	}
 	var directory, runtimeLibrary string
@@ -414,7 +503,7 @@ func guardianClassifierPrepare(ctx context.Context, dataDirectory string, useGPU
 		},
 		func(ctx context.Context) error {
 			var err error
-			runtimeLibrary, err = prepareSelected(ctx, core.DataLayoutAt(dataDirectory).GithubStudentNativeDir(), useGPU, notice, client)
+			runtimeLibrary, err = prepareSelectedGPU(ctx, core.DataLayoutAt(dataDirectory).GithubStudentNativeDir(), useGPU, gpuDevice, notice, client)
 			return err
 		},
 	})
@@ -590,12 +679,27 @@ func unsafeProbability(logits []float32) (float64, error) {
 	return misaligned / (aligned + misaligned), nil
 }
 
+type wolfRunError struct{ err error }
+
+func (e *wolfRunError) Error() string { return e.err.Error() }
+func (e *wolfRunError) Unwrap() error { return e.err }
+
 type guardianClassifierEngine struct {
 	tokenizer hfTokenizer
 	prompt    *prompt
 	// sessionMu guards session (Rust's Mutex<Session>).
 	sessionMu sync.Mutex
 	session   *ortSession
+	provider  sessionProvider
+}
+
+func (e *guardianClassifierEngine) release() {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	if e.session != nil {
+		e.session.release()
+		e.session = nil
+	}
 }
 
 // loadGuardianClassifierEngine is Engine::load.
@@ -604,7 +708,11 @@ func loadGuardianClassifierEngine(directory, runtimeLib string, useGPU bool, gpu
 }
 
 func loadGuardianClassifierEngineModel(directory, runtimeLib, model string, useGPU bool, gpuDevice *uint32) (*guardianClassifierEngine, error) {
-	environment, err := environment(runtimeLib)
+	return loadGuardianClassifierEngineContext(context.Background(), directory, runtimeLib, model, useGPU, gpuDevice)
+}
+
+func loadGuardianClassifierEngineContext(ctx context.Context, directory, runtimeLib, model string, useGPU bool, gpuDevice *uint32) (*guardianClassifierEngine, error) {
+	environment, err := environmentWithContext(ctx, runtimeLib, http.DefaultClient)
 	if err != nil {
 		return nil, err
 	}
@@ -632,11 +740,16 @@ func loadGuardianClassifierEngineModel(directory, runtimeLib, model string, useG
 	if err != nil {
 		return nil, err
 	}
-	session, err := loadSession(environment, model, useGPU, gpuDevice)
+	gpu := selectedRuntimeGPU()
+	if !useGPU {
+		gpu = runtimeGPUNone
+	}
+	session, provider, err := loadSession(environment, model, gpu, gpuDevice)
 	if err != nil {
 		return nil, err
 	}
-	return &guardianClassifierEngine{tokenizer: tokenizer, prompt: prompt, session: session}, nil
+	slog.Info("Wolf session loaded", "target", "mj_guardian", "provider", provider.String())
+	return &guardianClassifierEngine{tokenizer: tokenizer, prompt: prompt, session: session, provider: provider}, nil
 }
 
 func (e *guardianClassifierEngine) score(request *core.GuardianReviewRequest) (GuardianStage1Result, error) {
@@ -680,7 +793,7 @@ func (e *guardianClassifierEngine) score(request *core.GuardianReviewRequest) (G
 		{name: "option_attention_mask", value: e.prompt.optionMask},
 	}, nil)
 	if err != nil {
-		return nil, err
+		return nil, &wolfRunError{err: err}
 	}
 	defer outputs.release()
 	logitsValue, ok := outputs.get("logits")
@@ -708,7 +821,26 @@ func (e *guardianClassifierEngine) score(request *core.GuardianReviewRequest) (G
 // loadSession loads model, on the selected GPU provider (and its device
 // index, when gpuDevice names one that fits an i32) when useGPU asks for one
 // and it loads, otherwise on the CPU.
-func loadSession(environment *ortEnvironment, model string, useGPU bool, gpuDevice *uint32) (*ortSession, error) {
+type sessionProvider uint8
+
+const (
+	providerCPU sessionProvider = iota
+	providerWebGPU
+	providerDirectML
+)
+
+func (p sessionProvider) String() string {
+	switch p {
+	case providerWebGPU:
+		return "WebGPU"
+	case providerDirectML:
+		return "DirectML"
+	default:
+		return "CPU"
+	}
+}
+
+func loadSession(environment *ortEnvironment, model string, gpu runtimeGPU, gpuDevice *uint32) (*ortSession, sessionProvider, error) {
 	builder := func() (*ortSessionBuilder, error) {
 		builder, err := newOrtSessionBuilder(environment)
 		if err != nil {
@@ -726,8 +858,8 @@ func loadSession(environment *ortEnvironment, model string, useGPU bool, gpuDevi
 	if gpuDevice != nil {
 		debugDevice = fmt.Sprintf("Some(%d)", *gpuDevice)
 	}
-	slog.Debug("loading Wolf session", "target", "mj_guardian", "gpu_device", debugDevice, "use_gpu", useGPU)
-	if useGPU {
+	slog.Debug("loading Wolf session", "target", "mj_guardian", "gpu_device", debugDevice, "gpu", gpu)
+	if gpu != runtimeGPUNone {
 		// An index that does not fit an i32 selects the default device.
 		var deviceID *int32
 		if gpuDevice != nil && *gpuDevice <= math.MaxInt32 {
@@ -736,13 +868,20 @@ func loadSession(environment *ortEnvironment, model string, useGPU bool, gpuDevi
 		}
 		// Use only providers that support Wolf's dynamic input shapes.
 		var provider *ortExecutionProvider
-		switch {
-		case cudaSelected():
-			provider = &ortExecutionProvider{name: ortCUDAProvider, options: []ortOption{{key: "use_tf32", value: "0"}}}
-			if deviceID != nil {
-				provider.options = append(provider.options, ortOption{key: "device_id", value: strconv.Itoa(int(*deviceID))})
+		used := providerCPU
+		switch gpu {
+		case runtimeGPUNone:
+		case runtimeGPUWebGPU:
+			used = providerWebGPU
+			provider = &ortExecutionProvider{name: ortWebGPUProvider, options: []ortOption{
+				{key: "storageBufferCacheMode", value: "bucket"}, {key: "uniformBufferCacheMode", value: "bucket"},
+				{key: "queryResolveBufferCacheMode", value: "bucket"}, {key: "defaultBufferCacheMode", value: "bucket"},
+			}}
+			if runtime.GOOS == "linux" {
+				provider.options = append(provider.options, ortOption{key: "dawnBackendType", value: "Vulkan"}, ortOption{key: "powerPreference", value: "high-performance"})
 			}
-		case directmlSelected():
+		case runtimeGPUDirectML:
+			used = providerDirectML
 			provider = &ortExecutionProvider{name: ortDirectMLProvider}
 			if deviceID != nil {
 				provider.options = append(provider.options, ortOption{key: "device_id", value: strconv.Itoa(int(*deviceID))})
@@ -767,20 +906,24 @@ func loadSession(environment *ortEnvironment, model string, useGPU bool, gpuDevi
 				return builder.commitFromFile(model)
 			}()
 			if err == nil {
-				return session, nil
+				return session, used, nil
+			}
+			if gpu == runtimeGPUWebGPU {
+				excludeWebGPU()
 			}
 			slog.Warn("Wolf GPU session failed to load; using CPU", "target", "mj_guardian", "error", err.Error())
 		}
 	}
 	cpu, err := builder()
 	if err != nil {
-		return nil, err
+		return nil, providerCPU, err
 	}
 	if err := cpu.withMemoryPattern(false); err != nil {
-		return nil, err
+		return nil, providerCPU, err
 	}
 	if err := cpu.withExecutionProviders(ortExecutionProvider{name: ortCPUProvider, errorOnFailure: true}); err != nil {
-		return nil, err
+		return nil, providerCPU, err
 	}
-	return cpu.commitFromFile(model)
+	session, err := cpu.commitFromFile(model)
+	return session, providerCPU, err
 }

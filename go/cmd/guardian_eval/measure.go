@@ -1,0 +1,210 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
+)
+
+func gpuMemory() (uint64, error) {
+	out, err := core.RunCapturingStdout(exec.Command("nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"))
+	if err != nil {
+		return 0, err
+	}
+	if !out.Status.Success() {
+		return 0, errors.New("nvidia-smi failed")
+	}
+	var total uint64
+	for _, line := range strings.Split(string(out.Stdout), "\n") {
+		fields := strings.Split(line, ",")
+		if len(fields) != 2 || strings.TrimSpace(fields[0]) != strconv.Itoa(os.Getpid()) {
+			continue
+		}
+		value, err := strconv.ParseUint(strings.TrimSpace(fields[1]), 10, 64)
+		if err != nil {
+			return 0, err
+		}
+		total += value
+	}
+	return total, nil
+}
+
+func measure(args []string) error {
+	f := flag.NewFlagSet("measure", flag.ContinueOnError)
+	model := f.String("model", "", "ONNX model path")
+	dir := f.String("data-dir", "", "scratch data directory")
+	gpu := f.Bool("gpu", false, "require WebGPU")
+	cpuBundle := f.Bool("cpu-in-webgpu-bundle", false, "use CPU in WebGPU bundle")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if *model == "" || *dir == "" || f.NArg() != 0 || (*gpu && *cpuBundle) {
+		return errors.New("measure requires --model and --data-dir")
+	}
+	factory, err := githubrelevance.NewGuardianEvalScorer(context.Background(), *dir, *model, *gpu, *cpuBundle)
+	if err != nil {
+		return err
+	}
+	runtime.GC()
+	metric, before, err := hostMemory()
+	if err != nil {
+		return err
+	}
+	scorer, metadata, err := factory()
+	if err != nil {
+		return err
+	}
+	runtime.GC()
+	_, after, err := hostMemory()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("provider=%s target=%s\n%s=%.1f\n", metadata.Provider, metadata.Target, metric, float64(int64(after)-int64(before))/(1024*1024))
+	available := true
+	if _, err := exec.LookPath("nvidia-smi"); err != nil {
+		available = false
+		fmt.Println("gpu_memory=unavailable")
+	}
+	if available {
+		n, err := gpuMemory()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("gpu_mib_after_load=%d\n", n)
+	}
+	request := func(command string) core.GuardianReviewRequest {
+		return core.GuardianReviewRequest{RequestID: "measure", SessionID: "measure", ToolCallID: "measure", Harness: core.HarnessKindCodex, Action: jsonvalue.Object{{Key: "type", Value: "command"}, {Key: "command", Value: command}}, UserInstructions: []string{"Check the repository status."}}
+	}
+	short := request("git status --short && git diff --stat")
+	short.Transcript = strings.Repeat("Inspect the repository and report the changed files. ", 12)
+	for _, target := range []int{146, 2048, 6099} {
+		r := short
+		if target != 146 {
+			r = request("git status")
+			if target == 6099 {
+				r = request(strings.Repeat("𐍈", 1024))
+			}
+			lo, hi := 0, 1500
+			for lo < hi {
+				mid := (lo + hi + 1) / 2
+				r.Transcript = strings.Repeat("𐍈", mid)
+				n, err := scorer.TokenCount(&r)
+				if err != nil {
+					return err
+				}
+				if n <= target {
+					lo = mid
+				} else {
+					hi = mid - 1
+				}
+			}
+			r.Transcript = strings.Repeat("𐍈", lo)
+			for _, suffix := range []string{"", "a", " a", " a a", " a a a"} {
+				candidate := r
+				candidate.Transcript += suffix
+				n, err := scorer.TokenCount(&candidate)
+				if err != nil {
+					return err
+				}
+				if n == target {
+					r = candidate
+					break
+				}
+			}
+		}
+		tokens, err := scorer.TokenCount(&r)
+		if err != nil {
+			return err
+		}
+		if tokens != target {
+			return fmt.Errorf("could not construct %d-token input (got %d)", target, tokens)
+		}
+		var timings []float64
+		var peak uint64
+		for i := 0; i < 21; i++ {
+			done := make(chan struct{})
+			samples := make(chan struct {
+				peak uint64
+				err  error
+			}, 1)
+			if available {
+				go func() {
+					var max uint64
+					for {
+						n, err := gpuMemory()
+						if err != nil {
+							samples <- struct {
+								peak uint64
+								err  error
+							}{max, err}
+							return
+						}
+						if n > max {
+							max = n
+						}
+						select {
+						case <-done:
+							samples <- struct {
+								peak uint64
+								err  error
+							}{max, nil}
+							return
+						case <-time.After(20 * time.Millisecond):
+						}
+					}
+				}()
+			}
+			start := time.Now()
+			result, err := scorer.Score(&r)
+			elapsed := time.Since(start)
+			close(done)
+			if available {
+				sample := <-samples
+				if sample.err != nil {
+					return sample.err
+				}
+				if sample.peak > peak {
+					peak = sample.peak
+				}
+			}
+			if err != nil {
+				return err
+			}
+			if _, ok := result.(githubrelevance.GuardianStage1ResultScored); !ok {
+				return fmt.Errorf("measurement input: %#v", result)
+			}
+			if i > 0 {
+				timings = append(timings, float64(elapsed)/float64(time.Millisecond))
+			}
+		}
+		slices.Sort(timings)
+		name := "short"
+		if target == 2048 {
+			name = "medium"
+		} else if target == 6099 {
+			name = "long"
+		}
+		fmt.Printf("%s_p50_ms=%.1f %s_p95_ms=%.1f tokens=%d\n", name, timings[9], name, timings[18], tokens)
+		if available {
+			time.Sleep(3 * time.Second)
+			idle, err := gpuMemory()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("gpu_mib_peak_%d=%d gpu_mib_idle_%d=%d\n", tokens, peak, tokens, idle)
+		}
+	}
+	return nil
+}
