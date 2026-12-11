@@ -381,8 +381,8 @@ func (s *AcpSupervisorSpec) writeSpec(path string) error {
 func excludeFromHarnessEnvironment(harness core.HarnessKind, excluded []string, environment map[string]string, overrides map[string]string) {
 	var present []string
 	for _, name := range excluded {
-		_, inEnvironment := environment[name]
-		_, inOverrides := overrides[name]
+		_, inEnvironment := core.LookupEnvironment(environment, name)
+		_, inOverrides := core.LookupEnvironment(overrides, name)
 		if inEnvironment || inOverrides {
 			present = append(present, name)
 		}
@@ -448,7 +448,7 @@ func pinAcceptedBridgeSelectors(harness core.HarnessKind, environment map[string
 		return nil
 	}
 	config := jsonvalue.Object{}
-	if existing, ok := environment[codexConfigEnv]; ok {
+	if existing, ok := core.LookupEnvironment(environment, codexConfigEnv); ok {
 		value, err := jsonvalue.Parse([]byte(existing))
 		object, isObject := value.(jsonvalue.Object)
 		if err != nil || !isObject {
@@ -461,7 +461,7 @@ func pinAcceptedBridgeSelectors(harness core.HarnessKind, environment map[string
 	if err != nil {
 		return err
 	}
-	environment[codexConfigEnv] = string(encoded)
+	applyEnvOverrides(environment, map[string]string{codexConfigEnv: string(encoded)})
 	return nil
 }
 

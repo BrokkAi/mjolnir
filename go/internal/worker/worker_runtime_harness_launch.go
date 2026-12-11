@@ -325,7 +325,8 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 			return err
 		}
 		if found {
-			launch.environment[name], launch.Spec.Environment[name] = resolved, resolved
+			applyEnvOverrides(launch.environment, map[string]string{name: resolved})
+			applyEnvOverrides(launch.Spec.Environment, map[string]string{name: resolved})
 			paths = append(paths, resolved)
 		}
 	}
@@ -465,8 +466,8 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 		launch.environment = map[string]string{}
 	}
 	for _, launcher := range launchers {
-		launch.environment[launcher.name] = launcher.path
-		launch.Spec.Environment[launcher.name] = launcher.path
+		applyEnvOverrides(launch.environment, map[string]string{launcher.name: launcher.path})
+		applyEnvOverrides(launch.Spec.Environment, map[string]string{launcher.name: launcher.path})
 	}
 	return nil
 }
@@ -572,11 +573,11 @@ func resolveCommand(command string, environment map[string]string) (string, erro
 // repository's review gate.
 func primarySupervisorSpec(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	spec := AcpSupervisorSpecFrom(config)
-	delete(spec.Environment, "MJ_REVIEW_GATE")
+	removeEnvKey(spec.Environment, "MJ_REVIEW_GATE")
 	if config.ReviewGate() {
-		spec.ExcludedEnvironment = slices.DeleteFunc(spec.ExcludedEnvironment, func(name string) bool { return name == "MJ_REVIEW_GATE" })
-		spec.Environment["MJ_REVIEW_GATE"] = "1"
-	} else if !slices.Contains(spec.ExcludedEnvironment, "MJ_REVIEW_GATE") {
+		spec.ExcludedEnvironment = slices.DeleteFunc(spec.ExcludedEnvironment, func(name string) bool { return envKeyMatches(name, "MJ_REVIEW_GATE") })
+		applyEnvOverrides(spec.Environment, map[string]string{"MJ_REVIEW_GATE": "1"})
+	} else if !slices.ContainsFunc(spec.ExcludedEnvironment, func(name string) bool { return envKeyMatches(name, "MJ_REVIEW_GATE") }) {
 		spec.ExcludedEnvironment = append(spec.ExcludedEnvironment, "MJ_REVIEW_GATE")
 	}
 	return spec

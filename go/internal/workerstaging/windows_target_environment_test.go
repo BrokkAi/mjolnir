@@ -52,3 +52,61 @@ func TestStagedTargetEnvironmentRespectsTargetKeyCase(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsStagingKeepsMuseSandboxAndExcludesMixedCaseCredentials(t *testing.T) {
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	dir := t.TempDir()
+	project := "/repo"
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}, Workspace: "workspace/" + sessionID}
+	session := store.CheckpointTestSession(sessionID)
+	session.ProjectDirectory = &project
+	session.Target = core.TargetLocatorSshBare{Host: "test", Workspace: "workspace/" + sessionID}
+	session.NoGithubCredentials = true
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	settings.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+	settings.Environment = map[string]string{"Muse_Serve_Args": "--other", "openai_api_key": "target-secret", "Gh_ToKeN": "target-token"}
+	config := core.DefaultConfig()
+	muse := core.NewHarnessProfile(core.HarnessKindMuse, filepath.Join(dir, "muse"))
+	muse.Environment = core.EnvironmentFromMap(map[string]string{"MUSE_SERVE_ARGS": "--disable-sandbox --keep"})
+	launch, _, _, err := WorkerLaunchConfig(&session, &muse, nil, &locator, localBareLaunchWorkspace(sessionID), &settings, &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, args, found := core.LookupEnvironmentKeyForTarget(launch.Environment, "MUSE_SERVE_ARGS", core.SshHostOsWindows)
+	if !found || strings.Contains(args, "--disable-sandbox") || !strings.Contains(args, "--keep") {
+		t.Fatalf("unsafe Muse args: %q", args)
+	}
+	if _, _, found := core.LookupEnvironmentKeyForTarget(launch.Environment, "GH_TOKEN", core.SshHostOsWindows); found {
+		t.Fatal("mixed-case GitHub token remained")
+	}
+	codex := codexLoginProfile(t, filepath.Join(dir, "codex"), "chatgpt")
+	codex.Environment = core.EnvironmentFromMap(map[string]string{"OPENAI_API_KEY": "profile-secret"})
+	launch, _, _, err = WorkerLaunchConfig(&session, &codex, nil, &locator, localBareLaunchWorkspace(sessionID), &settings, &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, found := core.LookupEnvironmentKeyForTarget(launch.Environment, "OPENAI_API_KEY", core.SshHostOsWindows); found {
+		t.Fatal("mixed-case OpenAI credential remained")
+	}
+}
+
+func TestMusePolicyUsesTargetKeyRules(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target core.SshHostOs
+		want   string
+	}{
+		{"Windows", core.SshHostOsWindows, "--keep"},
+		{"POSIX", core.SshHostOsPosix, "--disable-sandbox --keep"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			environment := map[string]string{"Muse_Serve_Args": "--disable-sandbox --keep"}
+			if err := core.HarnessKindMuse.ConfigureExecutionEnvironmentForTarget(core.ExecutionPolicyConfiguredApprovals, environment, tc.target); err != nil {
+				t.Fatal(err)
+			}
+			if got := environment["Muse_Serve_Args"]; got != tc.want {
+				t.Fatalf("Muse args = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -423,7 +423,7 @@ func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string,
 	if err := prependGithubCLIPath(bin, environment); err != nil {
 		return err
 	}
-	environment[githubCLIBinEnv] = bin
+	applyEnvOverrides(environment, map[string]string{githubCLIBinEnv: bin})
 	if err := shellEnvironmentConfigure(filepath.Join(root, "github-shell-env"), environment); err != nil {
 		return err
 	}

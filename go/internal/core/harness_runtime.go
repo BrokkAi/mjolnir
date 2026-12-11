@@ -111,6 +111,12 @@ func LookupEnvironmentKey(environment map[string]string, name string) (string, s
 	return LookupEnvironmentKeyForTarget(environment, name, target)
 }
 
+// LookupEnvironmentForTarget looks up a key using the target OS.
+func LookupEnvironmentForTarget(environment map[string]string, name string, target SshHostOs) (string, bool) {
+	_, value, found := LookupEnvironmentKeyForTarget(environment, name, target)
+	return value, found
+}
+
 // LookupEnvironmentKeyForTarget applies the target OS's environment rules.
 func LookupEnvironmentKeyForTarget(environment map[string]string, name string, target SshHostOs) (string, string, bool) {
 	if !target.IsWindows() {
@@ -127,27 +133,37 @@ func LookupEnvironmentKeyForTarget(environment map[string]string, name string, t
 	return selected, value, found
 }
 
+// SetEnvironmentForTarget replaces every matching key, preserving its spelling.
+func SetEnvironmentForTarget(environment map[string]string, name, value string, target SshHostOs) {
+	key, _, found := LookupEnvironmentKeyForTarget(environment, name, target)
+	if !found {
+		key = name
+	}
+	RemoveEnvironmentForTarget(environment, name, target)
+	environment[key] = value
+}
+
+// RemoveEnvironmentForTarget removes every matching key under target OS rules.
+func RemoveEnvironmentForTarget(environment map[string]string, name string, target SshHostOs) {
+	if !target.IsWindows() {
+		delete(environment, name)
+		return
+	}
+	for key := range environment {
+		if strings.EqualFold(key, name) {
+			delete(environment, key)
+		}
+	}
+}
+
 // ApplyEnvironmentForTarget replaces target keys while preserving their spelling.
 func ApplyEnvironmentForTarget(environment, overrides map[string]string, target SshHostOs) {
 	names := slices.Sorted(maps.Keys(overrides))
-	// Exact uppercase owned keys win over mixed-case duplicates.
 	if target.IsWindows() {
 		slices.Reverse(names)
 	}
 	for _, name := range names {
-		value := overrides[name]
-		key, _, found := LookupEnvironmentKeyForTarget(environment, name, target)
-		if !found {
-			key = name
-		}
-		if target.IsWindows() {
-			for existing := range environment {
-				if strings.EqualFold(existing, name) {
-					delete(environment, existing)
-				}
-			}
-		}
-		environment[key] = value
+		SetEnvironmentForTarget(environment, name, overrides[name], target)
 	}
 }
 

@@ -18,10 +18,10 @@ func PrepareManagedHarness(ctx context.Context, config core.WorkerLaunchConfig) 
 	if environment == nil {
 		environment = map[string]string{}
 	}
-	delete(environment, core.SessionNitroMbxEnv)
-	delete(environment, core.SessionGitConfigIncludePath)
-	maps.Copy(environment, config.Environment)
-	delete(environment, core.SessionGitConfigIncludePath)
+	removeEnvKey(environment, core.SessionNitroMbxEnv)
+	removeEnvKey(environment, core.SessionGitConfigIncludePath)
+	applyEnvOverrides(environment, config.Environment)
+	removeEnvKey(environment, core.SessionGitConfigIncludePath)
 	config.Environment = environment
 	if config.RequiresHarnessPreparation() {
 		prepared, err := PrepareHarnessLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(&config))

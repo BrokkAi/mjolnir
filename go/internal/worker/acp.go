@@ -1490,7 +1490,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 		if err != nil {
 			return nil, err
 		}
-		if home, ok := launch.Environment[launch.Harness.HomeEnv()]; ok {
+		if home, ok := core.LookupEnvironment(launch.Environment, launch.Harness.HomeEnv()); ok {
 			staged, err := os.ReadFile(core.Join(home, "AGENTS.md"))
 			switch {
 			case err == nil && !utf8.Valid(staged):

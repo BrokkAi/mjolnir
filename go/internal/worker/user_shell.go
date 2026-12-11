@@ -206,8 +206,8 @@ func spawnUserShell(
 	lifetimes *sync.WaitGroup,
 ) (*core.JoinHandle[struct{}], error) {
 	environment := maps.Clone(spec.Environment)
-	delete(environment, "GH_TOKEN")
-	delete(environment, "GITHUB_TOKEN")
+	removeEnvKey(environment, "GH_TOKEN")
+	removeEnvKey(environment, "GITHUB_TOKEN")
 	command, shell, err := userShellCommand(environment, spec.Command)
 	if err != nil {
 		return nil, err

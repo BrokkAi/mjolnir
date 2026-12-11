@@ -41,8 +41,8 @@ const (
 // shellEnvironmentConfigureIfNeeded leaves the environment alone when Git
 // setup already installed a shell hook, which restores both launcher paths.
 func shellEnvironmentConfigureIfNeeded(path string, environment map[string]string) error {
-	if environment["BASH_ENV"] == shellEnvironmentReference {
-		if owned, ok := environment[shellEnvironmentOwned]; ok {
+	if configured, _ := core.LookupEnvironment(environment, "BASH_ENV"); configured == shellEnvironmentReference {
+		if owned, ok := core.LookupEnvironment(environment, shellEnvironmentOwned); ok {
 			if info, err := os.Stat(owned); err == nil && info.Mode().IsRegular() {
 				return nil
 			}
@@ -71,26 +71,26 @@ func shellEnvironmentConfigure(path string, environment map[string]string) error
 	// Git preparation and cache preparation can both install this hook. Never
 	// chain one generated hook to another: a restart could make a cycle.
 	var chosen *string
-	if configured, ok := environment["BASH_ENV"]; ok {
-		ownedValue, hasOwned := environment[owned]
+	if configured, ok := core.LookupEnvironment(environment, "BASH_ENV"); ok {
+		ownedValue, hasOwned := core.LookupEnvironment(environment, owned)
 		if configured != reference && configured != text && (!hasOwned || ownedValue != configured) {
 			chosen = &configured
 		}
 	}
 	if chosen == nil {
-		if previous, ok := environment[original]; ok {
+		if previous, ok := core.LookupEnvironment(environment, original); ok {
 			chosen = &previous
 		}
 	}
 	if chosen != nil {
-		environment[original] = *chosen
+		applyEnvOverrides(environment, map[string]string{original: *chosen})
 	} else {
-		delete(environment, original)
+		removeEnvKey(environment, original)
 	}
-	environment[owned] = text
+	applyEnvOverrides(environment, map[string]string{owned: text})
 	// Bash expands BASH_ENV before opening it. Indirection prevents dollar
 	// signs or command substitutions in a directory name from being expanded.
-	environment["BASH_ENV"] = reference
+	applyEnvOverrides(environment, map[string]string{"BASH_ENV": reference})
 	return nil
 }
 

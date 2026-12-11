@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Target-aware environment access now covers execution-policy flags and credential exclusion as well as staging merges; Linux Windows-target security tests and Windows cross-vet pass, with native retest pending the test host.
+
 - [ ] (2026-12-11) Staging merges environment keys using the target OS, so a Windows profile override replaces the matching target key deterministically; POSIX keeps distinct spellings.
 
 - [ ] (2026-12-11) Windows Git launcher preserves an inherited mixed-case Path; native regression and a live isolated Codex git --version check cover the lost-PATH bug.
@@ -87,6 +89,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): use one target-aware environment owner for staging and runtime policy, including Muse sandbox flags and credentials. Narrow environment-only changes to the managed-harness preparation and raw launch record were approved and their implementers notified; surrounding logic remains unchanged. Other touched environment files were unassigned under the standing ownership rule.
 
 - Decision (parent, 2026-12-11): fold target-aware staging environment merging into the PATH fix; extend the managed-harness-owned core environment lookup with the target OS and notify that track.
 

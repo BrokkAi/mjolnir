@@ -1826,9 +1826,9 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		memory.HistorySocket = nil
 		config.ProjectMemory = &memory
 	}
-	delete(config.TargetEnvironment, core.SessionNitroMbxEnv)
-	if key, ok := config.TargetEnvironment[core.FastinoKeyEnvironment]; ok {
-		delete(config.TargetEnvironment, core.FastinoKeyEnvironment)
+	removeEnvKey(config.TargetEnvironment, core.SessionNitroMbxEnv)
+	if key, ok := core.LookupEnvironment(config.TargetEnvironment, core.FastinoKeyEnvironment); ok {
+		removeEnvKey(config.TargetEnvironment, core.FastinoKeyEnvironment)
 		if !fastinoKey.Set(key) {
 			return errors.New("the worker's Fastino key was already initialized")
 		}
@@ -1960,7 +1960,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// Only Claude Code's adapter marks the end of a turn it started on its
 	// own, so only it can model those turns without leaving a session stuck
 	// Running. See `.agents/docs/claude-autonomous-turns.md`.
-	if config.Environment[core.DisabledEnvironment] == "1" {
+	if disabled, _ := core.LookupEnvironment(config.Environment, core.DisabledEnvironment); disabled == "1" {
 		durableRelay.jevDisabled = true
 	}
 	durableRelay.recoversChildQuota = config.SubagentKind != nil && *config.SubagentKind == core.SubagentKindWorker &&
@@ -2937,10 +2937,10 @@ func panicPayloadMessage(payload any) string {
 // are persisted, never shell exports.
 func retainChangedEnvironment(environment, explicit, base map[string]string) {
 	for name, value := range environment {
-		if _, ok := explicit[name]; ok {
+		if _, ok := core.LookupEnvironment(explicit, name); ok {
 			continue
 		}
-		if baseValue, ok := base[name]; ok && baseValue == value {
+		if baseValue, ok := core.LookupEnvironment(base, name); ok && baseValue == value {
 			delete(environment, name)
 		}
 	}
@@ -2959,7 +2959,7 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	}
 	applyEnvOverrides(environment, config.Environment)
 	for _, directive := range []string{core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath, core.FastinoKeyEnvironment} {
-		delete(environment, directive)
+		removeEnvKey(environment, directive)
 	}
 	config.Environment = environment
 	resolveRelativeHarnessHome(config, startupDirectory)
@@ -3078,7 +3078,7 @@ func applyProfileConfiguration(
 		if environment == nil {
 			environment = map[string]string{}
 		}
-		maps.Copy(environment, nativeExplicitEnvironment)
+		applyEnvOverrides(environment, nativeExplicitEnvironment)
 		config.Environment, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (map[string]string, error) {
 			if stepCtx.Err() != nil {
 				return nil, errors.New("preparation cancelled before configuring command permissions")
@@ -3099,7 +3099,7 @@ func applyProfileConfiguration(
 		if cacheEnvironment == nil {
 			cacheEnvironment = map[string]string{}
 		}
-		maps.Copy(cacheEnvironment, config.Environment)
+		applyEnvOverrides(cacheEnvironment, config.Environment)
 		return linkBuildCacheConfiguration(ctx, cacheEnvironment)
 	}
 	// Do not advertise profile integrations while their endpoints and
@@ -3388,15 +3388,15 @@ func applyProfileEnvironmentDelta(config *core.WorkerLaunchConfig, before map[st
 		spec.Environment = map[string]string{}
 	}
 	for name := range before {
-		if _, ok := config.Environment[name]; !ok {
-			delete(environment, name)
-			delete(spec.Environment, name)
+		if _, ok := core.LookupEnvironment(config.Environment, name); !ok {
+			removeEnvKey(environment, name)
+			removeEnvKey(spec.Environment, name)
 		}
 	}
 	for name, value := range config.Environment {
-		if previous, ok := before[name]; !ok || previous != value {
-			environment[name] = value
-			spec.Environment[name] = value
+		if previous, ok := core.LookupEnvironment(before, name); !ok || previous != value {
+			applyEnvOverrides(environment, map[string]string{name: value})
+			applyEnvOverrides(spec.Environment, map[string]string{name: value})
 		}
 	}
 	for _, name := range append(slices.Clone(config.ExcludedEnvironment), core.FastinoKeyEnvironment) {
@@ -3528,10 +3528,11 @@ func prepareHarnessPrivateWithLoginTimeout(
 	if sessionEnvironment == nil {
 		sessionEnvironment = map[string]string{}
 	}
-	recordRawLaunch := config.Environment[core.SessionRawLaunchRecordEnv] == "1"
+	rawLaunch, _ := core.LookupEnvironment(config.Environment, core.SessionRawLaunchRecordEnv)
+	recordRawLaunch := rawLaunch == "1"
 	applyEnvOverrides(sessionEnvironment, config.Environment)
 	for _, name := range []string{core.SessionGitConfigIncludePath, core.SessionManagedSubagentEnv, core.SessionRawLaunchRecordEnv, core.SessionMessageMCPEnv, core.SessionProjectToolsRoots} {
-		delete(sessionEnvironment, name)
+		removeEnvKey(sessionEnvironment, name)
 	}
 	if supportsToolCache() {
 		if err := restoreMbxLauncher(root, workerHome, sessionEnvironment); err != nil {
@@ -3543,13 +3544,13 @@ func prepareHarnessPrivateWithLoginTimeout(
 		config.ExcludedEnvironment = credentialFreeExclusions(config.ExcludedEnvironment, sessionEnvironment)
 	}
 	var gitConfigInclude *string
-	if include, ok := config.TargetEnvironment[core.SessionGitConfigIncludePath]; ok {
+	if include, ok := core.LookupEnvironment(config.TargetEnvironment, core.SessionGitConfigIncludePath); ok {
 		gitConfigInclude = &include
 	}
 	explicitEnvironment := maps.Clone(config.Environment)
-	delete(explicitEnvironment, core.SessionManagedSubagentEnv)
-	delete(explicitEnvironment, core.SessionRawLaunchRecordEnv)
-	delete(explicitEnvironment, core.SessionMessageMCPEnv)
+	removeEnvKey(explicitEnvironment, core.SessionManagedSubagentEnv)
+	removeEnvKey(explicitEnvironment, core.SessionRawLaunchRecordEnv)
+	removeEnvKey(explicitEnvironment, core.SessionMessageMCPEnv)
 	// Credential sync installs the session's slopcop login in its harness
 	// home.
 	slopcopEndpoint, slopcopErr := credentialsEndpoint, credentialsErr
@@ -3787,7 +3788,7 @@ func prepareHarnessPrivateWithLoginTimeout(
 		if preparedHarness.Spec.Environment == nil {
 			preparedHarness.Spec.Environment = map[string]string{}
 		}
-		maps.Copy(preparedHarness.Spec.Environment, preparedHarness.environment)
+		applyEnvOverrides(preparedHarness.Spec.Environment, preparedHarness.environment)
 	}
 	dirBudget, err := preparationStep(ctx, root, status, "session-directories", localPreparationStepTimeout)
 	if err != nil {
