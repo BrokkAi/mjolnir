@@ -30,46 +30,41 @@ tmp=$(mktemp "${TMPDIR:-/tmp}/mj-review-gate.XXXXXXXXXX") || exit 1
 trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff"' 0
 trap 'exit 1' HUP INT TERM
 cat > "$tmp" || exit 1
-is_non_relative_remote_url() {
+# Classify non-relative destinations and normalize separators only in drive
+# and UNC paths, never URLs. Capture follows the same rule in remoteIdentity;
+# TestRemoteIdentityMatchesHook checks both implementations.
+remote_identity() {
+  cr=$(printf '\r')
+  case "$1" in ''|*'
+'*|*"$cr"*) return 1 ;; esac
   case "$1" in
-    ''|file://*)
-      case "$1" in file:///*) return 0 ;; *) return 1 ;; esac ;;
-    /*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:\\*) return 0 ;;
-    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:*) return 1 ;;
-  esac
-  case "$1" in
+    file://*) case "$1" in file:///*) printf '%s' "$1"; return 0 ;; *) return 1 ;; esac ;;
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:\\*) ;;
     *://*)
       url_scheme=${1%%://*}
-      case "$url_scheme" in ''|[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]*|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-]*) ;; *) return 0 ;; esac ;;
+      case "$url_scheme" in ''|[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]*|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-]*) ;; *) printf '%s' "$1"; return 0 ;; esac ;;
   esac
+  # Normalize slashes only after recognizing an absolute drive or UNC path.
   case "$1" in
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:\\*) kind=drive ;;
+    //*) kind=unc ;;
+    \\\\*|\\/*|/\\*) kind=unc ;;
+    /*) printf '%s' "$1"; return 0 ;;
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:*) return 1 ;;
     *:*)
-      url_host=${1%%:*}
-      url_path=${1#*:}
+      url_host=${1%%:*}; url_path=${1#*:}
       case "$url_host" in ''|*/*|*\\*) return 1 ;; esac
-      [ -n "$url_path" ] ;;
+      [ -n "$url_path" ] || return 1
+      printf '%s' "$1"; return 0 ;;
     *) return 1 ;;
   esac
+  normalized=$(printf '%s' "$1" | sed 's@\\@/@g; s@//*@/@g') || return 1
+  if [ "$kind" = unc ]; then printf '/'; fi
+  printf '%s' "$normalized"
 }
-# Git for Windows doubles backslashes in the local path passed to this hook,
-# while get-url returns its configured spelling. Compare equivalent drive and
-# UNC paths only on Windows; remote URLs and Unix names retain exact comparison.
 same_remote_url() {
-  [ "$1" = "$2" ] && return 0
-  case "$(uname -s)" in MINGW*|MSYS*) ;; *) return 1 ;; esac
-  sr_first=$(printf '%s' "$1" | sed 's@\\@/@g') || return 1
-  sr_second=$(printf '%s' "$2" | sed 's@\\@/@g') || return 1
-  case "$sr_first" in
-    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*) sr_kind=drive ;;
-    //*) sr_kind=unc ;;
-    *) return 1 ;;
-  esac
-  case "$sr_second:$sr_kind" in
-    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*:drive|//*:unc) ;;
-    *) return 1 ;;
-  esac
-  sr_first=$(printf '%s' "$sr_first" | sed 's@//*@/@g') || return 1
-  sr_second=$(printf '%s' "$sr_second" | sed 's@//*@/@g') || return 1
+  sr_first=$(remote_identity "$1") || return 1
+  sr_second=$(remote_identity "$2") || return 1
   [ "$sr_first" = "$sr_second" ]
 }
 # Let Git match paths, including names containing whitespace or newlines.
@@ -138,7 +133,7 @@ documentation_only_push() {
           if [ -n "$doc_default" ] && git merge-base --is-ancestor "$doc_default" "$1"; then
             printf '%s\n' "$doc_default" >> "$tmp.bases"
           fi
-        elif is_non_relative_remote_url "$4"; then
+        elif remote_identity "$4" >/dev/null; then
           git for-each-ref --merged="$1" --format='%(objectname)' \
             "refs/remotes/$3/" >> "$tmp.bases" || return 1
         fi
@@ -202,7 +197,7 @@ has_commit_review_receipt() {
 }
 is_published_upstream() {
   [ -n "$2" ] && [ "$1" = "$2" ] && return 0
-  if [ "$5" = false ]; then is_non_relative_remote_url "$4" || return 1; fi
+  if [ "$5" = false ]; then remote_identity "$4" >/dev/null || return 1; fi
   pu_fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) || return 1
   same_remote_url "$pu_fetch_url" "$4" || return 1
   if [ "$5" = true ]; then
@@ -289,8 +284,9 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
     is_default=false
     if is_default_remote_ref "$1" "$remote_ref"; then is_default=true; fi
     push_url_id=
-    if [ "$is_default" = false ] && is_non_relative_remote_url "$2" && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && same_remote_url "$fetch_url" "$2"; then
-      push_url_id=$(printf '%s' "$fetch_url" | git hash-object --stdin 2>/dev/null) || exit 1
+    if [ "$is_default" = false ] && remote_identity "$2" >/dev/null && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && same_remote_url "$fetch_url" "$2"; then
+      normalized_fetch=$(remote_identity "$fetch_url") || exit 1
+      push_url_id=$(printf '%s' "$normalized_fetch" | git hash-object --stdin 2>/dev/null) || exit 1
       case "$push_url_id" in ''|*[!0-9a-f]*) exit 1 ;; esac
     fi
     if ! has_review_receipt "$tree" "$push_url_id"; then

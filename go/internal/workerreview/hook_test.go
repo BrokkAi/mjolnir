@@ -233,7 +233,7 @@ func TestHookDocumentationExemptionIncludesIgnoredSubmoduleUpdates(t *testing.T)
 	}
 }
 
-func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) {
+func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) { //nolint:tparallel // The subtest and parent mutate the same repository.
 	t.Parallel()
 	temp := pushTestRepository(t)
 	root := filepath.Join(temp, "checkout")
@@ -964,6 +964,9 @@ func TestHookCleanMergeExemptionRefusesUnreviewedWorkResolvedToTheUpstreamSide(t
 func hookTestRemoteID(t *testing.T, root string) string {
 	t.Helper()
 	url := testsGit(root, "remote", "get-url", "origin")
+	if normalized, ok := remoteIdentity(url); ok {
+		url = normalized
+	}
 	output, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{
 		Arguments: []string{"hash-object", "--stdin"},
 		Stdin:     []byte(url),
@@ -1014,80 +1017,46 @@ func hookTestPushAccepted(t *testing.T, root string, gate bool, refs ...string) 
 	return output
 }
 
-func TestWindowsLocalRemoteSpellingsCompareWithoutMergingDifferentDestinations(t *testing.T) {
-	start := strings.Index(script, "same_remote_url() {")
+func TestRemoteIdentityMatchesHook(t *testing.T) {
+	start := strings.Index(script, "remote_identity() {")
 	end := strings.Index(script, "# Let Git match paths")
 	if start < 0 || end <= start {
-		t.Fatal("remote comparison is missing from the hook")
+		t.Fatal("remote identity is missing from the hook")
 	}
-	comparator := script[start:end] + "\nsame_remote_url \"$MJ_TEST_FETCH\" \"$MJ_TEST_PUSH\""
-	path := filepath.Join(t.TempDir(), "compare.sh")
-	if err := os.WriteFile(path, []byte(comparator), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, check := range []struct {
-		fetch, push   string
-		sameOnWindows bool
-	}{
-		{`C:\repo\origin.git`, `C:\\repo\\origin.git`, true},
-		{`C:\repo\origin.git`, `C:/repo/origin.git`, true},
-		{`\\server\share\origin.git`, `//server/share/origin.git`, true},
-		{`\\server\share\origin.git`, `\\\\server\\share\\origin.git`, true},
-		{`C:\repo\one.git`, `C:\\repo\\two.git`, false},
-		{`\\server\share\origin.git`, `//server/other/origin.git`, false},
-		{`C:repo`, `C:/repo`, false},
-		{`https://example.com/a`, `https://example.com/b`, false},
-	} {
-		command := exec.Command(hookTestShell(t), path)
-		command.Env = append(os.Environ(), "MJ_TEST_FETCH="+check.fetch, "MJ_TEST_PUSH="+check.push)
-		output, err := core.RunWithInput(command, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := runtime.GOOS == "windows" && check.sameOnWindows
-		if output.Status.Success() != want {
-			t.Errorf("fetch %q push %q: equal=%v, want %v; stderr=%s", check.fetch, check.push, output.Status.Success(), want, output.Stderr)
-		}
-	}
-}
-
-func TestRemoteURLClassificationMatchesSupportedGitDestinations(t *testing.T) {
-	start := strings.Index(script, "is_non_relative_remote_url() {")
-	end := strings.Index(script, "# Let Git match paths")
-	if start < 0 || end < 0 {
-		t.Fatal("the classifier is missing from the script")
-	}
-	classifier := script[start:end] + "\nis_non_relative_remote_url \"$MJ_TEST_REMOTE_URL\""
-	path := filepath.Join(t.TempDir(), "classify.sh")
-	if err := os.WriteFile(path, []byte(classifier), 0o600); err != nil {
+	path := filepath.Join(t.TempDir(), "identity.sh")
+	if err := os.WriteFile(path, []byte(script[start:end]+"\nremote_identity \"$MJ_TEST_REMOTE_URL\""), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		url      string
-		expected bool
+		input, identity string
+		valid           bool
 	}{
-		{"git@github.com:org/repo.git", true},
-		{"https://example.com/repo", true},
-		{"file:///tmp/repo", true},
-		{"/tmp/repo", true},
-		{"C:/repo", true},
-		{"C:\\repo", true},
-		{"file://rel", false},
-		{"./origin.git", false},
-		{"../origin.git", false},
-		{"origin.git", false},
-		{"sub/origin.git", false},
-		{"C:repo.git", false},
-		{"", false},
+		{`\\server\share\repo`, `//server/share/repo`, true},
+		{`//server/share/repo`, `//server/share/repo`, true},
+		{`C:\repo\origin.git`, `C:/repo/origin.git`, true},
+		{`C:/repo/origin.git`, `C:/repo/origin.git`, true},
+		{`C://repo/origin.git`, `C:/repo/origin.git`, true},
+		{`C:\\repo\\origin.git`, `C:/repo/origin.git`, true},
+		{`ssh://host/repo`, `ssh://host/repo`, true},
+		{`https://example.com/a//b`, `https://example.com/a//b`, true},
+		{`git@github.com:org/repo`, `git@github.com:org/repo`, true},
+		{`file:///tmp/repo`, `file:///tmp/repo`, true},
+		{`/tmp/repo`, `/tmp/repo`, true},
+		{`file://rel`, "", false}, {`./origin.git`, "", false},
+		{`C:relative`, "", false}, {"", "", false}, {"abc\ndef", "", false},
 	} {
+		got, valid := remoteIdentity(test.input)
+		if valid != test.valid || (valid && got != test.identity) {
+			t.Errorf("Go %q: %q %v", test.input, got, valid)
+		}
 		command := exec.Command(hookTestShell(t), path)
-		command.Env = append(os.Environ(), "MJ_TEST_REMOTE_URL="+test.url)
+		command.Env = append(os.Environ(), "MJ_TEST_REMOTE_URL="+test.input)
 		output, err := core.RunWithInput(command, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if output.Status.Success() != test.expected {
-			t.Fatalf("%q: classified as %v stdout=%q stderr=%q", test.url, output.Status.Success(), output.Stdout, output.Stderr)
+		if output.Status.Success() != valid || (valid && string(output.Stdout) != got) {
+			t.Errorf("hook %q: %q valid=%v, Go %q valid=%v stderr=%s", test.input, output.Stdout, output.Status.Success(), got, valid, output.Stderr)
 		}
 	}
 }
@@ -1416,4 +1385,53 @@ func TestCleanPublishedFeatureMergeIsNotADefaultBranchExemption(t *testing.T) {
 	testsGit(root, "merge", "-q", "--no-edit", "origin/prerequisite")
 	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
 	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
+}
+
+// Capture records a scoped receipt and the actual hook accepts it for the
+// same destination, including Windows spellings that Git passes differently.
+func TestStackedCaptureReceiptMatchesHookForWindowsRemotePaths(t *testing.T) {
+	for _, test := range []struct {
+		name, fetch, push string
+	}{
+		{"unc", `\\server\share\repo.git`, `\\server\share\repo.git`},
+		{"drive-separators", `C:\repo\origin.git`, `C:/repo/origin.git`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			temp := pushTestRepository(t)
+			root := filepath.Join(temp, "checkout")
+			initial := testsGit(root, "rev-parse", "HEAD")
+			testsGit(root, "checkout", "-qb", "prerequisite")
+			pushTestCommit(t, root, "prerequisite")
+			testsGit(root, "push", "-q", "origin", "prerequisite")
+			testsGit(root, "checkout", "-qb", "feature", "origin/prerequisite")
+			commit := pushTestCommit(t, root, "feature")
+			testsGit(root, "remote", "set-url", "origin", test.fetch)
+			testsGit(root, "remote", "set-url", "--push", "origin", test.push)
+			capture := pushTestCapture(t, root, initial)
+			if capture.Stacked == nil {
+				t.Fatal("capture did not select the published prerequisite")
+			}
+			id := pushTestOriginID(t, root)
+			tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+			pushTestRecordScoped(t, root, tree, commit, &id)
+			hookTestInstall(t, root)
+			invoke := func(url string) core.ProcessOutput {
+				command := exec.Command(hookTestShell(t), filepath.Join(root, ".git", "hooks", "pre-push"), "origin", url)
+				command.Dir = root
+				command.Env = append(os.Environ(), "MJ_REVIEW_GATE=1")
+				input := fmt.Sprintf("refs/heads/feature %s refs/heads/feature %s\n", commit, strings.Repeat("0", len(commit)))
+				output, err := core.RunWithInput(command, []byte(input))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return output
+			}
+			if got := invoke(test.push); !got.Status.Success() {
+				t.Fatalf("same destination rejected: %s", got.Stderr)
+			}
+			if got := invoke(`C:/different/repository.git`); got.Status.Success() {
+				t.Fatal("receipt accepted for a different destination")
+			}
+		})
+	}
 }

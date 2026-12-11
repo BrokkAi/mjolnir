@@ -1038,7 +1038,7 @@ func TestRelativeRemoteURLDisablesStackedCapture(t *testing.T) {
 		{"C:repo.git", false},
 		{"", false},
 	} {
-		if got := isNonRelativeRemoteURL(test.url); got != test.expected {
+		if _, got := remoteIdentity(test.url); got != test.expected {
 			t.Fatalf("%q: %v", test.url, got)
 		}
 	}
