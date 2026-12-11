@@ -1046,14 +1046,11 @@ func (c *OpenAiClient) fetchModelsResponse(ctx context.Context) (*modelsResponse
 		}
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		var providerError struct {
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		_ = json.NewDecoder(response.Body).Decode(&providerError)
+		// The body is the provider's or proxy's explanation, in whatever
+		// format it chose; the returned error carries only the status.
+		body, _ := io.ReadAll(response.Body)
 		status := httpStatusText(response.StatusCode)
-		slog.Warn("model discovery failed", "status", status, "error", providerError.Error.Message)
+		slog.Warn("model discovery failed", "status", status, "body", string(body))
 		return nil, fmt.Errorf("model discovery failed (HTTP %s)", status)
 	}
 	var parsed modelsResponse
