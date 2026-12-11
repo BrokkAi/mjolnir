@@ -124,4 +124,24 @@ func TestWindowsProjectLocationSurvivesWriterPublicationAndReload(t *testing.T) 
 		}
 		connection.Close()
 	}
+	for i, dir := range []string{`\\server\share\repo`, `\\server/share/repo`, `//server\share\repo`, `\\?\C:\repo`, `\\?\Volume{GUID}\repo`, `\\.\C:\repo`} {
+		host := fmt.Sprintf("history-%d", i)
+		if err := RememberProjectDirectory(host, dir); err != nil {
+			t.Fatalf("remember %q: %v", dir, err)
+		}
+		committed, err := owner.Writer().CommittedState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(committed.State.ProjectDirectories(host), dir) {
+			t.Fatalf("published history missing %q", dir)
+		}
+		state, err := LoadStateFrom(DatabasePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(state.ProjectDirectories(host), dir) {
+			t.Fatalf("reloaded history missing %q", dir)
+		}
+	}
 }

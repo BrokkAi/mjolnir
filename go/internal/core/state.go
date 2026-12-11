@@ -4677,7 +4677,7 @@ func (s *StateState) Validate() error {
 		for _, source := range *sources {
 			absolute := IsAbsoluteOnHostOrTarget(source)
 			if strings.HasPrefix(host, "project:") {
-				absolute = IsProjectAbsolute(source)
+				absolute = projectHistoryAbsolute(source)
 			}
 			if !absolute {
 				return fmt.Errorf("mount history for %s contains a non-absolute source path", debugString(host))
@@ -4696,6 +4696,21 @@ func (s *StateState) Validate() error {
 		}
 	}
 	return nil
+}
+
+// projectHistoryAbsolute accepts project paths from hosts whose OS is not stored.
+func projectHistoryAbsolute(path string) bool {
+	if IsProjectAbsolute(path) {
+		return true
+	}
+	separator := func(c byte) bool { return c == '/' || c == '\\' }
+	if len(path) < 2 || !separator(path[0]) || !separator(path[1]) {
+		return false
+	}
+	if len(path) >= 4 && (path[2] == '?' || path[2] == '.') && separator(path[3]) {
+		return true
+	}
+	return len(strings.FieldsFunc(path[2:], func(r rune) bool { return r == '/' || r == '\\' })) >= 2
 }
 
 // ValidateSubagent validates one relationship after an incremental
