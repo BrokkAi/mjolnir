@@ -3529,8 +3529,12 @@ func prepareHarnessPrivate(
 				gitSetupHandoff.deliver(setup)
 			}
 		}()
+		install, err := sessionLauncherInstaller(stepCtx, root, setup)
+		if err != nil {
+			return nil, err
+		}
 		tokenPath := filepath.Join(root, "github-token")
-		if err := configureGitSetup(setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
+		if err := configureGitSetupWithInstaller(setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials, install); err != nil {
 			return nil, err
 		}
 		if initialLaunch && noGithubCredentials {
@@ -3542,7 +3546,7 @@ func prepareHarnessPrivate(
 		}
 		if slopcopErr != nil {
 			slog.Warn("slopcop wrapper not installed", "error", slopcopErr)
-		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome); err != nil {
+		} else if err := configureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome, install); err != nil {
 			return nil, err
 		}
 		retainChangedEnvironment(gitEnvironment, explicitEnvironment, baseEnvironment)

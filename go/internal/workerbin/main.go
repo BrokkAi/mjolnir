@@ -626,6 +626,9 @@ func Main() int {
 	// A Windows session's `gh`, `git`, `git-ssh` and `slopcop` are links of
 	// this executable (worker.LauncherName); started under one of those names
 	// it is that launcher and nothing else.
+	if status, handled := windowsSessionLauncherEntry(os.Args); handled {
+		return status
+	}
 	if name, ok := worker.LauncherName(os.Args[0]); ok {
 		return worker.RunLauncher(name, os.Args[1:])
 	}
