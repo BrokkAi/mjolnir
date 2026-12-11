@@ -17,8 +17,8 @@ To see it working: on a Windows computer with Git for Windows and a harness on P
 - [x] (2026-12-11 02:30Z) Reconnaissance of what exists and what is missing (summarised in Context and Orientation; the full report was an agent's and is not checked in).
 - [x] (2026-12-11 06:00Z) Milestone 1 (5e7445359): `sessionHostOS` in `go/internal/core/session_host.go` owns the session host's operating system; `TargetsTargetLocator.HostOS()`, `TargetRuntimeSettings.HostOS()` and the templates' `HostOS()` (renamed from `SSHHostOS`, no alias) ask it. `HostRunsWorkers` became `LocalSessionsAvailable` (false on Windows until Milestone 4), `LocalProfileProbes`, `StagedLoginMayLink` and `NativeWorkerRunsHere`. Local bare worker roots and project directories use host path rules (`ValidateLocalBareProjectPath`). Provisioning a local bare session on Windows refuses with `LocalSessionsUnavailableNotice` (translated).
 - [x] (2026-12-11 06:00Z) Milestone 2 (e68b5f2c7): the local worker requirement names the Windows triple on Windows, `SelectNativeWorker` finds `mj-worker.exe`, the local platform comes from GOOS/GOARCH (`targets.LocalPlatform`), and the Windows release archive carries `mj-worker.exe` (the 3.4.0 release's Windows packaging built it and ran its `worker build-id` self-check). Windows runs 48708917435, 48716392511, 48720982371; fixture fixes d5218f91c, 1e4ebacff, b62c35c36.
-- [ ] Milestone 3: stage, launch, connect, probe and stop a local Windows worker without POSIX tools.
-- [ ] Milestone 4: cleanup, destroy, recovery and the existing Windows gates for local sessions; setup, doctor and `mj new`.
+- [x] (2026-12-11 08:55Z) Milestone 3 in code (a2c0fa05b, merged in d143a715a), not yet proven on Windows. `targets.WindowsTarget` (`go/internal/targets/targets_windows_target.go`; `WindowsTargetOf(locator)` gives an SSH machine or this machine) is the one answer to "Windows host, and which one", asked by `workerstaging.WindowsHost`, the control commands and the relay plan. On this machine launch, proxy, liveness, holder and stop are `hel.exe worker ...` argv without `ssh` (the launch is marked `Detaches`, so it gets no job). Staging copies the three JSON files and publishes the binary through the upgrade track's Windows store (`PublishAndLinkWindowsWorker`, digest checked, hard link into the root). The readiness probe, the read-only diagnosis and the exit record are Go file reads plus `hel.exe worker holder` (`WorkerRecoveryPlan.ExitRecord` is now `*targets.WorkerExitRecordRead`; `WorkerExitRecordCommand` became `WorkerExitRecordReadOf`). A root without `hel.exe` answers as a POSIX root without `hel` does (dead, nothing to stop), so a create that failed before staging can still be destroyed. Cleanup, relay-state clear, worker reset and borrowed-child cleanup of a local Windows root are a control-plan step: the worker's `stop` / `stop --kill` ends its job, then `os.RemoveAll`, retried only while Windows reports a file held by another process. `PreflightHarness` lost its `managed` switch and asks `TemplateHarnessRuntimePolicy`. The Milestone 1 provisioning refusal and `LocalSessionsUnavailableNotice` are gone; `LocalSessionsAvailable` is still false on Windows, so `localhost` is not offered yet. End-to-end test: `TestALocalWindowsSessionAnswersAndLeavesNothingWhenDestroyed` in `go/cmd/mj/local_session_test.go` (Windows only; builds a stamped worker in `worker_build_test.go`, runs the test binary as a stand-in `kimi.exe` from `stand_in_harness_test.go` via `TestMain`, configures `[targets.localhost] kind = "bare"` explicitly, creates, prompts, destroys, and checks no root or process is left). Linux: targets, sessionruntime and workerlaunch pass whole; vet for three platforms, gofmt, golangci-lint, l10n and logfmt pass. First Windows run: 48750285513 (isolated `./cmd/mj ./internal/targets ./internal/workerstaging` on d143a715a), not yet read.
+- [ ] Milestone 4: cleanup, relay-state clear, worker reset and borrowed-child cleanup are done (in Milestone 3's commit, because destroy is part of Milestone 3's acceptance). The migration concern below is settled: `mj migrate receive` refuses on Windows ("host migration only supports Unix hosts"), so a POSIX store's local bare records never reach a Windows daemon. Remaining, in order: (1) read run 48750285513 and fix what it finds; (2) extend the end-to-end test with a daemon restart: rename it `TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDestroyed`, after the first answer run `daemon restart`, wait for running, require the same worker pid and that it still exists, send a second prompt; (3) flip `LocalSessionsAvailable` to true on Windows and, in the same commit, drop the explicit `[targets.localhost]` from the test's config, remove the "A Windows machine runs no sessions itself" sentence in `refuseUnknownTarget` (`go/internal/cli/api_commands.go`), and switch the three `skipLocalBareOnWindows` helpers and the dozen or so direct `!core.LocalSessionsAvailable` checks in tests to `runtime.GOOS == "windows"` so about 238 `#1291` tests do not un-skip before Milestone 5 (re-grep after merging: upstream fb66eb034, 11782fc99 and 255065fbc already lifted some); (4) setup, machine detection and doctor (`go/internal/setup/setup.go`, `go/internal/daemon/daemon_machine.go`, `go/internal/setup/doctor.go`), translating any new text.
 - [ ] Milestone 5: lift the `skipLocalBareOnWindows` tests and fix what they find.
 - [ ] Milestone 6: end-to-end proof on Windows and documentation.
 
@@ -28,7 +28,13 @@ To see it working: on a Windows computer with Git for Windows and a harness on P
 - Observation: the strict host-path rule for local bare roots broke about 50 Windows tests whose fixtures used POSIX roots such as `/workers/x`, which the old target-path check accepted on Windows. Roots the store or cleanup validates now come from `core.LocalPathFixture`; tests whose subject is a Unix local bare session (Move, resume, managed clones, the launch record, the POSIX launch and cleanup scripts, the managed-harness upgrade preflight, the phone preflight golden, raw import) skip on Windows under #1291 and belong to Milestone 5.
   Evidence: Windows runs 48708917435 and 48716392511.
 
-- Observation: a store migrated from a POSIX machine holds that machine's local bare roots until `ApplyStoreMigration` rewrites them to ssh-host-bare; the rewrite works on rows without validation, so it is fine, but nothing else may load such a record with validation on a Windows receiver before the rewrite. Check this in Milestone 4.
+- Observation: a store migrated from a POSIX machine holds that machine's local bare roots until `ApplyStoreMigration` rewrites them to ssh-host-bare; the rewrite works on rows without validation, so it is fine, but nothing else may load such a record with validation on a Windows receiver before the rewrite. Checked in Milestone 4: it cannot arise, because `mj migrate receive` refuses on Windows.
+
+- Observation (Milestone 3, not yet seen on Windows): `hel.exe worker launch` starts `worker run` with `CREATE_BREAKAWAY_FROM_JOB`. If the daemon runs inside a job that forbids breakaway, as the Actions runner may, the launch fails with "enclosing Windows Job Object does not allow CREATE_BREAKAWAY_FROM_JOB". Also unproven: that the worker finds `kimi` on the profile's `PATH`, and that the stand-in's ACP answers satisfy the Kimi adapter.
+
+- Observation: dead-worker recovery still runs POSIX scripts on this machine for a local Windows session (binary refresh, launch refresh, the digest check), and so do `WorkerRecoveryCommand`, `DirectoryPresenceCommand` and `InspectWorkerReceipts`, which only resume, park and Move reach. On an SSH Windows host the same scripts are refused; porting them is the worker-upgrade track's job (#1793, `.agents/plans/windows-worker-upgrade.md`). Until then a local Windows session reaching them runs `sh` here and depends on what is on `PATH`.
+
+- Observation: `TestStoredProfileContentThatCannotBeCopiedFailsTheUpload` (workerstaging) fails in the agent container because it makes a file unreadable with `chmod 000` and the container runs as root, which can still read it. Not a Windows or Milestone 3 defect; CI does not run as root.
 
 - Observation: `PreflightHarness` still runs `sh -lc` for a managed local template, and its own `managed` switch duplicates `HarnessRuntimePolicy` (two predicates for one question). Milestone 3 removes both.
 
@@ -46,6 +52,18 @@ To see it working: on a Windows computer with Git for Windows and a harness on P
 - Decision: until Milestone 4, the refusal of a local Windows session sits at the start of provisioning, not in `LaunchRefusal`.
   Rationale: `LaunchRefusal` would change how about 30 TUI tests render a configured `localhost` on Windows, for a guard Milestone 4 removes. The cost: a session record is created first and then fails with the notice. Milestone 3 lifts the guard for its end-to-end test, behind the same switch.
   Date/Author: 2026-12-11, Milestone 1-2 agent and parent.
+
+- Decision: Milestone 3 removes the provisioning refusal outright rather than gating it, and `localhost` stays unoffered on Windows until `LocalSessionsAvailable` flips in Milestone 4. After the flip `LocalSessionsAvailable` is true on every platform and can be deleted once Milestone 5 removes the skip helpers.
+  Rationale: provisioning now works on Windows; the one switch still keeps the target out of users' hands until the end-to-end proof.
+  Date/Author: 2026-12-11, Milestone 3 agent.
+
+- Decision: local Windows staging uses the worker-upgrade track's content-addressed store and requires hard links, with no copy fallback.
+  Rationale: one store for the Windows worker binary on both SSH and local hosts; a copy fallback would be a second path that hides the store not working.
+  Date/Author: 2026-12-11, Milestone 3 agent.
+
+- Decision: cleanup of a local Windows root retries `os.RemoveAll` only while Windows reports a file held by another process, reusing the SSH cleanup's bound (20 attempts, 250 ms apart). The bound is reused, not measured.
+  Rationale: after `hel.exe worker stop` ends the job, a process the job held may still be closing a file; any other error fails at once.
+  Date/Author: 2026-12-11, Milestone 3 agent.
 
 - Decision: a local session on a Windows controller is a native Windows session, with the feature set a native Windows session over SSH has at the time, decided by the same gates.
   Rationale: one owner per fact. The SSH tracks (#1792 managed harnesses, #1795 checkpoint and suspend, #1796/#1798 Mjolnir tools, #1793 upgrade) are adding features to Windows sessions in parallel; if local sessions ask the same question ("is this session's host Windows?") through the same owner, they gain each feature as it lands, with no second set of gates to keep consistent.
@@ -74,7 +92,7 @@ To see it working: on a Windows computer with Git for Windows and a harness on P
 
 ## Outcomes & Retrospective
 
-(None yet.)
+(2026-12-11 09:05Z, handoff.) Milestones 1 and 2 are proven on Windows; Milestone 3 is pushed and its first Windows run (48750285513) was started at handoff; Milestone 4 is partly done (see Progress for the ordered remainder). The next agent starts by reading that run.
 
 
 ## Context and Orientation
@@ -146,6 +164,8 @@ Each milestone is code plus CI runs and can be repeated. Live checks use isolate
 ## Interfaces and Dependencies
 
 No new libraries. Windows system calls come from `golang.org/x/sys/windows`. Keep platform code in `_windows.go` and `_unix.go` files beside the shared code. At the end of Milestone 1 the host operating system has one owner in `go/internal/core` (a function taking a locator, runtime settings or template), and `core.HostRunsWorkers` no longer exists.
+
+Revision note (2026-12-11 09:05Z, parent): Milestone 3 recorded from its agent's report (pushed, Windows run started at handoff); Milestone 4's done and remaining parts listed in order; Milestone 3's surprises and decisions recorded; Outcomes written for the handoff.
 
 Revision note (2026-12-11 06:10Z, parent): Milestones 1 and 2 done; decisions and discoveries from their agent recorded; Milestone 1's acceptance text aligned with the `LocalSessionsAvailable` decision.
 
