@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [ ] Speculative round 24 follow-up: only a prepared Windows SSH Create carries a configuration snapshot; POSIX registration reloads after capacity, and a POSIX-to-Windows change returns to preparation. Pending the user’s decision.
+
 - [x] Round 24: admitted create replay rechecks its exact durable intent before mutation, sharing the failed-replay settlement check.
 
 - [x] Master merge audit: phone Destroy records the typed destruction failure; failed-startup raw errors clear any previous lifecycle failure kind.

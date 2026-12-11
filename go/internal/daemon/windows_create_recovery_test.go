@@ -666,3 +666,169 @@ esac
 		t.Fatalf("cleanup admitted after shutdown: %+v, %v", record, err)
 	}
 }
+
+func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
+	for _, windows := range []bool{false, true} {
+		name := "posix-to-posix"
+		if windows {
+			name = "posix-to-windows"
+		}
+		t.Run(name, func(t *testing.T) {
+			if !isolatedTestStore(t, daemonTestsModule) {
+				return
+			}
+			root := t.TempDir()
+			bin := filepath.Join(root, "bin")
+			if err := os.MkdirAll(bin, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("MJ_TEST_CREATE_HOSTS", root)
+			core.EnableTestHooks()
+			t.Setenv("MJ_CHAOS_ISOLATED", "1")
+			t.Setenv("MJ_TEST_HOOK", "fresh_create_after_capacity")
+			t.Setenv("MJ_TEST_HOOK_DIR", root)
+			script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+printf '%s\n' "$*" >> "$MJ_TEST_CREATE_HOSTS/commands"
+if [ -e "$MJ_TEST_CREATE_HOSTS/observe-provision" ] && [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; then
+  : > "$MJ_TEST_CREATE_HOSTS/provision-observed"
+  while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; do sleep 0.01; done
+fi
+case "$*" in
+ *powershell.exe*)
+   for last do :; done
+   encoded=${last##* }
+   decoded=$(printf '%s' "$encoded" | base64 -d | iconv -f UTF-16LE -t UTF-8)
+   case "$decoded" in
+     *--show-toplevel*) printf 'C:\\checkout\nC:\\checkout\\.git\n';;
+     *get-url*) printf 'https://example.test/project.git\n';;
+     *'"remote"'*) printf 'origin\n';;
+     *'"config"'*) exit 1;;
+   esac
+   exit 0;;
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *tar.exe*) cat >/dev/null; exit 0;;
+ *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-new"; exit 0;;
+ *--hel-run*) [ -e "$MJ_TEST_CREATE_HOSTS/published-new" ] || exit 1; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *--show-toplevel*) printf '/checkout\n/checkout/.git\n'; exit 0;;
+ *get-url*) printf 'https://example.test/project.git\n'; exit 0;;
+ *"'remote'"*) printf 'origin\n'; exit 0;;
+ *"'config'"*) exit 1;;
+ *) exit 0;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(root, "hel.exe")
+			if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+				{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+			}})
+			config := core.DefaultConfig()
+			config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+			template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+			config.Targets["box"] = template
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			workspace, err := store.CreateWorkspace("repoint during capacity")
+			if err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := parityRuntimeState(t, loaded)
+			if !state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context())) {
+				t.Fatal("catalog already set")
+			}
+			policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+			project := "/checkout"
+			if windows {
+				project = `C:\checkout`
+			}
+			request := client.CreateSessionRequest{WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "box", Subagents: &policy, AdditionalMounts: []core.AdditionalMount{}, Title: name}
+			publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+			defer publisher.Drop()
+			control := NewLifecycleControl()
+			type createResult struct {
+				registered client.RegisteredSession
+				err        error
+			}
+			result := make(chan createResult, 1)
+			go func() {
+				registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication)
+				result <- createResult{registered, err}
+			}()
+			pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
+				_, err := os.Stat(filepath.Join(root, "fresh_create_after_capacity.reached"))
+				return err == nil
+			})
+			template.SSH.Host = "new.test"
+			if windows {
+				template.SSH.Os = core.SshHostOsWindows
+			}
+			config.Targets["box"] = template
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "fresh_create_after_capacity.continue"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-result:
+				if got.err != nil {
+					commands, _ := os.ReadFile(filepath.Join(root, "commands"))
+					t.Fatalf("registration: %v; commands: %s", got.err, commands)
+				}
+				if windows {
+					if _, err := os.Stat(filepath.Join(root, "published-new")); err != nil {
+						t.Fatalf("Windows target not prepared before registration: %v", err)
+					}
+				}
+				if got.registered.Session.TargetRuntime == nil {
+					t.Fatal("missing registered target runtime")
+				}
+				connection, ok := got.registered.Session.TargetRuntime.Connection.(core.TargetConnectionSsh)
+				if !ok || connection.SSH.Host != "new.test" || connection.SSH.Os != template.SSH.Os {
+					t.Fatalf("registered connection = %+v", got.registered.Session.TargetRuntime.Connection)
+				}
+				if !windows {
+					if err := os.WriteFile(filepath.Join(root, "commands"), nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(root, "observe-provision"), nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+					if !publisher.Send(async.Result[struct{}]{}) {
+						t.Fatal("publication not accepted")
+					}
+					pollDaemonTest(t, daemonTestWait, "new host provisioning", func() bool {
+						_, err := os.Stat(filepath.Join(root, "provision-observed"))
+						return err == nil
+					})
+					commands, _ := os.ReadFile(filepath.Join(root, "commands"))
+					record, err := store.ReadDurableSessionRecord(got.registered.Session.ID)
+					if err != nil || record == nil || record.State != core.SessionStateProvisioning || !strings.Contains(string(commands), "new.test") {
+						t.Fatalf("new host not contacted during provisioning: record=%+v commands=%s err=%v", record, commands, err)
+					}
+					if err := os.WriteFile(filepath.Join(root, "allow-provision"), nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				control.RequestCancel("test complete")
+				publisher.Drop()
+				ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+				defer cancel()
+				state.waitCreateOutcome(ctx, got.registered.Session.ID)
+			case <-time.After(daemonTestWait):
+				t.Fatal("create did not register")
+			}
+		})
+	}
+}

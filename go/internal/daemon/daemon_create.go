@@ -760,23 +760,27 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			return client.RegisteredSession{}, nil, nil, err
 		}
 	}
-	// Prepare the destination before admission and use that checked config
-	// for registration. A repointed template needs its own preparation.
-	var preparedConfig core.Config
+	// A Windows destination is published before admission and its checked
+	// configuration is carried through registration and provisioning.
+	unpreparedWindows := errors.New("Windows destination requires preparation")
+prepareDestination:
+	var preparedConfig *core.Config
 	for {
-		if template, ok := config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
-			ssh := core.SshTargetFromSshConnection(&template.SSH)
-			locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
-			if err := prepareWindowsCreateHosts(ctx, windowsCreateHostInventory{prospective: &locator}, &control); err != nil {
-				return client.RegisteredSession{}, nil, nil, err
-			}
+		template, windows := config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare)
+		if !windows || !template.SSH.Os.IsWindows() {
+			break
+		}
+		ssh := core.SshTargetFromSshConnection(&template.SSH)
+		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
+		if err := prepareWindowsCreateHosts(ctx, windowsCreateHostInventory{prospective: &locator}, &control); err != nil {
+			return client.RegisteredSession{}, nil, nil, err
 		}
 		checked, err := blocking(ctx, controller.ControllerLoad)
 		if err != nil {
 			return client.RegisteredSession{}, nil, nil, err
 		}
 		if reflect.DeepEqual(config.Targets[request.TargetTemplateID], checked.Config.Targets[request.TargetTemplateID]) {
-			preparedConfig = checked.Config
+			preparedConfig = &checked.Config
 			break
 		}
 		config = checked.Config
@@ -785,13 +789,18 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	if err != nil {
 		return client.RegisteredSession{}, nil, nil, err
 	}
-	defer containerAdmission.Drop()
+	if core.TestHooksEnabled() {
+		if err := core.ReachTestHook("fresh_create_after_capacity"); err != nil {
+			containerAdmission.Drop()
+			return client.RegisteredSession{}, nil, nil, err
+		}
+	}
 	// Discovery is restartable preparation, not admitted lifecycle work.
 	upgradeWork, err := core.UpgradeActivityUnlessDraining("session admission")
 	if err != nil {
+		containerAdmission.Drop()
 		return client.RegisteredSession{}, nil, nil, err
 	}
-	defer upgradeWork.Release()
 	var subagentPreference store.SubagentPreferenceWrite
 	switch {
 	// A copied launch carries its source's policy (possibly downgraded for
@@ -803,12 +812,18 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	default:
 		subagentPreference = store.SubagentPreferenceWriteIfAbsent
 	}
+	var retryConfig core.Config
 	registration, err := blocking(ctx, func() (createRegistration, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return createRegistration{}, err
 		}
-		loaded.Config = preparedConfig
+		if preparedConfig != nil {
+			loaded.Config = *preparedConfig
+		} else if template, ok := loaded.Config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
+			retryConfig = loaded.Config
+			return createRegistration{}, unpreparedWindows
+		}
 		pathExecutor := control.executor().WithDeadline(30 * time.Second)
 		var projectDirectory *string
 		if request.ProjectDirectory != nil {
@@ -884,8 +899,16 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		}, nil
 	})
 	if err != nil {
+		upgradeWork.Release()
+		containerAdmission.Drop()
+		if errors.Is(err, unpreparedWindows) {
+			config = retryConfig
+			goto prepareDestination
+		}
 		return client.RegisteredSession{}, nil, nil, err
 	}
+	defer containerAdmission.Drop()
+	defer upgradeWork.Release()
 	registered := registration.registered
 	admissionTiming.SetSessionID(registered.Session.ID)
 	endAdmissionTiming()
@@ -904,12 +927,8 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	// From here the create owns the publication, whether or not admission
 	// accepts it.
 	owned = true
-	var checkedConfig *core.Config
-	if template, ok := preparedConfig.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
-		checkedConfig = &preparedConfig
-	}
 	if err := r.startCreateLifecycle(ctx, sessionID, control, createInputs{
-		preparedConfig:        checkedConfig,
+		preparedConfig:        preparedConfig,
 		child:                 nil,
 		publication:           publication,
 		rememberLaunchChoices: request.RememberLaunchChoices,
