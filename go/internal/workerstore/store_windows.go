@@ -72,7 +72,8 @@ func withWindowsStoreLockCancelled(store string, cancelled func() bool, fn func(
 // Server 2019 and later), whose NTFS supports POSIX deletion. DeleteFile
 // rejects hardlinks to a mapped executable, including the caller's own image.
 func removeWindowsStoreLink(path string) (result error) {
-	f, err := core.OpenWindowsFile(path, windows.DELETE, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL)
+	// Delete the named reparse point itself, never its target.
+	f, err := core.OpenWindowsFile(path, windows.DELETE, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS)
 	if err != nil {
 		return err
 	}
