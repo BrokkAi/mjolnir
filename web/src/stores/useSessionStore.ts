@@ -872,8 +872,15 @@ function catalogEpochs(state: SessionState, membershipChanges: SessionRow[], sus
   };
 }
 
+/**
+ * Whether a stream row for a session is newer than the 404 that marked it missing. Only a later
+ * sequence of the same daemon run proves that; a frame from another run (the previous daemon's
+ * stream still draining during a handoff, say) cannot be ordered against the lookup, so it does
+ * not count, and a successful /row read remains the way back. A 404 without a cursor (an older
+ * daemon) is cleared by any row.
+ */
 function streamRowIsNewer(missing: true | RuntimeCursor | undefined, cursor: RuntimeCursor): boolean {
-  return !missing || missing === true || cursor.incarnation !== missing.incarnation || cursor.sequence > missing.sequence;
+  return !missing || missing === true || (cursor.incarnation === missing.incarnation && cursor.sequence > missing.sequence);
 }
 
 function clearMissing(missing: Record<string, true | RuntimeCursor>, ids: string[]): Record<string, true | RuntimeCursor> {

@@ -245,7 +245,7 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().missingSessions.s1).toBeUndefined();
   });
 
-  it('filters stale snapshots and accepts newer or different incarnations', async () => {
+  it('filters stale snapshots and frames from another daemon run, and accepts later ones from the same run', async () => {
     sessions().applySnapshot(snapshot([], { sequence: 1 }));
     mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone', cursor: cursor(3) }, { status: 404 }) });
     await expect(sessions().ensureSessionDetail('s1')).rejects.toThrow();
@@ -257,10 +257,17 @@ describe('session store: snapshot and stream frames', () => {
     sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 4 }));
     expect(selectSessionRow(sessions(), 's1')).toBeDefined();
     expect(sessions().missingSessions.s1).toBeUndefined();
+    // A 404 from the replacement daemon cannot be ordered against the previous daemon's
+    // stream, so a row from that run (even at a higher sequence) leaves it missing.
+    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone', cursor: { ...cursor(2), incarnation: 'replacement' } }, { status: 404 }) });
     await expect(sessions().ensureSessionDetail('s1', { force: true })).rejects.toThrow();
-    const restarted = snapshot([liveRow('s1')], { sequence: 1 });
-    restarted.cursor.incarnation = 'new incarnation';
-    sessions().applySnapshot(restarted);
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 9 }));
+    expect(selectSessionRow(sessions(), 's1')).toBeUndefined();
+    expect(sessions().missingSessions.s1).toBeTruthy();
+    // A later frame of the replacement daemon's own run, or a successful read, shows it again.
+    const replacement = snapshot([liveRow('s1')], { sequence: 3 });
+    replacement.cursor.incarnation = 'replacement';
+    sessions().applySnapshot(replacement);
     expect(selectSessionRow(sessions(), 's1')).toBeDefined();
     expect(sessions().missingSessions.s1).toBeUndefined();
   });
