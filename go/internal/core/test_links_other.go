@@ -19,5 +19,8 @@ func InstallFileLink(target, link string) (refusable bool, err error) {
 
 // InstallObstructingLink plants a link at the name link, for a test of code
 // that must refuse, or leave alone, a link where it expects a file, whatever
-// the link leads to. Here it is a symbolic link to the file target.
-func InstallObstructingLink(target, link string) error { return os.Symlink(target, link) }
+// the link leads to. Here it is a symbolic link to the file target. stored is
+// what os.Readlink gives for it, for a test that checks the link survived.
+func InstallObstructingLink(target, link string) (stored string, err error) {
+	return target, os.Symlink(target, link)
+}

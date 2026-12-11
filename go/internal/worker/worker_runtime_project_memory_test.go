@@ -197,7 +197,8 @@ func TestLegacyReplicaWithoutBaselineSeedsOnlyTrackedDocuments(t *testing.T) {
 	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), "tracked")
 	outside := filepath.Join(temp, "outside")
 	memoryRecordWrite(t, outside, "outside")
-	if err := os.Symlink(outside, filepath.Join(memory.Root, "link.md")); err != nil {
+	stored, err := core.InstallObstructingLink(outside, filepath.Join(memory.Root, "link.md"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := prepareProjectMemory(&memory, "session"); err != nil {
@@ -206,7 +207,7 @@ func TestLegacyReplicaWithoutBaselineSeedsOnlyTrackedDocuments(t *testing.T) {
 	if got := memoryRecordMust(loadMemoryRecord(&memory))(t).Base; !maps.Equal(got.Files, map[string]string{"/note.md": "tracked"}) {
 		t.Fatalf("base = %v", got.Files)
 	}
-	if link, err := os.Readlink(filepath.Join(memory.Root, "link.md")); err != nil || link != outside {
+	if link, err := os.Readlink(filepath.Join(memory.Root, "link.md")); err != nil || link != stored {
 		t.Fatalf("link.md = %q, %v", link, err)
 	}
 	if _, err := os.Lstat(filepath.Join(memory.BaselineRoot, "link.md")); !errors.Is(err, fs.ErrNotExist) {
@@ -504,7 +505,8 @@ func TestDeliveryPreservesUntrackedNestedFilesAndSymlinks(t *testing.T) {
 	}
 	outside := filepath.Join(temp, "outside")
 	memoryRecordWrite(t, outside, "outside data")
-	if err := os.Symlink(outside, filepath.Join(nested, "link")); err != nil {
+	stored, err := core.InstallObstructingLink(outside, filepath.Join(nested, "link"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	handout := memoryRecordHandout(t, &memory, canonical)
@@ -526,7 +528,7 @@ func TestDeliveryPreservesUntrackedNestedFilesAndSymlinks(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(nested, "empty-untracked")); err != nil || !info.IsDir() {
 		t.Fatalf("empty-untracked is gone: %v", err)
 	}
-	if target, err := os.Readlink(filepath.Join(nested, "link")); err != nil || target != outside {
+	if target, err := os.Readlink(filepath.Join(nested, "link")); err != nil || target != stored {
 		t.Fatalf("link = %q, %v", target, err)
 	}
 	if got := memoryRecordRead(t, outside); got != "outside data" {
@@ -637,7 +639,8 @@ func TestBlockedDeliveryKeepsCanonicalNoteAndStartupRecovers(t *testing.T) {
 	memory, canonical := memoryRecordSetup(t, temp)
 	target := filepath.Join(temp, "outside")
 	memoryRecordWrite(t, target, "outside")
-	if err := os.Symlink(target, filepath.Join(memory.Root, "blocked.md")); err != nil {
+	stored, err := core.InstallObstructingLink(target, filepath.Join(memory.Root, "blocked.md"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	handout := memoryRecordHandout(t, &memory, canonical)
@@ -690,7 +693,7 @@ func TestBlockedDeliveryKeepsCanonicalNoteAndStartupRecovers(t *testing.T) {
 	if !maps.Equal(record.Base.Files, replica.Files) {
 		t.Fatalf("base = %v, want %v", record.Base.Files, replica.Files)
 	}
-	if link, err := os.Readlink(filepath.Join(memory.Root, "blocked.md")); err != nil || link != target {
+	if link, err := os.Readlink(filepath.Join(memory.Root, "blocked.md")); err != nil || link != stored {
 		t.Fatalf("blocked.md link = %q, %v", link, err)
 	}
 	if got := memoryRecordRead(t, target); got != "outside" {
@@ -723,7 +726,8 @@ func TestRecoveryOfTrackedNoteObstructedByLinkDoesNotDeleteCanonical(t *testing.
 	if err := os.Remove(filepath.Join(memory.Root, "note.md")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(memory.Root, "note.md")); err != nil {
+	stored, err := core.InstallObstructingLink(target, filepath.Join(memory.Root, "note.md"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := prepareProjectMemory(&memory, "session"); err != nil {
@@ -745,7 +749,7 @@ func TestRecoveryOfTrackedNoteObstructedByLinkDoesNotDeleteCanonical(t *testing.
 	if got := memoryRecordMust(core.ReadCanonicalState(canonical))(t).Tree; !maps.Equal(got.Files, incoming.Files) {
 		t.Fatalf("canonical = %v, want %v", got.Files, incoming.Files)
 	}
-	if link, err := os.Readlink(filepath.Join(memory.Root, "note.md")); err != nil || link != target {
+	if link, err := os.Readlink(filepath.Join(memory.Root, "note.md")); err != nil || link != stored {
 		t.Fatalf("note.md link = %q, %v", link, err)
 	}
 }

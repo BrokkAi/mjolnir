@@ -166,7 +166,7 @@ func TestAMissingMachinePolicyDoesNotRefuseTheHarness(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "mbx"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(missing, "config.toml"), filepath.Join(home, "mbx/config.toml")); err != nil {
+	if _, err := core.InstallObstructingLink(filepath.Join(missing, "config.toml"), filepath.Join(home, "mbx/config.toml")); err != nil {
 		t.Fatal(err)
 	}
 	environment := map[string]string{

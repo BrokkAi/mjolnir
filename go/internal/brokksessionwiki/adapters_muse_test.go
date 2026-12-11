@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -411,13 +410,8 @@ func TestConfiguredScopesPreserveAliasesWhileScanningExcludesSymlinkEscapes(t *t
 	if err := os.MkdirAll(linkedFile, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// A file link out of the root. An ordinary Windows user can plant only a
-	// hard link, which is the file itself under a second name and no escape,
-	// so there the directory links above carry the case.
-	if runtime.GOOS != "windows" {
-		if err := os.Symlink(escaped, filepath.Join(linkedFile, "session.jsonl")); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := core.InstallObstructingLink(escaped, filepath.Join(linkedFile, "session.jsonl")); err != nil {
+		t.Fatal(err)
 	}
 	if err := core.InstallDirectoryLink(root, filepath.Join(directory, "alias")); err != nil {
 		t.Fatal(err)

@@ -255,7 +255,7 @@ func TestReloadCommitNeverCapturesSharedOrStrippedLogins(t *testing.T) {
 	}
 	outside := filepath.Join(dir, "canonical")
 	reloadCommitWrite(t, outside, `{"last_refresh":"2026-11-25T00:00:00Z"}`)
-	if err := os.Symlink(outside, filepath.Join(home, "auth.json")); err != nil {
+	if _, err := core.InstallObstructingLink(outside, filepath.Join(home, "auth.json")); err != nil {
 		t.Fatal(err)
 	}
 	expectNone := func(kind core.HarnessKind) {
@@ -1382,7 +1382,7 @@ func TestReloadCommitRefusesWrongIdentityAndOverlayLinksBeforeLiveWrites(t *test
 	if _, err := validateReloadCandidate(dir, "../candidate", "move", "store"); err == nil {
 		t.Fatal("an unsafe candidate ID validated")
 	}
-	if err := os.Symlink(filepath.Join(dir, "shared-auth"), filepath.Join(dir, "reload-candidates/candidate/profile/escape")); err != nil {
+	if _, err := core.InstallObstructingLink(filepath.Join(dir, "shared-auth"), filepath.Join(dir, "reload-candidates/candidate/profile/escape")); err != nil {
 		t.Fatal(err)
 	}
 	if err := commitPendingReload(dir, &pending); err != nil {

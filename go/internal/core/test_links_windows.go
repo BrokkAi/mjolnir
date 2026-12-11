@@ -38,7 +38,9 @@ func InstallFileLink(target, link string) (refusable bool, err error) {
 // that must refuse, or leave alone, a link where it expects a file, whatever
 // the link leads to. An ordinary Windows user cannot make a symbolic link to
 // the file target, so here it is a junction to the directory that holds it:
-// still a link at that name that leads outside.
-func InstallObstructingLink(target, link string) error {
-	return InstallDirectoryLink(filepath.Dir(target), link)
+// still a link at that name that leads outside. stored is what os.Readlink
+// gives for it, for a test that checks the link survived.
+func InstallObstructingLink(target, link string) (stored string, err error) {
+	stored = filepath.Dir(target)
+	return stored, InstallDirectoryLink(stored, link)
 }

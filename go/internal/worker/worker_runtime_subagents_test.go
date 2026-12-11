@@ -676,7 +676,7 @@ func TestClaudeMailboxHookResolvesTheWorkerSocketAndPreservesProfileSettings(t *
 	subagentsWrite(t, sourceSettings, `{"user":"source"}`)
 	legacyRoot := t.TempDir()
 	linkedHome := filepath.Join(legacyRoot, "profile")
-	subagentsMust(t, os.Symlink(sourceHome, linkedHome))
+	subagentsMust(t, core.InstallDirectoryLink(sourceHome, linkedHome))
 	for _, home := range []string{sourceHome, linkedHome} {
 		hooked, err := configureClaudeMailboxHook(legacyRoot, "session", home)
 		subagentsMust(t, err)
@@ -779,7 +779,8 @@ func TestClaudeMailboxRepairRejectsNestedSymlinks(t *testing.T) {
 	}
 	subagentsMust(t, os.Remove(home))
 	subagentsMust(t, os.Mkdir(home, 0o777))
-	subagentsMust(t, os.Symlink(path, filepath.Join(home, "settings.json")))
+	_, err := core.InstallObstructingLink(path, filepath.Join(home, "settings.json"))
+	subagentsMust(t, err)
 	before := subagentsRead(t, path)
 	hooked, err := configureClaudeMailboxHook(root, "session", home)
 	subagentsMust(t, err)
@@ -2894,7 +2895,7 @@ func TestConfigureAntigravityMailboxHookWritesAndProtectsPrivatePlugin(t *testin
 	if err := os.Remove(filepath.Join(pluginDir, "hooks.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(targetFile, filepath.Join(pluginDir, "hooks.json")); err != nil {
+	if _, err := core.InstallObstructingLink(targetFile, filepath.Join(pluginDir, "hooks.json")); err != nil {
 		t.Fatal(err)
 	}
 	if configured, err := configureAntigravityMailboxHook(root, "session-1", home); err != nil || configured {
