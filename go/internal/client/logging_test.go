@@ -50,6 +50,16 @@ func TestRecordedDaemonLogRejectsPathsAndCrashMarkers(t *testing.T) {
 	if path, ok := NamedDaemonLog(directory, launchKeyed); ok {
 		t.Fatalf("%q resolved to %q", launchKeyed, path)
 	}
+	for _, suffix := range []string{"2", "10"} {
+		segment := strings.TrimSuffix(name, ".log") + "." + suffix + ".log"
+		check(t, os.WriteFile(filepath.Join(logs, segment), nil, 0o600))
+	}
+	check(t, os.Remove(filepath.Join(logs, name)))
+	want := filepath.Join(logs, strings.TrimSuffix(name, ".log")+".10.log")
+	if path, ok := NamedDaemonLog(directory, name); !ok || path != want {
+		t.Fatalf("latest segment = %q, %t; want %q", path, ok, want)
+	}
+
 }
 
 func TestLaunchLogSelectionExcludesPreviousNamesAndOrdersTimestampFormats(t *testing.T) {
@@ -312,7 +322,7 @@ func TestPruneLogsDoesNotProtectAnArchivedLogThroughAReusedPid(t *testing.T) {
 
 	reused := reusedPID
 	ageLogs(t, directory)
-	check(t, pruneLogsSince(directory, 0, &reused, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
+	check(t, pruneLogsSince(directory, 0, &reused, time.Unix(2000, 0)))
 
 	for _, name := range []string{legacy, launchKeyed} {
 		if _, err := os.Stat(filepath.Join(directory, name)); err == nil {
@@ -333,7 +343,7 @@ func TestPruneLogsKeepsRecentLogsAndLogsOfRunningProcesses(t *testing.T) {
 	check(t, os.WriteFile(filepath.Join(directory, old), []byte("old"), 0o644))
 
 	check(t, os.Chtimes(filepath.Join(directory, old), time.Unix(1000, 0), time.Unix(1000, 0)))
-	check(t, pruneLogsSince(directory, 2, nil, time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)))
+	check(t, pruneLogsSince(directory, 2, nil, time.Unix(2000, 0)))
 
 	if _, err := os.Stat(filepath.Join(directory, running)); err != nil {
 		t.Fatalf("the running process's log was pruned: %v", err)
@@ -575,17 +585,19 @@ func TestPanicLogBypassesBlockedWorkerAndPreservesBothWrites(t *testing.T) {
 	}
 }
 
-func TestPruneLogsOrdersInterleavedLaunchesByLaunchAndSegment(t *testing.T) {
+func TestPruneLogsOrdersInterleavedLaunchesByModificationTime(t *testing.T) {
 	dir := t.TempDir()
+	live := fmt.Sprintf("mj-daemon-20200101T000000.000Z-%d", os.Getpid())
 	cases := []struct {
 		name string
 		at   int64
 		keep bool
 	}{
-		{"mj-daemon-20200101T000000.000Z-999999999.log", 1000, false},
-		{"mj-daemon-20250101T000000.000Z-999999999.log", 2000, true},
-		{"mj-daemon-20200101T000000.000Z-999999999.2.log", 3000, false},
+		{live + ".log", 1000, false},
+		{"mj-daemon-20250101T000000.000Z-999999999.log", 2000, false},
+		{live + ".2.log", 3000, true},
 		{"mj-daemon-20250101T000000.000Z-999999999.1.log", 4000, true},
+		{live + ".3.log", 500, true},
 	}
 	for _, tc := range cases {
 		path := filepath.Join(dir, tc.name)
@@ -593,7 +605,7 @@ func TestPruneLogsOrdersInterleavedLaunchesByLaunchAndSegment(t *testing.T) {
 		at := time.Unix(tc.at, 0)
 		check(t, os.Chtimes(path, at, at))
 	}
-	check(t, pruneLogsSince(dir, 2, nil, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)))
+	check(t, pruneLogsSince(dir, 2, nil, time.Unix(5000, 0)))
 	for _, tc := range cases {
 		_, err := os.Stat(filepath.Join(dir, tc.name))
 		if (err == nil) != tc.keep {
@@ -614,4 +626,37 @@ func TestPruneLogsOrdersInterleavedLaunchesByLaunchAndSegment(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestPruneLogsPreservesSidecarLaunchSegments(t *testing.T) {
+	for _, rotation := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rotation=%t", rotation), func(t *testing.T) {
+			data := t.TempDir()
+			dir := core.DataLayoutAt(data).LogsDir()
+			check(t, os.Mkdir(dir, 0o700))
+			base := "mj-daemon-20000101T000000.000Z-999999998"
+			other := "mj-daemon-20010101T000000.000Z-999999998.log"
+			names := []string{base + ".log", base + ".1.log", base + ".2.log", other}
+			for _, name := range names {
+				path := filepath.Join(dir, name)
+				check(t, os.WriteFile(path, nil, 0o600))
+				check(t, os.Chtimes(path, time.Unix(1000, 0), time.Unix(1000, 0)))
+			}
+			named := names[0]
+			body, err := json.Marshal(core.DaemonLaunch{Pid: 999999998, LaunchID: strings.Repeat("a", 64), LogFile: &named})
+			check(t, err)
+			check(t, os.WriteFile(core.DataLayoutAt(data).DaemonLaunchSidecar(), body, 0o600))
+			if rotation {
+				check(t, pruneLogsForRotation(dir, 0, ""))
+			} else {
+				check(t, pruneLogs(dir, 0, nil))
+			}
+			for i, name := range names {
+				_, err := os.Stat(filepath.Join(dir, name))
+				if (err == nil) != (i < 3) {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+		})
+	}
 }

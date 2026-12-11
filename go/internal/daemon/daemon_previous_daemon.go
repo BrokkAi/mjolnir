@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"cmp"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -119,15 +118,15 @@ func claimLogLaunch(claimed map[logLaunchKey]struct{}, name *string) {
 // When the daemon with `pid` last wrote its tracing log, which the daemon
 // already keeps current: the cheapest record of when it was last alive.
 func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[logLaunchKey]struct{}) []string {
-	var anchor *core.DaemonLogName
 	if name != nil {
-		if name.name == nil || filepath.Base(*name.name) != *name.name || strings.ContainsAny(*name.name, `/\`) {
+		if name.name == nil {
 			return nil
 		}
-		anchor = core.ParseDaemonLogName(*name.name)
-		if anchor == nil || anchor.Crashed || anchor.Pid == nil || *anchor.Pid != pid {
+		anchor := core.ParseDaemonLogName(*name.name)
+		if anchor == nil || anchor.Pid == nil || *anchor.Pid != pid {
 			return nil
 		}
+		return client.DaemonLaunchLogs(dataDir, *name.name)
 	}
 	var selected []string
 	for _, log := range daemonLogs(dataDir) {
@@ -135,14 +134,7 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[logLaun
 		if parsed.Pid == nil || *parsed.Pid != pid || parsed.Crashed {
 			continue
 		}
-		if anchor != nil {
-			if parsed.Started != anchor.Started {
-				continue
-			}
-			if _, found := client.NamedDaemonLog(dataDir, filepath.Base(path)); !found {
-				continue
-			}
-		} else if _, taken := claimed[logLaunchKey{parsed.Started, *parsed.Pid}]; taken {
+		if _, taken := claimed[logLaunchKey{parsed.Started, *parsed.Pid}]; taken {
 			continue
 		}
 		selected = append(selected, path)
@@ -173,13 +165,7 @@ func keepCrashedLogs(paths []string, launchID *string) []string {
 	if len(paths) == 0 {
 		return nil
 	}
-	path := slices.MaxFunc(paths, func(a, b string) int {
-		left, right := core.ParseDaemonLogName(filepath.Base(a)), core.ParseDaemonLogName(filepath.Base(b))
-		if left != nil && right != nil && left.Started == right.Started && left.Pid != nil && right.Pid != nil && *left.Pid == *right.Pid {
-			return cmp.Compare(left.Segment, right.Segment)
-		}
-		return strings.Compare(a, b)
-	})
+	path := client.LatestDaemonLog(paths)
 	file := filepath.Base(path)
 	crashed, ok := core.CrashedDaemonLogName(file, launchID)
 	if !utf8.ValidString(file) || !ok {

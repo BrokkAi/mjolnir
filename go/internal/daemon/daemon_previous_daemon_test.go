@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -253,6 +254,13 @@ func TestCrashRecoverySelectsLaunchSegments(t *testing.T) {
 					previousDaemonSetModified(t, path, 2000)
 				}
 				t.Setenv("MJ_DATA_DIR", root)
+				body, err := json.Marshal(core.DaemonLaunch{Pid: 999999998, LaunchID: strings.Repeat("a", 64), LogFile: &tc.anchor})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(core.DataLayoutAt(root).DaemonLaunchSidecar(), body, 0o600); err != nil {
+					t.Fatal(err)
+				}
 				previous := slog.Default()
 				guard, err := client.StartControllerLog("test", client.ProcessKindDaemon)
 				if err != nil {

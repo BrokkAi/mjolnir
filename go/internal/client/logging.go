@@ -13,6 +13,7 @@ package client
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -443,21 +444,50 @@ func DaemonLogPath(dataDir string, pid uint32) (string, bool, error) {
 	return DaemonLogPathSince(dataDir, pid, nil, map[string]struct{}{})
 }
 
-// NamedDaemonLog resolves a recorded log basename without permitting paths or
-// crash markers.
-func NamedDaemonLog(dataDir string, name string) (string, bool) {
-	parsed := core.ParseDaemonLogName(name)
-	if parsed == nil {
-		return "", false
+// DaemonLaunchLogs finds every existing segment of the named launch.
+func DaemonLaunchLogs(dataDir, name string) []string {
+	anchor := core.ParseDaemonLogName(name)
+	if filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || anchor == nil || anchor.Crashed || anchor.Pid == nil {
+		return nil
 	}
-	if filepath.Base(name) != name || strings.ContainsAny(name, "/\\") || parsed.Crashed || parsed.Pid == nil {
-		return "", false
+	directory := core.DataLayoutAt(dataDir).LogsDir()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return nil
 	}
-	path := filepath.Join(core.DataLayoutAt(dataDir).LogsDir(), name)
-	if !isRegularFile(path) {
-		return "", false
+	var paths []string
+	for _, entry := range entries {
+		parsed := core.ParseDaemonLogName(entry.Name())
+		if parsed == nil || parsed.Crashed || parsed.Pid == nil || *parsed.Pid != *anchor.Pid || parsed.Started != anchor.Started {
+			continue
+		}
+		path := filepath.Join(directory, entry.Name())
+		if isRegularFile(path) {
+			paths = append(paths, path)
+		}
 	}
-	return path, true
+	return paths
+}
+
+// LatestDaemonLog selects the highest segment within a launch. Legacy
+// PID-only recovery may contain multiple launches, ordered by name.
+func LatestDaemonLog(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	return slices.MaxFunc(paths, func(a, b string) int {
+		left, right := core.ParseDaemonLogName(filepath.Base(a)), core.ParseDaemonLogName(filepath.Base(b))
+		if left != nil && right != nil && left.Started == right.Started && left.Pid != nil && right.Pid != nil && *left.Pid == *right.Pid {
+			return cmp.Compare(left.Segment, right.Segment)
+		}
+		return strings.Compare(a, b)
+	})
+}
+
+// NamedDaemonLog resolves the latest segment of a recorded launch.
+func NamedDaemonLog(dataDir, name string) (string, bool) {
+	path := LatestDaemonLog(DaemonLaunchLogs(dataDir, name))
+	return path, path != ""
 }
 
 // isRegularFile is Path::is_file: the path names a regular file, following
@@ -666,6 +696,26 @@ func pruneLogsForRotation(directory string, retain int, current string) error {
 }
 
 func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, recent time.Time, current string) error {
+	dataDir := filepath.Dir(directory)
+	var sidecar *core.DaemonLogName
+	body, err := os.ReadFile(core.DataLayoutAt(dataDir).DaemonLaunchSidecar())
+	switch {
+	case err == nil:
+		var launch core.DaemonLaunch
+		if err := json.Unmarshal(body, &launch); err != nil {
+			return fmt.Errorf("read daemon launch identity: %w", err)
+		}
+		if launch.LogFile != nil {
+			name := *launch.LogFile
+			sidecar = core.ParseDaemonLogName(name)
+			if filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || sidecar == nil || sidecar.Crashed || sidecar.Pid == nil || *sidecar.Pid != launch.Pid {
+				return fmt.Errorf("invalid daemon launch log name %q", name)
+			}
+			protectedPID = nil
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("read daemon launch identity: %w", err)
+	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return fmt.Errorf("read Mjolnir log directory %s: %w", directory, err)
@@ -676,9 +726,10 @@ func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, re
 		pid     uint32
 	}
 	type logFile struct {
-		path   string
-		parsed *core.LogName
-		key    *launchKey
+		path     string
+		modified time.Time
+		segment  uint64
+		key      *launchKey
 	}
 	logsByKind := map[ProcessKind][]logFile{}
 	latestLive := map[launchKey]logFile{}
@@ -694,8 +745,19 @@ func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, re
 			kind, pid = ProcessKindCli, nil
 		}
 		parsed := core.ParseLogName(name)
-		log := logFile{path: path, parsed: parsed}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect Mjolnir log %s: %w", path, err)
+		}
+		log := logFile{path: path, modified: info.ModTime()}
 		if kind != ProcessKindCrashedDaemon && pid != nil {
+			if sidecar != nil && kind == ProcessKindDaemon && parsed.Started == sidecar.Started && *pid == *sidecar.Pid {
+				continue
+			}
+			log.segment = parsed.Segment
 			key := launchKey{kind, parsed.Started, *pid}
 			log.key = &key
 			live, seen := alive[*pid]
@@ -705,7 +767,7 @@ func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, re
 			}
 			if live {
 				last, found := latestLive[key]
-				if !found || parsed.Segment > last.parsed.Segment || (parsed.Segment == last.parsed.Segment && path > last.path) {
+				if !found || parsed.Segment > last.segment || (parsed.Segment == last.segment && path > last.path) {
 					latestLive[key] = log
 				}
 			}
@@ -717,39 +779,14 @@ func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, re
 			return log.path == current || (log.key != nil && latestLive[*log.key].path == log.path)
 		})
 		sort.Slice(logs, func(i, j int) bool {
-			a, b := logs[i], logs[j]
-			if a.parsed == nil || b.parsed == nil {
-				if (a.parsed == nil) != (b.parsed == nil) {
-					return a.parsed == nil
-				}
-				return a.path < b.path
+			if logs[i].modified.Equal(logs[j].modified) {
+				return logs[i].path < logs[j].path
 			}
-			if order := strings.Compare(a.parsed.Started, b.parsed.Started); order != 0 {
-				return order < 0
-			}
-			if (a.parsed.Pid == nil) != (b.parsed.Pid == nil) {
-				return a.parsed.Pid == nil
-			}
-			if a.parsed.Pid != nil {
-				if order := cmp.Compare(*a.parsed.Pid, *b.parsed.Pid); order != 0 {
-					return order < 0
-				}
-			} else if a.parsed.LaunchID != nil && b.parsed.LaunchID != nil {
-				if order := strings.Compare(*a.parsed.LaunchID, *b.parsed.LaunchID); order != 0 {
-					return order < 0
-				}
-			} else if (a.parsed.LaunchID == nil) != (b.parsed.LaunchID == nil) {
-				return a.parsed.LaunchID == nil
-			}
-			if order := cmp.Compare(a.parsed.Segment, b.parsed.Segment); order != 0 {
-				return order < 0
-			}
-			return a.path < b.path
+			return logs[i].modified.Before(logs[j].modified)
 		})
 		recentCount := 0
-		cutoff := recent.UTC().Format(core.LogTimestampFormat)
 		for _, log := range logs {
-			if log.parsed != nil && log.parsed.Started >= cutoff {
+			if !log.modified.Before(recent) {
 				recentCount++
 			}
 		}
