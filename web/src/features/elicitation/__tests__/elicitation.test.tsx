@@ -96,7 +96,7 @@ describe('elicitation rendering', () => {
     );
     expect(screen.getByText('Descriptive')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Details heading' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Alpha/ })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Alpha/ })).toHaveAccessibleDescription('Descriptive option');
     expect(screen.getByText('Recommended')).toBeInTheDocument();
     expect(screen.getByText(/preview line 1/)).toBeInTheDocument();
 
@@ -104,7 +104,7 @@ describe('elicitation rendering', () => {
     fireEvent.click(expand);
     expect(screen.getByRole('button', { name: 'Collapse preview' })).toBeInTheDocument();
     // Toggling the preview must not select the option it lives inside.
-    expect(screen.getByRole('button', { name: /Alpha/ })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('radio', { name: /Alpha/ })).not.toBeChecked();
 
     const bodies = screen.getAllByTestId('elicitation-sheet-body');
     expect(bodies).toHaveLength(1);
@@ -231,7 +231,7 @@ describe('elicitation rendering', () => {
     render(<ElicitationHost session={liveRow('s1', { pending_elicitations: [first, second] })} />);
 
     expect(await screen.findByRole('dialog')).toHaveTextContent('First question?');
-    fireEvent.click(screen.getByRole('button', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('radio', { name: /Allow/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
 
     await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Second question?'));
@@ -269,7 +269,7 @@ describe('elicitation companion roles', () => {
     ]);
 
     expect(screen.queryByRole('textbox', { name: 'Other answer' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Other answer/ }));
+    fireEvent.click(screen.getByRole('radio', { name: /Other answer/ }));
     const textarea = await screen.findByRole('textbox', { name: 'Other answer' });
     fireEvent.change(textarea, { target: { value: 'my own answer' } });
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
@@ -307,7 +307,7 @@ describe('elicitation companion roles', () => {
 
     const note = screen.getByRole('textbox', { name: 'Add a note' });
     fireEvent.change(note, { target: { value: 'extra detail' } });
-    fireEvent.click(screen.getByRole('button', { name: /Option A/ }));
+    fireEvent.click(screen.getByRole('radio', { name: /Option A/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
 
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
@@ -342,7 +342,7 @@ describe('elicitation companion roles', () => {
     ]);
 
     expect(screen.queryByRole('textbox', { name: 'Why B?' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Option B/ }));
+    fireEvent.click(screen.getByRole('radio', { name: /Option B/ }));
     fireEvent.change(await screen.findByRole('textbox', { name: 'Why B?' }), {
       target: { value: 'because B' },
     });
@@ -444,7 +444,7 @@ describe('elicitation validation and payloads', () => {
 
     fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Grace' } });
     fireEvent.click(screen.getByRole('button', { name: /Next/ }));
-    fireEvent.click(screen.getByRole('button', { name: /A/ }));
+    fireEvent.click(screen.getByRole('radio', { name: /A/ }));
     fireEvent.click(screen.getByRole('button', { name: /Next/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /X/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Y/ }));
@@ -508,20 +508,45 @@ describe('elicitation validation and payloads', () => {
 });
 
 describe('unified card selection', () => {
+  it('uses one native radio group including custom and options beyond nine', () => {
+    const options = Array.from({ length: 11 }, (_, i) => ({ value: `v${i}`, title: `Option ${i + 1}` }));
+    const elicitation = request([
+      { id: 'choice', title: 'Choice', kind: 'single_select', required: false, options },
+      { id: 'other', title: 'Write another answer', kind: 'text', required: false, custom_answer_for: 'choice' },
+    ]);
+    mockFetch({});
+    render(<ElicitationHost session={sessionFor(elicitation)} />);
+    const radios = screen.getAllByRole('radio') as HTMLInputElement[];
+    expect(radios).toHaveLength(12);
+    expect(radios.every(radio => radio.name === radios[0].name && radio.name !== '')).toBe(true);
+    expect(screen.getByRole('radio', { name: /Option 11/ })).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: /Write another answer/ })).not.toBeChecked();
+  });
+
+  it('preserves and submits an explicit optional question default', async () => {
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    const elicitation = request([{ id: 'choice', title: 'Choice', kind: 'single_select', required: false, default: 'b', options: [{ value: 'a', title: 'Alpha' }, { value: 'b', title: 'Beta' }] }]);
+    render(<ElicitationHost session={sessionFor(elicitation)} />);
+    expect(screen.getByRole('radio', { name: /Beta/ })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm selection' }));
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+    expect(actionCalls(fetchMock.calls)[0]).toMatchObject({ response: { action: 'accept', content: { choice: 'b' } } });
+  });
+
   it('requires an explicit permission selection and keeps preview controls separate', async () => {
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     const permission = request([{ id: 'choice', title: 'Permission', kind: 'single_select', required: true,
       default: 'yes', options: [{ value: 'yes', title: 'Allow (Recommended)', preview: 'line\n'.repeat(10) }] }],
       { tool_permission: { skip: true } });
     render(<ElicitationHost session={sessionFor(permission)} />);
-    const option = screen.getByRole('button', { name: /Allow/ });
+    const option = screen.getByRole('radio', { name: /Allow/ });
     const confirm = screen.getByRole('button', { name: 'Confirm selection' });
-    expect(option).toHaveAttribute('aria-pressed', 'false');
+    expect(option).not.toBeChecked();
     expect(confirm).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
-    expect(option).toHaveAttribute('aria-pressed', 'false');
+    expect(option).not.toBeChecked();
     fireEvent.keyDown(option, { key: '1', ctrlKey: true });
-    expect(option).toHaveAttribute('aria-pressed', 'true');
+    expect(option).toBeChecked();
     expect(actionCalls(fetchMock.calls)).toHaveLength(0);
     fireEvent.click(confirm);
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
@@ -542,9 +567,9 @@ describe('request queue', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent('Second request');
     fireEvent.click(screen.getByRole('button', { name: 'Previous request' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('First request');
-    fireEvent.keyDown(screen.getByRole('button', { name: /Alpha/ }), { key: '1', metaKey: true });
-    expect(screen.getByRole('button', { name: /Alpha/ })).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.keyDown(screen.getByRole('button', { name: /Alpha/ }), { key: 'Enter', ctrlKey: true });
+    fireEvent.keyDown(screen.getByRole('radio', { name: /Alpha/ }), { key: '1', metaKey: true });
+    expect(screen.getByRole('radio', { name: /Alpha/ })).toBeChecked();
+    fireEvent.keyDown(screen.getByRole('radio', { name: /Alpha/ }), { key: 'Enter', ctrlKey: true });
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
   });
 });

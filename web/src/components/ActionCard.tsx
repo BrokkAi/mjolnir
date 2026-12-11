@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactNode } from 'react';
+import { useId, useState, type ComponentProps, type ReactNode } from 'react';
 import { t, tc } from '../l10n';
 import { MarkdownContent } from './MarkdownContent';
 
@@ -13,19 +13,24 @@ export function ActionCardBadge({ tone, children }: { tone: 'accent' | 'warn' | 
   return <span className={`rounded-full border px-2 py-1 font-semibold ${tone === 'warn' ? 'border-warn/50 bg-warn/10 text-warn' : tone === 'accent' ? 'border-accent/50 text-accent' : 'border-line text-muted'}`}>{children}</span>;
 }
 
-export function ActionCardOption({ index, label, recommended, description, markdownDescription, preview, selected, multiple, disabled, showShortcut = true, onSelect }: {
-  index: number; label: string; recommended?: boolean; description?: string; markdownDescription?: boolean; preview?: string; selected: boolean; multiple?: boolean; disabled?: boolean; showShortcut?: boolean; onSelect: () => void;
+export function ActionCardOption({ index, label, recommended, description, markdownDescription, preview, selected, multiple, disabled, radioName, showShortcut = true, onSelect }: {
+  index: number; label: string; recommended?: boolean; description?: string; markdownDescription?: boolean; preview?: string; selected: boolean; multiple?: boolean; disabled?: boolean; radioName?: string; showShortcut?: boolean; onSelect: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const descId = useId();
   const long = !!preview && (preview.length > 480 || preview.split('\n').length > 6);
-  return <div onClick={event => { if (!disabled && !(event.target as HTMLElement).closest('a,button,pre,code')) onSelect(); }} className={`rounded-lg border ${selected ? 'border-accent bg-accent/10' : 'border-line'}`}>
-    <button type="button" role={multiple ? 'checkbox' : undefined} aria-checked={multiple ? selected : undefined} aria-pressed={multiple ? undefined : selected} disabled={disabled} onClick={onSelect} className="block w-full p-3 text-left disabled:opacity-50">
-      {multiple && <span aria-hidden>{selected ? '☑ ' : '☐ '}</span>}
-      <span className="font-semibold">{index + 1}. {label}</span>{' '}
-      {recommended && <span className="text-xs text-accent">{tc('decision option', 'Recommended')}</span>}
-      {showShortcut && index < 9 && <span className="float-right text-xs text-muted">⌘{index + 1} / Ctrl+{index + 1}</span> /* l10n-ignore: key names */}
-    </button>
-    {description && <div className="px-3 pb-3">{markdownDescription ? <MarkdownContent text={description} compact className="mt-1 text-sm text-muted [&_p]:text-muted [&_li]:text-muted" /> : <span className="block text-sm text-muted">{description}</span>}</div>}
+  const header = <>
+    {multiple && <span aria-hidden>{selected ? '☑ ' : '☐ '}</span>}
+    <span className="font-semibold">{index + 1}. {label}</span>{' '}
+    {recommended && <span className="text-xs text-accent">{tc('decision option', 'Recommended')}</span>}
+    {showShortcut && index < 9 && <span className="float-right text-xs text-muted">⌘{index + 1} / Ctrl+{index + 1}</span> /* l10n-ignore: key names */}
+  </>;
+  return <div onClick={event => { if (!disabled && !(event.target as HTMLElement).closest('a,button,pre,code,label,input')) onSelect(); }} className={`rounded-lg border focus-within:ring-2 focus-within:ring-accent ${selected ? 'border-accent bg-accent/10' : 'border-line'}`}>
+    {!multiple && radioName ? <label className={`block w-full cursor-pointer p-3 text-left ${disabled ? 'opacity-50' : ''}`}>
+      <input type="radio" name={radioName} checked={selected} onChange={onSelect} disabled={disabled} aria-describedby={description ? descId : undefined} className="sr-only" />
+      {header}
+    </label> : <button type="button" role={multiple ? 'checkbox' : undefined} aria-checked={multiple ? selected : undefined} aria-pressed={multiple ? undefined : selected} aria-describedby={description ? descId : undefined} disabled={disabled} onClick={onSelect} className="block w-full p-3 text-left disabled:opacity-50">{header}</button>}
+    {description && <div id={descId} className="px-3 pb-3">{markdownDescription ? <MarkdownContent text={description} compact className="mt-1 text-sm text-muted [&_p]:text-muted [&_li]:text-muted" /> : <span className="block text-sm text-muted">{description}</span>}</div>}
     {preview && <div className="px-3 pb-3"><div className={long && !expanded ? 'max-h-[7.5rem] overflow-hidden' : ''}><pre className="overflow-x-auto rounded-md border border-line bg-bg p-2 text-xs"><code>{preview}</code></pre></div>{long && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="mt-1 text-xs text-accent">{expanded ? t('Collapse preview') : t('Expand preview')}</button>}</div>}
   </div>;
 }

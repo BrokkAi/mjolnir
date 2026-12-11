@@ -911,7 +911,7 @@ describe('Decisions tab', () => {
       });
       // Passive inline mount must NOT steal focus from the user's Quick Reply draft.
       expect(replyInput).toHaveFocus();
-      fireEvent.click(screen.getByRole('button', { name: /Other/ }));
+      fireEvent.click(screen.getByRole('radio', { name: /Other/ }));
       expect(screen.getByLabelText(/Custom approach/)).not.toHaveFocus();
     } finally {
       window.matchMedia = origMatchMedia;
@@ -1365,7 +1365,7 @@ describe('Decisions tab', () => {
     expect(confirm).toBeDisabled();
     expect(within(card).getByRole('button', { name: 'Decline' })).toBeDisabled();
     fireEvent.keyDown(card, { key: '1', ctrlKey: true });
-    expect(within(card).getByRole('button', { name: /Allow/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(card).getByRole('radio', { name: /Allow/ })).toBeChecked();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(0);
     fireEvent.click(confirm);
     await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
@@ -1409,7 +1409,7 @@ describe('Decisions tab', () => {
     render(<NotificationsView />);
 
     // Submit on Decisions while the HTTP action remains in flight.
-    fireEvent.click(await screen.findByRole('button', { name: /Allow/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
@@ -1428,7 +1428,7 @@ describe('Decisions tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
     expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
     expect(screen.getByText('Answer sent.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Allow/ })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: /Allow/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Confirm selection' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Decline' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
@@ -1512,7 +1512,7 @@ describe('Decisions tab', () => {
     });
     useUiStore.setState({ route: { name: 'priority' } });
 
-    fireEvent.click(await screen.findByRole('button', { name: /Allow/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
@@ -1612,7 +1612,7 @@ describe('Decisions tab', () => {
     });
     useUiStore.setState({ route: { name: 'priority' } });
 
-    fireEvent.click(await screen.findByRole('button', { name: /Allow/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
     const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
@@ -1667,7 +1667,7 @@ describe('Decisions tab', () => {
     mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     const { rerender, unmount } = render(<ElicitationHost session={parentWithPerm} autoOpenPhone={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Allow/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() =>
       expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-1']?.status).toBe('answered'),
@@ -1714,7 +1714,7 @@ describe('Decisions tab', () => {
     hydrate([parentWithPerm2, reviewerWithPerm2], []);
     const second = render(<ElicitationHost session={reviewerWithPerm2} autoOpenPhone={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Allow/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() =>
       expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-2']?.status).toBe('answered'),

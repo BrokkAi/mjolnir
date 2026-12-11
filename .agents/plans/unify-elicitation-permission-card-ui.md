@@ -47,9 +47,9 @@ Concretely, a user sees:
 - Decision: Split delivery into two independently reviewed, pushed milestones (Milestone 1: Web Unified Card UI; Milestone 2: Go TUI & `go/internal/chat` Unified Card UI) followed by Milestone 3 (local 7-binary optimized install), rather than one mega-commit touching both TypeScript and Go.
   Rationale: Keeps review diffs focused and small, avoids compounding review rounds across two unrelated stacks, and lands the Web improvement on `origin/master` immediately once clean.
   Date/Author: 2026-12-10 / Parent orchestrator.
-- Decision: Start all `single_select` elicitation and permission fields unselected (unless restored from a saved draft) in both Web and TUI, with `Recommended` shown as a pill/marker rather than pre-selecting option 1.
-  Rationale: Matches Decision Cards (`DecisionCardItem` and `decision_cards.go`) and existing Claude `alongside` (`picksOnPurpose`) behavior, eliminates accidental permission approvals on `Enter` or double-click, and establishes one simple selection rule across all card types. Multi-select, boolean, text, integer, and number fields retain their existing defaults.
-  Date/Author: 2026-12-10 / Parent orchestrator (following user's "same as decisions" requirement).
+- Decision: Keep `tool_permission` single-select fields initially unselected (unless restored from a saved draft) in both Web and TUI, while preserving explicit `field.default` on non-permission `single_select` forms (and leaving `alongside` / no-default single-selects unselected). Also preserve native radio-group semantics and `aria-describedby` consequence/description associations in Web `ActionCardOption`.
+  Rationale: Prevents accidental permission approvals on `Enter` or stray clicks (even though `core/elicitation.go` synthesizes `Default = options[0]` on ACP permission schemas) without discarding explicit defaults requested on ordinary optional/required single-select forms. Clicking or navigating an option still never auto-submits; explicit Confirm/Enter is always required.
+  Date/Author: 2026-12-10 / Parent orchestrator (refined after Milestone 1 Round 1 review).
 - Decision: Keep `ElicitationDock` only for collapsed phone (`<640px`) Conversation view; remove the redundant desktop `ElicitationDock` banner above the inline card in Conversation and never render `ElicitationDock` or nested card borders inside Priority → Decisions.
   Rationale: Eliminates the double-framed card-inside-dock-inside-card layout in Priority → Decisions and the redundant stacked banner above the inline card on desktop Conversation, while preserving phone Conversation's auto-open full-height sheet + `Peek transcript` workflow so mobile transcripts stay usable.
   Date/Author: 2026-12-10 / Parent orchestrator.
@@ -168,7 +168,7 @@ To be updated at the completion of each milestone and at task completion.
 ### Milestone 2: Go TUI & `go/internal/chat` Unified Card UI
 
 1. **Unify `elicitationDialog` interaction & state in `go/internal/chat/chat_elicitation.go`:**
-   - **Initial selection (`defaultValue`):** For `ElicitationFieldKindSingleSelect`, initialize `fieldValueSingle{Selected: nil}` (no pre-selection, matching Decision Cards and `alongside`!). Keep `optionCursors[i]` initialized to the recommended/default option index (or `0`) so arrow navigation starts at a sensible row. Retain existing defaults for `multi_select`, `boolean`, `text`, `integer`, and `number`.
+   - **Initial selection (`defaultValue`):** For `ElicitationFieldKindSingleSelect`, start `fieldValueSingle{Selected: nil}` whenever `request.ToolPermission != nil` (no pre-selection on permissions!) or `alongside` / no `Default` is set, while preserving explicit `field.Default` on non-permission non-`alongside` single-select forms. Keep `optionCursors[i]` initialized to the selected/default option index (or `0`) so arrow navigation starts at a sensible row. Retain existing defaults for `multi_select`, `boolean`, `text`, `integer`, and `number`.
    - **Add `Decline` control (`elicitationControlDecline`):**
      - Add `elicitationControlKindDecline` to `elicitationControlKind` (exhaustive switches updated cleanly for `sumcheck` and `golangci-lint`).
      - In `actions()`, emit:

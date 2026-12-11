@@ -87,7 +87,7 @@ export function defaultValueFor(field: ElicitationField): DraftValue | undefined
     case 'text':
       return field.default ?? '';
     case 'single_select':
-      return undefined;
+      return field.default;
     case 'multi_select':
       return [...(field.default ?? [])];
     case 'boolean':
@@ -102,7 +102,8 @@ export function defaultValueFor(field: ElicitationField): DraftValue | undefined
 export function initialValues(request: ElicitationRequest): DraftValues {
   const values: DraftValues = {};
   for (const question of buildQuestions(request)) {
-    values[question.field.id] = defaultValueFor(question.field) ?? '';
+    values[question.field.id] = request.tool_permission != null && question.field.kind === 'single_select'
+      ? '' : defaultValueFor(question.field) ?? '';
     if (question.companion) values[question.companion.id] = '';
   }
   return values;
