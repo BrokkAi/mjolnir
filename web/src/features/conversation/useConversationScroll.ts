@@ -31,11 +31,10 @@ export interface ConversationScrollOptions {
   /** Changes whenever the rendered transcript may have grown. */
   contentVersion: string;
   /**
-   * Stable ID of the earliest stored row currently rendered, or `null`. It
-   * changes only when rows arrive above the others; stored rows appended at
-   * the end (a refreshed history) leave it alone.
+   * The transcript's `olderPrepends`: it increases only when loading earlier
+   * messages adds rows above the rendered ones.
    */
-  olderHead: string | null;
+  prependVersion: number;
   /** Newest transcript sequence, for the read receipt. */
   latestSeq: number;
   /** Key of the assistant reply still being written, or `null`. */
@@ -86,7 +85,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     sessionId,
     hasLoaded,
     contentVersion,
-    olderHead,
+    prependVersion,
     latestSeq,
     streaming,
     canMarkRead,
@@ -127,7 +126,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   const frame = useRef(0);
   const snappedSession = useRef<string | null>(null);
   const previousContent = useRef(contentVersion);
-  const previousHead = useRef(olderHead);
+  const previousPrepends = useRef(prependVersion);
   const previousHeight = useRef(0);
   const previousTop = useRef(0);
   const lastObservedContentHeight = useRef(0);
@@ -289,13 +288,14 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     return () => observer.disconnect();
   }, [enabled, hasLoaded, sessionId, scheduleFollow, update]);
 
-  // Prepend anchoring: a new earliest stored row means content arrived above
-  // the viewport. The layout effect runs synchronously after the DOM commit and
+  // Prepend anchoring: the store reports earlier rows added above the
+  // viewport. Only an increase counts, so a recreated cache (back at zero)
+  // never anchors. The layout effect runs synchronously after the DOM commit and
   // before paint, so restoring the delta cannot produce a visible jump.
   useLayoutEffect(() => {
     const element = scrollerRef.current;
     // The first load of a session is snapped to the end, not anchored.
-    const prepended = olderHead !== null && olderHead !== previousHead.current && snappedSession.current === sessionId;
+    const prepended = prependVersion > previousPrepends.current && snappedSession.current === sessionId;
     if (element) {
       if (prepended) {
         element.scrollTop = previousTop.current + (element.scrollHeight - previousHeight.current);
@@ -303,7 +303,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
       previousHeight.current = element.scrollHeight;
       previousTop.current = element.scrollTop;
     }
-    previousHead.current = olderHead;
+    previousPrepends.current = prependVersion;
   });
 
   // A read receipt is a courtesy, not a correctness path: debounce it while

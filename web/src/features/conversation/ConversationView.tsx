@@ -4,7 +4,7 @@ import { isSummaryRow } from '../../api/types';
 import type { ViewerSession } from '../../api/types';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
 import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
-import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '../../stores/useTranscriptStore';
+import { isHistoryOnly, useTranscriptStore } from '../../stores/useTranscriptStore';
 import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
 import { LiveActivityBars } from './LiveActivityBars';
@@ -138,14 +138,13 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
   }, [sessionId, queuedKey, cached?.pendingLocalPrompts.length]);
 
   const streamingKey = useMemo(() => selectStreamingEntryKey(session, cached), [session, cached]);
-  const olderHead = useMemo(() => (cached ? visibleOlderItems(cached)[0]?.stable_id ?? null : null), [cached]);
   const scroll = useConversationScroll({
     sessionId,
     // The transcript scroller only mounts once detail and the first page exist.
     enabled: Boolean(detail && cached?.hasLoaded),
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
-    olderHead,
+    prependVersion: cached?.olderPrepends ?? 0,
     latestSeq: cached?.latestSeq ?? 0,
     streaming: streamingKey,
     canMarkRead: sessionCanMarkRead(session),

@@ -52,6 +52,12 @@ export interface CachedTranscript {
   hasMoreHistory: boolean;
   /** Incremented whenever the stored-history window resets across a mode change. */
   historyEpoch: number;
+  /**
+   * Increases each time loading earlier messages adds visible rows above the
+   * rendered ones. The conversation scroll anchors on its increase; refreshes,
+   * window replacements and mode changes leave it alone.
+   */
+  olderPrepends: number;
   hasLoaded: boolean;
   /** True once `olderItems` holds the session's stored history rather than a live window. */
   historyLoaded: boolean;
@@ -84,6 +90,7 @@ export function emptyTranscript(id: string): CachedTranscript {
     historyCursor: null,
     hasMoreHistory: true,
     historyEpoch: 0,
+    olderPrepends: 0,
     hasLoaded: false,
     historyLoaded: false,
     historyStale: false,
@@ -515,13 +522,20 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
           const olderItems = [...current.olderItems, ...page.items.filter(item => !known.has(item.stable_id))].sort(
             compareHistoryOrder,
           );
-          return {
+          const next = {
             ...current,
             olderItems,
             historyCursor: page.before,
             hasMoreHistory: page.before !== null,
             loadingOlder: false,
           };
+          // Count it only when a newly visible row now leads the rendered ones:
+          // an empty page, duplicates, or rows the live window still covers add
+          // nothing above the reader.
+          const previousHead = visibleOlderItems(current)[0];
+          const head = visibleOlderItems(next)[0];
+          const prepended = head !== undefined && (previousHead === undefined || compareHistoryOrder(head, previousHead) < 0);
+          return prepended ? { ...next, olderPrepends: current.olderPrepends + 1 } : next;
         });
       } catch (error) {
         if (epochOf(id) !== epoch) return;

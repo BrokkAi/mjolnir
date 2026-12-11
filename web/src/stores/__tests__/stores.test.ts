@@ -1087,6 +1087,7 @@ describe('conversation fetch gating', () => {
     const cached = transcripts().entries.s1;
     expect(cached.hasMoreHistory).toBe(false);
     expect(visibleOlderItems(cached).map(item => item.stable_id)).toEqual(['a']);
+    expect(cached.olderPrepends).toBe(1);
   });
 
   it('discards an in-flight loadEarlierHistory page after a stopped session resumes live', async () => {
@@ -1291,6 +1292,7 @@ describe('conversation fetch gating', () => {
     await open('p2');
     await transcripts().loadEarlierHistory('p2');
     expect(transcripts().entries.p2.olderItems.map(item => item.stable_id)).toEqual(['h1', 'h11']);
+    expect(transcripts().entries.p2.olderPrepends).toBe(1);
 
     sessions().applySnapshot(snapshot([parked], { sequence: 2 }));
     await flush();
@@ -1298,6 +1300,8 @@ describe('conversation fetch gating', () => {
     expect(refreshed.olderItems.map(item => item.stable_id)).toEqual(['h50']);
     expect(refreshed.historyCursor).toEqual({ position: 50, stable_id: 'h50' });
     expect(refreshed.hasMoreHistory).toBe(true);
+    // Replacing the window is not a prepend: the scroll view must not anchor.
+    expect(refreshed.olderPrepends).toBe(1);
   });
 
   it('uses SQLite UTF-8 binary cursor order when refreshing a page split across equal positions', async () => {

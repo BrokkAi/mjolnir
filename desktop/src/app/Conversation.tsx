@@ -10,7 +10,7 @@ import { describeError } from '@/features/conversation/format';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
 import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
-import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '@/stores/useTranscriptStore';
+import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
@@ -121,7 +121,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     enabled: Boolean(detail && cached?.hasLoaded),
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
-    olderHead: cached ? visibleOlderItems(cached)[0]?.stable_id ?? null : null,
+    prependVersion: cached?.olderPrepends ?? 0,
     latestSeq: cached?.latestSeq ?? 0,
     streaming: streamingKey,
     canMarkRead: sessionCanMarkRead(session),

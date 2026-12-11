@@ -1,4 +1,4 @@
-import{r as g,j as n}from"./react-CYB-yf_v.js";import{u as J}from"./useViewerSessionsPage-CAK5AlHt.js";import{c as X,u as T,a as f,t as i,b as $,d as b,e as q,f as B,g as Y,s as P,h as ee,i as te,A as ne,P as se,T as F,X as I}from"./index-D5z409Hh.js";import{c as ie,E as re,U as ae,R as de}from"./copySessionId-ILJMId3t.js";import{o as oe,n as le}from"./notificationsLogic-B10cAj5F.js";import{M as ce}from"./message-square-BYzGAtAq.js";import{C as V}from"./chevron-right-DgJlLtpC.js";/**
+import{r as g,j as n}from"./react-CYB-yf_v.js";import{u as J}from"./useViewerSessionsPage-5pJFIoy_.js";import{c as X,u as T,a as f,t as i,b as $,d as b,e as q,f as B,g as Y,s as P,h as ee,i as te,A as ne,P as se,T as F,X as I}from"./index-C-XjOU3c.js";import{c as ie,E as re,U as ae,R as de}from"./copySessionId-DnupJUNg.js";import{o as oe,n as le}from"./notificationsLogic-DhB7na3X.js";import{M as ce}from"./message-square-Bu5jSJQP.js";import{C as V}from"./chevron-right-D-NermKm.js";/**
  * @license lucide-react v0.511.0 - ISC
  *
  * This source code is licensed under the ISC license.
