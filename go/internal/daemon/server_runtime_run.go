@@ -1010,6 +1010,9 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 // once the daemon accepted it, so `admissionReply` is cleared there.
 func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply **async.OneshotSender[server.ActionOutcome]) error {
 	control := &spawn.control
+	if control.cancelled.Load() {
+		return errors.New("phone action cancelled")
+	}
 	// Move admission can probe an uncached host and load the
 	// store. Keep that preparation off the control loop,
 	// but refuse it before acknowledging the request.
@@ -1023,9 +1026,6 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 		_, err = waitStartedLifecycle(ctx, started)
 		return err
 	case server.ControllerActionMove:
-		if control.cancelled.Load() {
-			return errors.New("phone action cancelled")
-		}
 		if control.lifecycle == nil {
 			panic("Move has a lifecycle control")
 		}
@@ -1088,9 +1088,6 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 			return err
 		}
 		return finishPhoneLifecycle(outcome)
-	}
-	if control.cancelled.Load() {
-		return errors.New("phone action cancelled")
 	}
 	operationController, err := controller.ControllerLoad()
 	if err != nil {

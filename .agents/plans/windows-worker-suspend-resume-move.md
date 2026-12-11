@@ -35,6 +35,9 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Decision Log
 
+- Decision: all phone actions check accepted cancellation before dispatch, including the early Destroy, Move, Resume and Suspend branches. An acknowledged Destroy cancelled before dispatch leaves the session and its files intact. The cross-platform regression is in the new `phone_action_cancellation_test.go`.
+  Date/Author: 2026-12-11, parent after round-8 review.
+
 - Decision: raw launch cleanup and its preparation use the durable environment placement, with the session's recorded target as the legacy fallback; neither uses the current template as the destination. This corrects both Windows and POSIX SSH cleanup. Missing or unusable pinned Windows workers carry the existing cleanup-required classification and restart guidance, so destroy retains the session. Create and failed-launch Resume preparation share the lifecycle control's cancellation with their subprocesses.
   Date/Author: 2026-12-11, parent after round-7 review.
 
