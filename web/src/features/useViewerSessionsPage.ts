@@ -26,7 +26,10 @@ const NO_ROWS: SessionRow[] = [];
 const emptyPage = (queryKey = '', loading = false): PageData => ({ queryKey, rows: NO_ROWS, total: 0, loading, error: '', hasMore: false });
 
 export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, options?: { enabled?: boolean; limit?: number }): ViewerSessionsPageState {
-  const missing = useSessionStore(state => state.missingSessions);
+  // Confirmed-missing sessions the stream does not hold; the stream's own sessions always stay.
+  // Selected as one string so unrelated stream changes do not re-render the page.
+  const hiddenKey = useSessionStore(state => Object.keys(state.missingSessions).filter(id => !state.sessionsById[id]).sort().join('\n'));
+  const hidden = useMemo(() => new Set(hiddenKey ? hiddenKey.split('\n') : []), [hiddenKey]);
   const scopeEpoch = useSessionStore(state => {
     const base =
       query?.scope === 'suspended'
@@ -160,8 +163,8 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
   const visible = page.queryKey === key ? page : emptyPage(key, enabled);
   // Keep the page's own array unless a confirmed-missing session has to leave it, so callers' memoization holds.
   const rows = useMemo(() => {
-    const kept = visible.rows.filter(row => !missing[row.id]);
+    const kept = visible.rows.filter(row => !hidden.has(row.id));
     return kept.length === visible.rows.length ? visible.rows : kept;
-  }, [visible.rows, missing]);
+  }, [visible.rows, hidden]);
   return { rows, total: Math.max(0, visible.total - (visible.rows.length - rows.length)), loading: visible.loading, error: visible.error, hasMore: visible.hasMore, loadMore, retry, refresh };
 }

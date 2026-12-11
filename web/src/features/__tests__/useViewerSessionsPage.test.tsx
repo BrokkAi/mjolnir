@@ -315,14 +315,38 @@ it('keeps the live summary and does not refetch a missing detail on stream chang
   useSessionStore.getState().applySnapshot(snapshot([summaryRow('s1')], { sequence: 1 }));
   let calls = 0;
   mockFetch({ '/api/v1/sessions/s1/row': () => { calls++; return jsonResponse({ error: 'gone' }, { status: 404 }); } });
-  renderHook(() => useRetainedSessionDetail('s1'));
+  const view = renderHook(() => useRetainedSessionDetail('s1'));
   await waitFor(() => expect(useSessionStore.getState().missingSessions.s1).toBe(true));
   expect(useSessionStore.getState().sessionsById.s1).toBeDefined();
   for (let n = 1; n <= 3; n++) {
     act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(n), cursor: cursor(n + 1), metadata: { revision: n + 1, server_time_ms: n + 1, generated_at: 't' }, sessions: [['s1', summaryRow('s1')]], detail_changed: ['s1'], interned: {} }));
   }
+  // Nor when the stream drops it, nor when a view opens it again: only Retry asks.
+  act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(4), cursor: cursor(5), metadata: { revision: 5, server_time_ms: 5, generated_at: 't' }, sessions: [['s1', null]], detail_changed: [], interned: {} }));
+  view.unmount();
+  renderHook(() => useRetainedSessionDetail('s1'));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   expect(calls).toBe(1);
+  await useSessionStore.getState().ensureSessionDetail('s1', { force: true }).catch(() => {});
+  expect(calls).toBe(2);
+});
+
+it('keeps the catalog row of a missing session while the stream still holds it', async () => {
+  const row = liveRow('s1', { lifecycle: 'suspended' });
+  useSessionStore.getState().applySnapshot(snapshot([row], { sequence: 1 }));
+  mockFetch({
+    '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [row], total: 1, has_more: false }),
+    '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'suspended' }));
+  await waitFor(() => expect(result.current.rows).toHaveLength(1));
+  await act(async () => { await useSessionStore.getState().ensureSessionDetail('s1', { force: true }).catch(() => {}); });
+  expect(useSessionStore.getState().missingSessions.s1).toBe(true);
+  // The stream owns the session until it removes it; then the catalog entry leaves with it.
+  expect(result.current.rows.map(entry => entry.id)).toEqual(['s1']);
+  expect(result.current.total).toBe(1);
+  act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't' }, sessions: [['s1', null]], detail_changed: [], interned: {} }));
+  await waitFor(() => expect(result.current.rows).toEqual([]));
 });
 
 // A captured menu row stays hidden after old stream events until a detail read succeeds.

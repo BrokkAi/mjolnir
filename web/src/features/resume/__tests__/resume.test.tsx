@@ -228,15 +228,20 @@ describe('resume and session history', () => {
 
   it('stops showing the catalog row once the selected session turns out to be gone', async () => {
     seedStore([]);
-    mockFetch({
+    const { urls } = mockFetch({
       '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
       '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }),
     });
+    const rowReads = () => urls().filter(url => url === '/api/v1/sessions/s1/row').length;
 
     render(<SuspendedSessions workspaceId="w1" sessionId="s1" />);
     expect(await screen.findByText('This session no longer exists.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Loading session details…')).not.toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Resume session' })).not.toBeInTheDocument();
+    // Retry asks the server again even though the session is marked missing.
+    const before = rowReads();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(rowReads()).toBe(before + 1));
   });
 
   it('hides a missing selection through retry and reselection while the catalog refresh waits', async () => {

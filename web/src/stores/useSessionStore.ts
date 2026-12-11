@@ -204,7 +204,8 @@ export function useRetainedSessionDetail(
   useEffect(() => {
     const removed = prior.current.id === id && prior.current.inLive && !inLive;
     prior.current = { id, inLive };
-    if (!removed || !id || signedOut) return;
+    // A session already confirmed missing has nothing to refresh when the stream drops it.
+    if (!removed || !id || signedOut || useSessionStore.getState().missingSessions[id]) return;
     let cancelled = false;
     void useSessionStore
       .getState()
@@ -657,6 +658,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   ensureSessionDetail: async (id, options) => {
     const state = get();
+    // A confirmed-missing session is asked about again only on request (Retry), never automatically.
+    if (!options?.force && state.missingSessions[id]) return undefined;
     const current = state.sessionsById[id];
     if (!options?.force && current && current.detail !== false && !state.details[id]?.stale) return current;
     const active = state.details[id]?.request;

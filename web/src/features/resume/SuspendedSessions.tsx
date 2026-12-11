@@ -401,7 +401,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
               <p className="text-sm text-danger">{detailError}</p>
               <button
                 type="button"
-                onClick={() => void ensureSessionDetail(selectedId).catch(() => {})}
+                onClick={() => void ensureSessionDetail(selectedId, { force: true }).catch(() => {})}
                 className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs text-fg hover:bg-raised"
               >
                 <RefreshCw className="size-3.5" aria-hidden />
