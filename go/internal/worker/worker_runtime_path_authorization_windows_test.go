@@ -18,7 +18,11 @@ func TestWindowsCaseSensitiveSiblingCannotBorrowGitGrant(t *testing.T) {
 	parent := os.Getenv("MJ_TEST_CASE_SENSITIVE_DIR")
 	if parent == "" {
 		parent = t.TempDir()
-		path, err := windows.UTF16PtrFromString(parent)
+		extended, err := core.ExtendedLengthPath(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := windows.UTF16PtrFromString(extended)
 		if err != nil {
 			t.Fatal(err)
 		}
