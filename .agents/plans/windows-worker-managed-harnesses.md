@@ -14,6 +14,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M2 Windows CI follow-up: two home-mapping fixtures use native target paths, matching the target-aware home calculation on Windows and POSIX.
+
 - [x] (2026-12-11) M2 round 6: target parent and join preserve textual dot components; shared memory-path tests, POSIX symlink resolution and native Windows Muse home coverage pass.
 
 - [x] (2026-12-11) M2 round 5: Claude instruction exclusion uses the worker's home resolver over the merged launch environment, including Windows USERPROFILE precedence.
@@ -79,6 +81,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: keep the home-mapping tests platform-neutral by constructing native paths instead of expecting POSIX spellings from the local-platform helper. Windows CI run 48816447376, 2026-12-11.
 
 - Decision: keep target paths textual through the shared SSH parent and join helpers so symlinks are resolved before `..` by the target filesystem. POSIX target text also keeps backslashes as filename characters on a Windows controller. Both Muse XDG roots derive from the same staged home. Parent, M2 round 5 review, 2026-12-11; the tools track's memory paths share these helpers.
 

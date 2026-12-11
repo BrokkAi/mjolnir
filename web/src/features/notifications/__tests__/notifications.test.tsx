@@ -184,9 +184,9 @@ describe('Notifications inbox', () => {
     const item = screen.getByTestId('notification-s1');
     expect(within(item).getByText('Question waiting')).toBeInTheDocument();
     expect(within(item).getByRole('button', { name: 'Show form message' })).toBeInTheDocument();
-    expect(within(item).queryByTestId('elicitation-dock')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
-    expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(screen.getByTestId('elicitation-card-s1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm selection' })).toBeInTheDocument();
   });
 
   it('mutes the session via the server action and removes it from Activity and Decisions when the stream confirms', async () => {

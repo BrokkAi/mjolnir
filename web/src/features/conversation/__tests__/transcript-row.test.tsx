@@ -20,7 +20,7 @@ vi.mock('../../../components/MarkdownContent', () => ({
 }));
 
 import { entry } from '../../../test-utils';
-import { sameTranscriptRowProps, TranscriptRow } from '../TranscriptRow';
+import { sameTranscriptRowProps, streamingMarkdownIntervalMs, TranscriptRow } from '../TranscriptRow';
 import { TranscriptDayProvider } from '../TranscriptTimestamp';
 
 const datedOptions = {
@@ -223,4 +223,12 @@ describe('TranscriptRow', () => {
     expect(sameTranscriptRowProps(base, { ...base, isStreaming: true })).toBe(false);
     expect(sameTranscriptRowProps(base, { ...base, sessionId: 's2' })).toBe(false);
   });
+});
+
+it('scales Markdown throttling with message length', () => {
+  expect(streamingMarkdownIntervalMs(0)).toBe(100);
+  expect(streamingMarkdownIntervalMs(2000)).toBe(100);
+  expect(streamingMarkdownIntervalMs(10000)).toBe(500);
+  expect(streamingMarkdownIntervalMs(20000)).toBe(1000);
+  expect(streamingMarkdownIntervalMs(40000)).toBe(1000);
 });

@@ -5257,7 +5257,7 @@ func (a *ApiBackend) PromptHistory(ctx context.Context, sessionID string, query 
 		default:
 			historyScope = core.HistoryScopeProject
 		}
-		page, err := store.SearchPromptPage(sessionID, record.BundleID, historyScope, query, nil, server.MaxHistoryMatches)
+		page, err := store.SearchPromptPage(ctx, sessionID, record.BundleID, historyScope, query, nil, server.MaxHistoryMatches)
 		if err != nil {
 			return server.ViewerPromptHistory{}, err
 		}

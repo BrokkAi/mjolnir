@@ -4,11 +4,11 @@ package transcript
 
 import (
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // MaterializedSessionFromLiveBaseline builds the live recovery cut without
@@ -115,24 +115,24 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 			Body:            core.TranscriptBodySystem{Text: userShellText(shell.Command, "queued", "", "", false, false)},
 		})
 	}
+	historyUnavailable := l10n.Msg(
+		"History before recovery unavailable. Earlier transcript, including events through %d, was not recovered; the agent's own conversation is intact.",
+		state.LatestOrdinal)
 	projection.Transcript = append(projection.Transcript, &core.TranscriptItem{
 		StableID:        core.AdoptionHistoryUnavailableItemID,
 		Position:        state.LatestOrdinal,
 		CreatedAtMs:     now,
 		LastChangedAtMs: now,
-		Body: core.TranscriptBodySystem{Text: fmt.Sprintf(
-			"History before recovery unavailable. Earlier transcript, including events through %d, was not recovered; the agent's own conversation is intact.",
-			state.LatestOrdinal)},
+		Body:            core.TranscriptBodySystem{Text: historyUnavailable.English(), Words: &historyUnavailable},
 	})
 	if baseline.UnavailableQuestions > 0 {
+		questionUnavailable := l10n.Msg("An earlier pending question could not be recovered because its saved history was discarded. Ask the agent to repeat it.")
 		projection.Transcript = append(projection.Transcript, &core.TranscriptItem{
 			StableID:        "system:adoption-questions-unavailable",
 			Position:        state.LatestOrdinal,
 			CreatedAtMs:     now,
 			LastChangedAtMs: now,
-			Body: core.TranscriptBodySystem{
-				Text: "An earlier pending question could not be recovered because its saved history was discarded. Ask the agent to repeat it.",
-			},
+			Body:            core.TranscriptBodySystem{Text: questionUnavailable.English(), Words: &questionUnavailable},
 		})
 	}
 	if err := projection.Validate(); err != nil {

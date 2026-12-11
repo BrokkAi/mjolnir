@@ -15,7 +15,7 @@ import {
   type SessionResourceAllocation,
 } from '../../api/types';
 import { t, tc, tf, tfc, tn } from '../../l10n';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -84,18 +84,18 @@ function normalizeSubagents(policy: SubagentPolicy | undefined): SubagentMode {
 }
 
 export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
-  const sessionsById = useSessionStore(state => state.sessionsById);
+  const row = useSessionStore(state => selectSessionRow(state, sessionId));
   const meta = useSessionStore(state => state.meta);
-  const ensureSessionDetail = useSessionStore(state => state.ensureSessionDetail);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const pushToast = useUiStore(state => state.pushToast);
   const navigate = useUiStore(state => state.navigate);
 
-  const row = sessionsById[sessionId];
   const detail = row && !isSummaryRow(row) ? row : undefined;
   const loading = useSessionStore(state => state.detailLoadingIds[sessionId] === true);
   const detailError = useSessionStore(state => state.detailErrors[sessionId] ?? '');
-  const [localDetailError, setLocalDetailError] = useState('');
+  // The store owns the detail error: a failed fetch records it and a later
+  // successful refresh clears it.
+  useRetainedSessionDetail(sessionId);
 
   const [profileId, setProfileId] = useState('');
   const [targetId, setTargetId] = useState('');
@@ -120,10 +120,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const prepareController = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    void ensureSessionDetail(sessionId).catch(error => setLocalDetailError(describe(error)));
-  }, [sessionId, ensureSessionDetail]);
-
-  useEffect(() => {
     initialized.current = '';
     allocationTarget.current = '';
     setPreparation(null);
@@ -131,7 +127,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setMoveError('');
     setAcknowledge(false);
     setSkipKeepPaths([]);
-    setLocalDetailError('');
   }, [sessionId]);
 
   useEffect(() => {
@@ -384,15 +379,15 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         </p>
       </div>
 
-      {(loading || (!detail && !detailError && !localDetailError)) && (
+      {(loading || (!detail && !detailError)) && (
         <p className="flex items-center gap-2 text-sm text-muted" role="status">
           <LoaderCircle className="size-4 animate-spin" aria-hidden />
           {t('Loading session details…')}
         </p>
       )}
-      {(detailError || localDetailError) && (
+      {detailError && (
         <p className="text-sm text-danger" role="alert">
-          {detailError || localDetailError}
+          {detailError}
         </p>
       )}
 
