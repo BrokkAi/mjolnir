@@ -17,7 +17,7 @@ import { copySessionId } from '@/components/copySessionId';
 import { describeError } from '@/features/conversation/format';
 import { useLifecycleModal } from '@/features/lifecycle/useLifecycleModal';
 import { notificationsIgnored } from '@/features/notifications/notificationsLogic';
-import { selectDetailLoading, selectDetailError, selectSessionRow, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { refreshSessionDetail, selectDetailLoading, selectDetailError, selectSessionRow, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -136,9 +136,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
       !row && {
         id: 'refresh', label: t('Refresh'), icon: <RefreshCw size={14} />,
         run: () => {
-          const store = useSessionStore.getState();
-          // An explicit refresh always asks for the detail again, even for a full or missing row.
-          void store.ensureSessionDetail(id, { force: true }).catch(() => {});
+          refreshSessionDetail(id);
           void useTranscriptStore.getState().syncConversation(id, { force: true });
         },
       },

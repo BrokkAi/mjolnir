@@ -179,10 +179,11 @@ describe('ConversationView', () => {
     expect(screen.queryByText('history body')).not.toBeInTheDocument();
   });
 
-  it('keeps the cached rows visible and shows an error banner with Retry when a later fetch failed', () => {
+  it('keeps the cached rows visible and shows an error banner with Retry when a later fetch failed', async () => {
     const fetchMock = mockFetch({
       '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
       '/api/v1/conversations/s1': () => jsonResponse({ latest_seq: 1, entries: [] }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'detail down' }, { status: 500 }),
     });
     useTranscriptStore.setState(state => ({
       entries: { ...state.entries, s1: { ...state.entries.s1, error: 'network down' } },
@@ -194,6 +195,11 @@ describe('ConversationView', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('network down');
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(fetchMock.urls().some(url => url.startsWith('/api/v1/conversations/s1'))).toBe(true);
+    // The transcript recovers but the detail read fails: the full row stays on screen, so the
+    // failure is reported once instead of only in the console.
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    await waitFor(() => expect(useUiStore.getState().toasts.map(toast => toast.text)).toEqual(['Could not refresh: detail down']));
+    expect(screen.getByText('Hello from the agent')).toBeInTheDocument();
   });
 
   // A destroyed pinned session must not be reinstalled by its old request.

@@ -2279,7 +2279,7 @@
     },
     "Could not refresh: %s": {
       "in": [
-        "web/src/features/conversation/ConversationHeader.tsx"
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "Could not restart %s: %s": {

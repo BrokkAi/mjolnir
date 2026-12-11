@@ -3,7 +3,7 @@ import { AlertTriangle, LoaderCircle, RefreshCw } from 'lucide-react';
 import { isSummaryRow } from '../../api/types';
 import type { ViewerSession } from '../../api/types';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
-import { selectDetailLoading, selectDetailError, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { refreshSessionDetail, selectDetailLoading, selectDetailError, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '../../stores/useTranscriptStore';
 import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
@@ -18,7 +18,6 @@ import {
   transcriptContentVersion,
 } from './conversationData';
 import { useConversationScroll } from './useConversationScroll';
-import { describeError } from './format';
 import { t, tn } from '../../l10n';
 
 /**
@@ -151,13 +150,9 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
     canMarkRead: sessionCanMarkRead(session),
   });
 
-  // Retry always reads the detail again too, so it can clear a missing mark over a live row.
   const retryTranscript = useCallback(() => {
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
-    void useSessionStore
-      .getState()
-      .ensureSessionDetail(sessionId, { force: true })
-      .catch(error => console.warn('Could not load session detail', describeError(error)));
+    refreshSessionDetail(sessionId);
   }, [sessionId]);
 
   let body: ReactNode;

@@ -30,6 +30,7 @@ import {
 import { ViewerEventStream, type StreamStatus } from '../api/events';
 import { t, tf } from '../l10n';
 import {
+  isSummaryRow,
   resolveSessionInterned,
   type ActionResult,
   type ControllerAction,
@@ -169,6 +170,18 @@ export function retainSessionDetail(id: string): () => void {
       return { details };
     });
   };
+}
+
+/**
+ * An explicit Refresh or Retry of a session: reads its detail again even over a full row or a
+ * missing mark (only a successful read clears one), and reports a failure. A view without a row,
+ * or with only a summary, shows the recorded detail error itself, so the toast is for a full row.
+ */
+export function refreshSessionDetail(id: string): void {
+  useSessionStore.getState().ensureSessionDetail(id, { force: true }).catch(error => {
+    const row = selectSessionRow(useSessionStore.getState(), id);
+    if (row && !isSummaryRow(row)) useUiStore.getState().pushToast('error', tf('Could not refresh: %s', describe(error)));
+  });
 }
 
 /**

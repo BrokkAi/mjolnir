@@ -20,7 +20,7 @@ import {
 import type { ControllerAction, SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
 import { HeaderActions } from '../../components/shell/HeaderActions';
-import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { refreshSessionDetail, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { useUiStore, type Route } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
@@ -194,13 +194,8 @@ export function ConversationHeader({
     [],
   );
 
-  // An explicit refresh always reads the detail again, even over a full live row: only a
-  // successful read clears a missing mark.
   const refresh = useCallback(() => {
-    void useSessionStore
-      .getState()
-      .ensureSessionDetail(sessionId, { force: true })
-      .catch(error => useUiStore.getState().pushToast('error', tf('Could not refresh: %s', describeError(error))));
+    refreshSessionDetail(sessionId);
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
   }, [sessionId]);
 
