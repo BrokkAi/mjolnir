@@ -3904,7 +3904,7 @@ const (
 )
 
 // String is Rust's Debug, which the handoff log records.
-func (o handoffAskOutcome) String() string {
+func (o handoffAskOutcome) String() string { //l10n:ignore debug form for logs and test failures
 	switch o {
 	case handoffAskAccepted:
 		return "Accepted"

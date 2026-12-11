@@ -467,22 +467,35 @@ const (
 	lifecycleKindStartupCleanup
 )
 
-func (l lifecycleKind) failurePrefix() string {
+// failureKind is the kind of failure this operation records on its session
+// when it does not finish, or empty for an operation that records none.
+func (l lifecycleKind) failureKind() core.SessionFailureKind {
 	switch l {
 	case lifecycleKindRestart:
-		return core.RestartFailurePrefix
+		return core.SessionFailureRestart
 	case lifecycleKindSuspend:
-		return core.CloseFailurePrefix
+		return core.SessionFailureClose
 	case lifecycleKindMove:
-		return core.MoveFailurePrefix
+		return core.SessionFailureMove
 	case lifecycleKindUpgradeContainer:
-		return core.ContainerUpgradeFailurePrefix
+		return core.SessionFailureContainerUpgrade
 	case lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
-		return core.DestructionFailurePrefix
+		return core.SessionFailureDestruction
 	default:
-		return l.label() + " failed"
+		return ""
 	}
 }
+
+// failurePrefixWords names this operation at the start of the sentence
+// published when it does not finish.
+func (l lifecycleKind) failurePrefixWords() l10n.Message {
+	if kind := l.failureKind(); kind != "" {
+		return kind.PrefixWords()
+	}
+	return l10n.Msg("%s failed", l.label())
+}
+
+func (l lifecycleKind) failurePrefix() string { return l.failurePrefixWords().English() }
 
 // Whether this operation is a destroy's teardown of the session, which a
 // second destroy of the same session waits for instead of cancelling.
@@ -642,7 +655,7 @@ func daemonCloseRoute(session *core.SessionRecord, ownsEnvironment bool) closeRo
 }
 
 // String names the route the way a close preview reports it.
-func (r closeRoute) String() string {
+func (r closeRoute) String() string { //l10n:ignore debug form for logs and test failures
 	switch r {
 	case closeRouteBorrower:
 		return "borrowed"
@@ -1043,6 +1056,12 @@ func (l *lifecycleFailure) intoError() error {
 
 func (l *lifecycleFailure) publicMessage(prefix string, reference string) string {
 	return server.LifecycleFailureMessage(prefix, l.refusal, l.reason, reference)
+}
+
+// publicWords is the published sentence in pieces; prefix names the
+// operation.
+func (l *lifecycleFailure) publicWords(prefix l10n.Message, reference string) l10n.Message {
+	return server.LifecycleFailureWords(prefix, l.refusal, l.reason, reference)
 }
 
 // Error makes the failure the error a lifecycle result carries: `Err` of a

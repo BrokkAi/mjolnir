@@ -229,7 +229,7 @@ var commandIdNames = [...]string{
 }
 
 // String is the variant name, as Rust's derived Debug prints it.
-func (id CommandId) String() string {
+func (id CommandId) String() string { //l10n:ignore debug form for logs and test failures
 	if id < 0 || int(id) >= len(commandIdNames) {
 		return "CommandId(?)"
 	}

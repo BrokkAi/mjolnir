@@ -73,7 +73,7 @@ func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *co
 //   - `MoveOwnership::Destination`: retire any remaining source environment,
 //     complete pending queue admission when `!queue_admission_finished`, and
 //     return a finish-forward notice.
-func (c *Controller) RecoverLegacyMoveOperation(ctx context.Context, sessionID string, legacy *core.LegacyMoveOperation, executor core.CommandExecutor) (string, error) {
+func (c *Controller) RecoverLegacyMoveOperation(ctx context.Context, sessionID string, legacy *core.LegacyMoveOperation, executor core.CommandExecutor) (l10n.Message, error) {
 	var session *core.SessionRecord
 	if found, ok := c.State.Sessions.Get(sessionID); ok {
 		session = &found
@@ -83,7 +83,7 @@ func (c *Controller) RecoverLegacyMoveOperation(ctx context.Context, sessionID s
 		if legacy.PreparedDestination != nil && legacy.PreparedDestination.OwnsResource() {
 			shim := legacyShimMoveOperation(sessionID, legacy, session)
 			if err := c.CleanupPreparedMoveDestination(ctx, &shim, executor); err != nil {
-				return "", err
+				return l10n.Message{}, err
 			}
 		}
 		if record, ok := c.State.Sessions.Get(sessionID); ok &&
@@ -101,7 +101,7 @@ func (c *Controller) RecoverLegacyMoveOperation(ctx context.Context, sessionID s
 					}
 				}
 			}
-			notice := LegacySourceRollbackNotice(legacy.OperationID)
+			notice := LegacySourceRollbackNotice(legacy.OperationID).English()
 			updated := record
 			switch {
 			case workerAlive:
@@ -119,7 +119,7 @@ func (c *Controller) RecoverLegacyMoveOperation(ctx context.Context, sessionID s
 			}
 			updated.UpdatedAt = now()
 			if err := store.SaveResumedSession(&updated, nil); err != nil {
-				return "", err
+				return l10n.Message{}, err
 			}
 			c.State.Sessions.Insert(sessionID, updated)
 		}
@@ -127,11 +127,11 @@ func (c *Controller) RecoverLegacyMoveOperation(ctx context.Context, sessionID s
 	default:
 		sourceEnvironment, err := store.MoveSourceEnvironment(legacy.OperationID)
 		if err != nil {
-			return "", err
+			return l10n.Message{}, err
 		}
 		if sourceEnvironment != nil {
 			if _, _, err := retireOwnedEnvironment(ctx, *sourceEnvironment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
-				return "", err
+				return l10n.Message{}, err
 			}
 		}
 		if record := c.State.Sessions.GetShared(sessionID); !legacy.QueueAdmissionFinished &&
@@ -150,11 +150,11 @@ func (c *Controller) RecoverLegacyMoveOperation(ctx context.Context, sessionID s
 			}
 			if forward.Checkpoint != nil || forward.Queue == core.ResumeQueueDispositionDiscard {
 				if err := c.admitMoveQueue(ctx, &forward, executor); err != nil {
-					return "", err
+					return l10n.Message{}, err
 				}
 			}
 		}
-		return fmt.Sprintf("Finished forward recovery for upgraded Move %s on destination.", legacy.OperationID), nil
+		return l10n.Msg("Finished forward recovery for upgraded Move %s on destination.", legacy.OperationID), nil
 	}
 }
 

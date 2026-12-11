@@ -325,7 +325,7 @@ func TestIncompatibleSchemaIsRejectedBeforeRestoreMutatesTarget(t *testing.T) {
 	for _, schemaVersion := range []uint32{
 		1,
 		core.ArchiveSchemaVersion + 1,
-		core.ArchiveSchemaVersionUncertainSteering + 1,
+		core.ArchiveSchemaVersionNoticeWords + 1,
 	} {
 		incompatible := filepath.Join(temp, fmt.Sprintf("incompatible-%d.hel.zip", schemaVersion))
 		copyArchiveWithSchema(t, spec.OutputPath, incompatible, schemaVersion)

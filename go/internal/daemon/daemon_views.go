@@ -842,6 +842,17 @@ func (r *RuntimeState) pushNoticeMsg(sessionID string, words l10n.Message) {
 	r.pushSurfaceNoticeWords(sessionID, words, nil)
 }
 
+// joinNotices is several whole notices as one, separated by a space, for a
+// surface that shows a single notice. Each keeps its own words, so a reader
+// sees every sentence in its language.
+func joinNotices(notices []l10n.Message) l10n.Message {
+	joined := notices[0]
+	for _, notice := range notices[1:] {
+		joined = l10n.Msg("%s %s", joined, notice)
+	}
+	return joined
+}
+
 // pushNoticeWithPublicTextf pushes a notice that belongs to no session, in
 // the words each client's language gives it: words is the notice and public
 // the text a browser may see in its place.

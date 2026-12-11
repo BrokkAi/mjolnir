@@ -54,7 +54,7 @@ const (
 )
 
 // String is the Rust Debug name, which error messages show.
-func (p SessionRestartPhase) String() string {
+func (p SessionRestartPhase) String() string { //l10n:ignore debug form for logs and test failures
 	switch p {
 	case SessionRestartPhaseStopping:
 		return "Stopping"

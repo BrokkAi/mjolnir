@@ -1179,12 +1179,12 @@ func (r *RuntimeState) tellLiveParentAboutStoppedSubagents(ctx context.Context, 
 		if err := handle.InstallPromptContext(ctx, promptContext); err != nil {
 			return err
 		}
-		if text, hasNotice := core.StoppedSubagentsNotice(stopped); hasNotice {
+		if words, hasNotice := core.StoppedSubagentsNotice(stopped); hasNotice {
 			commandID, err := core.NewCommandID("stopped-subagents")
 			if err != nil {
 				return err
 			}
-			if _, err := handle.Submit(ctx, commandID, core.RelayCommandRecordNotice{Text: text}); err != nil {
+			if _, err := handle.Submit(ctx, commandID, core.RecordNoticeOf(words)); err != nil {
 				return err
 			}
 		}

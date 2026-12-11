@@ -975,7 +975,7 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 		environment = map[string]string{}
 	}
 	for _, variable := range request.Env {
-		environment[variable.Name] = variable.Value
+		applyEnvOverrides(environment, map[string]string{variable.Name: variable.Value})
 	}
 	names := slices.Sorted(maps.Keys(environment))
 	env := make([][2]string, 0, len(names))

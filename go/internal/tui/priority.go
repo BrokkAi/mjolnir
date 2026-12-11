@@ -37,7 +37,7 @@ const (
 type PriorityTab uint8
 
 const (
-	// PriorityTabActivity lists every waiting card, newest first.
+	// PriorityTabActivity lists every waiting card, oldest first.
 	PriorityTabActivity PriorityTab = iota
 	// PriorityTabDecisions lists the open Decision Cards, grouped by session.
 	PriorityTabDecisions
@@ -60,7 +60,7 @@ type priorityCardKey struct {
 // priorityTabState is one tab's own place in its stream. Each tab keeps it
 // while the other is shown, and while a conversation is.
 type priorityTabState struct {
-	// active is the card the keyboard is on; nil while the stream's head is.
+	// active is the card the keyboard is on; nil while the stream's last card is.
 	active *priorityCardKey
 	// scroll is the first virtual row of the stream the viewport shows.
 	scroll int
@@ -72,7 +72,7 @@ type priorityTabState struct {
 	// anchor is the card at the top of the viewport and how far into it the
 	// viewport starts, so that a card above that grows, shrinks or resolves
 	// moves the window with it instead of leaving it over other content. Nil
-	// at the head of a stream nobody has moved in.
+	// when no position has been recorded.
 	anchor *priorityScrollAnchor
 	// scrollPending is a scroll that no frame has drawn yet: what the person
 	// saw is not what the keyboard would act on.
@@ -80,6 +80,9 @@ type priorityTabState struct {
 	// scrollToEnd asks the next frame to pin the viewport to the stream's end,
 	// even if promoting the newly visible card expands an inline form.
 	scrollToEnd bool
+	// opened is whether the tab has drawn a frame. Its first frame reveals
+	// the stream's last card, the newest.
+	opened bool
 }
 
 // priorityScrollAnchor is a position in the stream that survives the stream
@@ -190,7 +193,7 @@ func (d *DashboardState) ShowPriority() {
 // ShowSession makes the selected session the main viewport.
 func (d *DashboardState) ShowSession() {
 	// Leaving the stream remembers the active card, even when it is only the
-	// head by default: a newer card must not take its place while the person
+	// last card by default: a newer card must not take its place while the person
 	// is away.
 	if d.mainView == MainViewPriority {
 		if deck := d.priorityDeck(); len(deck) > 0 {
@@ -432,13 +435,9 @@ func (d *DashboardState) priorityEntries(tab PriorityTab) []NotificationEntry {
 	return d.buildPriorityEntries(tab)
 }
 
-// buildPriorityEntries is the stream of tab. Activity lists every waiting
-// card newest first, in the order things happened: a tie goes to the
-// Decision Card, then to the lower id, and a skip does not move a card.
-// Decisions lists the Decision Cards and vanilla elicitations of one
-// session together, the inbox a skip defers within: the sessions with an
-// unskipped card first, by their newest such card, then those whose cards
-// were all skipped.
+// buildPriorityEntries returns the stream in display order. Activity puts older
+// cards first; Decisions reverses the priority deck so the next card is last,
+// with deferred groups and cards above the unskipped cards.
 func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEntry {
 	entries := d.displayableNotificationEntries()
 	if tab == PriorityTabDecisions {
@@ -460,6 +459,7 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 	}
 	if tab != PriorityTabDecisions {
 		slices.SortStableFunc(entries, byRecency)
+		slices.Reverse(entries)
 		return entries
 	}
 	// Each Decisions entry's skip rank is computed once, before sorting: the
@@ -523,6 +523,7 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 	for _, g := range groups {
 		ordered = append(ordered, g.cards...)
 	}
+	slices.Reverse(ordered)
 	return ordered
 }
 
@@ -544,17 +545,16 @@ func (d *DashboardState) priorityDeck() []NotificationEntry {
 }
 
 // priorityActiveIndex is the deck position of the active card: the one the
-// tab names, else the head. A card that resolved leaves nothing behind to
-// find, so the head stands in for it.
+// tab names, else the last card. A resolved card falls back to the last.
 func (d *DashboardState) priorityActiveIndex(deck []NotificationEntry) int {
 	active := d.notifications.priority.current().active
 	if active == nil {
-		return 0
+		return max(len(deck)-1, 0)
 	}
 	if index := slices.IndexFunc(deck, func(entry NotificationEntry) bool { return entry.key() == *active }); index >= 0 {
 		return index
 	}
-	return 0
+	return max(len(deck)-1, 0)
 }
 
 // notificationEntries is the deck with the active card first. Every reader
@@ -598,8 +598,8 @@ func (d *DashboardState) movePriorityCard(delta int) {
 	}
 }
 
-// clearPriorityActive returns the active card to the head of the stream, as a
-// Skip does: the card just skipped has moved behind the rest.
+// clearPriorityActive returns the active card to the end of the stream, as a
+// Skip does: the card just skipped has moved above the rest.
 func (d *DashboardState) clearPriorityActive() {
 	state := d.notifications.priority.current()
 	state.active = nil

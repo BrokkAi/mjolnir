@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
@@ -850,15 +851,15 @@ func (r *RuntimeState) failUnfinishedProvisioning(ctx context.Context, sessionID
 	}
 }
 
-func (r *RuntimeState) recordLifecycleFailure(ctx context.Context, sessionID string, reference string, failure *lifecycleFailure, prefix string) {
-	cause := failure.publicMessage(prefix, reference)
+func (r *RuntimeState) recordLifecycleFailure(ctx context.Context, sessionID string, reference string, failure *lifecycleFailure, kind core.SessionFailureKind) {
+	cause := failure.publicWords(kind.PrefixWords(), reference)
 	reason := failure.reason
 	applied, err := blocking(ctx, func() (bool, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return false, err
 		}
-		return loaded.RecordFailedClose(sessionID, cause, reason)
+		return loaded.RecordFailedClose(sessionID, kind, cause, reason)
 	})
 	switch {
 	case err != nil:
@@ -1679,7 +1680,10 @@ func (r *RuntimeState) abandonStartupStep(ctx context.Context, sessionID string)
 		lastError = *queue.lastError
 	}
 	r.startupPrompts.Unlock()
-	reason := fmt.Sprintf("startup delivery gave up after %d attempts: %s", startupStepAttempts, lastError)
+	// reason is the English the store and the worker keep; the notice at the
+	// end is the same sentence for each client to word.
+	reasonWords := l10n.Msg("startup delivery gave up after %d attempts: %s", startupStepAttempts, lastError)
+	reason := reasonWords.English()
 	decoded, decodeErr := store.UnmarshalStartupStep([]byte(step.StepJSON))
 	if decodeErr != nil {
 		decoded = nil
@@ -1737,7 +1741,7 @@ func (r *RuntimeState) abandonStartupStep(ctx context.Context, sessionID string)
 	}); err != nil {
 		slog.Error("could not mark an abandoned startup step failed", "session_id", sessionID, "error", err)
 	}
-	r.pushNotice(sessionID, reason)
+	r.pushNoticeMsg(sessionID, reasonWords)
 }
 
 func (r *RuntimeState) isReviewerChild(sessionID string) bool {

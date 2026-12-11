@@ -156,14 +156,17 @@ def start_daemon_lifecycle_session(lab: Lab, title: str) -> str:
 
 
 def wait_session(lab: Lab, title: str, states: set[str]) -> dict[str, object]:
-    snapshot = lab.wait_snapshot(
-        lambda value: any(
-            item.get("title") == title and item.get("state") in states
-            for item in value.get("sessions", [])
-        ),
-        f"session {title} in {sorted(states)}",
-    )
-    return next(item for item in snapshot["sessions"] if item["title"] == title)
+    found: dict[str, object] = {}
+
+    def in_state(value: dict[str, object]) -> bool:
+        row = lab.session_titled(value, title)
+        if row is None or row.get("state") not in states:
+            return False
+        found.update(row)
+        return True
+
+    lab.wait_snapshot(in_state, f"session {title} in {sorted(states)}")
+    return found
 
 
 def resume_session(lab: Lab, session_id: str, workspace_id: str) -> None:
@@ -377,13 +380,8 @@ def run_hook(lab: Lab, hook: str) -> None:
         checkout = lab.project / ".mj" / "clones" / session_id
         (checkout / "restore-sentinel").write_text("last published contents\n")
         lab.git_output(["add", "restore-sentinel"], checkout)
-        status, result = lab.request("POST", "/api/v1/actions", {
-            "action": "suspend", "session_id": session_id,
-            "discard_untracked": "None", "abort_operations": "None",
-            "without_checkpoint": False,
-        })
-        if status != 202:
-            raise ScenarioFailure(f"suspend returned {status}: {result!r}")
+        # The session's startup can still be settling when it reads running.
+        lab.suspend_when_quiet(session_id)
         wait_hook(lab, hook)
         with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
             table = "session_mirror_seals" if hook == "live_suspend_seal_committed" else "session_suspend_generations"
@@ -497,11 +495,7 @@ def run_hook(lab: Lab, hook: str) -> None:
         # retain a responsive daemon, and leave SQLite internally consistent.
         deadline = time.monotonic() + TIMEOUT
         while time.monotonic() < deadline:
-            snapshot = lab.snapshot()
-            session = next(
-                (item for item in snapshot.get("sessions", []) if item.get("title") == title),
-                None,
-            )
+            session = lab.session_titled(lab.snapshot(), title)
             if session is None or session.get("state") in {"running", "error", "suspended"}:
                 break
             time.sleep(0.1)
@@ -525,16 +519,17 @@ def finish(lab: Lab) -> None:
         if session.get("state") == "suspended":
             continue
         session_id = str(session["id"])
-        status, _ = lab.request(
-            "POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id}
+        # A hook can leave a turn in flight; this teardown stops it regardless.
+        status, value = lab.request(
+            "POST",
+            "/api/v1/actions",
+            {"action": "suspend", "session_id": session_id, "interrupt": True},
         )
         if status != 202:
-            raise ScenarioFailure(f"close action for {session_id} returned {status}")
+            raise ScenarioFailure(f"close action for {session_id} returned {status}: {value!r}")
         lab.wait_snapshot(
-            lambda value, selected=session_id: any(
-                item.get("id") == selected and item.get("state") == "suspended"
-                for item in value.get("sessions", [])
-            ),
+            lambda value, selected=session_id: (lab.session(value, selected) or {}).get("state")
+            == "suspended",
             f"stopped session {session_id}",
         )
     for client in lab.clients:

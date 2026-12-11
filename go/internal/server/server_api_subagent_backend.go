@@ -82,7 +82,7 @@ type SubagentBackend interface {
 	SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (InnerResult[core.SuspendPreflight, string], error)
 	PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error)
 	StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error)
-	PushNotice(sessionID, message string)
+	PushNotice(sessionID string, message l10n.Message)
 	// PushNoticef is PushNotice for a notice each client's language words.
 	PushNoticef(sessionID string, format l10n.Text, args ...any)
 	// ProfileLoginErrors are the current login failures from the daemon's
@@ -384,7 +384,7 @@ func (SubagentBackendDefaults) StopBackgroundTask(ctx context.Context, sessionID
 	return InnerResult[unit, BackgroundTaskStopFailure]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) PushNotice(sessionID, message string) {}
+func (SubagentBackendDefaults) PushNotice(sessionID string, message l10n.Message) {}
 
 func (SubagentBackendDefaults) PushNoticef(sessionID string, format l10n.Text, args ...any) {}
 

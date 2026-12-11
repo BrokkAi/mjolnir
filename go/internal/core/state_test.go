@@ -17,6 +17,29 @@ func stateStr(text string) *string { return &text }
 
 func stateU64(value uint64) *uint64 { return &value }
 
+func TestTargetEnvironmentReferencesUseTargetKeyRules(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		os   SshHostOs
+		want map[string]string
+	}{
+		{"Windows", SshHostOsWindows, map[string]string{"PATH": "referenced"}},
+		{"POSIX", SshHostOsPosix, map[string]string{"Path": "literal", "PATH": "referenced"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := TargetRuntimeSettings{
+				Connection:            TargetConnectionSsh{SSH: SshConnection{Os: tc.os}},
+				Environment:           map[string]string{"Path": "literal"},
+				EnvironmentReferences: map[string]EnvironmentValue{"PATH": EnvironmentValueLiteral{Value: "referenced"}},
+			}
+			got, err := settings.LaunchEnvironment()
+			if err != nil || !maps.Equal(got, tc.want) {
+				t.Fatalf("environment = %v, error = %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // Hard-won: e569a20c5: unanswered input must follow the latest outcome and user response.
 func TestUnansweredInputOutcomeTracksAnswersAndCurrentCompletion(t *testing.T) {
 	session := MaterializedSessionEmpty("input")

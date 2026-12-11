@@ -5325,12 +5325,36 @@ func (v RelayErrorDetailStoreMismatch) MarshalJSON() ([]byte, error) {
 	return relayInternalJSON("kind", "store_mismatch", plain(v))
 }
 
+// RelayErrorDetailElicitationNotPending: the answered elicitation had already
+// ended on the worker (answered elsewhere, withdrawn, or expired). A worker
+// from before this variant says so only in its message.
+type RelayErrorDetailElicitationNotPending struct {
+	ElicitationID string `json:"elicitation_id"`
+}
+
+func (RelayErrorDetailElicitationNotPending) isRelayErrorDetail() {}
+
+// MarshalJSON writes the serde-tagged form of RelayErrorDetailElicitationNotPending.
+func (v RelayErrorDetailElicitationNotPending) MarshalJSON() ([]byte, error) {
+	type plain RelayErrorDetailElicitationNotPending
+	return relayInternalJSON("kind", "elicitation_not_pending", plain(v))
+}
+
+// ElicitationNotPending is the worker's refusal of an answer to an
+// elicitation that had already ended. Readers decide by the type.
+type ElicitationNotPending struct{ ElicitationID string }
+
+func (e ElicitationNotPending) Error() string {
+	return fmt.Sprintf("elicitation %s is no longer pending", rustDebugString(e.ElicitationID))
+}
+
 // relayErrorDetailVariants decodes each RelayErrorDetail variant by its wire name.
 var relayErrorDetailVariants = map[string]func(json.RawMessage) (RelayErrorDetail, error){
 	"reload_in_progress":         relayInternalVariant[RelayErrorDetailReloadInProgress, RelayErrorDetail]("kind", false),
 	"reload_failed_after_commit": relayInternalVariant[RelayErrorDetailReloadFailedAfterCommit, RelayErrorDetail]("kind", false),
 	"desynchronized":             relayInternalVariant[RelayErrorDetailDesynchronized, RelayErrorDetail]("kind", false),
 	"store_mismatch":             relayInternalVariant[RelayErrorDetailStoreMismatch, RelayErrorDetail]("kind", false),
+	"elicitation_not_pending":    relayInternalVariant[RelayErrorDetailElicitationNotPending, RelayErrorDetail]("kind", false),
 }
 
 // UnmarshalRelayErrorDetailJSON decodes the serde-tagged form of RelayErrorDetail.
@@ -5490,7 +5514,7 @@ func UnmarshalSuspendBusyReasonJSON(data []byte) (SuspendBusyReason, error) {
 		"active_checkpoint_barrier")
 }
 
-func (v SuspendBusyReasonLiveMonitor) String() string {
+func (v SuspendBusyReasonLiveMonitor) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	description := ""
 	if v.Description != nil {
 		description = ": " + *v.Description
@@ -5498,46 +5522,46 @@ func (v SuspendBusyReasonLiveMonitor) String() string {
 	return fmt.Sprintf("%d live monitor(s)%s", v.Count, description)
 }
 
-func (v SuspendBusyReasonBackgroundTask) String() string {
+func (v SuspendBusyReasonBackgroundTask) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	return "background work: " + v.Detail
 }
 
-func (v SuspendBusyReasonUnknownBackgroundWork) String() string {
+func (v SuspendBusyReasonUnknownBackgroundWork) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}
 	return "background work inventory is unknown"
 }
 
-func (v SuspendBusyReasonRunningOrStartingTurn) String() string {
+func (v SuspendBusyReasonRunningOrStartingTurn) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}
 	return "a turn is running or starting"
 }
 
-func (v SuspendBusyReasonQueuedPrompts) String() string {
+func (v SuspendBusyReasonQueuedPrompts) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}
 	return fmt.Sprintf("%d queued prompt(s)", v.Count)
 }
 
-func (v SuspendBusyReasonUndeliveredMailbox) String() string {
+func (v SuspendBusyReasonUndeliveredMailbox) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}
 	return fmt.Sprintf("%d undelivered mailbox event(s)", v.Count)
 }
 
-func (v SuspendBusyReasonReviewInProgress) String() string {
+func (v SuspendBusyReasonReviewInProgress) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}
 	return "a review is in progress"
 }
 
-func (v SuspendBusyReasonActiveCheckpointBarrier) String() string {
+func (v SuspendBusyReasonActiveCheckpointBarrier) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}

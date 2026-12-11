@@ -198,6 +198,7 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 		default:
 		}
 		var result client.DaemonResult[client.DaemonReply]
+		var failureCode *string
 		if prove, ok := request.Action.(client.DaemonActionProveIdentity); ok {
 			result = client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentityProof{
 				Mac: client.IdentityProof(metadata.Token, prove.Nonce).Sum(nil),
@@ -221,6 +222,11 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 			reply, err := handleAction(ctx, request.Action, &metadata, state, held.token())
 			if err != nil {
 				result = client.DaemonErr[client.DaemonReply](err.Error())
+				// The reply stays in the caller's dialect: a client before
+				// FailureCodeProtocol rejects the field.
+				if request.ProtocolVersion >= client.FailureCodeProtocol {
+					failureCode = client.FailureCodeOf(err)
+				}
 			} else {
 				result = client.DaemonOk(reply)
 			}
@@ -231,6 +237,7 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 			ProtocolVersion: request.ProtocolVersion,
 			RequestID:       requestID,
 			Result:          result,
+			FailureCode:     failureCode,
 		})
 		if held != nil {
 			held.written()

@@ -389,3 +389,38 @@ func TestUnsupportedProtocolMessageStillNamesTheClientWhenTheDaemonFileIsUnknown
 		t.Fatal(message)
 	}
 }
+
+// Whether a daemon answer left delivery unconfirmed is the answer's code,
+// not its words: a reworded sentence with the code is unconfirmed, the old
+// words without it are a refusal, and a reply to a client from before the
+// code has no member that client's strict reader would reject.
+func TestADaemonAnswerIsUnconfirmedByItsCodeNotItsWords(t *testing.T) {
+	lost := fmt.Errorf("%w: %w", DeliveryUnconfirmed{}, errors.New("channel closed"))
+	code := FailureCodeOf(lost)
+	if code == nil || *code != DeliveryUnconfirmedCode || FailureCodeOf(errors.New("delivery unconfirmed: said in words")) != nil {
+		t.Fatalf("the code of a lost delivery is %v, and words alone must give none", code)
+	}
+	coded, err := json.Marshal(ResponseEnvelope{ProtocolVersion: ProtocolVersion, RequestID: 1,
+		Result: DaemonErr[DaemonReply]("the delivery could not be confirmed"), FailureCode: code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read ResponseEnvelope
+	if err := json.Unmarshal(coded, &read); err != nil {
+		t.Fatal(err)
+	}
+	if read.FailureCode == nil || !(DaemonRefusal{Message: *read.Result.Err, Code: *read.FailureCode}).DeliveryUnconfirmed() {
+		t.Errorf("a reworded answer with the code reads %s", coded)
+	}
+	if (DaemonRefusal{Message: "delivery unconfirmed: channel closed"}).DeliveryUnconfirmed() {
+		t.Error("the words without the code must not make an answer unconfirmed")
+	}
+	plain, err := json.Marshal(ResponseEnvelope{ProtocolVersion: FailureCodeProtocol - 1, RequestID: 1,
+		Result: DaemonErr[DaemonReply]("refused")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), "failure_code") {
+		t.Errorf("a reply without a code carries the member: %s", plain)
+	}
+}

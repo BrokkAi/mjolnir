@@ -21,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -269,7 +270,7 @@ func TestSealedSuspendRetainsItsCheckpointWhenCaptureContactFails(t *testing.T) 
 	if !strings.Contains(logs.String(), "level=WARN msg=\"lifecycle operation left a suspension pending\"") {
 		t.Fatalf("missing unresolved cancellation warning: %s", logs.String())
 	}
-	_, err = loaded.RecordFailedClose(core.LatchRelaySession, "sealed cleanup pending", &reason)
+	_, err = loaded.RecordFailedClose(core.LatchRelaySession, core.SessionFailureClose, l10n.Msg("%s", "sealed cleanup pending"), &reason)
 	liveMust(t, err)
 	session = liveDurableSession(t, core.LatchRelaySession)
 	if session.State != core.SessionStateClosing {

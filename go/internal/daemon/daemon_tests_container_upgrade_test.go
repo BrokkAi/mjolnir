@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,7 +61,7 @@ func TestRelayTurnStartRetiresOnlyTheRecordedPublicLifecycleFailure(t *testing.T
 
 	session := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
 	failure := core.MoveFailurePrefix + " while checkpointing"
-	session.LastError = &failure
+	session.SetLastFailure(core.SessionFailureMove, failure)
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +123,7 @@ func TestRelayTurnStartRetiresOnlyTheRecordedPublicLifecycleFailure(t *testing.T
 
 	// A background clear may run after another lifecycle failure was written.
 	again := core.MoveFailurePrefix + " again"
-	session.LastError = &again
+	session.SetLastFailure(core.SessionFailureMove, again)
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +134,7 @@ func TestRelayTurnStartRetiresOnlyTheRecordedPublicLifecycleFailure(t *testing.T
 	}
 	// A different failure must survive even when the timestamp is unchanged.
 	later := core.MoveFailurePrefix + " a later operation"
-	session.LastError = &later
+	session.SetLastFailure(core.SessionFailureMove, later)
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
@@ -289,11 +288,11 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 	if err != nil || saved == nil {
 		t.Fatalf("saved record = %+v (%v)", saved, err)
 	}
-	if message, public := saved.PublicError(); !public || !strings.HasPrefix(message, core.ContainerUpgradeFailurePrefix) {
+	if message, public := saved.PublicError(); !public || saved.FailureKind() != core.SessionFailureContainerUpgrade {
 		t.Fatalf("public error = %q (%v), want the container upgrade failure", message, public)
 	}
 	restored := *saved
-	restored.LastError = nil
+	restored.LastError, restored.LastFailure = nil, nil
 	restored.UpdatedAt = session.UpdatedAt
 	// Recording the failure advanced the database-owned generation.
 	restored.FailureGeneration = session.FailureGeneration

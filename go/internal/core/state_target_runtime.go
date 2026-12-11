@@ -75,16 +75,14 @@ func (s *TargetRuntimeSettings) UnmarshalJSON(data []byte) error {
 // applies at the next launch and a reference that no longer resolves fails
 // by name.
 func (s *TargetRuntimeSettings) LaunchEnvironment() (map[string]string, error) {
-	environment := maps.Clone(s.Environment)
-	if environment == nil {
-		environment = map[string]string{}
-	}
+	environment := make(map[string]string, len(s.Environment))
+	ApplyEnvironmentForTarget(environment, s.Environment, s.HostOS())
 	if len(s.EnvironmentReferences) > 0 {
 		references := EnvironmentFromSources(maps.Clone(s.EnvironmentReferences))
 		if err := references.EnsureResolved(); err != nil {
 			return nil, err
 		}
-		maps.Copy(environment, references.IntoResolved())
+		ApplyEnvironmentForTarget(environment, references.IntoResolved(), s.HostOS())
 	}
 	return environment, nil
 }

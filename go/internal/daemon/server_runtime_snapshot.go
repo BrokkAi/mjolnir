@@ -564,7 +564,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			panic("selected session")
 		}
 		if recovery, found := views.moveRecoveries[session.ID]; found {
-			recovery = recovery.WithPublicFailure(session.LaunchError)
+			recovery = recovery.WithPublicFailure(session.LaunchError, session.LaunchErrorKind)
 			session.MoveRecovery = &recovery
 		} else {
 			session.MoveRecovery = nil

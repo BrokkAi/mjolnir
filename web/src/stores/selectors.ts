@@ -28,6 +28,11 @@ export function attentionSessions(rows: Iterable<SessionRow>): SessionRow[] {
   return result;
 }
 
+/** Open decisions count when their session is present and not muted, except review check-ins. */
+export function countsDecisionCard(card: DecisionCard, row: SessionRow | undefined): row is SessionRow {
+  return card.status === 'open' && row !== undefined && (card.kind === 'review_checkin' || row.notifications_ignored !== true);
+}
+
 export function attentionCount(
   rows: Iterable<SessionRow>,
   launchFailures: readonly ViewerLaunchFailure[] | undefined,
@@ -38,7 +43,7 @@ export function attentionCount(
   const byId = new Map(all.map(row => [row.id, row]));
   for (const card of cards ?? []) {
     const row = byId.get(card.session_id);
-    if (card.status === 'open' && row && (card.kind === 'review_checkin' || row.notifications_ignored !== true)) ids.add(row.id);
+    if (countsDecisionCard(card, row)) ids.add(row.id);
   }
   return ids.size + (launchFailures?.length ?? 0);
 }

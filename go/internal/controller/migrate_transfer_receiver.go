@@ -43,7 +43,7 @@ const (
 )
 
 // String is the variant name Rust's derived Debug prints.
-func (s PublicationStep) String() string {
+func (s PublicationStep) String() string { //l10n:ignore debug form for logs and test failures
 	switch s {
 	case PublicationStepBeforeStoreRename:
 		return "BeforeStoreRename"

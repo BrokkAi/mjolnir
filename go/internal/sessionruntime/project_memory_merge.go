@@ -81,7 +81,7 @@ const (
 	ConflictResolutionMethodReplicaWins
 )
 
-func (m ConflictResolutionMethod) String() string {
+func (m ConflictResolutionMethod) String() string { //l10n:ignore debug form for logs and test failures
 	switch m {
 	case ConflictResolutionMethodUtilityModel:
 		return "utility model"
