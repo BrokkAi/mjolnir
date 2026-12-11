@@ -213,7 +213,7 @@ func (l Language) Name() string {
 // translation covers the terminal interface; before that only naming it in
 // the configuration selects it, so nobody is handed a partly translated
 // interface for having a matching locale.
-var detected = []Language{}
+var detected = []Language{"fr", "es", "pt-BR"}
 
 // The process's language is decided here and nowhere else, from two facts:
 // what the configuration asks for and what the environment prefers.
@@ -338,4 +338,26 @@ func fromEnvironment(locales []string) Language {
 		}
 	}
 	return English
+}
+
+// FromAcceptLanguage is the language that best serves an Accept-Language
+// header, or a bare tag such as `fr`: one of the languages with a catalog, or
+// English when none fits or the header is empty or malformed. It is how the
+// daemon, which serves clients of several languages at once, learns which
+// one a request is in.
+func FromAcceptLanguage(header string) Language {
+	tags, _, err := language.ParseAcceptLanguage(header)
+	if err != nil || len(tags) == 0 {
+		return English
+	}
+	offered := []language.Tag{language.English}
+	all := catalogs()
+	for _, catalog := range all {
+		offered = append(offered, catalog.tag)
+	}
+	_, index, confidence := language.NewMatcher(offered).Match(tags...)
+	if confidence == language.No || index == 0 {
+		return English
+	}
+	return all[index-1].language
 }

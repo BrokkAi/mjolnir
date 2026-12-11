@@ -9,8 +9,22 @@ import (
 	"errors"
 	"os"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/windows"
 )
+
+// Allow a locked lease to move or be deleted while its exclusive lock remains held.
+func harnessOpenLock(path string) (*os.File, error) {
+	return harnessOpenLockMode(path, windows.OPEN_ALWAYS)
+}
+
+func harnessOpenExistingLock(path string) (*os.File, error) {
+	return harnessOpenLockMode(path, windows.OPEN_EXISTING)
+}
+
+func harnessOpenLockMode(path string, disposition uint32) (*os.File, error) {
+	return core.OpenWindowsFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE, disposition, windows.FILE_ATTRIBUTE_NORMAL)
+}
 
 func harnessLockFlags(shared, wait bool) uint32 {
 	var flags uint32

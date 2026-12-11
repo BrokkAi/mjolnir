@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -47,10 +48,24 @@ type primarySelection struct {
 	backend  server.SubagentBackend
 }
 
+// copiedDrawPolicy prefers native-capable harnesses when no straightforward
+// choice is configured for Mjolnir, matching the baseline copy preflight
+// without invoking catalog discovery. Inner creation still validates the
+// requested policy (including pinned overrides) and reports any downgrade.
+func copiedDrawPolicy(config *core.Config, requested *core.SubagentPolicy) *core.SubagentPolicy {
+	if requested != nil && requested.UsesMjolnir() && len(config.Subagents.EffectiveChoices(*requested, core.SubagentTaskTypeStraightforward)) == 0 {
+		return &core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	}
+	return requested
+}
+
 func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults) (client.RegisteredSession, error) {
 	var primary *primarySelection
 	var providerReservation server.ReservationSlot
-	var delegationNotice *string
+	var placementNotices []string
+	if request.ProviderOfProfile != nil && (request.ProfileID != "" || request.Provider != nil) {
+		return client.RegisteredSession{}, core.RefusalUnusablef("provider_of_profile cannot be combined with profile_id or provider")
+	}
 	// A reservation not committed to a session on the way out goes back, as
 	// dropping the slot does in Rust.
 	defer func() {
@@ -59,7 +74,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			primary.selected.Reservation.Release()
 		}
 	}()
-	if request.ProfileID == "" || request.Provider != nil {
+	if request.ProfileID == "" || request.Provider != nil || request.ProviderOfProfile != nil {
 		config := withOwner(r, func(owner *runtimeStateOwner) core.Config { return owner.controller().Config })
 		apiBackend := r.quotaReportBackend()
 		if apiBackend == nil {
@@ -70,13 +85,37 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			return client.RegisteredSession{}, err
 		}
 		defaultEmptyTitle := core.DefaultSessionTitle(request.ProjectDirectory, request.BundleID, "")
+		// A drawn placement may land on a harness without native sub-agents,
+		// where a requested Native policy can only mean None.
+		normalizeNative := func(request *client.CreateSessionRequest) {
+			if request.Subagents != nil && request.Subagents.Mode == core.SubagentPolicyNative {
+				if profile, enabled := config.EnabledProfile(request.ProfileID); enabled && !profile.Kind.HasNativeSubagents() {
+					request.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+					placementNotices = append(placementNotices, l10n.F(
+						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.",
+						request.ProfileID, profile.Kind.DisplayName()))
+				}
+			}
+		}
 		applyChosenProfile := func(request *client.CreateSessionRequest, profileID string) {
 			if strings.TrimSpace(request.Title) == "" || strings.HasSuffix(request.Title, " ()") || request.Title == defaultEmptyTitle {
 				request.Title = core.DefaultSessionTitle(request.ProjectDirectory, request.BundleID, profileID)
 			}
 			request.ProfileID = profileID
 		}
-		if request.Provider != nil {
+		if request.ProviderOfProfile != nil {
+			drawPolicy := copiedDrawPolicy(&config, request.Subagents)
+			selected, notice, err := server.ResolveCopiedSessionPlacement(ctx, backend, &config, *request.ProviderOfProfile, drawPolicy, request.TargetTemplateID)
+			if err != nil {
+				return client.RegisteredSession{}, err
+			}
+			providerReservation = selected.Reservation
+			if notice != nil {
+				placementNotices = append(placementNotices, *notice)
+			}
+			applyChosenProfile(&request, selected.ProfileID)
+			normalizeNative(&request)
+		} else if request.Provider != nil {
 			// The wizard resolves a provider before editing profile-specific
 			// settings. Admission validates and reserves that exact placement
 			// against the final target and current quota without reselecting it.
@@ -91,19 +130,11 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			}
 			selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, request.Subagents)
 			if err != nil {
-				return client.RegisteredSession{}, errors.New(apiFailureMessage(err))
+				return client.RegisteredSession{}, err
 			}
 			providerReservation = selected.Reservation
 			applyChosenProfile(&request, selected.ProfileID)
-			if request.Subagents != nil && request.Subagents.Mode == core.SubagentPolicyNative {
-				if profile, enabled := config.EnabledProfile(selected.ProfileID); enabled && !profile.Kind.HasNativeSubagents() {
-					request.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
-					notice := fmt.Sprintf(
-						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.",
-						selected.ProfileID, profile.Kind.DisplayName())
-					delegationNotice = &notice
-				}
-			}
+			normalizeNative(&request)
 		} else {
 			if !config.Subagents.PrimaryConfigured() {
 				return client.RegisteredSession{}, errors.New("Auto (Primary) requires at least one entry in [[subagents.primary]]")
@@ -116,28 +147,30 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			applyChosenProfile(&request, selected.ProfileID)
 		}
 	}
-	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults)
+	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, request.ProviderOfProfile != nil)
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
 	sessionID := registered.Session.ID
 	providerReservation.CommitSession(&sessionID)
-	if delegationNotice != nil {
-		r.pushNotice(sessionID, *delegationNotice)
-	}
 	if primary != nil {
 		primary.selected.Reservation.CommitSession(&sessionID)
 		followup := store.StartFollowup{Model: &primary.selected.Model, Effort: primary.selected.Effort}
 		if err := primary.backend.StartFollowup(ctx, sessionID, followup); err != nil {
 			slog.Warn("failed to queue selected primary model/effort after creating session",
 				"session_id", sessionID, "model", primary.selected.Model, "effort", primary.selected.Effort, "error", err)
-			r.pushNotice(sessionID, fmt.Sprintf(
+			r.pushNoticef(sessionID,
 				"Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.",
-				registered.Session.LastProfile, primary.selected.Model, errorChainText(err)))
+				registered.Session.LastProfile, primary.selected.Model, errorChainText(err))
 		}
 	}
+	// What creation changed is one notice: the dashboard shows the latest
+	// notice in one slot, so separate ones would hide all but the last.
 	if warning != nil {
-		r.pushNotice(sessionID, *warning)
+		placementNotices = append(placementNotices, *warning)
+	}
+	if len(placementNotices) > 0 {
+		r.pushNotice(sessionID, strings.Join(placementNotices, " "))
 	}
 	return registered, nil
 }
@@ -607,7 +640,7 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 }
 
 func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]]) (client.RegisteredSession, *string, *string, error) {
-	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive)
+	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, false)
 }
 
 // What the registration step read before the session exists: the
@@ -627,7 +660,7 @@ type createRegistration struct {
 	reviewNotice *string
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults) (client.RegisteredSession, *string, *string, error) {
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool) (client.RegisteredSession, *string, *string, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -641,7 +674,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	var admissionTimingOnce sync.Once
 	endAdmissionTiming := func() { admissionTimingOnce.Do(admissionTiming.End) }
 	defer endAdmissionTiming()
-	slog.Info("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
+	slog.Debug("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
 	parent := request.ProfileID
 	useRememberedPolicy := request.RememberLaunchChoices && request.Subagents == nil
 	resolveProvider := request.RememberLaunchChoices
@@ -696,7 +729,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	if validation != nil {
 		refusal, refused := core.RefusalOf(validation)
 		code, coded := refusal.Code()
-		if explicitPolicy || !policy.UsesMjolnir() || !refused || !coded || code != core.ChoiceUnavailableCode {
+		if (explicitPolicy && !downgradeDelegation) || !policy.UsesMjolnir() || !refused || !coded || code != core.ChoiceUnavailableCode {
 			return client.RegisteredSession{}, nil, nil, validation
 		}
 		policy = core.SubagentPolicyDefaultFor(kind)
@@ -704,7 +737,10 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if policy.IsNative() {
 			mode = "native"
 		}
-		notice := fmt.Sprintf("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal.Message())
+		notice := l10n.F("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal.Message())
+		if !kind.SupportsDelegationTools() {
+			notice = l10n.F("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
+		}
 		delegationNotice = &notice
 	}
 	if request.ResourceAllocation != nil {
@@ -735,6 +771,8 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	defer upgradeWork.Release()
 	var subagentPreference store.SubagentPreferenceWrite
 	switch {
+	// A copied launch carries its source's policy (possibly downgraded for
+	// the drawn profile), which is nobody's choice for this provider.
 	case delegationNotice != nil || (remembered != nil && !reflect.DeepEqual(*remembered, policy)):
 		subagentPreference = store.SubagentPreferenceWriteSkip
 	case explicitPolicy:
@@ -976,20 +1014,18 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					return err
 				}
 				if begun.operationID == nil {
-					return core.RefusalPrecondition("This session changed while Retry launch was waiting. Check its current status.")
+					return core.RefusalPreconditionf("This session changed while Retry launch was waiting. Check its current status.")
 				}
 				slog.Info("accepted retry of failed session launch", "session_id", sessionID, "operation_id", *begun.operationID)
-				var notice string
 				if begun.firstPromptUnsent {
 					instance := ""
 					if name, ok := core.InstanceName(); ok {
 						instance = " --instance=" + name
 					}
-					notice = fmt.Sprintf("Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `mj%s message --session %s --prompt-file ORIGINAL_PROMPT_FILE` or pass your original prompt text as an argument to `mj%s message --session %s`.", instance, sessionID, instance, sessionID)
+					state.pushPublicNoticef(sessionID, "Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `mj%s message --session %s --prompt-file ORIGINAL_PROMPT_FILE` or pass your original prompt text as an argument to `mj%s message --session %s`.", instance, sessionID, instance, sessionID)
 				} else {
-					notice = "Relaunching the stored launch request. Prompts that failed with the previous launch are not resent."
+					state.pushPublicNoticef(sessionID, "Relaunching the stored launch request. Prompts that failed with the previous launch are not resent.")
 				}
-				state.pushPublicNotice(sessionID, notice)
 				accepted.SendReplace(&async.Result[struct{}]{})
 				return nil
 			}(); err != nil {
@@ -1014,7 +1050,7 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	// Whatever the create does with the phone's publication, it is finished
 	// with it when this ends.
 	defer inputs.dropPublication()
-	slog.Info("session launch lifecycle scheduled", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds())
+	slog.Debug("session launch lifecycle scheduled", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds())
 	total := workerlaunch.NewLaunchPhaseTimer(sessionID, "create lifecycle")
 	defer total.End()
 	loading := workerlaunch.NewLaunchPhaseTimer(sessionID, "load controller")

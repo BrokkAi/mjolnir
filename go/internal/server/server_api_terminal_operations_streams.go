@@ -188,7 +188,7 @@ func runtimeChanges(ctx context.Context, state *serverState, r *http.Request) (*
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, frame), nil
+	return JSONResponse(http.StatusOK, frame.NoticesIn(requestLocalizer(ctx))), nil
 }
 
 // adoptRecovery: Json<client.RecoveryAdoptionRequest>; the response streams

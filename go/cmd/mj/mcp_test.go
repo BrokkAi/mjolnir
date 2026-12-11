@@ -28,6 +28,7 @@ func mcp(t testing.TB, root string, args ...string) core.ProcessOutput {
 }
 
 func TestConfiguredMcpServersRoundTripThroughTheCli(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	output := mcp(t, root, "mcp", "add", "context7", "--env", "CONTEXT7_API_KEY=literal", "--env-from-secret", "CONTEXT7_SECRET",
 		"--", "npx", "-y", "@upstash/context7-mcp")

@@ -29,6 +29,7 @@ import (
 )
 
 func TestTheLoopbackAPIIsReadyWithPhoneAccessDisabled(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	daemonPath := filepath.Join(data, "daemon.json")
@@ -161,6 +162,7 @@ func TestTheLoopbackAPIIsReadyWithPhoneAccessDisabled(t *testing.T) {
 }
 
 func TestDaemonAPITokenOverrideHonorsNonemptyValues(t *testing.T) {
+	t.Parallel()
 	for _, token := range []string{"selected-http-token", ""} {
 		func() {
 			storage := upgradeStorage(t)
@@ -197,6 +199,7 @@ func TestDaemonAPITokenOverrideHonorsNonemptyValues(t *testing.T) {
 // A replacement daemon is a new start, and a client proves that from the
 // daemon alone: no PID, no `/proc`, and the same answer on every platform.
 func TestADaemonReportsAFreshIdentityForEachStart(t *testing.T) {
+	t.Parallel()
 	identity := func(storage *daemonStorage) client.DaemonIdentity {
 		data := filepath.Join(storage.path(), "data")
 		metadata := readDaemonMetadata(t, filepath.Join(data, "daemon.json"))
@@ -261,6 +264,7 @@ func TestADaemonReportsAFreshIdentityForEachStart(t *testing.T) {
 
 // Hard-won: 92b39c9da: suspending the launcher's session deleted the daemon's working directory.
 func TestDaemonWorkingDirectorySurvivesRemovalOfTheLaunchingCheckout(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("Rust compiles this test for Linux only")
 	}
@@ -317,6 +321,8 @@ func oldStore(t testing.TB, storage *daemonStorage) string {
 	// Restore prompt_history before migration 116 adds its triggers, search table and command column.
 	// Hard-won: #1187: revision-121 cleanup triggers referenced tables removed by this legacy fixture.
 	// Hard-won: 128c9a3de: revision-126 fixtures omitted historical harness constraints.
+	// Hard-won: 98c2e5999: kept revision 193's pin_id, which its migration adds, so every upgrade from this store failed.
+	// Hard-won: 19a2cadff: kept revision 194's session_notices.words the same way.
 	executeBatch(t, connection, `ALTER TABLE session_targets DROP COLUMN data_root;
          DROP INDEX materialized_transcript_update_ordinal;
          DROP INDEX materialized_transcript_unsettled;
@@ -397,6 +403,9 @@ func oldStore(t testing.TB, storage *daemonStorage) string {
          ALTER TABLE sessions ADD COLUMN container_cpus TEXT;
          ALTER TABLE sessions ADD COLUMN container_memory TEXT;
          ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json;
+         ALTER TABLE materialized_sessions DROP COLUMN last_agent_text_at_ms;
+         ALTER TABLE mailbox_delivery_state DROP COLUMN pin_id;
+         ALTER TABLE session_notices DROP COLUMN words;
          ALTER TABLE sessions DROP COLUMN close_kind;
          DELETE FROM schema_migrations WHERE version > 43;
          UPDATE schema_compatibility SET minimum_compatible_version = 43;
@@ -646,6 +655,7 @@ func serveOldDaemon(stream net.Conn, identity *client.DaemonIdentity, version st
 
 // Hard-won: #1457: a `daemon.json` left by a daemon that died with its host made the client wait forever for a handoff nothing could accept.
 func TestARecordWhoseDaemonDiedDoesNotBlockTheUpgrade(t *testing.T) {
+	t.Parallel()
 	current := client.ProtocolVersion
 	// An older release, an older protocol, and a protocol this client cannot
 	// speak: none of them has a process behind it.
@@ -704,6 +714,7 @@ func TestARecordWhoseDaemonDiedDoesNotBlockTheUpgrade(t *testing.T) {
 
 // Hard-won: #1457: a daemon that died while the client waited for it to accept the handoff left the client waiting for ever.
 func TestADaemonThatDiesDuringTheHandoffWaitIsReplaced(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	currentStore(t, storage)
 	busy := filepath.Join(storage.path(), "work-in-flight")
@@ -748,9 +759,6 @@ func TestADaemonThatDiesDuringTheHandoffWaitIsReplaced(t *testing.T) {
 func TestAContainerDaemonThatDoesNotAnswerIsNotReplaced(t *testing.T) {
 	// The Rust original was `#[cfg(unix)]`: the container runtime it asks
 	// is a shell script on PATH.
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust compiled this test for Unix only")
-	}
 	storage := upgradeStorage(t)
 	currentStore(t, storage)
 	// A busy container daemon: its endpoint takes connections and answers none.
@@ -869,6 +877,7 @@ esac
 }
 
 func TestAutomaticUpgradeWaitsForWorkThenMigratesWithoutAnotherInvocation(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	path := oldStore(t, storage)
 	busy := filepath.Join(storage.path(), "work-in-flight")
@@ -916,6 +925,7 @@ func TestAutomaticUpgradeWaitsForWorkThenMigratesWithoutAnotherInvocation(t *tes
 }
 
 func TestConcurrentClientsReplaceObsoleteDaemonsOnceAndReuseTheWinner(t *testing.T) {
+	t.Parallel()
 	// Same protocol, changed protocol, and a development build whose version
 	// did not change: all must converge without a restart command or stdin.
 	oneDayEarlier := int64(-86_400)
@@ -1003,6 +1013,7 @@ func TestConcurrentClientsReplaceObsoleteDaemonsOnceAndReuseTheWinner(t *testing
 }
 
 func TestADifferentSameVersionBuildCannotReplaceAnIncompatibleStoreOwner(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("Rust compiles this test for Linux and macOS only")
 	}
@@ -1047,6 +1058,7 @@ func TestADifferentSameVersionBuildCannotReplaceAnIncompatibleStoreOwner(t *test
 // downgrade.
 // Hard-won: d7250ce227: Finding U-1 found alternating same-release clients replacing each other indefinitely; this checks an older or unordered build leaves the newer daemon running.
 func TestOlderSameReleaseClientsKeepANewerOrUnorderedDaemon(t *testing.T) {
+	t.Parallel()
 	oneDayLater := int64(86_400)
 	for _, test := range []struct {
 		daemonBuild string
@@ -1145,6 +1157,7 @@ func TestOlderSameReleaseClientsKeepANewerOrUnorderedDaemon(t *testing.T) {
 }
 
 func TestANewerCompatibleDaemonAndStoreAreReusedWithoutDowngrading(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	path := currentStore(t, storage)
 	output := runCaptured(t, ordinaryStartupCommand(t, storage))

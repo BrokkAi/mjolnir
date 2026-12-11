@@ -985,9 +985,12 @@ func TestFilesystemProbeAnswersPositionallyAndReachesThePodmanHost(t *testing.T)
 // Hard-won: #1330: a `%` in a macOS mount point cut the mount point short and lost its filesystem.
 // Hard-won: #1330: macOS `/bin/sh`, bash 3.2, could not parse the probe's `case` patterns inside `$(...)`.
 func TestMacosFilesystemProbeReadsAwkwardMountPointsFromDfAndMount(t *testing.T) {
-	bin := t.TempDir()
-	core.InstallFakeCommand(bin, "uname", "echo Darwin\n")
-	core.InstallFakeCommand(bin, "mount", `cat <<'EOF'
+	// The recorded tools are shell functions, which the shell runs before any
+	// program on PATH: on Windows, Git's shell puts its own uname, df and
+	// mount ahead of any PATH a test sets.
+	recorded := `uname() { echo Darwin; }
+mount() {
+cat <<'EOF'
 /dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)
 devfs on /dev (devfs, local, nobrowse)
 /dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)
@@ -998,8 +1001,9 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
 map -fstab on /Volumes/stack (autofs, automounted)
 nas:/export on /Volumes/stack (nfs, nodev, nosuid, mounted by builder)
 EOF
-`)
-	core.InstallFakeCommand(bin, "df", `echo 'Filesystem                              512-blocks      Used Available Capacity  Mounted on'
+}
+df() {
+echo 'Filesystem                              512-blocks      Used Available Capacity  Mounted on'
 case $3 in
     /Users/*) echo '/dev/disk3s5                             965595304 773624968 154366136    84%    /System/Volumes/Data' ;;
     '/Volumes/My Share 2'/*) echo '/dev/disk5s1  1000 100 900  10%    /Volumes/My Share 2' ;;
@@ -1009,11 +1013,16 @@ case $3 in
     /nowhere/*) echo 'ghost  1000 100 900  10%    /nowhere' ;;
     *) echo '/dev/disk3s1s1  1000 100 900  10%    /' ;;
 esac
-`)
+}
+`
+	// The probe is a script for the target's POSIX shell.
+	shell, err := core.POSIXShell()
+	if err != nil {
+		t.Fatal(err)
+	}
 	probe := func(paths ...string) core.CommandOutput {
-		args := append([]string{"-c", filesystemTypesScript, "hel-filesystem"}, paths...)
-		command := core.NewCommandSpec("/bin/sh", args).WithPurpose("test macOS filesystem probe")
-		command.Env["PATH"] = bin + ":" + os.Getenv("PATH")
+		args := append([]string{"-c", recorded + filesystemTypesScript, "hel-filesystem"}, paths...)
+		command := core.NewCommandSpec(shell, args).WithPurpose("test macOS filesystem probe")
 		output, err := core.ProcessExecutor{}.Execute(&command)
 		if err != nil {
 			t.Fatal(err)
@@ -1045,7 +1054,15 @@ esac
 
 // The probe asks the host's own tools, whose output differs by platform:
 // macOS `stat` cannot name a filesystem, so there it reads `df` and `mount`.
+// A Windows host's own filesystems are never probed: its container engines
+// run in a VM that reaches host directories through a file share (Docker is
+// read-only there without a probe, and Podman is a remote engine that
+// preflight refuses), and only a bare session or the shared build cache asks
+// about the host itself.
 func TestFilesystemProbeNamesThisHostsFilesystemsInOrder(t *testing.T) {
+	if !core.LocalSessionsAvailable {
+		t.Skip("#1291, #1293: nothing probes a Windows host's own filesystems; it runs no local bare session and no shared build cache, and its container engines run in a VM")
+	}
 	root := t.TempDir()
 	spaced := filepath.Join(root, "a directory with spaces")
 	if err := os.Mkdir(spaced, 0o755); err != nil {
@@ -1562,7 +1579,7 @@ func TestEveryProvisioningPlanNamesTheCommandThatCreatesItsTarget(t *testing.T) 
 
 	// An existing project directory is never created, so nothing about it
 	// can leak.
-	bare, err := ProvisionBareProjectPlan(&core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}, testSession, "/srv/project")
+	bare, err := ProvisionBareProjectPlan(&core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}, testSession, core.LocalPathFixture("/srv/project"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1806,7 +1823,7 @@ func TestShellArgumentsAreSingleQuotedAtSSHBoundary(t *testing.T) {
 }
 
 func TestBareProjectPlanLeavesProjectValidationToDialogAndLaunch(t *testing.T) {
-	local, err := ProvisionBareProjectPlan(&core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}, testSession, "/home/me/project")
+	local, err := ProvisionBareProjectPlan(&core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}, testSession, core.LocalPathFixture("/home/me/project"))
 	if err != nil {
 		t.Fatal(err)
 	}

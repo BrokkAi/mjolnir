@@ -614,17 +614,16 @@ func hostKeyRefusal(stderr string, sshArgs []string) *Refusal {
 	}
 	knownHosts := knownHostsFileFromSSHArgs(sshArgs)
 	file := knownHosts.phrase()
-	var message string
+	var refusal Refusal
 	if strings.Contains(stderr, "REMOTE HOST IDENTIFICATION HAS CHANGED") {
 		keygen := "`ssh-keygen -R`"
 		if path, ok := knownHosts.firstNamed(); ok {
 			keygen = fmt.Sprintf("`ssh-keygen -f %s -R`", path)
 		}
-		message = fmt.Sprintf("ssh reported \"Host key verification failed\": the machine's host key is not the one saved in %s. If you expected the change, remove the old entry with %s and the host name, add the new key, and try again.", file, keygen)
+		refusal = RefusalPreconditionf("ssh reported \"Host key verification failed\": the machine's host key is not the one saved in %s. If you expected the change, remove the old entry with %s and the host name, add the new key, and try again.", file, keygen)
 	} else {
-		message = fmt.Sprintf("ssh reported \"Host key verification failed\": the machine's host key is not in %s, and its ssh options require a known key. Add the host key (for example with `ssh-keyscan`, after checking the fingerprint), or put `-o StrictHostKeyChecking=accept-new` in the machine's extra_args, and try again.", file)
+		refusal = RefusalPreconditionf("ssh reported \"Host key verification failed\": the machine's host key is not in %s, and its ssh options require a known key. Add the host key (for example with `ssh-keyscan`, after checking the fingerprint), or put `-o StrictHostKeyChecking=accept-new` in the machine's extra_args, and try again.", file)
 	}
-	refusal := RefusalPrecondition(message)
 	return &refusal
 }
 
@@ -765,7 +764,7 @@ func ValidateBareProjectDirectory(ssh *SshTarget, path string, executor CommandE
 		return err
 	}
 	if output.Status == missingDirectoryStatus && strings.Contains(sshLossy(output.Stderr), missingDirectorySentinel) {
-		return RefusalUnusable(fmt.Sprintf("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination))
+		return RefusalUnusablef("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination)
 	}
 	if output.Status == sshTransportFailureStatus {
 		return remoteDirectoryCheckFailure(ssh, output.Status, output.Stderr)
@@ -840,8 +839,9 @@ func VerifyLocator(locator *TargetsTargetLocator, sessionID string) error {
 	}
 	switch locator.Kind {
 	case TargetsTargetLocatorLocalBare:
+		// The worker root is a path on this machine: `C:\...` on Windows.
 		components := sshPathComponents(locator.WorkerRoot)
-		if !IsAbsolute(locator.WorkerRoot) || slices.Contains(components, "..") ||
+		if !filepath.IsAbs(locator.WorkerRoot) || slices.Contains(components, "..") ||
 			len(components) == 0 || components[len(components)-1] != sessionID {
 			return errors.New("refusing cleanup: invalid local bare worker root")
 		}
@@ -1138,7 +1138,7 @@ func (r SshRefusal) retryMessage() string {
 func (r SshRefusal) logRetry(destination, purpose string, attempt int, delay time.Duration, stderr string) {
 	attrs := []any{"destination", destination, "purpose", purpose, "attempt", attempt,
 		"delay_ms", uint64(delay.Milliseconds()), "stderr", stderr}
-	slog.Debug(r.retryMessage(), attrs...)
+	slog.Debug("retrying SSH connection", append(attrs, "reason", r.retryMessage())...)
 }
 
 // sshPersistentRefusal is how long a refusal that the command's walk cannot
@@ -1923,7 +1923,7 @@ func lockMasterOpeningUnless(socket string, executor CommandExecutor) (*FileLock
 	}()
 	for {
 		if executor != nil && executor.CancellationRequested() {
-			return nil, errors.New("operation cancelled while waiting for SSH master lock")
+			return nil, fmt.Errorf("%w while waiting for SSH master lock", ErrOperationCancelled)
 		}
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o666)
 		if err != nil {
@@ -2322,7 +2322,7 @@ func takeOpening(ssh *SshTarget, reservation *Reservation, executor CommandExecu
 	}()
 	for {
 		if executor.CancellationRequested() {
-			return nil, errors.New("operation cancelled while waiting for SSH master")
+			return nil, fmt.Errorf("%w while waiting for SSH master", ErrOperationCancelled)
 		}
 		if guard := reservation.opening.tryLock(); guard != nil {
 			if wait != nil {

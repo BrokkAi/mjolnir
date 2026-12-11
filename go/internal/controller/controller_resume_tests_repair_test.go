@@ -201,7 +201,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 	requireNoError(t, err)
 	session := store.CheckpointTestSession(id)
 	session.State = core.SessionStateStopped
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: fmt.Sprintf("/workers/%s", id)}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(fmt.Sprintf("/workers/%s", id))}
 	projectDirectory := "/source"
 	session.ProjectDirectory = &projectDirectory
 	stale := archive

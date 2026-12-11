@@ -35,10 +35,10 @@ func sessionWorkingContext(ctx context.Context, state *serverState, r *http.Requ
 	}
 	working, err := backend.SessionWorkingContext(ctx, sessionID)
 	if err != nil {
-		return nil, ApiFailureUnavailable(fmt.Sprintf("working context probe failed: %v", err))
+		return nil, ApiFailureUnavailablef("working context probe failed: %v", err)
 	}
 	if working == nil {
-		return nil, ApiFailureNotFound("no session " + sessionID)
+		return nil, ApiFailureNotFoundf("no session %s", sessionID)
 	}
 	return JSONResponse(http.StatusOK, working), nil
 }
@@ -56,10 +56,10 @@ func sessionGitStatus(ctx context.Context, state *serverState, r *http.Request) 
 	}
 	status, err := backend.SessionGitStatus(ctx, sessionID)
 	if err != nil {
-		return nil, ApiFailureUnavailable(fmt.Sprintf("git status probe failed: %v", err))
+		return nil, ApiFailureUnavailablef("git status probe failed: %v", err)
 	}
 	if status == nil {
-		return nil, ApiFailureNotFound("no session " + sessionID)
+		return nil, ApiFailureNotFoundf("no session %s", sessionID)
 	}
 	return JSONResponse(http.StatusOK, status), nil
 }
@@ -83,7 +83,7 @@ func stopBackgroundTask(ctx context.Context, state *serverState, r *http.Request
 	// as `terminal:<id>`), so they do not use the config id alphabet. The
 	// request is still bounded and must name a task in the current snapshot.
 	if request.BackgroundTaskID == "" || len(request.BackgroundTaskID) > 256 {
-		return nil, ApiFailureBadRequest("invalid background task id")
+		return nil, ApiFailureBadRequestf("invalid background task id")
 	}
 	// Terminal controls can also name native agents, which are absent from
 	// the viewer's task list. The actor validates those and stale task IDs.
@@ -97,10 +97,10 @@ func stopBackgroundTask(ctx context.Context, state *serverState, r *http.Request
 			return task.ID == request.BackgroundTaskID
 		})
 		if index < 0 {
-			return nil, ApiFailureConflict("background task is no longer running")
+			return nil, ApiFailureConflictf("background task is no longer running")
 		}
 		if !session.BackgroundTasks[index].CanStop {
-			return nil, ApiFailureConflict("background task cannot be stopped")
+			return nil, ApiFailureConflictf("background task cannot be stopped")
 		}
 	}
 	backend, err := viewerBackend(state)
@@ -116,10 +116,10 @@ func stopBackgroundTask(ctx context.Context, state *serverState, r *http.Request
 	}
 	switch stopped.Err {
 	case BackgroundTaskStopFailureSessionUnavailable:
-		return nil, NewApiFailure(http.StatusServiceUnavailable, "the live session is unavailable")
+		return nil, NewApiFailuref(http.StatusServiceUnavailable, "the live session is unavailable")
 	default:
 		// BackgroundTaskStopFailureProvider and BackgroundTaskStopFailureInternal.
-		return nil, NewApiFailure(http.StatusInternalServerError, "the provider could not stop this background task")
+		return nil, NewApiFailuref(http.StatusInternalServerError, "the provider could not stop this background task")
 	}
 }
 
@@ -283,15 +283,15 @@ func newSessionAllocation(state *serverState, targetID string, bundle *core.Host
 	if cpus == nil && memoryBytes == nil {
 		return nil, nil
 	}
-	return nil, ApiFailureBadRequest(fmt.Sprintf(
-		"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID))
+	return nil, ApiFailureBadRequestf(
+		"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID)
 }
 
 // discoverProject finds the project source of a directory on the controller
 // host, and whether credentials were stripped from its remote URL.
 func discoverProject(ctx context.Context, directory, targetID string) (source string, stripped bool, err error) {
 	if err := core.ValidateAbsoluteInput(directory); err != nil {
-		return "", false, ApiFailureBadRequest(fmt.Sprintf("invalid project_directory: %v", err))
+		return "", false, ApiFailureBadRequestf("invalid project_directory: %v", err)
 	}
 	type lookup struct {
 		source   string
@@ -308,12 +308,12 @@ func discoverProject(ctx context.Context, directory, targetID string) (source st
 		return lookup{source: source, stripped: stripped, err: err}
 	}).Join(ctx)
 	if err != nil {
-		return "", false, ApiFailureUnavailable(fmt.Sprintf("project lookup failed: %v", err))
+		return "", false, ApiFailureUnavailablef("project lookup failed: %v", err)
 	}
 	if found.err != nil {
-		return "", false, ApiFailureBadRequest(fmt.Sprintf(
+		return "", false, ApiFailureBadRequestf(
 			"Could not discover a project in %s for target %s: %v. Supply a bundle_id, or use a bare target to open the directory.",
-			directory, core.RustDebugString(targetID), found.err))
+			directory, core.RustDebugString(targetID), found.err)
 	}
 	return found.source, found.stripped, nil
 }
@@ -385,7 +385,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	case profileHint != nil:
 		profileID = *profileHint
 	default:
-		return nil, ApiFailureBadRequest("name a profile_id or model; this instance has no saved default to fall back on")
+		return nil, ApiFailureBadRequestf("name a profile_id or model; this instance has no saved default to fall back on")
 	}
 	if modelSelection == nil && (request.Model != nil || request.Effort != nil) {
 		choices, err := backend.ProfileConfig(ctx, profileID, request.Model, false)
@@ -403,7 +403,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		}
 	}
 	if request.NoLaterHistory && request.At == nil {
-		return nil, ApiFailureBadRequest("`no_later_history` requires `at`: it limits the history of that checkout")
+		return nil, ApiFailureBadRequestf("`no_later_history` requires `at`: it limits the history of that checkout")
 	}
 	workspaceID, err := workspaceForNewSession(ctx, backend, request.WorkspaceID)
 	if err != nil {
@@ -435,7 +435,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		bundleID = ""
 	case request.ProjectDirectory != nil:
 		if request.CreateManagedWorktree != nil && *request.CreateManagedWorktree {
-			return nil, ApiFailureBadRequest("managed worktree creation requires a bare Git project")
+			return nil, ApiFailureBadRequestf("managed worktree creation requires a bare Git project")
 		}
 		if err := requireListedWorkspace(ctx, state, workspaceID); err != nil {
 			return nil, err
@@ -451,13 +451,13 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, err
 		}
 	case !bare:
-		return nil, ApiFailureBadRequest("supply bundle_id or a project_directory on the controller host containing a Git checkout with a network remote")
+		return nil, ApiFailureBadRequestf("supply bundle_id or a project_directory on the controller host containing a Git checkout with a network remote")
 	default:
-		return nil, ApiFailureBadRequest("supply bundle_id, project_directory, or both")
+		return nil, ApiFailureBadRequestf("supply bundle_id, project_directory, or both")
 	}
 	// `at` checks out the bundle's primary repository, so it needs a bundle.
 	if request.At != nil && bundleID == "" {
-		return nil, ApiFailureBadRequest("`at` requires bundle_id: it checks out the bundle's primary repository")
+		return nil, ApiFailureBadRequestf("`at` requires bundle_id: it checks out the bundle's primary repository")
 	}
 	// The size default depends on the bundle this request resolved to, so
 	// it is computed here rather than beside the profile selection above.
@@ -485,8 +485,8 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			case sessionruntime.GithubBundleSelectionErrorKindMultipleInstallations:
 				return nil, ApiFailureConflict(selection.Message)
 			default:
-				return nil, ApiFailureUnavailable(fmt.Sprintf(
-					"could not resolve GitHub App installation for bundle %s: %v", core.RustDebugString(bundleID), selection.Err))
+				return nil, ApiFailureUnavailablef(
+					"could not resolve GitHub App installation for bundle %s: %v", core.RustDebugString(bundleID), selection.Err)
 			}
 		}
 	}
@@ -522,18 +522,18 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 
 	reply, outcomeRx := async.NewOneshot[ActionOutcome]()
 	if err := state.actionTx.Send(ctx, ControllerRequest{Action: action, Reply: reply}); err != nil {
-		return nil, ApiFailureUnavailable("the controller is not accepting actions")
+		return nil, ApiFailureUnavailablef("the controller is not accepting actions")
 	}
 	outcome, err := outcomeRx.Recv(ctx)
 	if err != nil {
-		return nil, ApiFailureUnavailable("the controller dropped this action")
+		return nil, ApiFailureUnavailablef("the controller dropped this action")
 	}
 	if rejection := outcome.rejection(); rejection != nil {
 		return nil, apiFailureFromApiError(rejection)
 	}
 	accepted, ok := outcome.(ActionOutcomeAccepted)
 	if !ok || accepted.ID == nil {
-		return nil, NewApiFailure(http.StatusInternalServerError, "the controller accepted the session but published no id")
+		return nil, NewApiFailure(http.StatusInternalServerError, "the controller accepted the session but published no id") //l10n:ignore internal invariant: the controller broke its own contract
 	}
 	sessionID := *accepted.ID
 
@@ -632,7 +632,7 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 		request.ProfileID, request.TargetID, !(modelFirst || autoPrimary), profiles, targets, saved)
 	if open != nil {
 		return nil, "", ApiFailureBadRequest(fmt.Sprintf(
-			"name %s; this instance has no saved default to fall back on", strings.Join(open, " and ")))
+			"name %s; this instance has no saved default to fall back on", strings.Join(open, " and "))) //l10n:ignore `open` is English fragments that ResolveLaunchChoices (server_api_types.go) joins; it needs a typed form first
 	}
 	if !modelFirst && profileID != nil {
 		var refusal error
@@ -645,16 +645,16 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 			if request.ProfileID != nil {
 				return nil, "", ApiFailureFromError(ctx, refusal)
 			}
-			return nil, "", ApiFailureBadRequest(fmt.Sprintf(
-				"the saved default names an unknown profile \"%s\"; name a profile_id", *profileID))
+			return nil, "", ApiFailureBadRequestf(
+				"the saved default names an unknown profile \"%s\"; name a profile_id", *profileID)
 		}
 	}
 	if _, refusal := requireTarget(&snapshot, targetID); refusal != nil {
 		if request.TargetID != nil {
 			return nil, "", ApiFailureFromError(ctx, refusal)
 		}
-		return nil, "", ApiFailureBadRequest(fmt.Sprintf(
-			"the saved default names an unknown target \"%s\"; name a target_id", targetID))
+		return nil, "", ApiFailureBadRequestf(
+			"the saved default names an unknown target \"%s\"; name a target_id", targetID)
 	}
 	// A target whose runtime is not on this host is refused by name, with
 	// the reason, whether the caller named it or took it from the default.
@@ -709,7 +709,7 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 			case recorded != "":
 				return recorded, nil
 			}
-			return "", ApiFailureBadRequest(fmt.Sprintf("this session records no %s; name one in the request", field))
+			return "", ApiFailureBadRequestf("this session records no %s; name one in the request", field)
 		}
 		workspaceID, err := resolved(request.WorkspaceID, session.WorkspaceID, "workspace_id")
 		if err != nil {
@@ -961,10 +961,10 @@ func wikiSession(ctx context.Context, state *serverState, r *http.Request) (*Res
 	}
 	info, err := backend.WikiSession(ctx, wikiID)
 	if err != nil {
-		return nil, ApiFailureUnavailable(fmt.Sprintf("session history lookup failed: %v", err))
+		return nil, ApiFailureUnavailablef("session history lookup failed: %v", err)
 	}
 	if info == nil {
-		return nil, ApiFailureNotFound("no indexed session " + wikiID)
+		return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)
 	}
 	return JSONResponse(http.StatusOK, info), nil
 }
@@ -984,10 +984,10 @@ func wikiBrief(ctx context.Context, state *serverState, r *http.Request) (*Respo
 	maxChars := clampUsize(query.MaxChars, defaultBriefChars, 1, maxBriefChars)
 	markdown, err := backend.WikiBrief(ctx, wikiID, maxChars)
 	if err != nil {
-		return nil, ApiFailureUnavailable(fmt.Sprintf("session history briefing failed: %v", err))
+		return nil, ApiFailureUnavailablef("session history briefing failed: %v", err)
 	}
 	if markdown == nil {
-		return nil, ApiFailureNotFound("no indexed session " + wikiID)
+		return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)
 	}
 	return JSONResponse(http.StatusOK, WikiBriefResponse{Markdown: *markdown}), nil
 }
@@ -1008,10 +1008,10 @@ func wikiHits(ctx context.Context, state *serverState, r *http.Request) (*Respon
 	perMessageChars := clampUsize(query.PerMessageChars, defaultHitChars, 1, maxBriefChars)
 	transcript, err := backend.WikiHits(ctx, wikiID, query.Q, contextMessages, perMessageChars, query.UserOnly != nil && *query.UserOnly)
 	if err != nil {
-		return nil, ApiFailureUnavailable(fmt.Sprintf("session history transcript hits failed: %v", err))
+		return nil, ApiFailureUnavailablef("session history transcript hits failed: %v", err)
 	}
 	if transcript == nil {
-		return nil, ApiFailureNotFound("no indexed session " + wikiID)
+		return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)
 	}
 	return JSONResponse(http.StatusOK, transcript), nil
 }
@@ -1032,7 +1032,7 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 	direct := loopbackAuthenticated(state, r.Header)
 	includeRegistration := request.IncludeRegistration
 	if !direct && (includeRegistration || len(request.AdditionalMounts) > 0 || request.ResourceAllocation != nil) {
-		return nil, ApiFailureBadRequest("terminal wiki restore options require the direct daemon API")
+		return nil, ApiFailureBadRequestf("terminal wiki restore options require the direct daemon API")
 	}
 	resourceAllocation := request.ResourceAllocation
 	if !includeRegistration {
@@ -1069,10 +1069,10 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 		})
 		if err != nil {
 			slog.Warn("wiki restore failed", "wiki_id", wikiID, "error", err.Error())
-			return nil, ApiFailureUnavailable(fmt.Sprintf("restore failed: %v", err))
+			return nil, ApiFailureUnavailablef("restore failed: %v", err)
 		}
 		if restored == nil {
-			return nil, ApiFailureNotFound("no indexed session " + wikiID)
+			return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)
 		}
 		// Model and effort are applied once the harness is up, as on creation.
 		if err := backend.StartFollowup(ctx, restored.Session.ID, store.StartFollowup{

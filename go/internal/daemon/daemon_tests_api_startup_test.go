@@ -117,7 +117,15 @@ func TestAPIStartupOfAVanishedSessionIsMarkedFailed(t *testing.T) {
 		t.Fatalf("phases = %q, want %q", phases, want)
 	}
 	// Once the session row is gone, the pending input fails with the reason.
-	if err := store.DeleteSession("session-1"); err != nil {
+	// DeleteSession now removes a session's startup rows with it (6ed81667a),
+	// but a database written before that holds them for sessions that are
+	// gone, so the row is deleted here the way that database got there.
+	connection, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if _, err := connection.Exec("DELETE FROM sessions WHERE session_id='session-1'"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.FailUnavailableStartupGroups("session-1", "gone"); err != nil {
@@ -655,7 +663,7 @@ esac
 		Target:        nil,
 		Workspace:     nil,
 		LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("printf", []string{"dead"})),
-		ExitRecord:    &exitCommand,
+		ExitRecord:    &targets.WorkerExitRecordRead{Command: &exitCommand},
 		BinaryRefresh: nil,
 		LaunchRefresh: nil,
 		Restart:       targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("false", nil)),

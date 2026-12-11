@@ -12,7 +12,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,12 +31,12 @@ type historyClient struct {
 	stopped atomic.Bool
 	mu      sync.Mutex
 	// streams are the in-flight queries' connections by request id, so stop
-	// can end them (Unix only).
-	streams map[string]*net.UnixConn
+	// can end them.
+	streams map[string]net.Conn
 }
 
 func newHistoryClient(socket *string) *historyClient {
-	return &historyClient{socket: socket, streams: map[string]*net.UnixConn{}}
+	return &historyClient{socket: socket, streams: map[string]net.Conn{}}
 }
 
 func (c *historyClient) enabled() bool { return c.socket != nil }
@@ -48,11 +47,7 @@ func (c *historyClient) stop() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, stream := range c.streams {
-		// Shutting both directions down, rather than closing, wakes a reader
-		// blocked on the stream with end of input, as Rust's shutdown does.
-		readErr := stream.CloseRead()
-		writeErr := stream.CloseWrite()
-		if err := errors.Join(readErr, writeErr); err != nil {
+		if err := stream.Close(); err != nil {
 			slog.Debug("closing history connection", "error", err)
 		}
 	}
@@ -105,12 +100,8 @@ func (c *historyClient) call(params any) (any, bool, error) {
 	return value, result.IsError || daemonUnavailable, nil
 }
 
-// send forwards query to the worker and returns its result. Only Unix
-// workers have the socket.
+// send forwards query to the worker and returns its result.
 func (c *historyClient) send(query core.HistoryQuery) (core.HistoryResult, error) {
-	if runtime.GOOS == "windows" {
-		return core.HistoryResult{}, errors.New("history forwarding requires a supported worker socket")
-	}
 	if c.socket == nil {
 		return core.HistoryResult{}, errors.New("history tools are unavailable; resume with a current controller")
 	}
@@ -118,7 +109,7 @@ func (c *historyClient) send(query core.HistoryQuery) (core.HistoryResult, error
 	if err != nil {
 		return core.HistoryResult{}, err
 	}
-	stream, err := core.ConnectUnixStream(*c.socket)
+	stream, err := core.ConnectLocalStream(*c.socket)
 	if err != nil {
 		return core.HistoryResult{}, err
 	}
@@ -167,7 +158,7 @@ func (c *historyClient) send(query core.HistoryQuery) (core.HistoryResult, error
 
 // register records an in-flight query's stream so stop can end it, unless
 // the server is stopping or already has as many queries as a worker serves.
-func (c *historyClient) register(id string, stream *net.UnixConn) error {
+func (c *historyClient) register(id string, stream net.Conn) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.stopped.Load() {

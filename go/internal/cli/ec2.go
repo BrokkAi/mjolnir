@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ec2Args are the arguments of `mj ec2`.
@@ -229,6 +230,15 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 
 // runEc2 runs one `mj ec2` command as supervised blocking work.
 func runEc2(ctx context.Context, args ec2Args) error {
+	// The JSON of a create carries the reason of each refused attempt, which
+	// is the text of an error and is kept in the record, so a JSON command
+	// speaks English whatever the person's language is.
+	if create, ok := args.command.(ec2CommandCreate); ok && create.json {
+		speakEnglish()
+	}
+	if list, ok := args.command.(ec2CommandList); ok && list.json {
+		speakEnglish()
+	}
 	result, err := core.SpawnBlockingIn(ctx, func() error {
 		root := core.Ec2RecordsDir()
 		switch command := args.command.(type) {
@@ -244,7 +254,7 @@ func runEc2(ctx context.Context, args ec2Args) error {
 		panic(fmt.Sprintf("unknown ec2 command %T", args.command))
 	}).Join(ctx)
 	if err != nil {
-		return fmt.Errorf("EC2 provisioning task failed: %w", err)
+		return l10n.Errorf("EC2 provisioning task failed: %w", err)
 	}
 	return result
 }

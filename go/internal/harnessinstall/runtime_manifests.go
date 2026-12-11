@@ -177,7 +177,11 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 	var filename string
 	switch kind {
 	case "node":
-		filename = fmt.Sprintf("node-v%s-%s.tar.gz", core.NodeVersion, target)
+		extension := "tar.gz"
+		if strings.HasPrefix(target, "win-") {
+			extension = "zip"
+		}
+		filename = fmt.Sprintf("node-v%s-%s.%s", core.NodeVersion, target, extension)
 	case "kimi":
 		filename = target
 	case "grok":

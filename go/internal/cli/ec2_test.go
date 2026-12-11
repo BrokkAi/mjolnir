@@ -1438,7 +1438,7 @@ func TestBootstrapFailureWaitsForRunningAndDefersEipUntilCloudInitFinishes(t *te
 		return
 	}
 	fixture := ec2FixtureDirectory(t)
-	ec2WriteExecutable(t, filepath.Join(fixture, "bin", "cloud-init"), "#!/bin/sh\nexit 1\n")
+	core.InstallScriptOnlyFake(filepath.Join(fixture, "bin"), "cloud-init", "exit 1\n")
 	root := core.Ec2RecordsDir()
 	err := ec2TestMustFail(t, ec2Create(ec2TestCreateArgs(), root))
 	if !strings.Contains(err.Error(), "retained for inspection") {
@@ -1529,6 +1529,9 @@ func TestRefusedLaunchIsCleanedAndHistoryDoesNotBlockAnotherCreate(t *testing.T)
 // Hard-won: 0703826: an optional image-pull failure stranded a ready, billable VM.
 func TestSshSetupSelectsExistingServiceUnit(t *testing.T) {
 	setup, _, _ := strings.Cut(ec2SSHDScript, "# OpenSSH defaults (MaxSessions")
+	// The script runs on the EC2 host; here a POSIX shell stands in for it.
+	shell, err := core.POSIXShell()
+	check(t, err)
 	for _, test := range []struct {
 		available string
 		succeeds  bool
@@ -1536,7 +1539,7 @@ func TestSshSetupSelectsExistingServiceUnit(t *testing.T) {
 		directory := t.TempDir()
 		ec2WriteExecutable(t, filepath.Join(directory, "systemctl"),
 			"#!/bin/sh\nif [ \"$1\" = cat ]; then [ \"$2\" = \"$MJ_SSH_UNIT\" ]; else echo \"$*\" >> \"$MJ_SYSTEMCTL_LOG\"; fi\n")
-		command := ec2TestCommand("/bin/sh", []string{"-c", setup}, []string{
+		command := ec2TestCommand(shell, []string{"-c", setup}, []string{
 			"PATH=" + directory,
 			"MJ_SSH_UNIT=" + test.available,
 			"MJ_SYSTEMCTL_LOG=" + filepath.Join(directory, "calls"),

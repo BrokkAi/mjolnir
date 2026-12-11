@@ -279,7 +279,7 @@ func TestInterruptedCreateCannotBeRetriedAsAnOrphanAdoption(t *testing.T) {
 			core.HarnessKindCodex,
 			"project",
 			core.DefaultWorkspaceID,
-			core.TargetLocatorLocalBare{WorkerRoot: "/workers/0123456789abcdef0123456789abcdef"},
+			core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/0123456789abcdef0123456789abcdef")},
 		)
 		requireNoError(t, store.SaveNewSession(&record, nil, nil, false))
 		unfinished, err := adoptionUnfinished(&record, "local-bare")
@@ -310,7 +310,7 @@ func TestASessionThatCompletedItsHandshakeIsNotAdoptableAgain(t *testing.T) {
 		core.HarnessKindCodex,
 		"project",
 		core.DefaultWorkspaceID,
-		core.TargetLocatorLocalBare{WorkerRoot: "/workers/0123456789abcdef0123456789abcdef"},
+		core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/0123456789abcdef0123456789abcdef")},
 	)
 	native := "native-session"
 	record.NativeSessionID = &native

@@ -74,13 +74,15 @@ compiler. Each job packages every target of its system:
 | `brokk-mjolnir-vX.Y.Z-aarch64-unknown-linux-gnu.tar.gz` | Linux | the same |
 | `brokk-mjolnir-vX.Y.Z-x86_64-apple-darwin.tar.gz` | macOS | the same, and `mj-worker` |
 | `brokk-mjolnir-vX.Y.Z-aarch64-apple-darwin.tar.gz` | macOS | the same, and `mj-worker` |
-| `brokk-mjolnir-vX.Y.Z-x86_64-pc-windows-msvc.zip` | Windows | `mj.exe`, `mj-voice-worker.exe`, the two Linux `mj-worker-<triple>` |
+| `brokk-mjolnir-vX.Y.Z-x86_64-pc-windows-msvc.zip` | Windows | `mj.exe`, `mj-voice-worker.exe`, the two Linux `mj-worker-<triple>`, and `mj-worker.exe` |
 
 The four session workers are `mj-worker-x86_64-unknown-linux-musl`,
 `mj-worker-aarch64-unknown-linux-musl`, `mj-worker-x86_64-apple-darwin` and
-`mj-worker-aarch64-apple-darwin`. Every archive has one top-level directory
-named like the archive, with `README.md`, `LICENSE`, `licenses/` and
-`release-manifest.json`, and a `.sha256` sidecar beside it. The manifest names
+`mj-worker-aarch64-apple-darwin`; `mj-worker` on macOS and `mj-worker.exe` on
+Windows are the machine's own worker for local sessions. Every archive has one
+top-level directory named like the archive, with `README.md`, `LICENSE`,
+`licenses/` and `release-manifest.json`, and a `.sha256` sidecar beside it.
+The manifest names
 the tag, version, exact Git commit, target triple, payload paths, SHA-256
 digests and Unix modes. The archives are not signed or notarized; the
 installers and the update check clear the macOS quarantine attribute.

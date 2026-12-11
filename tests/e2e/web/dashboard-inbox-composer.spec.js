@@ -62,7 +62,7 @@ test.beforeEach(() => {
   server.log.length = 0;
 });
 
-test('inbox sorts newest-first, expands the full message, has no triage buttons and toggles AFK', async ({ browser }) => {
+test('inbox sorts newest-first, expands the full message, offers Open, Dismiss and Mute and toggles AFK', async ({ browser }) => {
   server.setSnapshot(
     snapshot({
       sessions: [
@@ -101,13 +101,13 @@ test('inbox sorts newest-first, expands the full message, has no triage buttons 
     expect(server.requests('GET', '/api/v1/sessions/n1/notification-message')).toHaveLength(1);
     expect(server.requests('GET', '/api/v1/sessions/n1/notification-message')[0].query.message_id).toBe('msg-n1');
 
-    // Activity is a pure feed: an ordinary card offers a way into the
-    // conversation, never Dismiss or Mute. Dismissing is a Decision Card's own
-    // answer (covered with the decision cards below).
+    // An Activity card is one session's notification: it offers a way into
+    // the conversation, and Dismiss and Mute for the notification itself. None
+    // of them acts until it is pressed.
     for (const card of [cards.nth(0), cards.nth(1)]) {
       await expect(card.getByRole('button', { name: 'Open conversation' })).toBeVisible();
-      await expect(card.getByRole('button', { name: 'Dismiss' })).toHaveCount(0);
-      await expect(card.getByRole('button', { name: /^(Mute|Unmute)$/ })).toHaveCount(0);
+      await expect(card.getByRole('button', { name: 'Dismiss' })).toBeVisible();
+      await expect(card.getByRole('button', { name: /^(Mute|Unmute)$/ })).toBeVisible();
     }
     expect(postedActions(server).filter(body => body.action === 'dismiss-notification')).toHaveLength(0);
 

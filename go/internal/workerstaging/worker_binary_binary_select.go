@@ -250,6 +250,9 @@ func materializeWorkerSource(source WorkerBinaryAvailability) (string, error) {
 }
 
 func TargetPlatform(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (targets.TargetPlatform, error) {
+	if locator.Kind == core.TargetsTargetLocatorLocalBare {
+		return targets.LocalPlatform()
+	}
 	return probePlatform(executor, targets.PlatformProbe(locator))
 }
 

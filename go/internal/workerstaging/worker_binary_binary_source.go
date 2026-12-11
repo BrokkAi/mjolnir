@@ -131,16 +131,27 @@ func WorkerSiblingNames(controller string) []string {
 	return names
 }
 
+// nativeWorkerName is the file name of the worker built or packaged for this
+// machine beside `mj`: `mj-worker`, or `mj-worker.exe` on Windows, as
+// go/scripts/build.sh writes it into go/bin and the release archive carries
+// it.
+func nativeWorkerName() string {
+	if runtime.GOOS == "windows" {
+		return "mj-worker.exe"
+	}
+	return "mj-worker"
+}
+
 // SelectNativeWorker: a local-bare session runs on the controller host, so
 // it may use the native worker built or packaged beside `mj`. Managed
-// targets never consider this name because a macOS or glibc binary is not
-// portable into Linux targets. False when there is none.
+// targets never consider this name because a macOS, glibc or Windows binary
+// is not portable into Linux targets. False when there is none.
 func SelectNativeWorker(controller string, isFile func(path string) bool) (path string, source string, ok bool) {
 	directory, ok := pathParent(controller)
 	if !ok {
 		return "", "", false
 	}
-	worker := pathJoin(directory, "mj-worker")
+	worker := pathJoin(directory, nativeWorkerName())
 	if isFile(worker) {
 		return worker, "native worker beside mj", true
 	}
@@ -255,6 +266,8 @@ func (r WorkerBinaryRequirement) Triple(arch string) string {
 		return arch + "-pc-windows-msvc"
 	case r == WorkerBinaryRequirementLocalHost && runtime.GOOS == "darwin":
 		return arch + "-apple-darwin"
+	case r == WorkerBinaryRequirementLocalHost && runtime.GOOS == "windows":
+		return arch + "-pc-windows-msvc"
 	}
 	return arch + "-unknown-linux-musl"
 }
@@ -350,7 +363,7 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 				pinned = WorkerBinarySourceResult{Availability: WorkerBinaryAvailabilityLocal{Path: outcome.cached, Source: availability.Source}}
 			} else {
 				message := fmt.Sprintf("pin worker source %s for %s (%s): %s", availability.Path, arch, requirement, outcome.err)
-				slog.Warn(message, "arch", arch, "requirement", string(requirement), "error", message)
+				slog.Warn("worker source unavailable", "arch", arch, "requirement", string(requirement), "error", message)
 				pinned = WorkerBinarySourceResult{Error: message}
 			}
 		case WorkerBinaryAvailabilityRemote:
@@ -1164,7 +1177,7 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 	if local.Source != workerBinaryOverrideSource && local.Source != pinnedWorkerCacheSource {
 		recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, path)
 	}
-	slog.Info("re-resolved a worker source the daemon could not pin at startup",
+	slog.Debug("re-resolved a worker source the daemon could not pin at startup",
 		"arch", arch, "requirement", string(requirement), "source", local.Source)
 	return WorkerBinaryAvailabilityLocal{Path: path, Source: local.Source}, nil
 }
@@ -1194,7 +1207,7 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 			return false
 		}
 		if err := verify(path); err != nil {
-			slog.Warn("skipping incompatible worker source", "path", path, "error", err.Error())
+			slog.Debug("skipping incompatible worker source", "path", path, "error", err.Error())
 			rejected = append(rejected, err.Error())
 			return false
 		}

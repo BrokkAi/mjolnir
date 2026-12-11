@@ -128,7 +128,7 @@ func (c *checkpointWorkerUpgradeContext) Unwrap() []error {
 
 func checkpointWorkerUpgradeError(errorArg error, checkpointing bool) error {
 	if checkpointing {
-		return core.RefusalPrecondition(
+		return core.RefusalPreconditionf(
 			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
 		).Wrap(&checkpointWorkerUpgradeContext{source: errorArg})
 	}
@@ -1676,7 +1676,7 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 	for index := range preflight.Operations {
 		operation := &preflight.Operations[index]
 		if !consent.AbortOperations.Covers(operation) {
-			return nil, core.RefusalPrecondition(fmt.Sprintf("in-progress %s requires `--abort-operation` consent before suspending", operation.Kind))
+			return nil, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", operation.Kind)
 		}
 	}
 	var uncoveredPaths []string
@@ -1854,7 +1854,7 @@ func (c *Controller) ensureSuspendTargetRunning(ctx context.Context, admission *
 		return err
 	}
 	if recovered && outcome == core.TargetRecoveryOutcomeMissing {
-		return core.RefusalPrecondition("The retained suspend target is missing. Resume the session to recover its runtime.")
+		return core.RefusalPreconditionf("The retained suspend target is missing. Resume the session to recover its runtime.")
 	}
 	return nil
 }
@@ -2159,9 +2159,9 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			}
 			failure := preflightErr
 			if legacyClosingIntent {
-				failure = core.RefusalPrecondition(fmt.Sprintf(
+				failure = core.RefusalPreconditionf(
 					"suspend requested before the upgrade needs consent: %s", alternateErrorText(preflightErr),
-				))
+				)
 			}
 			if previous.State == core.SessionStateClosing {
 				record := c.State.Sessions.GetMut(sessionID)
@@ -2823,9 +2823,9 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		// Only a worker proved dead, whose own exit record says its
 		// harness could not open the session, is started again here.
 		// Anything else keeps its target and checkpoint untouched.
-		var failure *core.WorkerHarnessStartupFailure
-		if probe != nil && len(probe.Pids) == 0 && sessionruntime.WorkerConnectNeedsRestart(connectErr) && probe.Exit != nil {
-			failure = probe.Exit.HarnessFailedToOpen()
+		failure := suspensionReopenFailure(probe, connectErr)
+		if failure == nil && probe != nil && probe.Holder != "" {
+			return false, withLifecycleFailureReason(fmt.Errorf("cannot tell this launch's records from a previous launch's; destroy the session if it cannot be recovered: %w", connectErr), sessiontypes.LifecycleFailureReasonWorkerContact)
 		}
 		if failure == nil {
 			return false, withLifecycleFailureReason(
@@ -2977,6 +2977,14 @@ func (c *Controller) reopenClosingRelayWithoutHarness(ctx context.Context, admis
 	return adoptRestartedCheckpointRelay(ctx, admission, sessionID, manager, connection)
 }
 
+// suspensionReopenFailure requires launch-bound evidence before reopening.
+func suspensionReopenFailure(probe *workerstaging.WorkerProbe, connectErr error) *core.WorkerHarnessStartupFailure {
+	if probe == nil || probe.Holder != "" || probe.Alive() || !sessionruntime.WorkerConnectNeedsRestart(connectErr) || probe.Exit == nil {
+		return nil
+	}
+	return probe.Exit.HarnessFailedToOpen()
+}
+
 // A missing socket does not establish worker death or a safe checkpoint
 // cut. Gather its own records and process state without changing either,
 // and return them for the caller to judge.
@@ -2993,6 +3001,9 @@ func (c *Controller) diagnoseSuspensionWorker(ctx context.Context, sessionID str
 	if err != nil {
 		slog.Warn("suspension failure worker diagnostic was unavailable; worker state remains unknown",
 			"session_id", sessionID, "phase", phase, "error", alternateErrorText(err))
+		if workerstaging.WindowsHost(&backend) != nil {
+			return &workerstaging.WorkerProbe{Holder: "unknown", EvidenceError: err.Error()}
+		}
 		return nil
 	}
 	step, _ := probe.Step()
@@ -3175,7 +3186,7 @@ func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID stri
 	case restoreSourceNone:
 	}
 	if !hasVerifiedSource && !confirmNoCheckpoint {
-		return nil, cloneRetirementPrerequisiteNone, core.RefusalPrecondition(
+		return nil, cloneRetirementPrerequisiteNone, core.RefusalPreconditionf(
 			"No verified checkpoint exists for this session; suspending without a checkpoint cannot be resumed. Confirm explicitly (CLI: pass --yes) to proceed.",
 		)
 	}
@@ -3897,9 +3908,9 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 		return finishRetiredSessionDestroy(id)
 	}()
 	if destroyed != nil {
-		return core.RefusalPrecondition(fmt.Sprintf(
+		return core.RefusalPreconditionf(
 			"Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.", id, sessionID,
-		)).Wrap(destroyed)
+		).Wrap(destroyed)
 	}
 	return nil
 }
@@ -4230,6 +4241,10 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 	projectDirectory := *session.ProjectDirectory
 	template, ok := c.Config.Targets[session.TargetTemplateID]
 	if !ok {
+		return nil
+	}
+	// A Windows session runs in the attached checkout and never wrote one.
+	if template.HostOS().IsWindows() {
 		return nil
 	}
 	switch template := template.(type) {

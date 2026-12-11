@@ -569,6 +569,7 @@ func (c *HttpDaemonClient) ImportSessionObserved(
 			}
 			request.Header.Set("Content-Type", "application/octet-stream")
 			endpoint.authorize(request)
+			SetAcceptLanguage(request)
 			type sent struct {
 				response *http.Response
 				err      error

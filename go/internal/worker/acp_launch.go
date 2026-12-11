@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 	"weak"
 
@@ -232,7 +233,8 @@ func NewReviewerMcpServer(server core.ReviewMcpServer) ReviewerMcpServer {
 // LaunchSpec is everything one ACP runtime needs to start and restart its
 // bridge.
 type LaunchSpec struct {
-	LoginIdentity *ClaudeLoginIdentity
+	guardianReviewTimeout time.Duration
+	LoginIdentity         *ClaudeLoginIdentity
 	// OperatorAway is live availability shared with the worker control
 	// connection.
 	OperatorAway        *OperatorAway
@@ -387,7 +389,7 @@ func stdioMCPServer(server schema.McpServerStdio) schema.McpServer {
 }
 
 func projectHistoryMCP(spec *LaunchSpec) []schema.McpServer {
-	if !supportsWorkerIntegrations() {
+	if !workerIntegrationRegistrationsReady() {
 		return nil
 	}
 	memory := spec.ProjectMemory
@@ -1172,4 +1174,11 @@ type ContextReset struct {
 	RequestID string
 	Selectors [][2]string
 	Mode      *string
+}
+
+func durationOr(value, fallback time.Duration) time.Duration {
+	if value == 0 {
+		return fallback
+	}
+	return value
 }

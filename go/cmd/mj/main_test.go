@@ -63,6 +63,11 @@ var receiverSupervisor func() int
 // (mj_core::enable_test_fixtures_on_startup!) and removes the executable the
 // tests built.
 func TestMain(m *testing.M) {
+	// Installed as a harness's program, this binary is the stand-in harness
+	// a session's worker starts (stand_in_harness_test.go); it runs no test.
+	if runningAsStandInHarness() {
+		os.Exit(serveStandInHarness(os.Stdin, os.Stdout))
+	}
 	// The receiver supervisor is this binary in another role (see
 	// migrate_receiver_unix_test.go); it runs no test.
 	if os.Getenv("MJ_TEST_RECEIVER_SUPERVISOR") == "1" && receiverSupervisor != nil {

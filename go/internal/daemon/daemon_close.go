@@ -99,7 +99,7 @@ func acquireSuspendBlockerLease(ctx context.Context, runtimeArg *RuntimeState, s
 		if parent {
 			return core.RefusalPrecondition(errorChainText(err))
 		}
-		return core.RefusalPrecondition(fmt.Sprintf("Cannot fix suspend blockers while sub-agent %s (%s) is running: %s", record.Title, sessionID, errorChainText(err)))
+		return core.RefusalPreconditionf("Cannot fix suspend blockers while sub-agent %s (%s) is running: %s", record.Title, sessionID, errorChainText(err))
 	}
 	role := core.FenceRoleBorrower
 	if parent {
@@ -128,15 +128,15 @@ func acquireSuspendBlockerLease(ctx context.Context, runtimeArg *RuntimeState, s
 	}
 	if notFenceable, isNotFenceable := fenceRefusal.(core.FenceRefusalNotFenceable); isNotFenceable && record != nil {
 		if parent {
-			return controller.IdleWorkspaceLease{}, false, core.RefusalPrecondition(fmt.Sprintf(
+			return controller.IdleWorkspaceLease{}, false, core.RefusalPreconditionf(
 				"Session must be running (idle) or parked to fix suspend blockers (current state: %s).",
-				sessionStateVariantName(notFenceable.State)))
+				sessionStateVariantName(notFenceable.State))
 		}
-		return controller.IdleWorkspaceLease{}, false, core.RefusalPrecondition(fmt.Sprintf(
+		return controller.IdleWorkspaceLease{}, false, core.RefusalPreconditionf(
 			"Cannot fix suspend blockers while sub-agent %s (%s) is %s.",
-			record.Title, sessionID, sessionStateVariantName(notFenceable.State)))
+			record.Title, sessionID, sessionStateVariantName(notFenceable.State))
 	}
-	return controller.IdleWorkspaceLease{}, false, core.RefusalPrecondition("unknown session")
+	return controller.IdleWorkspaceLease{}, false, core.RefusalPreconditionf("unknown session")
 }
 
 // InProgressCloseKind is the close intent in progress for the session.
@@ -214,7 +214,7 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 	defer work.Release()
 	admission, refusal := r.sessionGate().TryEnterForeground(sessionID, "resolve suspend blockers", core.LifecycleOriginPerson)
 	if refusal != nil {
-		return core.ResolveSuspendBlockersResponse{}, core.RefusalPrecondition("Session is busy: " + strings.Join(refusal.Holders, ", "))
+		return core.ResolveSuspendBlockersResponse{}, core.RefusalPreconditionf("Session is busy: %s", strings.Join(refusal.Holders, ", "))
 	}
 	// Foreground admissions stay alive across remediation so a borrower
 	// cannot unpark or start a turn underneath the checkout edit.
@@ -229,10 +229,10 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 	// start while we scan borrowers and mutate the checkout.
 	borrowerGate := r.borrowerRegistrationGate(sessionID)
 	if borrowerGate == nil {
-		return core.ResolveSuspendBlockersResponse{}, core.RefusalPrecondition("unknown session")
+		return core.ResolveSuspendBlockersResponse{}, core.RefusalPreconditionf("unknown session")
 	}
 	if _, acquired := borrowerGate.TryLock(); !acquired {
-		return core.ResolveSuspendBlockersResponse{}, core.RefusalPrecondition("Cannot fix suspend blockers while a sub-agent is starting on this workspace.")
+		return core.ResolveSuspendBlockersResponse{}, core.RefusalPreconditionf("Cannot fix suspend blockers while a sub-agent is starting on this workspace.")
 	}
 	defer borrowerGate.Unlock()
 	// Sync durable registrations committed just before we took the
@@ -263,7 +263,7 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 		state := &owner.controller().State
 		ownerRecord, err := state.WorkspaceOwner(sessionID)
 		if err != nil {
-			return fenceSet{err: core.RefusalPrecondition("unknown session")}
+			return fenceSet{err: core.RefusalPreconditionf("unknown session")}
 		}
 		ownerID := ownerRecord.ID
 		durable := core.WorkspaceDurableOfOwner(state, ownerID, ownerID, math.MaxInt)
@@ -290,8 +290,8 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 			for _, queued := range batch {
 				queued.admission.Release()
 			}
-			return core.ResolveSuspendBlockersResponse{}, core.RefusalPrecondition(fmt.Sprintf(
-				"Cannot fix suspend blockers while sub-agent %s (%s) is busy: %s", label, borrowerID, strings.Join(refusal.Holders, ", ")))
+			return core.ResolveSuspendBlockersResponse{}, core.RefusalPreconditionf(
+				"Cannot fix suspend blockers while sub-agent %s (%s) is busy: %s", label, borrowerID, strings.Join(refusal.Holders, ", "))
 		}
 		// Read borrower state only after holding its foreground admission
 		// so concurrent lifecycle transitions cannot race with the check.
@@ -597,14 +597,14 @@ func (r *RuntimeState) suspendRefusedByQueuedWork(ctx context.Context, sessionID
 		return err
 	}
 	if pending {
-		return core.RefusalPrecondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
+		return core.RefusalPreconditionf("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
 	}
 	undelivered, err := blocking(ctx, func() (bool, error) { return store.SessionHasUndeliveredMailboxEvents(sessionID) })
 	if err != nil {
 		return err
 	}
 	if undelivered {
-		return core.RefusalPrecondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
+		return core.RefusalPreconditionf("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
 	}
 	return nil
 }
@@ -1092,7 +1092,7 @@ func (r *RuntimeState) suspendOwnedChildren(ctx context.Context, sessionID strin
 			return struct{}{}
 		})
 	if len(failures) > 0 {
-		r.pushPublicNotice(sessionID, fmt.Sprintf("Some child sessions could not suspend. %s", strings.Join(failures, "; ")))
+		r.pushPublicNoticef(sessionID, "Some child sessions could not suspend. %s", strings.Join(failures, "; "))
 	}
 	return nil
 }
@@ -1579,7 +1579,7 @@ func (r *RuntimeState) startDeferredCleanup(ctx context.Context, sessionID strin
 		defer channel.Close()
 		if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
 			slog.Warn("deferred Podman cleanup failed", "session_id", sessionID, "error", errorChainText(err))
-			state.pushNotice(sessionID, "Container storage cleanup failed; the stopped session retains its target for retry.")
+			state.pushNoticef(sessionID, "Container storage cleanup failed; the stopped session retains its target for retry.")
 		}
 		state.removeCompletedLifecycle(channel)
 	})
@@ -1682,7 +1682,7 @@ func (r *RuntimeState) resumeRetainedCleanups(ctx context.Context) {
 		if err != nil {
 			if !isUpgradeHandoffRefusal(err) {
 				slog.Warn("could not resume deferred Podman cleanup", "session_id", sessionID, "error", errorChainText(err))
-				r.pushNotice(sessionID, fmt.Sprintf("Could not resume container storage cleanup: %s", errorChainText(err)))
+				r.pushNoticef(sessionID, "Could not resume container storage cleanup: %s", errorChainText(err))
 			}
 			continue
 		}

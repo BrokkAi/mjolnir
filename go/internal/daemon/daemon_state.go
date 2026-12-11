@@ -1598,13 +1598,21 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 	return ordinal, true, nil
 }
 
+func logPromptHistoryFailure(sessionID string, err error) {
+	if errors.Is(err, context.Canceled) || core.IsRuntimeShuttingDown(err) || isUpgradeHandoffRefusal(err) {
+		slog.Debug("prompt history recording was interrupted", "session_id", sessionID, "error", err)
+		return
+	}
+	slog.Error("prompt history could not be stored", "session_id", sessionID, "error", err)
+}
+
 func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error) {
 	if historyText != nil {
 		text := *historyText
 		if _, err := blocking(ctx, func() (struct{}, error) {
 			return struct{}{}, store.RecordUserPrompt(sessionID, commandID, text)
 		}); err != nil {
-			slog.Warn("prompt history could not be stored", "session_id", sessionID, "error", errorChainText(err))
+			logPromptHistoryFailure(sessionID, err)
 		}
 	}
 	var priorOrdinal uint64
@@ -1629,7 +1637,7 @@ func (r *RuntimeState) submitStartupPrompt(ctx context.Context, sessionID string
 	if _, err := blocking(ctx, func() (struct{}, error) {
 		return struct{}{}, store.RecordUserPrompt(sessionID, commandID, text)
 	}); err != nil {
-		slog.Warn("the queued prompt's history could not be stored", "session_id", sessionID, "error", errorChainText(err))
+		logPromptHistoryFailure(sessionID, err)
 	}
 	blocks := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}}
 	if prompt != nil {
@@ -1791,7 +1799,7 @@ func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, grou
 		}
 	}
 	slog.Warn("session startup failed", "session_id", sessionID, "reason", reason)
-	r.pushNotice(sessionID, fmt.Sprintf("Session startup failed: %s", reason))
+	r.pushNoticef(sessionID, "Session startup failed: %s", reason)
 	return true, nil
 }
 
@@ -1815,7 +1823,7 @@ func (r *RuntimeState) returnStartupPromptToDraft(ctx context.Context, sessionID
 		return err
 	}
 	r.publishRevision()
-	r.pushNotice(sessionID, fmt.Sprintf("A queued prompt was refused and returned to your draft: %s", reason))
+	r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", reason)
 	return nil
 }
 
@@ -1839,7 +1847,7 @@ func (r *RuntimeState) failStartupQueue(ctx context.Context, sessionID string, r
 	if !changed {
 		return
 	}
-	r.pushNotice(sessionID, fmt.Sprintf("Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason))
+	r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason)
 	slog.Warn("durable startup delivery paused", "session_id", sessionID, "reason", reason)
 }
 

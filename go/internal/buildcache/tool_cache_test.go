@@ -5,6 +5,7 @@ package buildcache
 import (
 	"encoding/json"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -79,8 +80,57 @@ func configWithLocalMachine(settings core.TargetBuildCache) core.Config {
 }
 
 // Hard-won: #1330: bare sessions on a Mac got no native build caches or mbx launchers.
+// It runs for each placement of the Mac this host has: this machine, which only
+// a Mac is, and an SSH Mac, which every controller can reach.
 func TestAMacPreparesNativeCachesForBareSessionsButNotContainers(t *testing.T) {
-	requireUnix(t)
+	t.Run("ssh", func(t *testing.T) {
+		config := core.DefaultConfig().WithLocalTargets()
+		for id, text := range map[string]string{
+			"mac-bare":   `{"kind": "ssh-bare", "host": "mac.test", "user": "builder", "permissions": "yolo"}`,
+			"mac-docker": `{"kind": "ssh-docker", "host": "mac.test", "user": "builder", "image": "fixture"}`,
+		} {
+			template, err := core.UnmarshalTargetTemplateJSON([]byte(text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.Targets[id] = template
+		}
+		mac := func() *remoteHost {
+			return &remoteHost{platform: "Darwin arm64", home: "/Users/builder", filesystems: [2]string{"apfs", "apfs"}}
+		}
+
+		bare := mac()
+		var mounts []core.AdditionalMount
+		placement := ToolCachePrepare(&config, "mac-bare", &mounts, bare.executor(t))
+		if placement == nil {
+			t.Fatalf("a bare session on a Mac prepares native caches: %q", bare.notices)
+		}
+		if placement.Directory != "/Users/builder/.cache/mjolnir/build" {
+			t.Fatalf("directory = %s", placement.Directory)
+		}
+		if len(mounts) != 0 {
+			t.Fatalf("a bare session mounts nothing: %v", mounts)
+		}
+
+		// Its containers run Linux in a VM that these host paths do not describe.
+		container := mac()
+		if ToolCachePrepare(&config, "mac-docker", &mounts, container.executor(t)) != nil {
+			t.Fatal("a container on a Mac must not get native caches")
+		}
+		if len(mounts) != 0 {
+			t.Fatalf("mounts = %v", mounts)
+		}
+		if got := container.purposes(); !slices.Equal(got, []string{"detect build cache host platform and home"}) {
+			t.Fatalf("asked = %v", got)
+		}
+	})
+	t.Run("local", testALocalMacPreparesNativeCachesForBareSessionsButNotContainers)
+}
+
+func testALocalMacPreparesNativeCachesForBareSessionsButNotContainers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: plays this machine as a Mac with a local bare session, which a Windows controller's own machine does not run")
+	}
 	config := configWithLocalMachine(core.TargetBuildCache{ToolsDirectory: stringPointer("/cache/native")})
 
 	bare := &macHost{}
@@ -110,7 +160,7 @@ func TestAMacPreparesNativeCachesForBareSessionsButNotContainers(t *testing.T) {
 }
 
 func TestFailedCachePreparationCannotPublishAPartialMountSet(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	skipLocalLinuxCacheHostOnWindows(t)
 	settings := core.TargetBuildCache{ToolsDirectory: stringPointer("/cache/native")}
 	config := configWithLocalMachine(settings)
 	encodedSettings, err := json.Marshal(settings)
@@ -142,6 +192,8 @@ func TestFailedCachePreparationCannotPublishAPartialMountSet(t *testing.T) {
 // remoteHost is an SSH host that answers each kind of command by its purpose
 // and keeps the remote command lines it was given.
 type remoteHost struct {
+	// platform and home are what the host reports, by default a Linux host's.
+	platform, home string
 	// filesystems are those of the cache directory and of `.nx`, in that
 	// order.
 	filesystems [2]string
@@ -176,9 +228,13 @@ func (r *remoteHost) executor(t *testing.T) *funcExecutor {
 			var stdout []byte
 			switch command.Purpose {
 			case "detect build cache host platform and home":
+				platform, home := r.platform, r.home
+				if platform == "" {
+					platform, home = "Linux x86_64", "/home/builder"
+				}
 				stdout = targets.SSHPodmanProbeFixture([]targets.ProbeFixture{
-					{Name: "platform", Status: 0, Stdout: "Linux x86_64", Stderr: ""},
-					{Name: "home", Status: 0, Stdout: "/home/builder", Stderr: ""},
+					{Name: "platform", Status: 0, Stdout: platform, Stderr: ""},
+					{Name: "home", Status: 0, Stdout: home, Stderr: ""},
 				})
 			case "create shared native build cache":
 			case "probe mount source filesystem":
@@ -209,7 +265,6 @@ func remoteConfig(t *testing.T) core.Config {
 }
 
 func TestAnSSHHostPreparesBothNativeCachesInThreeRoundTrips(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	host := &remoteHost{filesystems: [2]string{"ext4", "xfs"}}
 	var mounts []core.AdditionalMount
 	config := remoteConfig(t)
@@ -243,7 +298,6 @@ func TestAnSSHHostPreparesBothNativeCachesInThreeRoundTrips(t *testing.T) {
 }
 
 func TestANetworkFilesystemUnderEitherDirectoryOrAnOverlappingMountRefusesBeforeAnyMount(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	// The second directory's filesystem is the one that is refused.
 	host := &remoteHost{filesystems: [2]string{"ext4", "nfs"}}
 	var mounts []core.AdditionalMount

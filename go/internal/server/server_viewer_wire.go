@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -184,8 +185,8 @@ func serdeObject(value any, what string) (jsonvalue.Object, error) {
 
 // wireSnapshot is the whole projection for a browser: metadata, then the
 // session rows with their interned values.
-func wireSnapshot(snapshot *ViewerSnapshot, cursor *wiretypes.RuntimeCursor, serverTimeMs int64) (jsonvalue.Object, error) {
-	top, err := wireMetadata(snapshot, serverTimeMs)
+func wireSnapshot(snapshot *ViewerSnapshot, cursor *wiretypes.RuntimeCursor, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
+	top, err := wireMetadata(snapshot, serverTimeMs, language)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +211,9 @@ func wireSnapshot(snapshot *ViewerSnapshot, cursor *wiretypes.RuntimeCursor, ser
 }
 
 // wireMetadata is the snapshot's metadata members as an ordered object.
-func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Object, error) {
+//
+// The notices are worded in language, the language of the browser it is for.
+func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
 	return serdeObject(snapshotMetadata{
 		OperatorAway:            snapshot.OperatorAway,
 		OperatorAwayRevision:    snapshot.OperatorAwayRevision,
@@ -234,7 +237,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Objec
 		ReviewConfig:            snapshot.ReviewConfig,
 		Capacity:                snapshot.Capacity,
 		LaunchFailures:          snapshot.LaunchFailures,
-		Notices:                 snapshot.Notices,
+		Notices:                 wiretypes.NoticesIn(snapshot.Notices, language),
 	}, "viewer metadata")
 }
 

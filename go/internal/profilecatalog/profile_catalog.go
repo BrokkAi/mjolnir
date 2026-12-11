@@ -463,7 +463,7 @@ func (in *inner) reportProbe(key cacheKey, failure *attemptError) {
 	if failure == nil {
 		if _, ongoing := in.reportedFailures[key]; ongoing {
 			delete(in.reportedFailures, key)
-			slog.Info("profile discovery recovered", "profile", profile, "harness", harness, "model", debugModel(key))
+			slog.Info("profile discovery recovered", "profile_id", profile, "harness", harness, "model", debugModel(key))
 		}
 		return
 	}
@@ -471,11 +471,11 @@ func (in *inner) reportProbe(key cacheKey, failure *attemptError) {
 	in.reportedFailures[key] = failure.retryable
 	switch {
 	case reported && previous == failure.retryable:
-		slog.Debug("profile discovery still failing", "profile", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
+		slog.Debug("profile discovery still failing", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
 	case failure.retryable:
-		slog.Warn("profile discovery failed", "profile", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
+		slog.Warn("profile discovery failed", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
 	default:
-		slog.Info("profile capabilities stay unknown", "profile", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
+		slog.Info("profile capabilities stay unknown", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
 	}
 }
 
@@ -861,10 +861,10 @@ func (c *ProfileCatalog) upgradeLegacyReview(ctx context.Context, attempt int) e
 		result := results[index]
 		switch {
 		case result.timedOut:
-			slog.Warn("profile discovery timed out during legacy review upgrade", "profile", id)
+			slog.Warn("profile discovery timed out during legacy review upgrade", "profile_id", id)
 			omitted = append(omitted, id)
 		case result.err != nil:
-			slog.Warn("profile discovery failed during legacy review upgrade", "profile", id, "error", result.err.Error())
+			slog.Warn("profile discovery failed during legacy review upgrade", "profile_id", id, "error", result.err.Error())
 			omitted = append(omitted, id)
 		default:
 			available = append(available, accounts.AvailableProfile{ID: id, Choices: result.choices})
@@ -951,7 +951,7 @@ func (c *ProfileCatalog) upgradeLegacyReview(ctx context.Context, attempt int) e
 	if wrote {
 		if disableAuto {
 			message := "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review."
-			slog.Warn(message)
+			slog.Warn("automatic code review was turned off; no profile offers a supported model")
 			if notice := c.currentNotice(); notice != nil {
 				notice(message)
 			}
@@ -1958,14 +1958,18 @@ func failedEntryError(message string, refusal *core.Refusal, retryAt *time.Time,
 	if refusal == nil {
 		return errors.New(text)
 	}
-	var kept core.Refusal
-	switch refusal.Kind() {
-	case core.RefusalKindPrecondition:
-		kept = core.RefusalPrecondition(text)
-	case core.RefusalKindUnusable:
-		kept = core.RefusalUnusable(text)
-	default:
-		panic(fmt.Sprintf("unclassified refusal kind %d", refusal.Kind()))
+	// A refusal nothing was added to keeps its words, so each client reads it in
+	// its own language; one with the cached-failure note is English.
+	kept := *refusal
+	if text != base {
+		switch refusal.Kind() {
+		case core.RefusalKindPrecondition:
+			kept = core.RefusalPrecondition(text)
+		case core.RefusalKindUnusable:
+			kept = core.RefusalUnusable(text)
+		default:
+			panic(fmt.Sprintf("unclassified refusal kind %d", refusal.Kind()))
+		}
 	}
 	if code, ok := refusal.Code(); ok {
 		kept = kept.WithCode(code)

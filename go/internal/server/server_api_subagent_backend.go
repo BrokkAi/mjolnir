@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -82,6 +83,8 @@ type SubagentBackend interface {
 	PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error)
 	StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error)
 	PushNotice(sessionID, message string)
+	// PushNoticef is PushNotice for a notice each client's language words.
+	PushNoticef(sessionID string, format l10n.Text, args ...any)
 	// ProfileLoginErrors are the current login failures from the daemon's
 	// publication; memory only.
 	ProfileLoginErrors() (map[string]string, error)
@@ -374,7 +377,7 @@ func (SubagentBackendDefaults) SuspendPreflight(ctx context.Context, sessionID s
 }
 
 func (SubagentBackendDefaults) PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error) {
-	return InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure]{}, ApiFailureUnavailable("the controller is unavailable")
+	return InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure]{}, ApiFailureUnavailablef("the controller is unavailable")
 }
 
 func (SubagentBackendDefaults) StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error) {
@@ -382,6 +385,8 @@ func (SubagentBackendDefaults) StopBackgroundTask(ctx context.Context, sessionID
 }
 
 func (SubagentBackendDefaults) PushNotice(sessionID, message string) {}
+
+func (SubagentBackendDefaults) PushNoticef(sessionID string, format l10n.Text, args ...any) {}
 
 func (SubagentBackendDefaults) ProfileLoginErrors() (map[string]string, error) {
 	return map[string]string{}, nil
@@ -505,11 +510,11 @@ func (SubagentBackendDefaults) CreateWorkspace(ctx context.Context, name string)
 func (SubagentBackendDefaults) RefreshWorkspaces(ctx context.Context) error { return nil }
 
 func (SubagentBackendDefaults) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	return ApiFailureUnavailable("workspace close is unavailable")
+	return ApiFailureUnavailablef("workspace close is unavailable")
 }
 
 func (SubagentBackendDefaults) CancelWorkspaceClose(id string) error {
-	return ApiFailureUnavailable("workspace close cancellation is unavailable")
+	return ApiFailureUnavailablef("workspace close cancellation is unavailable")
 }
 
 func (SubagentBackendDefaults) ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error) {
@@ -693,7 +698,7 @@ func DefaultPromptWithID(ctx context.Context, backend SubagentBackend, sessionID
 // has none.
 func backend(state *serverState) (SubagentBackend, error) {
 	if state.subagent == nil {
-		return nil, ApiFailureUnavailable("this server has no subagent backend installed")
+		return nil, ApiFailureUnavailablef("this server has no subagent backend installed")
 	}
 	return state.subagent, nil
 }

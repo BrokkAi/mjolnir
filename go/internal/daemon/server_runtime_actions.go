@@ -84,6 +84,9 @@ func recordUserPrompt(ctx context.Context, sessionID string, commandID string, t
 	}).Join(ctx)
 	var message string
 	switch {
+	case errors.Is(joinErr, context.Canceled) || core.IsRuntimeShuttingDown(joinErr):
+		slog.Debug("prompt history recording was interrupted", "session_id", sessionID, "error", joinErr)
+		return
 	case joinErr != nil:
 		message = fmt.Sprintf("the history task failed: %v", joinErr)
 	case recorded != nil:
@@ -91,7 +94,7 @@ func recordUserPrompt(ctx context.Context, sessionID string, commandID string, t
 	default:
 		return
 	}
-	slog.Warn("prompt history could not be stored", "error", message, "session_id", sessionID)
+	slog.Error("prompt history could not be stored", "error", message, "session_id", sessionID)
 }
 
 func preparePhonePrompt(text string, images []server.ViewerPromptImage, files []core.FileAttachmentRef) ([]schema.ContentBlock, string, error) {
@@ -159,9 +162,9 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			// Both are preconditions the caller can fix, so each says
 			// so in its own words rather than becoming a generic 500.
 			case 0:
-				return core.RefusalPrecondition("this instance has no workspace yet; create one before starting a session")
+				return core.RefusalPreconditionf("this instance has no workspace yet; create one before starting a session")
 			default:
-				return core.RefusalPrecondition("this instance holds more than one workspace; name the one to start the session in")
+				return core.RefusalPreconditionf("this instance holds more than one workspace; name the one to start the session in")
 			}
 		}
 		title, sessionTitleOverride := newSessionTitles(action.Title, action.ProjectDirectory, action.BundleID, action.ProfileID)
@@ -421,9 +424,9 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		// Report the number without exposing worker diagnostics. The
 		// successfully interrupted members are already settling.
 		if failed != 0 {
-			return core.RefusalPrecondition(fmt.Sprintf(
+			return core.RefusalPreconditionf(
 				"Could not interrupt %d of the tree's sessions. Open the remaining sessions to use their turn or goal controls, answer their questions, or stop them.",
-				failed))
+				failed)
 		}
 		return nil
 	// Refreshes are handled by the phone control loop, which owns the

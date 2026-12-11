@@ -265,11 +265,11 @@ func storedChildCategory(ctx context.Context, id string) (string, bool) {
 		return loaded{category, err}
 	}).Join(ctx)
 	if err != nil {
-		slog.Warn("quota Move category lookup task failed", "session", id, "error", err.Error())
+		slog.Warn("quota Move category lookup task failed", "session_id", id, "error", err.Error())
 		return "", false
 	}
 	if read.err != nil {
-		slog.Warn("quota Move category lookup failed", "session", id, "error", read.err.Error())
+		slog.Warn("quota Move category lookup failed", "session_id", id, "error", read.err.Error())
 		return "", false
 	}
 	if read.category == nil {
@@ -310,11 +310,12 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		return nil, errors.New("missing quota completion")
 	}
 	type sessionFacts struct {
-		profileID  string
-		profile    core.HarnessProfile
-		child      bool
-		ownedChild bool
-		handedBack bool
+		profileID         string
+		profile           core.HarnessProfile
+		child             bool
+		ownedChild        bool
+		handedBack        bool
+		checkStoredReport bool
 	}
 	facts, err := func() (sessionFacts, error) {
 		owner := state.owner()
@@ -331,20 +332,26 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		_, child := current.State.Subagents.Get(id)
 		owns, known := current.State.OwnsEnvironment(id)
 		handedBack := false
+		checkStoredReport := false
 		if committed := owner.committed(); committed != nil {
-			if report, reported := committed.SubagentReports.Get(id); reported && report.Handback != nil {
-				handedBack = report.Handback.Answers(turn.Key)
+			if store.SessionRuntimeStateRetained(committed.State.Sessions.GetShared(id)) {
+				if report, reported := committed.SubagentReports.Get(id); reported && report.Handback != nil {
+					handedBack = report.Handback.Answers(turn.Key)
+				}
+			} else if child {
+				checkStoredReport = true
 			}
 		}
 		handedBack = handedBack || slices.ContainsFunc(snapshot.Operational.Get().RecordedHandbacks, func(handback core.SubagentHandback) bool {
 			return handback.Answers(turn.Key)
 		})
 		return sessionFacts{
-			profileID:  session.LastProfile,
-			profile:    profile,
-			child:      child,
-			ownedChild: known && owns && child,
-			handedBack: handedBack,
+			profileID:         session.LastProfile,
+			profile:           profile,
+			child:             child,
+			ownedChild:        known && owns && child,
+			handedBack:        handedBack,
+			checkStoredReport: checkStoredReport && !handedBack,
 		}, nil
 	}()
 	if err != nil {
@@ -356,16 +363,36 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			turnProfile    string
 			currentProfile string
 			found          bool
+			handedBack     bool
+			deleted        bool
 		}
 		read, err := spawnBlockingJoin(ctx, "load quota turn profile", func() (provenance, error) {
 			turnProfile, currentProfile, found, err := store.LoadSessionTurnProfileCurrent(id, turn.Key)
-			return provenance{turnProfile, currentProfile, found}, err
+			if err != nil {
+				return provenance{}, err
+			}
+			storedHandback := false
+			if facts.checkStoredReport {
+				record, report, err := store.LoadSubagentWithReport(id)
+				if err != nil {
+					return provenance{}, err
+				}
+				if record == nil {
+					return provenance{deleted: true}, nil
+				}
+				storedHandback = report.Handback != nil && report.Handback.Answers(turn.Key)
+			}
+			return provenance{turnProfile, currentProfile, found, storedHandback, false}, nil
 		})
 		if err != nil {
 			return nil, err
 		}
+		if read.deleted {
+			return planObsolete{}, nil
+		}
+		handedBack = handedBack || read.handedBack
 		if read.found && read.turnProfile != read.currentProfile {
-			slog.Info("quota recovery assessment is obsolete after profile change", "session", id,
+			slog.Info("quota recovery assessment is obsolete after profile change", "session_id", id,
 				"turn_profile", read.turnProfile, "current_profile", read.currentProfile)
 			return planObsolete{}, nil
 		}
@@ -405,7 +432,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	var observed *wiretypes.ProfileQuota
 	var wait *quotaWait
 	if observedErr != nil {
-		slog.Warn("quota report unavailable; consulting last known resets", "session", id, "error", observedErr.Error())
+		slog.Warn("quota report unavailable; consulting last known resets", "session_id", id, "error", observedErr.Error())
 	} else {
 		switch read := observedRead.(type) {
 		case quotaReadReady:
@@ -420,7 +447,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	}
 	cached := cacheLoaded.quota
 	if cacheLoaded.err != nil {
-		slog.Warn("quota reset cache unavailable", "session", id, "error", cacheLoaded.err.Error())
+		slog.Warn("quota reset cache unavailable", "session_id", id, "error", cacheLoaded.err.Error())
 		cached = nil
 	}
 	var windows []wiretypes.QuotaWindow
@@ -561,7 +588,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 				return moved, nil
 			}
 		} else {
-			slog.Warn("quota Move skipped: session model is unknown", "session", id)
+			slog.Warn("quota Move skipped: session model is unknown", "session_id", id)
 			appendBounded(&fallback.Notice, " Automatic Move was skipped because the session's current model is unknown.")
 		}
 	}
@@ -580,7 +607,7 @@ func localResetOptional(resetMs *int64) (string, bool) {
 }
 
 func preparationRefused(notice *string, session string, profile string, errorArg error, reference string) {
-	slog.Info("quota Move preparation refused", "session", session, "profile", profile, "reference", reference, "error", errorArg.Error())
+	slog.Info("quota Move preparation refused", "session_id", session, "profile_id", profile, "reference", reference, "error", errorArg.Error())
 	appendBounded(notice, fmt.Sprintf(" Automatic Move to profile %s was refused: %s.", profile, publicQuotaFailure(errorArg, reference)))
 }
 
@@ -671,7 +698,7 @@ func waitCommandID(view *client.ManagedSessionView) (string, bool) {
 func admit(env *environment, id string) (*core.RecoveryAttempt, error) {
 	attempt, refusal := env.sessionGate.TryStart(id, core.BackgroundWorkQuotaScheduling)
 	if refusal != nil {
-		slog.Info("quota scheduling deferred", "session", id, "holders", debugStringList(refusal.Holders))
+		slog.Info("quota scheduling deferred", "session_id", id, "holders", debugStringList(refusal.Holders))
 		return nil, fmt.Errorf("quota scheduling deferred by %s", strings.Join(refusal.Holders, ", "))
 	}
 	return attempt, nil
@@ -772,11 +799,11 @@ func wait(ctx context.Context, env *environment, id string, view *client.Managed
 			remember()
 		case invalidRequest(err):
 			slog.Warn("quota command ID explicitly refused; completion will not be resubmitted",
-				"session", id, "command_id", scheduled.commandID, "error", fmt.Sprintf("%+v", err))
+				"session_id", id, "command_id", scheduled.commandID, "error", err.Error())
 			scheduled.state = scheduleStateFinished
 			remember()
 		case errors.As(err, &refused):
-			slog.Info("quota Wait refused by worker", "session", id, "command_id", scheduled.commandID, "error", err.Error())
+			slog.Info("quota Wait refused by worker", "session_id", id, "command_id", scheduled.commandID, "error", err.Error())
 			held := env.schedules.Lock()
 			delete(*held, id)
 			env.schedules.Unlock()
@@ -858,7 +885,7 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 			return nil, nil
 		case moveErr == nil && result.Outcome == "interrupted":
 			reservation.Release()
-			slog.Info("quota Move source stop is awaiting recovery", "session", id, "reference", reference)
+			slog.Info("quota Move source stop is awaiting recovery", "session_id", id, "reference", reference)
 			return nil, fmt.Errorf("quota Move %s is awaiting recovery", reference)
 		case moveErr == nil:
 			failure = fmt.Errorf("Move %s: %s", result.Outcome, debugOptionalString(result.Error))
@@ -867,7 +894,7 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 			failure = moveErr
 		}
 		reservation.Release()
-		slog.Warn("quota Move did not complete", "session", id, "profile", destination, "reference", reference, "error", failure.Error())
+		slog.Warn("quota Move did not complete", "session_id", id, "profile_id", destination, "reference", reference, "error", failure.Error())
 		text := fmt.Sprintf("The automatic switch to profile %s after the quota stop failed: %s.", destination, publicQuotaFailure(failure, reference))
 		if recovery != nil {
 			text += " " + *recovery
@@ -897,7 +924,7 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 				sourceMovedOn = current.Connected && !sameWaitFrontier(env, id, &view, &current, &fallback)
 			}
 			if sourceMovedOn {
-				slog.Info("could not record quota Wait after Move", "session", id, "reference", reference, "error", waitErr.Error())
+				slog.Info("could not record quota Wait after Move", "session_id", id, "reference", reference, "error", waitErr.Error())
 				return nil, nil
 			}
 		}
@@ -1006,7 +1033,7 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 	if backend := state.quotaReportBackend(); backend != nil {
 		offered, err := backend.SessionProfileCandidates(ctx)
 		if err != nil {
-			slog.Warn("quota Move candidates unavailable", "session", id, "error", err.Error())
+			slog.Warn("quota Move candidates unavailable", "session_id", id, "error", err.Error())
 		} else {
 			candidates, haveCandidates = offered.Offered, true
 		}

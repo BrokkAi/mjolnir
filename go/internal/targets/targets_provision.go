@@ -66,9 +66,9 @@ func ProvisionPlanNamed(
 	if _, container := template.ContainerEngine(); container {
 		for _, repository := range bundle.Repositories {
 			if repository.URL != nil && repository.Reference == nil && core.IsHostOnlyGitSource(*repository.URL) {
-				return core.CommandPlan{}, core.RefusalPrecondition(fmt.Sprintf(
+				return core.CommandPlan{}, core.RefusalPreconditionf(
 					"Git source %s is host-only and needs a container host with the Git cache. Choose a target that can mount the cache or configure a reachable Git source.",
-					core.DisplayURL(*repository.URL)))
+					core.DisplayURL(*repository.URL))
 			}
 		}
 	}
@@ -222,7 +222,7 @@ func ProvisionLocalBundlePlan(bundle *core.ProjectBundleSpec, workerRoot string,
 func ProvisionBareProjectPlan(template *core.TargetsTargetTemplate, sessionID string, projectDirectory string) (core.CommandPlan, error) {
 	switch template.Kind {
 	case core.TargetsTargetTemplateLocalBare:
-		if err := core.ValidateBareProjectPath(core.SshHostOsPosix, projectDirectory); err != nil {
+		if err := core.ValidateLocalBareProjectPath(projectDirectory); err != nil {
 			return core.CommandPlan{}, err
 		}
 	case core.TargetsTargetTemplateSshBare:

@@ -1,7 +1,7 @@
 // Port of the peer_accelerator tests of
 // mj-worker/src/worker_runtime/subagents.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

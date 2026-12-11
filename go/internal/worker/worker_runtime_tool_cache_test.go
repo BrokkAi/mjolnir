@@ -1,6 +1,6 @@
 // Port of mj-worker/src/worker_runtime/tool_cache/tests.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -132,6 +132,7 @@ func toolCacheMust(t *testing.T, err error) {
 
 // Hard-won: 1300d5692: a fork inherited the atomic launcher's writer and caused ETXTBSY.
 func TestGeneratedLaunchersPreserveShellArgumentsAndExplicitBazelFlags(t *testing.T) {
+	skipOnWindows(t, windowsLacksToolCaches)
 	root := t.TempDir()
 	checkout := filepath.Join(root, "checkout ' $name")
 	tools := filepath.Join(root, "original tools")
@@ -431,6 +432,7 @@ func toolCacheFixture(root, modules string) error {
 
 // Hard-won: #1589: the stable mbx launcher directory leaked into Bazel action keys.
 func TestBazelPathRemovesMbxLaunchers(t *testing.T) {
+	skipOnWindows(t, windowsLacksToolCaches)
 	command := exec.Command("/bin/sh", "-c", bazelPathScript()+`printf '%s' "$PATH"`)
 	command.Env = []string{"PATH=/stable/bin:/usr/bin", "MJ_MBX_BIN=/stable/bin"}
 	output, err := command.Output()
@@ -443,6 +445,7 @@ func TestBazelPathRemovesMbxLaunchers(t *testing.T) {
 }
 
 func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
+	skipOnWindows(t, windowsLacksToolCaches)
 	newEnv := func(root, checkout string) map[string]string {
 		t.Helper()
 		tools := filepath.Join(root, "tools")
@@ -568,6 +571,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 }
 
 func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
+	skipOnWindows(t, windowsLacksToolCaches)
 	configBaseFor := func(home string) (string, string) {
 		if runtime.GOOS == "darwin" {
 			return filepath.Join(home, "Library", "Application Support"), filepath.Join(home, "Library", "Caches")

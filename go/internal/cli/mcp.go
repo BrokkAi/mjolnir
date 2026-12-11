@@ -5,7 +5,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // mcpArgs are the arguments of `mj mcp`.
@@ -119,14 +119,14 @@ func mcpAdd(args mcpCommandAdd) error {
 		command = command[1:]
 	}
 	if len(command) == 0 {
-		return errors.New("an MCP server needs a command after `--`")
+		return l10n.Errorf("an MCP server needs a command after `--`")
 	}
 	program, arguments := command[0], command[1:]
 	sources := map[string]core.EnvironmentValue{}
 	for _, entry := range args.env {
 		key, value, ok := strings.Cut(entry, "=")
 		if !ok {
-			return fmt.Errorf("--env %s must be KEY=VALUE", core.RustDebugString(entry))
+			return l10n.Errorf("--env %s must be KEY=VALUE", core.RustDebugString(entry))
 		}
 		if err := mcpInsertEnv(sources, key, core.EnvironmentValueLiteral{Value: value}); err != nil {
 			return err
@@ -158,7 +158,7 @@ func mcpAdd(args mcpCommandAdd) error {
 	name := args.name
 	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		if _, exists := config.Mcp.Servers[name]; exists {
-			return struct{}{}, fmt.Errorf("an MCP server named %s is already configured; remove it first with `mj mcp remove %s`",
+			return struct{}{}, l10n.Errorf("an MCP server named %s is already configured; remove it first with `mj mcp remove %s`",
 				core.RustDebugString(name), name)
 		}
 		if config.Mcp.Servers == nil {
@@ -169,23 +169,26 @@ func mcpAdd(args mcpCommandAdd) error {
 	}); err != nil {
 		return err
 	}
-	fmt.Printf("added MCP server %s\n", name)
-	fmt.Println("New sessions receive it; apply it to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`.")
+	fmt.Println(l10n.F("added MCP server %s", name))
+	fmt.Println(l10n.T("New sessions receive it; apply it to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`."))
 	return nil
 }
 
 func mcpInsertEnv(sources map[string]core.EnvironmentValue, key string, value core.EnvironmentValue) error {
 	if key == "" {
-		return errors.New("an MCP server environment entry needs a name")
+		return l10n.Errorf("an MCP server environment entry needs a name")
 	}
 	if _, exists := sources[key]; exists {
-		return fmt.Errorf("environment variable %s is given more than once", core.RustDebugString(key))
+		return l10n.Errorf("environment variable %s is given more than once", core.RustDebugString(key))
 	}
 	sources[key] = value
 	return nil
 }
 
 func mcpList(args mcpCommandList) error {
+	if args.json {
+		speakEnglish()
+	}
 	config, err := core.ConfigLoad()
 	if err != nil {
 		return err
@@ -220,7 +223,7 @@ func mcpList(args mcpCommandList) error {
 		return nil
 	}
 	if len(names) == 0 {
-		fmt.Println("no configured MCP servers")
+		fmt.Println(l10n.T("no configured MCP servers"))
 		return nil
 	}
 	for _, name := range names {
@@ -257,9 +260,9 @@ func mcpRemove(args mcpCommandRemove) error {
 			}
 			slices.Sort(configured)
 			if len(configured) == 0 {
-				return struct{}{}, fmt.Errorf("no MCP server named %s is configured; none are configured", core.RustDebugString(name))
+				return struct{}{}, l10n.Errorf("no MCP server named %s is configured; none are configured", core.RustDebugString(name))
 			}
-			return struct{}{}, fmt.Errorf("no MCP server named %s is configured; configured: %s",
+			return struct{}{}, l10n.Errorf("no MCP server named %s is configured; configured: %s",
 				core.RustDebugString(name), strings.Join(configured, ", "))
 		}
 		delete(config.Mcp.Servers, name)
@@ -267,7 +270,7 @@ func mcpRemove(args mcpCommandRemove) error {
 	}); err != nil {
 		return err
 	}
-	fmt.Printf("removed MCP server %s\n", name)
-	fmt.Println("Apply the change to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`.")
+	fmt.Println(l10n.F("removed MCP server %s", name))
+	fmt.Println(l10n.T("Apply the change to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`."))
 	return nil
 }

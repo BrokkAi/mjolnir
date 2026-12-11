@@ -93,7 +93,7 @@ func TestRawLocalMuseLaunchesWithGuardianApprovals(t *testing.T) {
 	session.LastProfile = "muse"
 	session.TargetTemplateID = "localhost"
 	session.ProjectDirectory = &project
-	const root = "/home/me/.local/share/hel/workers/session-muse"
+	root := core.LocalPathFixture("/home/me/.local/share/hel/workers/session-muse")
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
 	profile := core.NewHarnessProfile(core.HarnessKindMuse, "/profiles/muse")
 	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
@@ -400,6 +400,9 @@ func TestRemoteUpgradePreparesManagedHarnessWithoutTouchingRunningWorker(t *test
 }
 
 func TestLocalUpgradePreflightUsesCurrentBinaryAndPreservesLaunchPolicy(t *testing.T) {
+	if !core.LocalSessionsAvailable {
+		t.Skip("#1291: prepares a local bare worker's managed harness; a Windows host runs the harness it provides")
+	}
 	var recorded *core.CommandSpec
 	var prepared *core.WorkerLaunchConfig
 	configRecording := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -416,7 +419,7 @@ func TestLocalUpgradePreflightUsesCurrentBinaryAndPreservesLaunchPolicy(t *testi
 		return core.CommandOutput{}, nil
 	}}
 	launch := managedCodexLaunch("session-local", "/workspace/project", map[string]string{"CODEX_HOME": "/configured/profile/home"})
-	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/worker/session-local"}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: core.LocalPathFixture("/worker/session-local")}
 
 	if err := PrepareManagedHarnessForUpgrade(configRecording, &locator, "session-local", WorkerInstallHost{Path: "/controller/hel"}, &launch); err != nil {
 		t.Fatal(err)

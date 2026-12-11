@@ -50,6 +50,16 @@ func TestRecordedDaemonLogRejectsPathsAndCrashMarkers(t *testing.T) {
 	if path, ok := NamedDaemonLog(directory, launchKeyed); ok {
 		t.Fatalf("%q resolved to %q", launchKeyed, path)
 	}
+	for _, suffix := range []string{"2", "10"} {
+		segment := strings.TrimSuffix(name, ".log") + "." + suffix + ".log"
+		check(t, os.WriteFile(filepath.Join(logs, segment), nil, 0o600))
+	}
+	check(t, os.Remove(filepath.Join(logs, name)))
+	want := filepath.Join(logs, strings.TrimSuffix(name, ".log")+".10.log")
+	if path, ok := NamedDaemonLog(directory, name); !ok || path != want {
+		t.Fatalf("latest segment = %q, %t; want %q", path, ok, want)
+	}
+
 }
 
 func TestLaunchLogSelectionExcludesPreviousNamesAndOrdersTimestampFormats(t *testing.T) {
@@ -82,6 +92,14 @@ func TestLaunchLogSelectionExcludesPreviousNamesAndOrdersTimestampFormats(t *tes
 		check(t, os.WriteFile(filepath.Join(logs, name), []byte("new"), 0o644))
 	}
 	if path, found, err := DaemonLogPathSince(dir, 42, &started, excluded); err != nil || !found || path != filepath.Join(logs, fraction) {
+		t.Fatalf("%q %t %v", path, found, err)
+	}
+	for _, suffix := range []string{"2", "10"} {
+		name := strings.TrimSuffix(fraction, ".log") + "." + suffix + ".log"
+		check(t, os.WriteFile(filepath.Join(logs, name), []byte("segment"), 0o600))
+	}
+	want := strings.TrimSuffix(fraction, ".log") + ".10.log"
+	if path, found, err := DaemonLogPathSince(dir, 42, &started, excluded); err != nil || !found || path != filepath.Join(logs, want) {
 		t.Fatalf("%q %t %v", path, found, err)
 	}
 }
@@ -227,6 +245,16 @@ func TestLogThreadSurvivesFullDiskAndFlushThenReportsRecovery(t *testing.T) {
 // daemon PID in a given test.
 const otherPID uint32 = 999_999_999
 
+func ageLogs(t *testing.T, directory string) {
+	t.Helper()
+	entries, err := os.ReadDir(directory)
+	check(t, err)
+	for i, entry := range entries {
+		at := time.Unix(1000+int64(i), 0)
+		check(t, os.Chtimes(filepath.Join(directory, entry.Name()), at, at))
+	}
+}
+
 // Hard-won: 1d6a27cb6a: A short-lived CLI could prune the older log still being written by the live daemon; the test protects the daemon PID log beyond the normal retention count.
 func TestPruneLogsNeverRemovesTheCurrentDaemonsLog(t *testing.T) {
 	dataDir := t.TempDir()
@@ -260,6 +288,7 @@ func TestPruneLogsNeverRemovesTheCurrentDaemonsLog(t *testing.T) {
 	if !found || resolvedPID != daemonPID {
 		t.Fatalf("current daemon PID = %d, %t", resolvedPID, found)
 	}
+	ageLogs(t, logsDir)
 	check(t, pruneLogs(logsDir, retainedLogs-1, &resolvedPID))
 
 	if _, err := os.Stat(filepath.Join(logsDir, protectedName)); err != nil {
@@ -292,7 +321,8 @@ func TestPruneLogsDoesNotProtectAnArchivedLogThroughAReusedPid(t *testing.T) {
 	}
 
 	reused := reusedPID
-	check(t, pruneLogsSince(directory, 0, &reused, "20260101T000000.000Z"))
+	ageLogs(t, directory)
+	check(t, pruneLogsSince(directory, 0, &reused, time.Unix(2000, 0)))
 
 	for _, name := range []string{legacy, launchKeyed} {
 		if _, err := os.Stat(filepath.Join(directory, name)); err == nil {
@@ -312,7 +342,8 @@ func TestPruneLogsKeepsRecentLogsAndLogsOfRunningProcesses(t *testing.T) {
 	old := fmt.Sprintf("mj-cli-20260102T000000.000Z-%d.log", otherPID)
 	check(t, os.WriteFile(filepath.Join(directory, old), []byte("old"), 0o644))
 
-	check(t, pruneLogsSince(directory, 2, nil, "20260105T000000.000Z"))
+	check(t, os.Chtimes(filepath.Join(directory, old), time.Unix(1000, 0), time.Unix(1000, 0)))
+	check(t, pruneLogsSince(directory, 2, nil, time.Unix(2000, 0)))
 
 	if _, err := os.Stat(filepath.Join(directory, running)); err != nil {
 		t.Fatalf("the running process's log was pruned: %v", err)
@@ -357,6 +388,7 @@ func TestPruneLogsRetainsPerKind(t *testing.T) {
 	daemonName := fmt.Sprintf("mj-daemon-20260101T000000.000Z-%d.log", otherPID)
 	check(t, os.WriteFile(filepath.Join(directory, daemonName), []byte("daemon"), 0o644))
 
+	ageLogs(t, directory)
 	check(t, pruneLogs(directory, retainedLogs-1, nil))
 
 	if _, err := os.Stat(filepath.Join(directory, daemonName)); err != nil {
@@ -379,6 +411,7 @@ func TestPruneLogsRetainsPerKind(t *testing.T) {
 		name := fmt.Sprintf("mj-daemon-202602%02dT000000.000Z-%d.log", index, otherPID)
 		check(t, os.WriteFile(filepath.Join(directory, name), []byte("daemon"), 0o644))
 	}
+	ageLogs(t, directory)
 	check(t, pruneLogs(directory, retainedLogs-1, nil))
 	for _, name := range crashedNames {
 		if _, err := os.Stat(filepath.Join(directory, name)); err != nil {
@@ -405,6 +438,7 @@ func TestPruneLogsTreatsLegacyFilenamesAsCli(t *testing.T) {
 	daemonName := fmt.Sprintf("mj-daemon-20260101T000000.000Z-%d.log", otherPID)
 	check(t, os.WriteFile(filepath.Join(directory, daemonName), []byte("daemon"), 0o644))
 
+	ageLogs(t, directory)
 	check(t, pruneLogs(directory, retainedLogs-1, nil))
 
 	if _, err := os.Stat(filepath.Join(directory, daemonName)); err != nil {
@@ -443,4 +477,253 @@ func TestRemoveExpiredLogReportsNonMissingErrors(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "remove expired Mjolnir log") {
 		t.Fatalf("unexpected error: %v", err)
 	}
+}
+
+// closeLogFileWhenDone releases the descriptor of file's current segment when
+// the test ends. The log worker keeps it until the process exits, and Windows
+// does not remove a test's directory while a file in it is open. The worker is
+// idle by then: every test flushes through its guard first.
+func closeLogFileWhenDone(t *testing.T, file *rotatingLogFile) {
+	t.Helper()
+	t.Cleanup(func() {
+		if open := file.file.file; open != nil {
+			check(t, open.Close())
+		}
+	})
+}
+
+func TestRotationAcrossUTCMidnight(t *testing.T) {
+	dir := t.TempDir()
+	start := time.Date(2026, 1, 1, 23, 59, 59, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(start.UnixNano())
+	path := filepath.Join(dir, logFilenameAt(ProcessKindDaemon, start))
+	file := &rotatingLogFile{directory: dir, kind: ProcessKindDaemon, now: func() time.Time { return time.Unix(0, clock.Load()) }, opened: start, path: path, file: &deferredLogFile{path: path}}
+	closeLogFileWhenDone(t, file)
+	// Old logs must be pruned when the second day's first record is written.
+	for i := range 12 {
+		name := fmt.Sprintf("mj-cli-20200101T0000%02d.000Z-%d.log", i, otherPID)
+		check(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
+	}
+	ageLogs(t, dir)
+	writer, guard, err := reliableNonBlocking(core.NewResilientWriter(file))
+	check(t, err)
+	var mu sync.Mutex
+	var expected strings.Builder
+	writeBatch := func() {
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range 100 {
+					mu.Lock()
+					line := fmt.Sprintf("%d/%d/%d\n", clock.Load(), i, j)
+					expected.WriteString(line)
+					_, err := writer.Write([]byte(line))
+					if err != nil {
+						t.Error(err)
+					}
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		check(t, writer.flushChecked())
+	}
+	writeBatch()
+	next := start.Add(2 * time.Second)
+	clock.Store(next.UnixNano())
+	writeBatch()
+	clock.Store(start.Add(-24 * time.Hour).UnixNano())
+	writeBatch()
+	guard.Close()
+	newPath := strings.TrimSuffix(path, ".log") + ".1.log"
+	lastPath := strings.TrimSuffix(path, ".log") + ".2.log"
+	first, err := os.ReadFile(path)
+	check(t, err)
+	second, err := os.ReadFile(newPath)
+	check(t, err)
+	third, err := os.ReadFile(lastPath)
+	check(t, err)
+	if got := string(first) + string(second) + string(third); got != expected.String() {
+		t.Fatal("records lost, repeated, or reordered")
+	}
+	if file.currentPath() != lastPath {
+		t.Fatalf("current path = %s", file.currentPath())
+	}
+	entries, err := os.ReadDir(dir)
+	check(t, err)
+	if len(entries) != 3+retainedLogs-1 {
+		t.Fatalf("after pruning: %d files", len(entries))
+	}
+}
+
+type blockedLogWriter struct {
+	entered chan struct{}
+	resume  chan struct{}
+	file    *rotatingLogFile
+}
+
+func (b *blockedLogWriter) Write(p []byte) (int, error) {
+	close(b.entered)
+	<-b.resume
+	return b.file.Write(p)
+}
+
+func TestPanicLogBypassesBlockedWorkerAndPreservesBothWrites(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	path := filepath.Join(dir, logFilenameAt(ProcessKindDaemon, now))
+	file := &rotatingLogFile{directory: dir, kind: ProcessKindDaemon, now: time.Now, opened: now, path: path, file: &deferredLogFile{path: path}}
+	closeLogFileWhenDone(t, file)
+	old := panicLogWriter.Swap(file)
+	defer panicLogWriter.Store(old)
+	blocked := &blockedLogWriter{entered: make(chan struct{}), resume: make(chan struct{}), file: file}
+	writer, guard, err := reliableNonBlocking(core.NewResilientWriter(blocked))
+	check(t, err)
+	_, err = writer.Write([]byte("queued diagnostic\n"))
+	check(t, err)
+	<-blocked.entered
+	PanicLog("panic diagnostic")
+	contents, err := os.ReadFile(path)
+	check(t, err)
+	if !strings.Contains(string(contents), "panic diagnostic\n") {
+		t.Fatal("panic missing while worker blocked")
+	}
+	close(blocked.resume)
+	guard.Close()
+	contents, err = os.ReadFile(path)
+	check(t, err)
+	if strings.Count(string(contents), "panic diagnostic\n") != 1 || strings.Count(string(contents), "queued diagnostic\n") != 1 {
+		t.Fatalf("contents = %q", contents)
+	}
+}
+
+func TestPruneLogsOrdersInterleavedLaunchesByModificationTime(t *testing.T) {
+	dir := t.TempDir()
+	live := fmt.Sprintf("mj-daemon-20200101T000000.000Z-%d", os.Getpid())
+	cases := []struct {
+		name string
+		at   int64
+		keep bool
+	}{
+		{live + ".log", 1000, false},
+		{"mj-daemon-20250101T000000.000Z-999999999.log", 2000, false},
+		{live + ".2.log", 3000, true},
+		{"mj-daemon-20250101T000000.000Z-999999999.1.log", 4000, true},
+		{live + ".3.log", 500, true},
+	}
+	for _, tc := range cases {
+		path := filepath.Join(dir, tc.name)
+		check(t, os.WriteFile(path, nil, 0o600))
+		at := time.Unix(tc.at, 0)
+		check(t, os.Chtimes(path, at, at))
+	}
+	check(t, pruneLogsSince(dir, 2, nil, time.Unix(5000, 0)))
+	for _, tc := range cases {
+		_, err := os.Stat(filepath.Join(dir, tc.name))
+		if (err == nil) != tc.keep {
+			t.Fatalf("%s: keep = %t, stat error = %v", tc.name, tc.keep, err)
+		}
+	}
+	t.Run("live launch keeps only its newest segment", func(t *testing.T) {
+		dir := t.TempDir()
+		base := fmt.Sprintf("mj-daemon-20200101T000000.000Z-%d", os.Getpid())
+		for _, suffix := range []string{".log", ".2.log", ".10.log"} {
+			check(t, os.WriteFile(filepath.Join(dir, base+suffix), nil, 0o600))
+		}
+		check(t, pruneLogsSince(dir, 0, nil, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)))
+		for _, suffix := range []string{".log", ".2.log", ".10.log"} {
+			_, err := os.Stat(filepath.Join(dir, base+suffix))
+			if (err == nil) != (suffix == ".10.log") {
+				t.Fatalf("%s: %v", suffix, err)
+			}
+		}
+	})
+}
+
+func TestPruneLogsPreservesNewestSidecarSegment(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		pid      uint32
+		otherPID uint32
+	}{
+		{"crashed", 999999998, 999999998},
+		{"live", uint32(os.Getpid()), 999999999},
+	} {
+		for _, rotation := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s rotation=%t", tc.name, rotation), func(t *testing.T) {
+				data := t.TempDir()
+				dir := core.DataLayoutAt(data).LogsDir()
+				check(t, os.Mkdir(dir, 0o700))
+				base := fmt.Sprintf("mj-daemon-20000101T000000.000Z-%d", tc.pid)
+				other := fmt.Sprintf("mj-daemon-20010101T000000.000Z-%d.log", tc.otherPID)
+				names := []string{base + ".log", base + ".1.log", base + ".2.log", other}
+				for i, name := range names {
+					path := filepath.Join(dir, name)
+					check(t, os.WriteFile(path, nil, 0o600))
+					modified := time.Unix(1000, 0)
+					if i == 2 {
+						modified = time.Unix(500, 0)
+					}
+					check(t, os.Chtimes(path, modified, modified))
+				}
+				named := names[0]
+				body, err := json.Marshal(core.DaemonLaunch{Pid: tc.pid, LaunchID: strings.Repeat("a", 64), LogFile: &named})
+				check(t, err)
+				check(t, os.WriteFile(core.DataLayoutAt(data).DaemonLaunchSidecar(), body, 0o600))
+				if rotation {
+					check(t, pruneLogsForRotation(dir, 0, ""))
+				} else {
+					check(t, pruneLogs(dir, 0, nil))
+				}
+				for i, name := range names {
+					_, err := os.Stat(filepath.Join(dir, name))
+					if (err == nil) != (i == 2) {
+						t.Fatalf("%s: %v", name, err)
+					}
+				}
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name, body, want string
+		directory        bool
+	}{
+		{"read", "", "read daemon launch identity", true},
+		{"decode", "{", "decode daemon launch identity", false},
+		{"invalid pid", `{"pid":999999998,"launch_id":"a","log_file":"mj-daemon-20000101T000000.000Z-nope.log"}`, "invalid daemon launch log name", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := t.TempDir()
+			dir := core.DataLayoutAt(data).LogsDir()
+			check(t, os.Mkdir(dir, 0o700))
+			path := core.DataLayoutAt(data).DaemonLaunchSidecar()
+			if tc.directory {
+				check(t, os.Mkdir(path, 0o700))
+			} else {
+				check(t, os.WriteFile(path, []byte(tc.body), 0o600))
+			}
+			files := []string{"mj-cli-20000101T000000.000Z-999999999.log", "mj-tui-20000101T000000.000Z-999999999.log", "mj-daemon-20000101T000000.000Z-999999998.log"}
+			for _, name := range files {
+				file := filepath.Join(dir, name)
+				check(t, os.WriteFile(file, nil, 0o600))
+				check(t, os.Chtimes(file, time.Unix(1000, 0), time.Unix(1000, 0)))
+			}
+			pid := uint32(999999998)
+			check(t, pruneLogsSince(dir, 0, &pid, time.Unix(2000, 0)))
+			for i, name := range files {
+				_, err := os.Stat(filepath.Join(dir, name))
+				if (err == nil) != (i == 2) {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			tail := strings.Join(core.StderrWriter().RecentLog(), "")
+			if !strings.Contains(tail, tc.want) || !strings.Contains(tail, path) {
+				t.Fatalf("diagnostic missing: %q", tail)
+			}
+		})
+	}
+
 }

@@ -98,6 +98,7 @@ func quiescedRequestClass(request core.RelayRequest) quiescedRequest {
 		core.RelayRequestCredentialState,
 		core.RelayRequestReadCredentials,
 		core.RelayRequestReadRetiredLogins,
+		core.RelayRequestListPinnedFinishedKeys,
 		core.RelayRequestSkillsState,
 		core.RelayRequestGithubTokenState,
 		core.RelayRequestAwsCredentialsState,
@@ -124,6 +125,7 @@ func quiescedRequestClass(request core.RelayRequest) quiescedRequest {
 		core.RelayRequestUpdateCommandRetention,
 		core.RelayRequestDrainMailbox,
 		core.RelayRequestAckMailbox,
+		core.RelayRequestRetireFinishedKeys,
 		core.RelayRequestReserveIdle,
 		core.RelayRequestReserveSuspendIdle,
 		core.RelayRequestAckRetiredLogin,
@@ -308,7 +310,7 @@ func (r *DurableRelay) reserveIdleAfterAntigravityRefresh(envelope core.RelayReq
 		commandID = reserve.CommandID
 	case core.RelayRequestReserveSuspendIdle:
 		commandID = reserve.CommandID
-	case core.RelayRequestAbortLiveBaseline, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestPrepareSync, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReadSyncRange, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestReleaseSync, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
+	case core.RelayRequestAbortLiveBaseline, core.RelayRequestRetireFinishedKeys, core.RelayRequestListPinnedFinishedKeys, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestPrepareSync, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReadSyncRange, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestReleaseSync, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
 		panic("unreachable: idle reservation only")
 	}
 	if r.isQuiesced() {
@@ -364,7 +366,7 @@ func (r *DurableRelay) handleWithPreparation(envelope core.RelayRequestEnvelope,
 	// writes. The request itself already succeeded, so a journal failure here
 	// is reported rather than turned into its answer.
 	if err := r.settleHeldWrites(); err != nil {
-		slog.Error(fmt.Sprintf("could not journal writes held behind a checkpoint barrier: %v", err),
+		slog.Error("could not journal writes held behind a checkpoint barrier", "error", err,
 			"session_id", r.snapshot.SessionID)
 	}
 	persists := r.timing.journalAppends - before.journalAppends +
@@ -664,6 +666,29 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			return nil, err
 		}
 		payload = answer
+	case core.RelayRequestListPinnedFinishedKeys:
+		pins, next, err := r.snapshot.FinishedKeyPage(request.AfterKey)
+		if err != nil {
+			return nil, err
+		}
+		payload = core.RelayResponsePayloadPinnedFinishedKeys{Pins: pins, NextAfter: next}
+	case core.RelayRequestRetireFinishedKeys:
+		keys := r.snapshot.MatchingFinishedKeyPins(request.Pins)
+		// A ready checkpoint cut or a sealed close must not move: keep the
+		// pins and let the daemon's next sweep retire them after the barrier.
+		deferred := r.WorkerWritesHeld() || r.hasLiveCheckpointCut() || r.SealedByClose()
+		if len(keys) > 0 && !deferred {
+			batches, err := core.FinishedKeysRetiredBatches(keys)
+			if err != nil {
+				return nil, err
+			}
+			for _, batch := range batches {
+				if _, err := r.appendRelayEvent(nil, core.RelayObservationFinishedKeysRetired{EventKeys: batch}); err != nil {
+					return nil, err
+				}
+			}
+		}
+		payload = core.RelayResponsePayloadFinishedKeysRetired{}
 	case core.RelayRequestReserveSuspendIdle:
 		_, alreadyAccepted := r.snapshot.HandledCommands[request.CommandID]
 		var priorCommand core.RelayCommand

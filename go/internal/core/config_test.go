@@ -2193,7 +2193,7 @@ func TestAWindowsSshMachineAcceptsOnlyABareRuntime(t *testing.T) {
 	}
 	configTestWrite(t, path, file(`kind = "bare"`))
 	config := configTestLoad(t, path)
-	if !config.Targets["t"].SSHHostOS().IsWindows() {
+	if !config.Targets["t"].HostOS().IsWindows() {
 		t.Fatal("the target is not a Windows host")
 	}
 	for _, kind := range []string{"podman", "docker", "apple-container", "nitro"} {
@@ -3922,5 +3922,45 @@ func TestContainerGpuAndShmTargetValidationAndRetention(t *testing.T) {
 		if err := target.validate("gpu"); err == nil {
 			t.Fatalf("%T accepted GPUs", target)
 		}
+	}
+}
+
+func TestOpenCodeQuotaProviderUnreadableConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		files       map[string]string
+		directory   string
+		unavailable bool
+	}{
+		{name: "absent"},
+		{name: "unreadable json", directory: "opencode.json", unavailable: true},
+		{name: "malformed jsonc", files: map[string]string{"opencode.jsonc": "{"}, unavailable: true},
+		{name: "malformed json with valid jsonc", files: map[string]string{"opencode.json": "{", "opencode.jsonc": `{"model":"openai/model"}`}, unavailable: true},
+		{name: "non-object", files: map[string]string{"opencode.json": "[]"}, unavailable: true},
+		{name: "valid without model", files: map[string]string{"opencode.json": "{}"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if tc.directory != "" {
+				if err := os.Mkdir(filepath.Join(home, tc.directory), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, content := range tc.files {
+				configTestWrite(t, filepath.Join(home, name), content)
+			}
+			got := NewHarnessProfile(HarnessKindOpenCode, home).QuotaProvider()
+			want := QuotaProviderOther{Value: "OpenCode"}
+			if tc.unavailable {
+				want.Placeholder = QuotaProviderUnavailable
+			}
+			if got != want {
+				t.Fatalf("provider = %#v, want %#v", got, want)
+			}
+			_, ok := got.LaunchPreferenceKey()
+			if ok == tc.unavailable {
+				t.Fatalf("LaunchPreferenceKey ok = %t", ok)
+			}
+		})
 	}
 }

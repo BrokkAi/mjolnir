@@ -112,9 +112,6 @@ func TestSessionPatPrecedesAppAuthAndRotationNeverFallsBack(t *testing.T) {
 }
 
 func TestSessionPatInstallationRotatesAtomicallyWithoutExposingTheSecret(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is cfg(unix)")
-	}
 	tokens := []string{"github_pat_first", "github_pat_rotated"}
 	observed := &ctExecutor{}
 	observed.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -158,7 +155,9 @@ func TestSessionPatInstallationRotatesAtomicallyWithoutExposingTheSecret(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		if mode := info.Mode().Perm(); mode != 0o600 {
+		// Windows has no file modes (Go reports every writable file as
+		// 0666); an owner-only ACL there is #1788.
+		if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0o600 {
 			t.Fatalf("mode = %o", mode)
 		}
 	}
@@ -375,7 +374,7 @@ func TestJwtHasExpectedClaimsAndAValidRs256Signature(t *testing.T) {
 
 func TestPrivateKeyFileCheckRejectsGroupReadPermission(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is cfg(unix)")
+		t.Skip("#1788: Windows has no group mode bit to refuse; refusing a key whose ACL is not owner-only is #1788")
 	}
 	directory := t.TempDir()
 	path := filepath.Join(directory, "github-app.pem")

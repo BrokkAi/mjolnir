@@ -92,7 +92,7 @@ func (c composerDraftCache) MarshalJSON() ([]byte, error) {
 // serde wants a value is refused, as serde refuses it.
 func (c *composerDraftCache) UnmarshalJSON(data []byte) error {
 	if isJSONNull(data) {
-		return errors.New("invalid type: null, expected struct ComposerDraftCache")
+		return errors.New("invalid type: null, expected struct ComposerDraftCache") //l10n:ignore the decoder's error for a draft file
 	}
 	var wire struct {
 		Drafts      json.RawMessage `json:"drafts"`
@@ -102,7 +102,7 @@ func (c *composerDraftCache) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if wire.Drafts == nil {
-		return errors.New("missing field `drafts`")
+		return errors.New("missing field `drafts`") //l10n:ignore the decoder's error for a draft file
 	}
 	rawDrafts, err := decodeComposerDraftMap(wire.Drafts)
 	if err != nil {
@@ -124,7 +124,7 @@ func (c *composerDraftCache) UnmarshalJSON(data []byte) error {
 		}
 		for id, raw := range rawPersistence {
 			if isJSONNull(raw) {
-				return errors.New("invalid type: null, expected struct DraftPersistence")
+				return errors.New("invalid type: null, expected struct DraftPersistence") //l10n:ignore the decoder's error for a draft file
 			}
 			var entry struct {
 				Desired            *uint64             `json:"desired"`
@@ -135,10 +135,10 @@ func (c *composerDraftCache) UnmarshalJSON(data []byte) error {
 				return err
 			}
 			if entry.Desired == nil {
-				return errors.New("missing field `desired`")
+				return errors.New("missing field `desired`") //l10n:ignore the decoder's error for a draft file
 			}
 			if entry.Saved == nil {
-				return errors.New("missing field `saved`")
+				return errors.New("missing field `saved`") //l10n:ignore the decoder's error for a draft file
 			}
 			persistence[id] = &draftPersistence{
 				desired:            *entry.Desired,
@@ -157,7 +157,7 @@ func isJSONNull(data []byte) bool { return string(bytes.TrimSpace(data)) == "nul
 // decodeComposerDraftMap reads a serde map, which is never null.
 func decodeComposerDraftMap(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	if isJSONNull(raw) {
-		return nil, errors.New("invalid type: null, expected a map")
+		return nil, errors.New("invalid type: null, expected a map") //l10n:ignore the decoder's error for a draft file
 	}
 	var entries map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &entries); err != nil {
@@ -170,7 +170,7 @@ func decodeComposerDraftMap(raw json.RawMessage) (map[string]json.RawMessage, er
 // required, inherited_input is an Option, retired_drafts defaults to empty.
 func decodeDetachedSessionDraft(raw json.RawMessage) (core.DetachedSessionDraft, error) {
 	if isJSONNull(raw) {
-		return core.DetachedSessionDraft{}, errors.New("invalid type: null, expected struct DetachedSessionDraft")
+		return core.DetachedSessionDraft{}, errors.New("invalid type: null, expected struct DetachedSessionDraft") //l10n:ignore the decoder's error for a draft file
 	}
 	var wire struct {
 		Text           *string           `json:"text"`
@@ -181,7 +181,7 @@ func decodeDetachedSessionDraft(raw json.RawMessage) (core.DetachedSessionDraft,
 		return core.DetachedSessionDraft{}, err
 	}
 	if wire.Text == nil {
-		return core.DetachedSessionDraft{}, errors.New("missing field `text`")
+		return core.DetachedSessionDraft{}, errors.New("missing field `text`") //l10n:ignore the decoder's error for a draft file
 	}
 	draft := core.DetachedSessionDraft{Text: *wire.Text, InheritedInput: wire.InheritedInput}
 	for _, source := range wire.RetiredDrafts {
@@ -198,7 +198,7 @@ func decodeDetachedSessionDraft(raw json.RawMessage) (core.DetachedSessionDraft,
 // required, revision is optional.
 func decodeRetiredDetachedDraft(raw json.RawMessage) (core.RetiredDetachedDraft, error) {
 	if isJSONNull(raw) {
-		return core.RetiredDetachedDraft{}, errors.New("invalid type: null, expected struct RetiredDetachedDraft")
+		return core.RetiredDetachedDraft{}, errors.New("invalid type: null, expected struct RetiredDetachedDraft") //l10n:ignore the decoder's error for a draft file
 	}
 	var wire struct {
 		DraftID  *string `json:"draft_id"`
@@ -208,7 +208,7 @@ func decodeRetiredDetachedDraft(raw json.RawMessage) (core.RetiredDetachedDraft,
 		return core.RetiredDetachedDraft{}, err
 	}
 	if wire.DraftID == nil {
-		return core.RetiredDetachedDraft{}, errors.New("missing field `draft_id`")
+		return core.RetiredDetachedDraft{}, errors.New("missing field `draft_id`") //l10n:ignore the decoder's error for a draft file
 	}
 	return core.RetiredDetachedDraft{DraftID: *wire.DraftID, Revision: wire.Revision}, nil
 }
@@ -220,7 +220,7 @@ func (r *pendingRetirement) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if len(parts) != 2 {
-		return fmt.Errorf("invalid length %d, expected a tuple of size 2", len(parts))
+		return fmt.Errorf("invalid length %d, expected a tuple of size 2", len(parts)) //l10n:ignore the decoder's error for a draft file
 	}
 	var revision uint64
 	if err := json.Unmarshal(parts[0], &revision); err != nil {

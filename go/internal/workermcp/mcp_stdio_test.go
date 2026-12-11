@@ -1,7 +1,5 @@
 // Port of the tests of mj-worker-mcp/src/mcp_stdio.rs (`cfg(all(test, unix))`).
 
-//go:build unix
-
 package workermcp
 
 import (
@@ -137,10 +135,7 @@ func TestACallWithoutAProgressTokenIsAnsweredWithNoNotifications(t *testing.T) {
 // answer on the stream and holds it open until the client goes away.
 func mcpFakeWorker(t *testing.T, socket string, answer func(net.Conn)) {
 	t.Helper()
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := listenLocal(t, socket)
 	t.Cleanup(func() { listener.Close() })
 	go func() {
 		stream, err := listener.Accept()
@@ -191,10 +186,7 @@ func TestSocketRequestReportsAMissingReplyWithinTheTimeout(t *testing.T) {
 
 func TestSocketRequestReportsAClosedSocketAsAnError(t *testing.T) {
 	socket := filepath.Join(core.ShortTempDir(t), "worker.sock")
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := listenLocal(t, socket)
 	defer listener.Close()
 	go func() {
 		stream, err := listener.Accept()
@@ -207,7 +199,7 @@ func TestSocketRequestReportsAClosedSocketAsAnError(t *testing.T) {
 		stream.Close()
 	}()
 
-	_, err = SocketRequest[any](socket, jsonvalue.Object{{Key: "ping", Value: true}}, "test", 5*time.Second)
+	_, err := SocketRequest[any](socket, jsonvalue.Object{{Key: "ping", Value: true}}, "test", 5*time.Second)
 	if err == nil || !strings.Contains(err.Error(), "closed without a reply") {
 		t.Fatalf("error = %v", err)
 	}

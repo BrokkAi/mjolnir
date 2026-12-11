@@ -2100,8 +2100,7 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 		t.Fatalf("steer idle behavior %v", acpTestsGet(steering, "params", "_meta"))
 	}
 	if steeringOutcome == "hold" {
-		// Rust advances a paused clock past the 30-second acknowledgement
-		// bound; Go waits for it in real time.
+		// Wait until the acknowledgement deadline has elapsed.
 		acpTestsWaitForEventWithin(t, events, 30*time.Second+ioTimeout, func(event core.RuntimeEvent) bool {
 			_, ok := event.(core.RuntimeEventSteeringUnconfirmed)
 			return ok

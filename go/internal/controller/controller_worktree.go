@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -35,7 +36,7 @@ const windowsDirectCheckoutNotice = "This Windows session runs directly in the s
 // The notice a new session on template gets about the checkout it runs in:
 // the Windows one, which also covers the missing review gate, or none.
 func directCheckoutNotice(template core.TargetTemplate) (string, bool) {
-	if template.SSHHostOS().IsWindows() {
+	if template.HostOS().IsWindows() {
 		return windowsDirectCheckoutNotice, true
 	}
 	return "", false
@@ -136,7 +137,7 @@ func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, e
 	if !core.IsBareProjectTarget(template) {
 		return core.ManagedWorktreeOptions{}, nil
 	}
-	if template.SSHHostOS().IsWindows() {
+	if template.HostOS().IsWindows() {
 		// The only checkout a Windows session has is the selected one
 		// (#1791), so none is offered or chosen by default. The caller
 		// has validated the project through the Windows commands, and the
@@ -444,14 +445,14 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if !ok {
 		return preparedManagedCheckout{}, false, errors.New("raw session target template disappeared during provisioning")
 	}
-	if template.SSHHostOS().IsWindows() {
+	if template.HostOS().IsWindows() {
 		// The only checkout a Windows session has is the selected one.
 		if session.CreateManagedWorktree != nil && *session.CreateManagedWorktree {
-			return preparedManagedCheckout{}, false, core.RefusalUnusable(
+			return preparedManagedCheckout{}, false, core.RefusalUnusablef(
 				"a managed clone is not yet supported on Windows targets (#1791)")
 		}
 		if session.LaunchBranch != nil || session.LaunchBase != nil {
-			return preparedManagedCheckout{}, false, core.RefusalUnusable(
+			return preparedManagedCheckout{}, false, core.RefusalUnusablef(
 				"`branch` and `base` need a managed clone, which a Windows target does not yet support (#1791)")
 		}
 		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {
@@ -2201,31 +2202,37 @@ func rawCheckoutPositionWithCheckout(session *core.SessionRecord, checkout core.
 // it, or when the checkpoint recorded no repository to compare against.
 //
 // This reports; it never reconciles. The working tree is the truth.
-func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMetadata, live *checkoutPosition) (string, bool) {
+func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMetadata, live *checkoutPosition) (l10n.Message, bool) {
 	if recorded == nil {
-		return "", false
+		return l10n.Message{}, false
 	}
 	if recorded.HeadCommit == "" ||
 		(recorded.HeadCommit == live.headCommit && optionalStringsEqual(recorded.Branch, live.branch)) {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return fmt.Sprintf("The working tree at %s moved from %s to %s while this session was stopped.",
-		directory,
-		checkoutPositionText(recorded.HeadCommit, recorded.Branch),
-		checkoutPositionText(live.headCommit, live.branch),
-	), true
+	from, to := shortCommit(recorded.HeadCommit), shortCommit(live.headCommit)
+	// Each end is on a branch or detached: four whole sentences.
+	switch {
+	case recorded.Branch != nil && live.branch != nil:
+		return l10n.Msg("The working tree at %s moved from %s (%s) to %s (%s) while this session was stopped.",
+			directory, from, *recorded.Branch, to, *live.branch), true
+	case recorded.Branch != nil:
+		return l10n.Msg("The working tree at %s moved from %s (%s) to %s (detached) while this session was stopped.",
+			directory, from, *recorded.Branch, to), true
+	case live.branch != nil:
+		return l10n.Msg("The working tree at %s moved from %s (detached) to %s (%s) while this session was stopped.",
+			directory, from, to, *live.branch), true
+	}
+	return l10n.Msg("The working tree at %s moved from %s (detached) to %s (detached) while this session was stopped.",
+		directory, from, to), true
 }
 
-func checkoutPositionText(headCommit string, branch *string) string {
+func shortCommit(headCommit string) string {
 	// `str::get(..12)` fails when byte 12 is not a character boundary.
-	short := headCommit
 	if len(headCommit) > 12 && utf8.RuneStart(headCommit[12]) {
-		short = headCommit[:12]
+		return headCommit[:12]
 	}
-	if branch != nil {
-		return short + " (" + *branch + ")"
-	}
-	return short + " (detached)"
+	return headCommit
 }
 
 // Everything [`inspect_raw_project`] asks of a remote project, in one SSH

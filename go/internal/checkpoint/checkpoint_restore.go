@@ -114,7 +114,11 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, nativeContinu
 	}
 	seed.NativeSessionUnused = nativeContinuity && CurrentNativeSessionIsUnused(canonical, nil)
 	if archived := canonical.Mailbox; archived != nil {
-		mailbox := core.CanonicalMailbox{DeliveredEventKeys: maps.Clone(archived.DeliveredEventKeys)}
+		mailbox := core.CanonicalMailbox{
+			DeliveredEventKeys:   maps.Clone(archived.DeliveredEventKeys),
+			ReleasedFinishedKeys: slices.Clone(archived.ReleasedFinishedKeys),
+			FinishedKeyPins:      maps.Clone(archived.FinishedKeyPins),
+		}
 		if !queuePolicy.DefersMail() {
 			mailbox.PendingEvents = slices.Clone(archived.PendingEvents)
 		}
@@ -967,7 +971,7 @@ func restoreRepositoriesFromArchive(
 			return nil, inRepository(err)
 		}
 		for _, notice := range notices {
-			slog.Info(notice, "repository_id", id)
+			slog.Info("repository restore notice", "notice", notice, "repository_id", id)
 		}
 		allNotices = append(allNotices, notices...)
 	}
@@ -1023,7 +1027,7 @@ func restoreOriginDeltaRepository(
 		return nil, inRepository(err)
 	}
 	for _, notice := range notices {
-		slog.Info(notice, "repository_id", id)
+		slog.Info("repository restore notice", "notice", notice, "repository_id", id)
 	}
 	if err := RepairWorkspaceSnapshot(git, snapshot, path); err != nil {
 		return nil, fmt.Errorf("repair repository %s: %w", checkpointDebugString(id), err)

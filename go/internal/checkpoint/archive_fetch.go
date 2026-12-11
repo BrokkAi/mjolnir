@@ -822,6 +822,9 @@ func listedEntry(path, name string, info fs.FileInfo) (ListedEntry, error) {
 		if err != nil {
 			return ListedEntry{}, fmt.Errorf("read link %s: %w", path, err)
 		}
+		// Unix's lstat gives a link's size as its target's length; Windows
+		// gives 0, so the size is taken from the target itself.
+		entry.Size = uint64(len(target))
 		target = strings.ToValidUTF8(target, "�")
 		entry.Kind, entry.Target = ListedKindSymlink, &target
 	case mode.IsDir():

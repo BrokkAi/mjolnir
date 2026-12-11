@@ -1,7 +1,7 @@
 ---
 title: Referencia de la API HTTP
 description: Dirigir sesiones de Mjolnir desde otro programa con las rutas documentadas de /api/v1, la autenticación con token bearer y los subcomandos de mj construidos sobre ellas.
-sourceHash: "df25fca49d10"
+sourceHash: "0cfb2e6b0440"
 ---
 
 El daemon de Mjolnir sirve una API HTTP documentada junto al visor web. Existe
@@ -548,7 +548,11 @@ El traslado puede cambiar explícitamente la política; omitirla la conserva. La
 políticas `none` heredadas y las sesiones hijas siguen siendo legibles. Los
 valores predeterminados por perfil se ignoran.
 
-`oracle_choice` (`{"model": "...", "effort": "..."}`) permite reemplazar opcionalmente el modelo del oráculo de solo lectura de la sesión al crear y al mover. Cuando `[subagents].oracle` está configurado, todas las sesiones que poseen un espacio de trabajo reciben automáticamente el oráculo. Al mover, si se omite, se conserva el reemplazo del modelo de la sesión.
+`oracle_choice` (`{"model": "...", "effort": "..."}`) permite reemplazar
+opcionalmente el modelo del oráculo de solo lectura de la sesión al crear y al
+mover. Cuando `[subagents].oracle` está configurado, todas las sesiones que
+poseen un espacio de trabajo reciben automáticamente el oráculo. Al mover, si se
+omite, se conserva el reemplazo del modelo de la sesión.
 
 `POST /api/v1/sessions/{session_id}/subagents` inicia un hijo con `task_name` e
 `instructions`. El `task_type` opcional es `straightforward` o `subtle`; si se

@@ -1,4 +1,7 @@
 // Port of the tests in mj-worker/src/worker_runtime/git_sandbox.rs.
+//
+// Unix only: a Windows worker stages no Git sandbox for its harness, which
+// is #1796 (its launch registers none, workerIntegrationRegistrationsReady).
 
 //go:build unix
 

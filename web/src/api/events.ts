@@ -6,6 +6,7 @@
 // frame that failed to apply never advances the resume point.
 
 import { UnknownInternedReferenceError, type RuntimeCursor, type ViewerFrame } from './types';
+import { activeLanguage } from '../l10n';
 
 export type StreamStatus = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'offline' | 'paused';
 
@@ -38,7 +39,8 @@ export function cursorText(cursor: RuntimeCursor | null | undefined): string | n
 }
 
 export function eventsUrl(cursor: RuntimeCursor | null, cardsCursor?: RuntimeCursor | null): string {
-  const query = new URLSearchParams({ format: 'changes' });
+  // An EventSource cannot set headers, so the language travels in the URL.
+  const query = new URLSearchParams({ format: 'changes', language: activeLanguage() });
   const since = cursorText(cursor);
   if (since) {
     query.set('since', since);

@@ -14,6 +14,7 @@ import (
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func projectSessionUpdate(
@@ -598,13 +599,25 @@ func pushSystem(mutation *core.MaterializedSessionMutation, event *core.RelayEve
 	pushSystemWithID(mutation, event, fmt.Sprintf("system:%d", event.Ordinal), text)
 }
 
+// pushSystemMessage records a line with its words: it says the same thing in
+// English for an older reader and the log, and each reader words it itself.
+func pushSystemMessage(mutation *core.MaterializedSessionMutation, event *core.RelayEvent, words l10n.Message) {
+	pushSystemWithWords(mutation, event, fmt.Sprintf("system:%d", event.Ordinal), words.English(), &words)
+}
+
 func pushSystemWithID(mutation *core.MaterializedSessionMutation, event *core.RelayEvent, stableID string, text string) {
+	pushSystemWithWords(mutation, event, stableID, text, nil)
+}
+
+// pushSystemWithWords is pushSystemWithID for a line recorded with its words,
+// which each reader words in its own language.
+func pushSystemWithWords(mutation *core.MaterializedSessionMutation, event *core.RelayEvent, stableID string, text string, words *l10n.Message) {
 	upsert(mutation, core.TranscriptItem{
 		StableID:        stableID,
 		Position:        event.Ordinal,
 		CreatedAtMs:     event.RecordedAtMs,
 		LastChangedAtMs: event.RecordedAtMs,
-		Body:            core.TranscriptBodySystem{Text: text},
+		Body:            core.TranscriptBodySystem{Text: text, Words: words},
 	})
 }
 

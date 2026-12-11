@@ -24,6 +24,7 @@ import (
 // forget, so the kill has to be part of the same cleanup command.
 // Hard-won: 2e7f5ec9: a detached worker recreated the root after close and broke resume.
 func TestBareCleanupStopsTheRecordedWorkerBeforeRemovingItsRoot(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	workerRoot := "/var/lib/hel/workers/" + testSession
 	local, err := ClosePlan(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}, testSession)
 	if err != nil {
@@ -78,6 +79,7 @@ func clearRelayStateScript(t *testing.T, locator *core.TargetsTargetLocator) cor
 // and any stale relay state has to go before the restore seeds it.
 // Hard-won: 2e7f5ec9: closing a bare session left stale relay state that broke the next resume.
 func TestResumeCleanupClearsRelayStateOnlyForReusedBareRoots(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	local := clearRelayStateScript(t, &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/var/lib/hel/workers/" + testSession})
 	if local.Purpose != "stop a leaked local Mjolnir worker and clear its relay state" {
 		t.Fatal(local.Purpose)
@@ -115,6 +117,7 @@ func TestResumeCleanupClearsRelayStateOnlyForReusedBareRoots(t *testing.T) {
 // to overwrite, and the profile home is never touched.
 // Hard-won: 1eefcdfc: restore through a staged-home symlink could overwrite the user's profile.
 func TestResumeCleanupUnlinksALinkedStagedHomeAndKeepsARealOne(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	profileHome := filepath.Join(directory, ".codex")
 	mkdirAll(t, filepath.Join(profileHome, "sessions"))
@@ -174,6 +177,7 @@ func inPlaceResetScript(t *testing.T, locator *core.TargetsTargetLocator, previo
 // to take the old harness out of it: its daemon, its relay state, the
 // installed worker files, and its per-session profile home.
 func TestInPlaceWorkerResetPlanStopsDaemonClearsRelayStateAndOldProfileHome(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	localRoot := "/var/lib/hel/workers/" + testSession
 	local := inPlaceResetScript(t, &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: localRoot}, localRoot+"/profile")
 	if local.Purpose != "reset the worker root for an in-place harness replacement" {
@@ -230,6 +234,7 @@ func TestInPlaceWorkerResetPlanStopsDaemonClearsRelayStateAndOldProfileHome(t *t
 // its staged home would be. Replacing its harness in place removes the link
 // and never the profile home it points at.
 func TestInPlaceResetUnlinksALinkedProfileHomeWithoutFollowingIt(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	profileHome := filepath.Join(directory, ".codex")
 	mkdirAll(t, filepath.Join(profileHome, "sessions"))

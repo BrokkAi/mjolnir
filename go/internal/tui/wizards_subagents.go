@@ -189,13 +189,6 @@ func (d *SubagentDraft) policies() []string {
 	return policies
 }
 
-// policyLabel is the combo box's name for the mode of policy, as shown for
-// the profile's harness.
-func (d *SubagentDraft) policyLabel(policy *core.SubagentPolicy) string {
-	shown := d.shown(policy)
-	return delegationModeOf(&shown).label()
-}
-
 func (d *SubagentDraft) policyIndex() int {
 	selected := d.selected()
 	return max(slices.Index(d.modes(), delegationModeOf(&selected)), 0)

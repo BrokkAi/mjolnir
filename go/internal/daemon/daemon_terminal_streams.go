@@ -159,13 +159,13 @@ func (r *RuntimeState) TerminalSendLoginInput(ctx context.Context, id string, in
 	entry, found := (*terminals)[id]
 	r.loginTerminals.Unlock()
 	if !found || entry.cancellation.Err() != nil {
-		return server.ApiFailureNotFound("login terminal has closed")
+		return server.ApiFailureNotFoundf("login terminal has closed")
 	}
 	select {
 	case <-entry.cancellation.Done():
-		return server.ApiFailureNotFound("login terminal has closed")
+		return server.ApiFailureNotFoundf("login terminal has closed")
 	case <-entry.closed:
-		return server.ApiFailureNotFound("login terminal has closed")
+		return server.ApiFailureNotFoundf("login terminal has closed")
 	case entry.input <- input:
 		return nil
 	case <-ctx.Done():

@@ -412,7 +412,7 @@ func TestExecutorDeadlinesNameTheDurationAndPurposeWithoutRelabellingCancellatio
 	cancelled := new(atomic.Bool)
 	cancelled.Store(true)
 	_, err = NewCancellableProcessExecutor(cancelled).WithDeadline(0).Execute(&command)
-	if err == nil || err.Error() != "operation cancelled while stage a worker" {
+	if !errors.Is(err, ErrOperationCancelled) || err.Error() != "operation cancelled while stage a worker" {
 		t.Fatalf("%v", err)
 	}
 }
@@ -436,7 +436,7 @@ func TestCleanupTimeoutReplacesAnExpiredDeadlineAndKeepsSharedCancellation(t *te
 
 	cancelled.Store(true)
 	_, err = executor.ExecuteCleanupWithTimeout(&command, 5*time.Second)
-	if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+	if !errors.Is(err, ErrOperationCancelled) {
 		t.Fatalf("%v", err)
 	}
 }
@@ -1448,7 +1448,7 @@ func TestShutdownOnlyViewSurvivesAPersonCancelAndStopsForShutdown(t *testing.T) 
 	if !view.CancellationRequested() {
 		t.Fatal("shutdown does not read as cancellation on the view")
 	}
-	if !strings.Contains(err.Error(), "operation cancelled") {
+	if !errors.Is(err, ErrOperationCancelled) {
 		t.Fatalf("%v", err)
 	}
 
@@ -1477,7 +1477,7 @@ func TestShutdownOnlyViewSurvivesAPersonCancelAndStopsForShutdown(t *testing.T) 
 		if err == nil {
 			t.Fatalf("path %d: the stalled command finished", run)
 		}
-		if !strings.Contains(err.Error(), "operation cancelled") {
+		if !errors.Is(err, ErrOperationCancelled) {
 			t.Fatalf("path %d: %v", run, err)
 		}
 	}
@@ -1531,7 +1531,7 @@ func TestCleanupTimeoutBoundsTheShutdownOnlyViewWithoutLosingItsStops(t *testing
 	}()
 	_, err = bounded.Execute(&stalled)
 	<-canceller
-	if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+	if !errors.Is(err, ErrOperationCancelled) {
 		t.Fatalf("%v", err)
 	}
 
@@ -1539,8 +1539,13 @@ func TestCleanupTimeoutBoundsTheShutdownOnlyViewWithoutLosingItsStops(t *testing
 	token, cancel = context.WithCancel(context.Background())
 	defer cancel()
 	_, err = NewCleanupTimeout(cancelledExecutor(token), 20*time.Second).Execute(&quick)
-	if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+	if !errors.Is(err, ErrOperationCancelled) {
 		t.Fatalf("%v", err)
+	}
+	cancel()
+	_, err = NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(token).Execute(&quick)
+	if !errors.Is(err, ErrOperationCancelled) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("context cancellation: %v", err)
 	}
 	if elapsed := time.Since(started); elapsed >= 20*time.Second {
 		t.Fatalf("took %s", elapsed)

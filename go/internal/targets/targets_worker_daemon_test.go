@@ -98,6 +98,7 @@ func runWorkerDaemonScript(t *testing.T, script string) (int, string) {
 
 // Hard-won: c29b1379c: an in-place Move's relay reset made review rescan the checkout and refuse it.
 func TestInPlaceResetPreservesTheReviewUntrackedRecord(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	root := filepath.Join(t.TempDir(), "0123456789abcdef")
 	if err := os.MkdirAll(filepath.Join(root, "profile"), 0o777); err != nil {
 		t.Fatal(err)

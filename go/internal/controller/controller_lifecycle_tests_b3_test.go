@@ -472,7 +472,7 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 		session.State = core.SessionStateClosing
 		session.Target = nil
 		if missingFile {
-			session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers", id)}
+			session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers", id))}
 		}
 		rawCheckout := t.TempDir()
 		requireNoError(t, os.WriteFile(filepath.Join(rawCheckout, "user-file"), []byte("keep me"), 0o666))

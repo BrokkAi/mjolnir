@@ -7,7 +7,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const (
@@ -60,7 +60,7 @@ func (t *daemonActivityTransport) report(ctx context.Context, generation uint64)
 		}
 	}
 	if err := api.RecordOperatorActivity(ctx); err != nil {
-		return fmt.Errorf("record operator activity: %w", err)
+		return l10n.Errorf("record operator activity: %w", err)
 	}
 	t.client = api
 	return nil
@@ -203,13 +203,13 @@ func runReporter(ctx context.Context, signal *async.WatchReceiver[activitySignal
 		if err != nil && expired {
 			// tokio::time::timeout's Elapsed, with the context the caller
 			// adds, as anyhow's alternate format writes the chain.
-			err = errors.New("daemon did not acknowledge operator activity before its deadline: deadline has elapsed")
+			err = l10n.Errorf("daemon did not acknowledge operator activity before its deadline: deadline has elapsed")
 		}
 		if err == nil {
 			lastError = nil
 			continue
 		}
-		message := fmt.Sprintf("Could not report dashboard input: %v", err)
+		message := l10n.F("Could not report dashboard input: %v", err)
 		if lastError == nil || *lastError != message {
 			select {
 			case failures <- message:

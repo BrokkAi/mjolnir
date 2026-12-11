@@ -6,8 +6,7 @@ package cli
 
 // ec2AWSFixture checks the AWS CLI's actual argv/JSON boundary and failure
 // ordering. It never reads real credentials or contacts AWS.
-const ec2AWSFixture = `#!/usr/bin/python3
-import json, pathlib, sys
+const ec2AWSFixture = `import json, pathlib, sys
 root = pathlib.Path(__file__).parent
 args = sys.argv[1:]
 service = next(a for a in args if a in ('ec2', 'ssm', 'sts', 'iam'))
@@ -227,9 +226,28 @@ elif op not in ('authorize-security-group-ingress','wait instance-running','wait
 print(json.dumps(response))
 `
 
-const ec2PodmanFixture = `#!/usr/bin/python3
-import fcntl, json, os, pathlib, sys
+const ec2PodmanFixture = `import json, os, pathlib, sys
 root = pathlib.Path(__file__).parent
+def locked_elsewhere(path):
+    # Another process holds the lock mj takes: flock on Unix, and on Windows
+    # LockFileEx over the whole file, which any byte range conflicts with.
+    with path.open('ab') as handle:
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            return False
+        import fcntl
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
 args = sys.argv[1:]
 if args == ['info', '--format', '{{.Host.Security.Rootless}}:{{.Store.GraphDriverName}}']:
     print('true:overlay')
@@ -250,17 +268,12 @@ elif args and args[0] == 'pull':
     config = pathlib.Path(os.environ['MJ_CONFIG_DIR'])/'config.toml'
     assert config.exists() and 'builder' in config.read_text(), 'host must be registered before preloading'
     # Hard-won: c66e5f4: a slow preload held the operation lock and blocked destroy.
-    with (config.parent/'ec2'/'locks'/'builder.lock').open('a') as operation:
-        fcntl.flock(operation, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if locked_elsewhere(config.parent/'ec2'/'locks'/'builder.lock'):
+        sys.exit('preload held the operation lock')
     locks = list((pathlib.Path(os.environ['MJ_DATA_DIR'])/'image-pulls').glob('*.lock'))
     assert len(locks) == 1, 'preload must use the shared mj image gate'
-    with locks[0].open('a') as gate:
-        try:
-            fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            pass
-        else:
-            sys.exit('preload did not hold the cross-process image gate')
+    if not locked_elsewhere(locks[0]):
+        sys.exit('preload did not hold the cross-process image gate')
     (root/'image-pull-args').write_text(json.dumps(args))
     if (root/'fail-image-pull').exists():
         sys.stderr.write('download progress\n' * 5000 + 'registry refused the image download\n')

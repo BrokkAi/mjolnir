@@ -7,6 +7,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Conversation feedback stays separate from dashboard-wide notifications.
@@ -14,8 +15,13 @@ import (
 // conversationNotice is a notice that belongs in the conversation rather
 // than the dashboard's notification slot.
 type conversationNotice struct {
-	ID        string
-	Text      string
+	ID string
+	// Text is the notice in English, which an older worker and the log keep.
+	Text string
+	// Words is the notice in pieces, which the session's transcript stores
+	// for every client so each reader words it in their own language. Nil for
+	// text that came from a worker, which is English as it stands.
+	Words     *l10n.Message
 	Submitted bool
 	// SentAt is the journal ordinal this chat had applied when it last sent
 	// the notice.
@@ -25,11 +31,36 @@ type conversationNotice struct {
 	RecordedAtMs int64
 }
 
+// noticeMessage is l10n.Msg for a conversation notice. What a notice shows
+// from elsewhere (an error's text) is made safe for a terminal here, once,
+// because the notice is shown, recorded and worded by every reader.
+func noticeMessage(format l10n.Text, args ...any) l10n.Message {
+	safe := make([]any, len(args))
+	for i, argument := range args {
+		if text, ok := argument.(string); ok {
+			safe[i] = sanitizeTerminalText(text)
+		} else {
+			safe[i] = argument
+		}
+	}
+	return l10n.Msg(format, safe...)
+}
+
 // conversationNotice records a conversation notice, skipping a repeat of
 // the latest one. The session's transcript stores the notice for every
-// client, so its text is English, as the daemon's own notices are.
-func (c *ChatState) conversationNotice(text string) {
-	text = sanitizeTerminalText(text)
+// client, so it is recorded as a message that each reader words in their own
+// language, not as the sentence in this client's.
+func (c *ChatState) conversationNotice(words l10n.Message) {
+	c.recordConversationNotice(sanitizeTerminalText(words.English()), &words)
+}
+
+// conversationNoticeText records text a worker wrote, which is English and
+// has no words to be worded again.
+func (c *ChatState) conversationNoticeText(text string) {
+	c.recordConversationNotice(sanitizeTerminalText(text), nil)
+}
+
+func (c *ChatState) recordConversationNotice(text string, words *l10n.Message) {
 	if n := len(c.conversationNotices); n > 0 && c.conversationNotices[n-1].Text == text {
 		return
 	}
@@ -42,6 +73,7 @@ func (c *ChatState) conversationNotice(text string) {
 		Submitted:    id == "",
 		ID:           id,
 		Text:         text,
+		Words:        words,
 		SentAt:       0,
 		Refused:      false,
 		RecordedAtMs: core.EpochMillis(),
@@ -102,7 +134,11 @@ func (c *ChatState) noticeEntries() []core.ChatEntry {
 	entries := make([]core.ChatEntry, 0, len(c.conversationNotices))
 	for _, notice := range c.conversationNotices {
 		recordedAt := notice.RecordedAtMs
-		entry := core.ChatEntryPlain(c.latestSeq, core.ChatRoleSystem, notice.Text)
+		text := notice.Text
+		if notice.Words != nil {
+			text = notice.Words.In(l10n.Current())
+		}
+		entry := core.ChatEntryPlain(c.latestSeq, core.ChatRoleSystem, text)
 		entries = append(entries, entry.WithRecordedAt(&recordedAt))
 	}
 	return entries

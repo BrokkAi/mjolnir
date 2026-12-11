@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"iter"
 	"maps"
 	"reflect"
@@ -168,6 +169,11 @@ func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 		return 26
 	case RelayCommandSeedAssessmentContext:
 		return Protocol
+	case RelayCommandRecordNotice:
+		if command.Words != nil {
+			return RelayNoticeWordsProtocol
+		}
+		return RelayMinProtocolVersion
 	case RelayCommandSetQuotaRecovery, RelayCommandResumeAfterQuota:
 		return 20
 	case RelayCommandContinueAuthorizedWork:
@@ -942,8 +948,12 @@ type RelayOperationalState struct {
 	// Keys of mailbox events the worker accepted but has not yet handed to the
 	// agent: pending ones and those leased to a hook. The full delivered-key
 	// map stays in the snapshot; this list is short.
-	UndeliveredMailboxEventKeys []string        `json:"undelivered_mailbox_event_keys,omitempty"`
-	AssessmentContext           *ContextHistory `json:"assessment_context,omitempty"`
+	UndeliveredMailboxEventKeys []string `json:"undelivered_mailbox_event_keys,omitempty"`
+	// Delivered child finish report keys the worker pins until the daemon
+	// settles them; see RelaySnapshot.PinnedFinishedKeys. The daemon answers
+	// with RelayRequestRetireFinishedKeys.
+	HasPinnedFinishedKeys bool            `json:"has_pinned_finished_keys,omitempty"`
+	AssessmentContext     *ContextHistory `json:"assessment_context,omitempty"`
 	// The latest prompt's completion identity; see TurnCompletion.
 	TurnCompletion *TurnCompletion   `json:"turn_completion,omitempty"`
 	Continuation   ContinuationState `json:"continuation"`
@@ -2143,8 +2153,15 @@ type RelaySnapshot struct {
 	// Events exposed to a hook whose output has not yet been acknowledged.
 	MailboxHookLease *MailboxHookLease `json:"mailbox_hook_lease,omitempty"`
 	// Recently delivered event keys and their journal ordinals. Pending keys
-	// remain represented by PendingMailboxEvents until delivery.
+	// remain represented by PendingMailboxEvents until delivery. Child finish
+	// report keys with pin IDs are pinned outside the RelayRetryIDRetention window until
+	// a FinishedKeysRetired observation releases them.
 	DeliveredMailboxEventKeys map[string]uint64 `json:"delivered_mailbox_event_keys,omitempty"`
+	// Delivered child finish report keys the daemon has settled, sorted. They
+	// age out of the rolling window like ordinary keys. A snapshot without
+	// this field leaves identified finish keys pinned.
+	ReleasedFinishedKeys []string          `json:"released_finished_keys,omitempty"`
+	FinishedKeyPins      map[string]string `json:"finished_key_pins,omitempty"`
 	// Mailbox context already claimed for a prompt that has not yet reached
 	// a terminal dispatch state. This closes the journal/snapshot crash gap.
 	MailboxPromptContexts map[string]string `json:"mailbox_prompt_contexts,omitempty"`
@@ -2457,6 +2474,7 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 		PersonInputThrough:            s.PersonInputThrough,
 		WorkLiveness:                  s.WorkLiveness,
 		UndeliveredMailboxEventKeys:   undelivered,
+		HasPinnedFinishedKeys:         s.HasPinnedFinishedKeys(),
 		AssessmentContext:             s.AssessmentContext,
 		TurnCompletion:                s.TurnCompletion,
 		Continuation:                  s.Continuation,
@@ -3070,6 +3088,18 @@ func (v RelayCommandAdvanceRecoveryFloor) MarshalJSON() ([]byte, error) {
 // its checkout, to the person reading the transcript.
 type RelayCommandRecordNotice struct {
 	Text string `json:"text"`
+	// Words is Text in pieces, for a reader to word in its own language. Only
+	// a worker of RelayNoticeWordsProtocol or later is sent it.
+	Words *l10n.Message `json:"words,omitempty"`
+}
+
+// RecordNoticeOf is the command that records words in a conversation: the
+// English text for an older worker and the log, and the words, which a worker
+// of RelayNoticeWordsProtocol or later keeps beside it so each reader words the
+// line in its own language. The relay client sends an older worker the text
+// alone.
+func RecordNoticeOf(words l10n.Message) RelayCommandRecordNotice {
+	return RelayCommandRecordNotice{Text: words.English(), Words: &words}
 }
 
 func (RelayCommandRecordNotice) isRelayCommand() {}
@@ -3489,10 +3519,16 @@ func (v RelayObservationElicitationsCleared) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "elicitations_cleared", nil)
 }
 
+type FinishedKeyPin struct {
+	EventKey string `json:"event_key"`
+	PinID    string `json:"pin_id"`
+}
+
 type RelayObservationCommandQueued struct {
-	CommandID   string       `json:"command_id"`
-	Command     RelayCommand `json:"command"`
-	CreatedAtMs int64        `json:"created_at_ms"`
+	FinishedKeyPins []FinishedKeyPin `json:"finished_key_pins,omitempty"`
+	CommandID       string           `json:"command_id"`
+	Command         RelayCommand     `json:"command"`
+	CreatedAtMs     int64            `json:"created_at_ms"`
 	// InsertAtFront queues the command at the head of the pending queue
 	// (SubmitFront during an in-place Move).
 	InsertAtFront bool `json:"insert_at_front,omitempty"`
@@ -3736,6 +3772,10 @@ func (v RelayObservationTerminalOutput) MarshalJSON() ([]byte, error) {
 // something Hel did on purpose, so it reaches the transcript unadorned.
 type RelayObservationNotice struct {
 	Message string `json:"message"`
+	// Words is Message in pieces, when the command that recorded it carried
+	// them: a reader words the line in its own language. A reader that does
+	// not know the field shows Message.
+	Words *l10n.Message `json:"words,omitempty"`
 }
 
 func (RelayObservationNotice) isRelayObservation() {}
@@ -3777,6 +3817,7 @@ func (v RelayObservationMailboxHookLeaseReturned) MarshalJSON() ([]byte, error) 
 // Events were acknowledged by a tool hook or attached to one queued
 // prompt. MailboxWake's CommandQueued event records the wake path itself.
 type RelayObservationMailboxEventsDelivered struct {
+	FinishedKeyPins []FinishedKeyPin    `json:"finished_key_pins,omitempty"`
 	EventKeys       []string            `json:"event_keys"`
 	Path            MailboxDeliveryPath `json:"path"`
 	PromptCommandID *string             `json:"prompt_command_id,omitempty"`
@@ -3796,6 +3837,21 @@ func (RelayObservationMailboxEventsDelivered) isRelayObservation() {}
 func (v RelayObservationMailboxEventsDelivered) MarshalJSON() ([]byte, error) {
 	type plain RelayObservationMailboxEventsDelivered
 	return relayAdjacentJSON("type", "data", "mailbox_events_delivered", plain(v))
+}
+
+// The daemon settled these child finish reports, so it will never enqueue
+// them again and the worker no longer needs their delivered keys to
+// deduplicate a retry.
+type RelayObservationFinishedKeysRetired struct {
+	EventKeys []string `json:"event_keys"`
+}
+
+func (RelayObservationFinishedKeysRetired) isRelayObservation() {}
+
+// MarshalJSON writes the serde-tagged form of RelayObservationFinishedKeysRetired.
+func (v RelayObservationFinishedKeysRetired) MarshalJSON() ([]byte, error) {
+	type plain RelayObservationFinishedKeysRetired
+	return relayAdjacentJSON("type", "data", "finished_keys_retired", plain(v))
 }
 
 // The harness began working. Claude records this on an autonomous turn
@@ -3890,6 +3946,7 @@ var relayObservationVariants = map[string]func(json.RawMessage) (RelayObservatio
 	"mailbox_hook_lease_created":  relayVariant[RelayObservationMailboxHookLeaseCreated, RelayObservation](false),
 	"mailbox_hook_lease_returned": relayVariant[RelayObservationMailboxHookLeaseReturned, RelayObservation](false),
 	"mailbox_events_delivered":    relayVariant[RelayObservationMailboxEventsDelivered, RelayObservation](false),
+	"finished_keys_retired":       relayVariant[RelayObservationFinishedKeysRetired, RelayObservation](false),
 	"harness_turn_started":        relayVariant[RelayObservationHarnessTurnStarted, RelayObservation](false),
 	"harness_turn_settled":        relayVariant[RelayObservationHarnessTurnSettled, RelayObservation](false),
 	"closing":                     relayVariant[RelayObservationClosing, RelayObservation](false),

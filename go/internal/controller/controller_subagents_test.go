@@ -546,7 +546,7 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 		session.TargetTemplateID = "localhost"
 		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
 		session.ProjectDirectory = &workdir
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + id)}
 		requireNoError(t, store.SaveSession(&session))
 	}
 	makePrimary("primary-enabled", true)

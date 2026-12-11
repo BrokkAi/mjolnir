@@ -35,6 +35,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // cli is the worker's command line (Rust's clap-derived `Cli`; cli.go
@@ -149,6 +150,8 @@ type workerCommandLiveness struct {
 
 // workerCommandHolder prints the pid of the worker holding a root's lock, or
 // nothing (hidden).
+type workerCommandWindowsProbe struct{ root, mode string }
+
 type workerCommandHolder struct {
 	root string
 }
@@ -200,6 +203,26 @@ type workerCommandRun struct {
 // starting a session worker.
 type workerCommandPrepareHarness struct {
 	config string
+}
+
+// workerCommandEnsureDirectory creates a target directory.
+type workerCommandEnsureDirectory struct{ path string }
+
+// workerCommandWritePrivateFile atomically installs private bytes from stdin.
+type workerCommandWritePrivateFile struct {
+	path string
+	size string
+}
+
+// workerCommandWindowsStore mutates the Windows content-addressed worker store.
+type workerCommandWindowsStore struct {
+	operation   string
+	store       string
+	upload      string
+	digest      string
+	sweepRoot   string
+	root        string
+	requireRoot bool
 }
 
 // workerCommandLaunch launches a detached native worker (Windows only).
@@ -443,6 +466,7 @@ func (workerCommandAuthorizedKeys) isWorkerCommand()         {}
 func (workerCommandExportMoveStream) isWorkerCommand()       {}
 func (workerCommandReceiveMoveStream) isWorkerCommand()      {}
 func (workerCommandLiveness) isWorkerCommand()               {}
+func (workerCommandWindowsProbe) isWorkerCommand()           {}
 func (workerCommandHolder) isWorkerCommand()                 {}
 func (workerCommandStop) isWorkerCommand()                   {}
 func (workerCommandQuiesce) isWorkerCommand()                {}
@@ -451,6 +475,9 @@ func (workerCommandBuildID) isWorkerCommand()                {}
 func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
+func (workerCommandEnsureDirectory) isWorkerCommand()        {}
+func (workerCommandWritePrivateFile) isWorkerCommand()       {}
+func (workerCommandWindowsStore) isWorkerCommand()           {}
 func (workerCommandLaunch) isWorkerCommand()                 {}
 func (workerCommandProxy) isWorkerCommand()                  {}
 func (workerCommandAcpSupervisor) isWorkerCommand()          {}
@@ -598,6 +625,18 @@ func envMap() map[string]string {
 // standard error; any other error is logged, recorded in a worker run's exit
 // record, printed as Rust's main prints an error, and exits 1.
 func Main() int {
+	args := os.Args
+	if len(args) >= 3 && args[1] == "worker" && args[2] == "--hel-run" {
+		fmt.Fprintln(os.Stderr, "hel-run-start")
+		args = append(append([]string{}, args[:2]...), args[3:]...)
+		status := workerMain(args)
+		fmt.Fprintf(os.Stderr, "hel-run-exit: %d\n", status)
+		return status
+	}
+	return workerMain(args)
+}
+
+func workerMain(argv []string) int {
 	if testHooksFeature {
 		core.EnableTestHooks()
 		if os.Getenv("MJ_CHAOS_ISOLATED") == "1" {
@@ -615,7 +654,7 @@ func Main() int {
 	if err := installStderrLogging(); err != nil {
 		return reportMainError(err)
 	}
-	parsed, err := parseCli(os.Args)
+	parsed, err := parseCli(argv)
 	if err != nil {
 		var usage *clapError
 		if errors.As(err, &usage) {
@@ -624,6 +663,14 @@ func Main() int {
 		return reportMainError(err)
 	}
 	args := parsed.command.(commandWorker)
+	if probe, ok := args.command.(workerCommandWindowsProbe); ok {
+		status := 0
+		if err := runWindowsProbe(probe); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			status = 1
+		}
+		return status
+	}
 	if inspect, ok := args.command.(workerCommandInspectRoot); ok {
 		return runInspectRoot(inspect)
 	}
@@ -674,6 +721,10 @@ func Main() int {
 		core.DiagnosticStdout("%v", err)
 		_ = os.Stdout.Sync()
 		return 1
+	}
+	if errors.Is(err, workerstaging.ErrWindowsStoreDigestMismatch) {
+		core.DiagnosticStderr("%v", err)
+		return workerstaging.WindowsStoreDigestMismatchExitCode
 	}
 	var refused exportRefused
 	if errors.As(err, &refused) {
@@ -814,7 +865,7 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwner) error {
 	args := parsed.(commandWorker)
 	switch command := args.command.(type) {
-	case workerCommandInspectRoot:
+	case workerCommandInspectRoot, workerCommandWindowsProbe:
 		panic("inspection is handled before runtime startup")
 	case workerCommandRun:
 		worker.LeadProcessGroup()
@@ -837,6 +888,12 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return worker.PrepareManagedHarness(ctx, launch)
+	case workerCommandEnsureDirectory:
+		return os.MkdirAll(command.path, 0700)
+	case workerCommandWritePrivateFile:
+		return writePrivateFile(command.path, command.size, os.Stdin)
+	case workerCommandWindowsStore:
+		return windowsWorkerStore(command)
 	case workerCommandLaunch:
 		return launchDetachedWorker(command)
 	case workerCommandProxy:

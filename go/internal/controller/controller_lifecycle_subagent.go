@@ -260,7 +260,7 @@ func (c *Controller) recoverDeadChildRelay(ctx context.Context, admission *core.
 	// the recovery path.
 	if workerstaging.WorkerRecoveryOf(executor, &backend, sessionID, workerRoot) == workerstaging.WorkerRecoveryNothingToRecover {
 		slog.Info("closing a sub-agent whose dead worker left no relay state, without checkpoint recovery",
-			"session_id", sessionID, "target", fmt.Sprintf("%#v", previous.Target), "worker_root", workerRoot)
+			"session_id", sessionID, "target_id", previous.TargetTemplateID, "worker_root", workerRoot)
 		return nil, nil
 	}
 	connection, err := c.restartWorkerForCheckpointOnly(ctx, sessionID, executor, &backend, workerRoot, reconnect)

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -60,10 +59,7 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		status := 0
-		if strings.Contains(script, "HardLink") {
-			status = h.linkStatuses[0]
-			h.linkStatuses = h.linkStatuses[1:]
-		} else if strings.Contains(script, "Get-FileHash") && !strings.Contains(script, "& $tar") {
+		if strings.Contains(script, `"verify"`) || strings.Contains(script, `"ensure"`) {
 			if len(h.checkStatuses) == 0 {
 				status = 75
 			} else {
@@ -71,8 +67,21 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 				h.checkStatuses = h.checkStatuses[1:]
 			}
 		}
+
+		var stderr []byte
+		if strings.Contains(script, `"verify"`) || strings.Contains(script, `"ensure"`) {
+			if status == 0 || status == 77 || status == 2 {
+				stderr = []byte(fmt.Sprintf("hel-run-start\ncheck detail\nhel-run-exit: %d\n", status))
+			} else if status == 255 {
+				stderr = []byte("connection failed")
+			}
+		}
+		if strings.Contains(script, `"link"`) && len(h.linkStatuses) > 0 {
+			status = h.linkStatuses[0]
+			h.linkStatuses = h.linkStatuses[1:]
+		}
 		h.seen = append(h.seen, windowsSeen{script, bytes})
-		return core.CommandOutput{Status: status, Stdout: []byte{}, Stderr: []byte{}}, nil
+		return core.CommandOutput{Status: status, Stdout: []byte{}, Stderr: stderr}, nil
 	}
 	return &workerTestExecutor{
 		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -95,15 +104,6 @@ func windowsTestLocator() core.TargetsTargetLocator {
 }
 
 const windowsTestSession = "0123456789abcdef"
-
-// commandLineLength is the characters of the `powershell.exe
-// -EncodedCommand` line a script becomes: the preferences it is given, in
-// UTF-16 base64.
-func windowsCommandLineLength(script string) int {
-	text := "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; " + script
-	return len("powershell.exe -NoProfile -NonInteractive -InputFormat None -OutputFormat Text -EncodedCommand ") +
-		len(utf16.Encode([]rune(text)))*2*4/3
-}
 
 // The worker is 300 KiB, well over a 64 KiB pipe buffer, so the gzip stream
 // is only complete if it is fed and drained concurrently.
@@ -128,9 +128,7 @@ func TestABuildMissingFromTheWindowsStoreIsUploadedOnceVerifiedAndLinked(t *test
 		t.Fatal("not a Windows host")
 	}
 
-	// Cache miss, then published: link (missing), recheck under the gate
-	// (still missing), upload, link.
-	host := newWindowsTestHost([]int{75, 0})
+	host := newWindowsTestHost(nil)
 	if err := installWindowsWorkerBinary(host.executor(), ssh, &locator, windowsTestSession, source, destination); err != nil {
 		t.Fatal(err)
 	}
@@ -138,113 +136,40 @@ func TestABuildMissingFromTheWindowsStoreIsUploadedOnceVerifiedAndLinked(t *test
 	if len(seen) != 4 {
 		t.Fatalf("%d commands", len(seen))
 	}
-	upload := seen[2]
-	// `tar.exe` of the system directory reads the stream; PowerShell never
-	// reads its own stdin.
-	if !strings.Contains(upload.script, "[Environment]::SystemDirectory") ||
-		!strings.Contains(upload.script, "& $tar -xzf - -C $up") ||
-		!strings.Contains(upload.script, digest) {
+	if !strings.Contains(seen[0].script, `"verify"`) || !strings.Contains(seen[0].script, digest) {
+		t.Fatal(seen[0].script)
+	}
+	upload := seen[1]
+	if !strings.Contains(upload.script, `\System32\tar.exe" "-xzf" "-"`) {
 		t.Fatal(upload.script)
 	}
-	if strings.Contains(upload.script, "OpenStandardInput") {
-		t.Fatal(upload.script)
-	}
-	// Another daemon may publish the same build to the same login: the check
-	// and the move happen under a lock file no one else can open, waited for
-	// only while it is held, and released on every exit.
-	at := func(needle string) int {
-		index := strings.Index(upload.script, needle)
-		if index < 0 {
-			t.Fatalf("%s: %s", needle, upload.script)
-		}
-		return index
-	}
-	for _, needle := range []string{
-		"[IO.FileShare]::None",
-		"($e.HResult -band 0xFFFF) -notin 32, 33",
-		"$_.Exception.InnerException", // PowerShell 5.1 wraps it
-		"{ throw }",                   // other errors do not spin
-	} {
-		if !strings.Contains(upload.script, needle) {
-			t.Fatalf("missing %s: %s", needle, upload.script)
-		}
-	}
-	if strings.Contains(upload.script, "Remove-Item -LiteralPath $lf") {
-		t.Fatal("the lock file stays")
-	}
-	lock := at("[IO.File]::Open($lf")
-	recheck := at("(Sha256Of $pf) -eq $dg")
-	replace := at("Remove-Item -LiteralPath $pub")
-	rename := at("[IO.Directory]::Move($up, $pub)")
-	release := at("$lk.Dispose()")
-	if !(lock < recheck && recheck < replace && replace < rename && rename < release) {
-		t.Fatal(upload.script)
-	}
-	// The line, with the start marker added, must fit cmd.exe's limit.
-	if windowsCommandLineLength(upload.script)+1500 >= 8191 {
-		t.Fatal("command line too long")
-	}
+
 	reader, err := gzip.NewReader(bytes.NewReader(upload.input))
 	if err != nil {
 		t.Fatal(err)
 	}
 	entries := tar.NewReader(reader)
 	header, err := entries.Next()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if header.Name != "hel.exe" {
-		t.Fatal(header.Name)
+	if err != nil || !strings.HasSuffix(header.Name, "/hel.exe") {
+		t.Fatalf("header: %v %v", header, err)
 	}
 	decoded, err := io.ReadAll(entries)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || !bytes.Equal(decoded, payload) {
+		t.Fatal("uploaded bytes differ", err)
 	}
-	if !bytes.Equal(decoded, payload) {
-		t.Fatal("the uploaded bytes differ")
-	}
-	for _, entry := range []windowsSeen{seen[0], seen[3]} {
-		if !strings.Contains(entry.script, fmt.Sprintf(`.local\share\hel\worker-binaries\%s\hel.exe`, digest)) {
-			t.Fatal(entry.script)
-		}
-		if !strings.Contains(entry.script, digest) || !strings.Contains(entry.script, destination) {
-			t.Fatal(entry.script)
+	for i, operation := range []string{"publish", "cleanup"} {
+		if !strings.Contains(seen[i+2].script, operation) {
+			t.Fatalf("missing %s: %s", operation, seen[i+2].script)
 		}
 	}
-
-	// Another transfer published the build while this one waited for the
-	// gate: nothing is archived or sent, and the build still links.
-	raced := newWindowsTestHost([]int{75, 0}, 0)
-	if err := installWindowsWorkerBinary(raced.executor(), ssh, &locator, windowsTestSession, source, destination); err != nil {
-		t.Fatal(err)
-	}
-	if len(raced.seen) != 3 {
-		t.Fatalf("link, recheck, link: %d", len(raced.seen))
-	}
-	for _, entry := range raced.seen {
-		if len(entry.input) != 0 || strings.Contains(entry.script, "-xzf") {
-			t.Fatal(entry.script)
-		}
-	}
-	if !strings.Contains(raced.seen[2].script, "HardLink") {
-		t.Fatal(raced.seen[2].script)
-	}
-
-	// A published build links without any upload.
-	hit := newWindowsTestHost([]int{0})
+	hit := newWindowsTestHost(nil, 0)
 	if err := installWindowsWorkerBinary(hit.executor(), ssh, &locator, windowsTestSession, source, destination); err != nil {
 		t.Fatal(err)
 	}
-	if len(hit.seen) != 1 {
-		t.Fatalf("%d commands", len(hit.seen))
+	if len(hit.seen) != 2 || !strings.Contains(hit.seen[1].script, "link") || len(hit.seen[1].input) != 0 {
+		t.Fatalf("cache hit: %+v", hit.seen)
 	}
 
-	// A store entry that never verifies is reported, not retried forever.
-	corrupt := newWindowsTestHost([]int{77, 77, 77})
-	err = installWindowsWorkerBinary(corrupt.executor(), ssh, &locator, windowsTestSession, source, destination)
-	if err == nil || !strings.Contains(err.Error(), "repeatedly failed verification") {
-		t.Fatalf("got %v", err)
-	}
 }
 
 func TestAWindowsSessionGetsItsPrivateFilesAndProfileWithoutAPosixCommand(t *testing.T) {
@@ -277,52 +202,37 @@ func TestAWindowsSessionGetsItsPrivateFilesAndProfileWithoutAPosixCommand(t *tes
 	root := fmt.Sprintf(`.local\share\hel\workers\%s`, windowsTestSession)
 	home := fmt.Sprintf(`.local\share\hel\profiles\%s`, windowsTestSession)
 	locator := windowsTestLocator()
-	if err := installWorkerOverWindowsSSH(host.executor(), WindowsHost(&locator), root, home, launch, ownership, profile); err != nil {
+	if err := installWorkerOverWindowsSSH(host.executor(), WindowsHost(&locator), root, root, home, launch, ownership, profile); err != nil {
 		t.Fatal(err)
 	}
 	seen := host.seen
-	if len(seen) != 3 {
+	if len(seen) != 6 {
 		t.Fatalf("%d commands", len(seen))
 	}
-	if !strings.Contains(seen[0].script, "New-Item -ItemType Directory") {
-		t.Fatal(seen[0].script)
-	}
-	private, files := seen[1].script, seen[1].input
-	if want := fmt.Sprintf("$tar = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe'); $d = P '%s'; & $tar -xf - -C $d; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", root); !strings.Contains(private, want) {
-		t.Fatal(private)
-	}
-	// Anchored to the profile directory, and no hard-coded Windows path.
-	if !strings.Contains(private, "$env:USERPROFILE") || strings.Contains(private, `C:\WINDOWS`) {
-		t.Fatal(private)
-	}
-	unpacked := map[string]string{}
-	entries := tar.NewReader(bytes.NewReader(files))
-	for {
-		header, err := entries.Next()
-		if err == io.EOF {
-			break
+	for _, item := range seen[:2] {
+		if !strings.Contains(item.script, "ensure-directory") {
+			t.Fatal(item.script)
 		}
-		if err != nil {
-			t.Fatal(err)
+	}
+	for i, expected := range []struct{ name, body string }{
+		{"launch.json", `{"cwd":"C:\\repo"}`}, {"ownership.json", "{\"session_id\":\"s\"}"}, {"peer.json", "{\"peer\":1}"},
+	} {
+		item := seen[i+2]
+		if !strings.Contains(item.script, "write-private-file") || !strings.Contains(item.script, expected.name) || string(item.input) != expected.body {
+			t.Fatalf("private file %s: %q %q", expected.name, item.script, item.input)
 		}
-		body, _ := io.ReadAll(entries)
-		unpacked[header.Name] = string(body)
 	}
-	if unpacked["launch.json"] != `{"cwd":"C:\\repo"}` ||
-		unpacked["ownership.json"] != "{\"session_id\":\"s\"}" ||
-		unpacked["peer.json"] != "{\"peer\":1}" {
-		t.Fatalf("%q", unpacked)
-	}
-	unpack, archive := seen[2].script, seen[2].input
-	if want := fmt.Sprintf("$tar = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe'); $d = P '%s'; & $tar -xzf - -C $d; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", home); !strings.Contains(unpack, want) {
+	unpack, archive := seen[5].script, seen[5].input
+	if !strings.Contains(unpack, `\System32\tar.exe" "-xzf" "-" "-C"`) || !strings.Contains(unpack, home) {
 		t.Fatal(unpack)
 	}
-	unpacked = map[string]string{}
+
+	unpacked := map[string]string{}
 	reader, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries = tar.NewReader(reader)
+	entries := tar.NewReader(reader)
 	for {
 		header, err := entries.Next()
 		if err == io.EOF {
@@ -351,5 +261,109 @@ func TestTheInstalledWorkerProbeChangesIntoTheProfileDirectory(t *testing.T) {
 	}
 	if got, want := host.seen[0].script, fmt.Sprintf(`cd /d "%%USERPROFILE%%" && "%s\hel.exe" "--version"`, root); got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestWindowsUpgradeCommandsUseWindowsPathsAndStdin(t *testing.T) {
+	locator := windowsTestLocator()
+	root := `.local\share\hel\workers\0123456789abcdef`
+	digest := InstalledFileDigestCommand(&locator, windowsJoin(root, "hel.exe"), "digest")
+	body := bytes.Repeat([]byte("configuration"), 10000)
+	config := writeLaunchConfigCommand(&locator, windowsJoin(root, "launch.json"), body)
+	for _, cmd := range []core.CommandSpec{digest, config} {
+		if err := cmd.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, ok := config.SensitiveStdin()
+	if !ok || !bytes.Equal(data, body) {
+		t.Fatal("private stdin differs")
+	}
+	line := config.Args[len(config.Args)-1]
+	if !strings.Contains(line, "write-private-file") || !strings.Contains(line, `hel.exe`) {
+		t.Fatal(line)
+	}
+}
+
+func TestWindowsPrivateWriteErrorExplainsOlderWorker(t *testing.T) {
+	err := WindowsPrivateWriteError(fmt.Errorf("error: unrecognized subcommand 'write-private-file'"))
+	if err == nil || !strings.Contains(err.Error(), "destroy and recreate") {
+		t.Fatalf("older worker: %v", err)
+	}
+	original := fmt.Errorf("permission denied")
+	if WindowsPrivateWriteError(original) != original {
+		t.Fatal("rewrote an unrelated error")
+	}
+}
+
+func TestWindowsHostPublicationDoesNotRequireSession(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker.exe")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := windowsTestLocator()
+	host := newWindowsTestHost(nil)
+	if err := installWindowsWorkerBinary(host.executor(), locator.SSH, &locator, "", source, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.seen) != 4 || !strings.Contains(host.seen[0].script, `"ensure"`) || strings.Contains(host.seen[2].script, `"--root"`) {
+		t.Fatalf("host publication: %+v", host.seen)
+	}
+	hit := newWindowsTestHost(nil, 0)
+	if err := installWindowsWorkerBinary(hit.executor(), locator.SSH, &locator, "", source, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(hit.seen) != 1 || !strings.Contains(hit.seen[0].script, `"ensure"`) {
+		t.Fatalf("host cache hit: %+v", hit.seen)
+	}
+}
+
+func TestWindowsStoreCheckUploadsOnlyRepairableResults(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := windowsTestLocator()
+	ssh := WindowsHost(&locator)
+	for _, tc := range []struct {
+		name       string
+		status     int
+		wantUpload bool
+		wantError  string
+	}{
+		{"not started", 1, true, ""}, {"unverifiable", 77, true, ""}, {"transport", 255, false, "255"}, {"ensure denied", 2, false, "check detail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newWindowsTestHost(nil, tc.status)
+			err := installWindowsWorkerBinary(host.executor(), ssh, &locator, "", source, "")
+			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+				t.Fatalf("err=%v", err)
+			}
+			if tc.status == 2 && !strings.Contains(err.Error(), "status 2") {
+				t.Fatalf("missing status: %v", err)
+			}
+			uploaded := false
+			for _, command := range host.seen {
+				if strings.Contains(command.script, "tar.exe") {
+					uploaded = true
+				}
+			}
+			if uploaded != tc.wantUpload {
+				t.Fatalf("upload=%v commands=%+v", uploaded, host.seen)
+			}
+		})
+	}
+}
+
+func TestWindowsStoreFailedLinkRecheckDoesNotHideFailure(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := windowsTestLocator()
+	host := newWindowsTestHost([]int{2}, 0, 255)
+	err := installWindowsWorkerBinary(host.executor(), WindowsHost(&locator), &locator, "", source, `root\hel.exe`)
+	if err == nil || len(host.seen) != 3 {
+		t.Fatalf("err=%v commands=%+v", err, host.seen)
 	}
 }

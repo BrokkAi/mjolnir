@@ -1,7 +1,7 @@
 // Port of the #[cfg(unix)] tests of mj-worker/src/relay/tests.rs. They drive
 // the Unix worker runtime's event recording.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

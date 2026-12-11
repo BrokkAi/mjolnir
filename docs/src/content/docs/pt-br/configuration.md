@@ -1,7 +1,7 @@
 ---
 title: "Referência de configuração"
 description: "Referência completa do config.toml do Mjolnir, incluindo perfis, segredos, bundles, máquinas, ambientes de execução, revisão, visualizador, caminhos e substituições por variáveis de ambiente."
-sourceHash: "cde0532b59e5"
+sourceHash: "44ac988cc1f8"
 ---
 
 O Mjolnir guarda a configuração por usuário em `config.toml`. Os espaços de
@@ -95,7 +95,7 @@ As chaves de nível superior estão listadas abaixo. A antiga opção
 | --- | --- | --- | --- | --- |
 | `version` | inteiro | sim | nenhum | Versão do esquema de configuração; use `25`. |
 | `sidebar_size` | enum de string | não | `"standard"` | Tamanho da barra lateral Sessões compartilhada: `minimized`, `standard` ou `maximized`. |
-| `language` | enum de string | não | `"auto"` | Idioma da interface do terminal: `auto`, `en`, `fr`, `es` ou `pt-BR`. A tradução está em andamento: o texto ainda não traduzido continua em inglês, e `auto` mostra inglês até que um idioma esteja completo, então indique um idioma para usá-lo agora. |
+| `language` | enum de string | não | `"auto"` | Idioma da interface (terminal, visualizador web e aplicativo desktop): `auto`, `en`, `fr`, `es` ou `pt-BR`. `auto` segue a localidade do computador ou do navegador (`LC_ALL`, `LC_MESSAGES`, `LANG` ou `LANGUAGE`, ou a configuração de idioma do próprio sistema no Windows e no macOS) quando o Mjolnir está traduzido para ela, e mostra inglês caso contrário. |
 | `sessions_side` | enum de string | não | `"left"` | Colocar a barra lateral Sessões à esquerda (`left`) ou à direita (`right`). |
 | `show_stopped_sessions` | booleano | não | ignorado | Descontinuado. É aceito na leitura dos arquivos de configuração, mas não tem efeito e é omitido no próximo salvamento. As sessões suspensas são listadas na caixa de diálogo de retomada. Uma sessão parada cuja falha precisa de você também continua em Sessões até ser dispensada, retomada ou destruída. |
 | `spinner` | enum de string | não | `"scan"` | Animação de atividade: `scan`, `pulse`, `wave`, `bars`, `shimmer` ou `globe`. |

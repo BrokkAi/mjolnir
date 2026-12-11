@@ -10,6 +10,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -161,9 +162,9 @@ func (c *dashboardContext) openChildWorkspace(parentID string, kind core.Subagen
 	}
 	if c.updateSubagentScope() {
 		if reviewers {
-			c.dashboard.SetNotice("Loading reviewers…")
+			c.dashboard.SetNotice(l10n.T("Loading reviewers…"))
 		} else {
-			c.dashboard.SetNotice("Loading sub-agents…")
+			c.dashboard.SetNotice(l10n.T("Loading sub-agents…"))
 		}
 	}
 	if childID, ok := c.dashboard.SelectedSessionID(); ok {
