@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,12 +28,20 @@ type localRecoveryFixture struct {
 	probes, digests int
 	restarted       bool
 	alwaysAlive     bool
+	responses       []string
 }
 
 func (e *localRecoveryFixture) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	switch command.Purpose {
 	case "probe Mjolnir worker daemon liveness":
 		e.probes++
+		if len(e.responses) >= e.probes {
+			answer := e.responses[e.probes-1]
+			if answer == "error" {
+				return core.CommandOutput{}, errors.New("test liveness unavailable")
+			}
+			return core.CommandOutput{Stdout: []byte(answer + "\n")}, nil
+		}
 		if e.probes == 1 || e.alwaysAlive {
 			return core.CommandOutput{Stdout: []byte("alive\n")}, nil
 		}
@@ -195,5 +204,83 @@ func TestLocalWindowsRecoveryAliveSkipsPreparation(t *testing.T) {
 	}
 	if _, err := os.Stat(storeRoot); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected store preparation: %v", err)
+	}
+}
+
+// A speculative local observation cannot trigger preparation: only the
+// admitted observation decides whether a local store write is needed.
+func TestLocalWindowsRecoveryPreflightNeverPrepares(t *testing.T) {
+	const marker = "MJ_TEST_LOCAL_PREFLIGHT_NO_PREPARE"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	for _, tc := range []struct {
+		name    string
+		answers []string
+		unknown bool
+	}{
+		{"dead then alive", []string{"dead", "alive"}, false},
+		{"error then unknown", []string{"error", "error"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "workers", id)
+			if err := os.MkdirAll(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "hel.exe"), []byte("worker"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(t.TempDir(), "worker.exe")
+			if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("MJ_WORKER_BINARY", source)
+			target := core.TargetLocatorLocalBare{WorkerRoot: root}
+			record, err := store.ReadDurableSessionRecord(id)
+			if err != nil || record == nil {
+				t.Fatalf("record: %v", err)
+			}
+			record.Target = target
+			if err := store.SaveSession(record); err != nil {
+				t.Fatal(err)
+			}
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+			liveness, err := targets.NewWorkerControlPlan("local liveness", []targets.ControlCommand{workerstaging.WorkerLivenessCommand(locator, root)}, locator, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: *locator, SessionID: id}
+			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, LivenessProbe: liveness, WindowsProbeRoot: root, BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}}
+			gate := core.NewRecoveryGate()
+			fixture := &localRecoveryFixture{gate: gate, session: id, responses: tc.answers}
+			wraps := 0
+			outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+				wraps++
+				fixture.CancellableProcessExecutor = executor
+				return fixture
+			})
+			if tc.unknown {
+				if err == nil || !strings.Contains(err.Error(), "test liveness unavailable") {
+					t.Fatalf("unknown: outcome=%+v err=%v", outcome, err)
+				}
+			} else if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindAlive {
+				t.Fatalf("alive: outcome=%+v err=%v", outcome, err)
+			}
+			if fixture.probes != 2 || wraps != 3 {
+				t.Fatalf("probes=%d executor wraps=%d; preparation may have started", fixture.probes, wraps)
+			}
+			storeRoot, err := workerstaging.StoreRoot(locator, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(storeRoot); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("preparation created store: %v", err)
+			}
+		})
 	}
 }

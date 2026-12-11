@@ -16,7 +16,7 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1e8ff0be769e597877cdebe4179a8156/findings.md` of that session's clone).
 - [x] (2026-12-10) Milestone 1: Go store, promotion, verified repair and collection pushed as ca7edfc2d; native tests and Windows CI lane 48670271420 passed.
 - [x] (2026-12-11) Milestone 2 landed on master as 678e21e7b, including the host-store runner, Windows control contract and ownership probe. The worker-store filesystem boundary was extracted after the Windows CI import-closure failure; native store tests and the import guard passed.
-- [ ] Follow-up #2012: local Windows recovery prepares its store pin outside admission, promotes without the store lock, and applies the SSH missing-executable ownership rule; an identified owner can be stopped before destroy removes its root. Review fixes and validation are in progress.
+- [ ] Follow-up #2012: local Windows recovery prepares its store pin outside admission, promotes without the store lock, and applies the SSH missing-executable ownership rule; an identified owner can be stopped before destroy removes its root. Round 4 fix defers local preparation until the admitted decision; validation passed and review continues.
 - [ ] Milestone 3: remove the daemon's Windows skip, after the managed-harness track's Milestone 4 is on `master`; live proof on `minastirith`, including deferral while busy or with a live shell, recovery after interruption, and the store race on a separate Windows host.
 
 
@@ -46,6 +46,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 
 ## Decision Log
+
+- Decision: local Windows preflight liveness never triggers worker preparation. Only the admitted observation can request preparation; SSH retains its existing preflight behavior.
+  Date/Author: 2026-12-11, parent after #2012 round 4 review.
 
 - Decision: #2012 recovery uses the unlocked full-storage check only as a preparation hint; the admitted observation owns the result, and a preparation it requests runs once outside the permit without repeating that hint. Preparation uses the path and digest of the same verified startup pin, with the Windows local-host requirement for local roots. Local Windows launch configuration and installed-image digests are handled in-process; stale launch configuration is atomically rewritten and retains `windows_worker_store`. The workerstore move carries the cancellable local store implementation; `sessiontypes/lib.go` carries the in-memory local refresh plan.
   Date/Author: 2026-12-11, repository owner after #2012 round 3 check-in.

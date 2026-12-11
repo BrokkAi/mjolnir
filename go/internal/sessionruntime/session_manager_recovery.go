@@ -311,7 +311,7 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			// Ask its frozen control before considering a potentially large upload.
 			output, err := workerstaging.ProbeWorkerLiveness(probeExecutor, windowsLocator, "", plan.WindowsProbeRoot)
 			probeFailed := err != nil
-			if probeFailed || strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead" {
+			if !localWindows && (probeFailed || strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead") {
 				var outcome WorkerRecoveryOutcome
 				var blocked bool
 				outcome, blocked, err = prepare(executor, true)
@@ -327,7 +327,7 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			if cancelled := ctx.Err(); cancelled != nil {
 				return WorkerRecoveryOutcome{}, cancelled
 			}
-			if err != nil {
+			if err != nil && !localWindows {
 				if probeFailed {
 					preparationError = fmt.Errorf("Windows worker liveness is unknown; if the worker executable is missing, restart the daemon or destroy the session: %w", err)
 				} else {
