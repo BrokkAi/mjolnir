@@ -15,8 +15,8 @@ To see it working: on a Windows computer with Git for Windows and a harness on P
 ## Progress
 
 - [x] (2026-12-11 02:30Z) Reconnaissance of what exists and what is missing (summarised in Context and Orientation; the full report was an agent's and is not checked in).
-- [ ] Milestone 1: one owner for the session host's operating system, and host path rules for local bare.
-- [ ] Milestone 2: the Windows worker on the controller's own machine: binary resolution and release packaging.
+- [x] (2026-12-11 06:00Z) Milestone 1 (5e7445359): `sessionHostOS` in `go/internal/core/session_host.go` owns the session host's operating system; `TargetsTargetLocator.HostOS()`, `TargetRuntimeSettings.HostOS()` and the templates' `HostOS()` (renamed from `SSHHostOS`, no alias) ask it. `HostRunsWorkers` became `LocalSessionsAvailable` (false on Windows until Milestone 4), `LocalProfileProbes`, `StagedLoginMayLink` and `NativeWorkerRunsHere`. Local bare worker roots and project directories use host path rules (`ValidateLocalBareProjectPath`). Provisioning a local bare session on Windows refuses with `LocalSessionsUnavailableNotice` (translated).
+- [x] (2026-12-11 06:00Z) Milestone 2 (e68b5f2c7): the local worker requirement names the Windows triple on Windows, `SelectNativeWorker` finds `mj-worker.exe`, the local platform comes from GOOS/GOARCH (`targets.LocalPlatform`), and the Windows release archive carries `mj-worker.exe` (the 3.4.0 release's Windows packaging built it and ran its `worker build-id` self-check). Windows runs 48708917435, 48716392511, 48720982371; fixture fixes d5218f91c, 1e4ebacff, b62c35c36.
 - [ ] Milestone 3: stage, launch, connect, probe and stop a local Windows worker without POSIX tools.
 - [ ] Milestone 4: cleanup, destroy, recovery and the existing Windows gates for local sessions; setup, doctor and `mj new`.
 - [ ] Milestone 5: lift the `skipLocalBareOnWindows` tests and fix what they find.
@@ -24,6 +24,15 @@ To see it working: on a Windows computer with Git for Windows and a harness on P
 
 
 ## Surprises & Discoveries
+
+- Observation: the strict host-path rule for local bare roots broke about 50 Windows tests whose fixtures used POSIX roots such as `/workers/x`, which the old target-path check accepted on Windows. Roots the store or cleanup validates now come from `core.LocalPathFixture`; tests whose subject is a Unix local bare session (Move, resume, managed clones, the launch record, the POSIX launch and cleanup scripts, the managed-harness upgrade preflight, the phone preflight golden, raw import) skip on Windows under #1291 and belong to Milestone 5.
+  Evidence: Windows runs 48708917435 and 48716392511.
+
+- Observation: a store migrated from a POSIX machine holds that machine's local bare roots until `ApplyStoreMigration` rewrites them to ssh-host-bare; the rewrite works on rows without validation, so it is fine, but nothing else may load such a record with validation on a Windows receiver before the rewrite. Check this in Milestone 4.
+
+- Observation: `PreflightHarness` still runs `sh -lc` for a managed local template, and its own `managed` switch duplicates `HarnessRuntimePolicy` (two predicates for one question). Milestone 3 removes both.
+
+- Observation: `targetTemplateValidate` would have refused local bare on Windows ("a Windows SSH machine runs a bare harness only"); it now asks the SSH connection's operating system directly.
 
 - Observation: none of the existing Windows gates would see a local session. `TargetsTargetLocator.HostOS()` (`go/internal/core/targets.go`, around line 4896), `TargetRuntimeSettings.HostOS()` (`go/internal/core/state_target_runtime.go`, around line 103), the template's `SSHHostOS()` (`go/internal/core/config_targets.go`, `targetTemplateSSHHostOS`) and `workerstaging.WindowsHost()` (`go/internal/workerstaging/worker_binary_windows_host.go`) answer POSIX for every non-SSH target. Flipping `HostRunsWorkers` alone would send a local Windows session down the Unix path (`sh -c`, `nohup`, `ln`, `uname`, a Managed harness the Windows worker refuses).
   Evidence: reconnaissance on 2026-12-11, questions 1 and 3.
@@ -33,6 +42,10 @@ To see it working: on a Windows computer with Git for Windows and a harness on P
 
 
 ## Decision Log
+
+- Decision: until Milestone 4, the refusal of a local Windows session sits at the start of provisioning, not in `LaunchRefusal`.
+  Rationale: `LaunchRefusal` would change how about 30 TUI tests render a configured `localhost` on Windows, for a guard Milestone 4 removes. The cost: a session record is created first and then fails with the notice. Milestone 3 lifts the guard for its end-to-end test, behind the same switch.
+  Date/Author: 2026-12-11, Milestone 1-2 agent and parent.
 
 - Decision: a local session on a Windows controller is a native Windows session, with the feature set a native Windows session over SSH has at the time, decided by the same gates.
   Rationale: one owner per fact. The SSH tracks (#1792 managed harnesses, #1795 checkpoint and suspend, #1796/#1798 Mjolnir tools, #1793 upgrade) are adding features to Windows sessions in parallel; if local sessions ask the same question ("is this session's host Windows?") through the same owner, they gain each feature as it lands, with no second set of gates to keep consistent.
@@ -89,7 +102,7 @@ Parallel tracks touch the same Windows worker code: `.agents/plans/windows-worke
 
 ## Plan of Work
 
-Milestone 1, the host operating system's owner and path rules. In `go/internal/core`, add one function that answers which operating system a session's host runs, from a locator, a runtime settings record, or a template: `SshHostOsWindows` for an SSH bare target whose machine says so (as today), and for a local target (local bare) the controller's own operating system (`SshHostOsWindows` when `runtime.GOOS == "windows"`). Make `TargetsTargetLocator.HostOS()`, `TargetRuntimeSettings.HostOS()` and the templates' `SSHHostOS()` call it (rename `SSHHostOS` if its name now misleads; AGENTS.md: rename without aliases), and make `workerstaging.WindowsHost()` ask it. Replace `core.HostRunsWorkers` with the four named questions of the Decision Log and change each caller to the one it means; the first of them, `core.LocalSessionsAvailable`, stays false on Windows until Milestone 4. Make the local bare worker root and project directory checks use `filepath.IsAbs` for a local target. Acceptance: on Linux every existing test passes unchanged; on Windows the store accepts a session with a local bare locator under the workers directory, `core.Config.WithLocalTargets` adds `localhost`, and a test that records such a session and reads it back passes in the Windows lane. Nothing launches yet: provisioning a local Windows session must refuse with a sentence that says local Windows sessions are being enabled and which target to use meanwhile, never fall into a POSIX script.
+Milestone 1, the host operating system's owner and path rules. In `go/internal/core`, add one function that answers which operating system a session's host runs, from a locator, a runtime settings record, or a template: `SshHostOsWindows` for an SSH bare target whose machine says so (as today), and for a local target (local bare) the controller's own operating system (`SshHostOsWindows` when `runtime.GOOS == "windows"`). Make `TargetsTargetLocator.HostOS()`, `TargetRuntimeSettings.HostOS()` and the templates' `SSHHostOS()` call it (rename `SSHHostOS` if its name now misleads; AGENTS.md: rename without aliases), and make `workerstaging.WindowsHost()` ask it. Replace `core.HostRunsWorkers` with the four named questions of the Decision Log and change each caller to the one it means; the first of them, `core.LocalSessionsAvailable`, stays false on Windows until Milestone 4. Make the local bare worker root and project directory checks use `filepath.IsAbs` for a local target. Acceptance: on Linux every existing test passes unchanged; on Windows the store accepts a session with a local bare locator under the workers directory, `core.Config.WithLocalTargets` adds `localhost` exactly when `LocalSessionsAvailable` (so not yet on Windows), and a test that records such a session and reads it back passes in the Windows lane. Nothing launches yet: provisioning a local Windows session must refuse with a sentence that says local Windows sessions are being enabled and which target to use meanwhile, never fall into a POSIX script.
 
 Milestone 2, the worker binary. Make `WorkerBinaryRequirementLocalHost` name the Windows triple on Windows, `SelectNativeWorker` look for `mj-worker.exe` (and the development layout `go/bin/mj-worker.exe` beside a development `mj.exe`), and the local platform answer come from GOOS/GOARCH. Add `mj-worker.exe` to the Windows release archive (`scripts/package-release.sh`, and the release workflow's packaging step), keeping the Linux musl worker beside it for containers. Acceptance: a Windows build resolves its own native worker for a local target and the Linux musl worker for a container target; a test of the selection runs in the Windows lane; the release packaging test lists both workers.
 
@@ -133,5 +146,7 @@ Each milestone is code plus CI runs and can be repeated. Live checks use isolate
 ## Interfaces and Dependencies
 
 No new libraries. Windows system calls come from `golang.org/x/sys/windows`. Keep platform code in `_windows.go` and `_unix.go` files beside the shared code. At the end of Milestone 1 the host operating system has one owner in `go/internal/core` (a function taking a locator, runtime settings or template), and `core.HostRunsWorkers` no longer exists.
+
+Revision note (2026-12-11 06:10Z, parent): Milestones 1 and 2 done; decisions and discoveries from their agent recorded; Milestone 1's acceptance text aligned with the `LocalSessionsAvailable` decision.
 
 Revision note (2026-12-11, parent): first version, from the owner's decision and a reconnaissance of the native Windows SSH worker and the Unix local bare path.
