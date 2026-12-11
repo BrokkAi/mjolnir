@@ -604,7 +604,7 @@ func restoreMissingParentRelay(root string, seed *core.RestoredRelaySeed) (bool,
 	defer func() {
 		if !persisted {
 			temporary.Close()
-			os.Remove(temporary.Name())
+			core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		}
 	}()
 	if _, err := temporary.Write(body); err != nil {
@@ -709,7 +709,7 @@ func restoreSqliteFamily(archive *VerifiedArchive, payloadReader *CheckpointPayl
 	if err != nil {
 		return false, err
 	}
-	defer os.RemoveAll(scratch)
+	defer core.RemoveAllLeftover(scratch, core.LeftoverScratch)
 	copyPayload := func(descriptor *core.PayloadDescriptor) func(*os.File) (struct{}, error) {
 		return func(file *os.File) (struct{}, error) {
 			return struct{}{}, payloadReader.CopyPayload(descriptor, file)
@@ -1055,7 +1055,7 @@ func (s *SpooledWorkspaceSnapshot) Snapshot() WorkspaceSnapshot {
 func (s *SpooledWorkspaceSnapshot) Close() {
 	if s.pack != nil {
 		s.pack.Close()
-		os.Remove(s.pack.Name())
+		core.RemoveLeftover(s.pack.Name(), core.LeftoverScratch)
 		s.pack = nil
 	}
 }
@@ -1837,7 +1837,7 @@ func publishMissingPrivateFile(path string, mode uint32, write func(*os.File) er
 	// Rust's NamedTempFile removes the staged copy unless it was published.
 	defer func() {
 		temporary.Close()
-		os.Remove(temporary.Name())
+		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 	}()
 	if err := write(temporary); err != nil {
 		return false, err

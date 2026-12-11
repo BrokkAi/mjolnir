@@ -1,6 +1,4 @@
-// Port of the tests of mj-worker-mcp/src/util_mcp.rs (`cfg(all(test, unix))`).
-
-//go:build unix
+// Utility MCP advertisement and local transport tests.
 
 package workermcp
 
@@ -8,7 +6,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -63,10 +60,7 @@ func utilMCPExchangeWithGithub(t *testing.T, socket string, harness core.Harness
 
 func TestSubscribeAdvertisementAndForwardingFollowLaunchGate(t *testing.T) {
 	socket := filepath.Join(core.ShortTempDir(t), "util.sock")
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := listenLocal(t, socket)
 	defer listener.Close()
 	disabled := utilMCPExchangeWithGithub(t, socket, core.HarnessKindClaude, false, "tools/list", map[string]any{})
 	if tools := mcpField(disabled, "result", "tools").([]any); len(tools) != 0 {
@@ -183,10 +177,7 @@ func TestUtilMcpStdioSelectivelyAdvertisesToolsAndInstructions(t *testing.T) {
 
 func TestUtilMcpStdioRoundTripsWorkerResultsAndRefusesDisabledTools(t *testing.T) {
 	socket := filepath.Join(core.ShortTempDir(t), "claude.sock")
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := listenLocal(t, socket)
 	defer listener.Close()
 	for _, check := range []struct {
 		harness core.HarnessKind

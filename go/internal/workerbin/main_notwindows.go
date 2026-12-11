@@ -22,6 +22,7 @@ func finishAcpSupervisor(err error) error { return err }
 func workerLaunchLeaf(
 	_ func(name, about string, hidden bool, declare func(flags *pflag.FlagSet), command func() workerCommand) *cobra.Command,
 	_ func(flags *pflag.FlagSet, target *string, id, help string),
+	_ func(flags *pflag.FlagSet, target *bool, id, help string, hidden bool),
 	_ *workerCommandLaunch,
 ) *cobra.Command {
 	return nil

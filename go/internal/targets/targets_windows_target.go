@@ -94,9 +94,11 @@ func (w WindowsTarget) LaunchCommand(workerRoot string) core.CommandSpec {
 		return WindowsWorkerLaunchCommand(w.SSH, workerRoot)
 	}
 	command := w.WorkerCommand(core.SshTrafficClassControl, workerRoot,
-		[]string{"launch", "--root", workerRoot, "--config", w.workerFile(workerRoot, "launch.json")})
+		[]string{"launch", "--root", workerRoot, "--config", w.workerFile(workerRoot, "launch.json"),
+			"--accept-enclosing-job"})
 	// The worker outlives the launch, so the launch gets no job that would
-	// end it.
+	// end it. A job around the daemon itself is shared with the worker when it
+	// does not allow breakaway: the daemon ends with that job too.
 	command.Detaches = true
 	return command.WithPurpose("start detached Mjolnir worker").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageStarting})

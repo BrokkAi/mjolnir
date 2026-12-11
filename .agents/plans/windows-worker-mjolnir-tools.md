@@ -15,6 +15,10 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 - [ ] (2026-12-11) Review fixes pass staging’s selected Windows store to the worker for local and SSH targets, and reserve launcher delegation for hel.exe so Git aliases keep their arguments.
 
 - [ ] (2026-12-11) Preparing store-pinned Windows launchers that delegate to the current root executable; native tests exercise bootstrap argv, promotion and pin cleanup. Live harness enforcement remains pending.
+- [ ] (2026-12-11) Ported utility service lifecycle, local RPC, cron and subscription validation tests to Windows; live tool checks remain pending.
+
+- [ ] (2026-12-11) Ported utility MCP advertisement and local-transport tests to native Windows using the shared local listener, and removed the stale Unix-only request guard; live utility-tool proof remains pending.
+
 - [ ] (2026-12-11) Fixed the shared seed consumer (#2019) to build the baseline from the private replica copy, so replacing the live seed cannot make the initial trees differ. Live memory proof remains pending.
 
 - [ ] (2026-12-11) Review fixes keep an empty Codex hook list as an array through repeated cleanup and update shared assertions for the Windows hook and worker forms. All 1,397 native worker tests were exercised in isolated groups after the full run hit existing Windows-lane failures; the changed mailbox and registration tests passed. Live harness proofs remain pending.

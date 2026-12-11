@@ -30,7 +30,7 @@ func mcodeRelocate(data []byte, id string, targetCwd string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(scratch)
+	defer core.RemoveAllLeftover(scratch, core.LeftoverScratch)
 	path := filepath.Join(scratch, "runtime-state.sqlite")
 	if err := os.WriteFile(path, data, 0o666); err != nil {
 		return nil, err

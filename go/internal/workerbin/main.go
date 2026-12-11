@@ -230,6 +230,10 @@ type workerCommandWindowsStore struct {
 type workerCommandLaunch struct {
 	root   string //nolint:unused // read in main_windows.go
 	config string //nolint:unused // read in main_windows.go
+	// acceptEnclosingJob starts the worker inside the job that encloses the
+	// launcher when that job does not let a process leave it, instead of
+	// failing. A local launch passes it: the daemon that asked shares the job.
+	acceptEnclosingJob bool //nolint:unused // read in main_windows.go
 }
 
 // workerCommandProxy proxies JSON-lines between stdio and a detached worker.

@@ -99,7 +99,7 @@ func WriteMoveStream(writer io.Writer, archivePath string, keepDir *string, skip
 	defer func() {
 		if keepTarTemp != nil {
 			keepTarTemp.Close()
-			os.Remove(keepTarTemp.Name())
+			core.RemoveLeftover(keepTarTemp.Name(), core.LeftoverScratch)
 		}
 	}()
 	var keepTarLen uint64
@@ -203,7 +203,7 @@ func ReceiveMoveStream(reader io.Reader, archiveDest string, expectedSHA256 stri
 	defer func() {
 		archiveTemp.Close()
 		if !archivePersisted {
-			os.Remove(archiveTemp.Name())
+			core.RemoveLeftover(archiveTemp.Name(), core.LeftoverScratch)
 		}
 	}()
 	hasher := sha256.New()
@@ -227,7 +227,7 @@ func ReceiveMoveStream(reader io.Reader, archiveDest string, expectedSHA256 stri
 	stageDir := ""
 	defer func() {
 		if stageDir != "" {
-			os.RemoveAll(stageDir)
+			core.RemoveAllLeftover(stageDir, core.LeftoverScratch)
 		}
 	}()
 	var dest string
@@ -255,7 +255,7 @@ func ReceiveMoveStream(reader io.Reader, archiveDest string, expectedSHA256 stri
 		}
 		defer func() {
 			keepTemp.Close()
-			os.Remove(keepTemp.Name())
+			core.RemoveLeftover(keepTemp.Name(), core.LeftoverScratch)
 		}()
 		keepBytes, err := copyExactWithHash(reader, keepTemp, keepTarLen, nil)
 		if err != nil {

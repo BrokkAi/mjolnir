@@ -85,7 +85,7 @@ func ImportNativeSession(
 	if err != nil {
 		return ImportedClaudeSession{}, importIOError(err)
 	}
-	defer os.RemoveAll(nativeSnapshot)
+	defer core.RemoveAllLeftover(nativeSnapshot, core.LeftoverScratch)
 	var capturedSource *string
 	for index := range nativeArtifacts {
 		artifact := &nativeArtifacts[index]
