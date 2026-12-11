@@ -1845,7 +1845,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 							return controller.MoveResult{}, err
 						}
 						if cleanupErr != nil {
-							return controller.MoveResult{}, cleanupErr
+							return controller.MoveResult{}, core.RetryScheduled(cleanupErr)
 						}
 						profileID := ""
 						if operation.Selection.ProfileID != nil {

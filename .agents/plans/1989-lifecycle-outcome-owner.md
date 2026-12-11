@@ -14,6 +14,7 @@ To see it: on a test instance, create a session on an SSH target that refuses co
 
 ## Progress
 
+- [x] (2026-12-11) Preserve retry-scheduled cleanup and parked Suspend rollback causes, and audit lifecycle cleanup compositions.
 - [x] (2026-12-11) Preserve Move settlement causes for terminal severity, including cancelled cross-target destination cleanup failures; clean Move cancellation logs at DEBUG.
 - [x] (2026-12-11 19:00Z) Research and a first design (one ending record with Settle and Seal), reviewed by the oracle over three rounds.
 - [x] (2026-12-11 22:00Z) The implementer stopped three times on conflicts between that design and the code (Surprises). Replaced it with the smaller design below, which needs none of the conflicting rules.

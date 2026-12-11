@@ -138,7 +138,11 @@ func (t *projectMemoryTransfer) abort(ctx context.Context, err error) error {
 	if callErr != nil {
 		outcome = fmt.Sprintf("Err(%s)", callErr.Error())
 	}
-	return fmt.Errorf("abort project-memory transfer failed: %s: %w", outcome, err)
+	cleanupErr := callErr
+	if cleanupErr == nil {
+		cleanupErr = errors.New(outcome)
+	}
+	return &core.CleanupError{Message: fmt.Sprintf("abort project-memory transfer failed: %s: %s", outcome, err), Wrapped: err, Primary: err, Cleanup: cleanupErr}
 }
 
 func (t *projectMemoryTransfer) complete() {

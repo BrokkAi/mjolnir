@@ -637,7 +637,8 @@ func interruptedLocalSuspendFixture(t *testing.T, directory string, sessionID st
 // Rust: #[cfg(unix)]
 type cancelOnWorkerProbe struct {
 	core.CommandExecutorDefaults
-	cancelled atomic.Bool
+	cancelled      atomic.Bool
+	cleanupFailure error
 }
 
 func (e *cancelOnWorkerProbe) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -653,6 +654,9 @@ func (e *cancelOnWorkerProbe) ExecuteCleanup(command *core.CommandSpec) (core.Co
 }
 
 func (e *cancelOnWorkerProbe) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	if e.cleanupFailure != nil {
+		return core.CommandOutput{}, e.cleanupFailure
+	}
 	return e.ExecuteCleanup(command)
 }
 

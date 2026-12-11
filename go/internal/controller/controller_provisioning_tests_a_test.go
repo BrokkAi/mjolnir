@@ -466,6 +466,10 @@ func TestSubagentPlacementFailureKeepsUnverifiableCleanupPending(t *testing.T) {
 	if !strings.Contains(alternateErrorText(err), "refusing cleanup: container locator") {
 		t.Fatalf("unexpected error: %s", alternateErrorText(err))
 	}
+	var composed *core.CleanupError
+	if !errors.As(err, &composed) || !errors.Is(composed.Cleanup, core.ErrRetryScheduled) {
+		t.Fatalf("durably retained startup cleanup was not marked for retry: %#v", err)
+	}
 	if recorded := executor.recorded(); len(recorded) != 0 {
 		t.Fatalf("placement failed, so nothing should have run: %v", recorded)
 	}

@@ -1436,6 +1436,7 @@ func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *co
 		})
 		if restored != nil {
 			slog.Warn("could not roll back accepted suspension state", "session_id", sessionID, "error", errorChainText(restored))
+			err = &core.CleanupError{Message: err.Error(), Wrapped: err, Primary: err, Cleanup: restored}
 		}
 	}
 	return result, err

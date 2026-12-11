@@ -541,12 +541,14 @@ func TestCancelledCrossTargetMoveLogsCleanupFailure(t *testing.T) {
 	logs := &lifecycleLogBuffer{}
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	for _, cleanupFailure := range []bool{false, true} {
-		name := "clean"
-		if cleanupFailure {
-			name = "cleanup-failure"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		cleanupFailure, retry, failure bool
+	}{
+		{"clean", false, false, false}, {"cleanup-failure", true, false, false}, {"cleanup-retry", true, true, false}, {"failed-retry", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name, cleanupFailure := tc.name, tc.cleanupFailure
 			id := "move-" + name
 			session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateStopped)
 			if err := store.SaveSession(&session); err != nil {
@@ -557,7 +559,12 @@ func TestCancelledCrossTargetMoveLogsCleanupFailure(t *testing.T) {
 			operation.Phase = core.MovePhaseRestoring
 			if cleanupFailure {
 				runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS})
-				operation.PreparedDestination = &core.PreparedMoveDestination{Runtime: runtime, State: core.PreparedDestinationStateCreated{InstanceID: "i-0123456789abcdef0"}}
+				instance := "i-0123456789abcdef0"
+				var destinationState core.PreparedDestinationState = core.PreparedDestinationStateCreated{InstanceID: instance}
+				if tc.retry {
+					destinationState = core.PreparedDestinationStateCleanupPending{InstanceID: &instance}
+				}
+				operation.PreparedDestination = &core.PreparedMoveDestination{Runtime: runtime, State: destinationState}
 			}
 			if err := store.SaveMoveOperation(&operation); err != nil {
 				t.Fatal(err)
@@ -571,12 +578,16 @@ func TestCancelledCrossTargetMoveLogsCleanupFailure(t *testing.T) {
 					<-release
 					finished, err := state.runMoveControllerWork(ctx, id, control, func(ctx context.Context, loaded controller.Controller, _ *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
 						executor := controller.NewRecordingProcessExecutor(controller.WorkerCheckpoint{})
-						executor.Cancelled.Store(true)
+						executor.Cancelled.Store(!tc.failure)
 						if cleanupFailure {
 							purpose := "terminate exact EC2 session instance"
 							executor.FailPurpose = &purpose
 						}
-						return controller.FinishMoveResultInTest(ctx, &loaded, &operation, async.Result[struct{}]{Err: core.ErrOperationCancelled}, executor)
+						primary := error(core.ErrOperationCancelled)
+						if tc.failure {
+							primary = errors.New("fixture Move failure")
+						}
+						return controller.FinishMoveResultInTest(ctx, &loaded, &operation, async.Result[struct{}]{Err: primary}, executor)
 					})
 					if err != nil {
 						return nil, err
@@ -598,8 +609,10 @@ func TestCancelledCrossTargetMoveLogsCleanupFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			<-ready
-			if err := state.CancelLifecycleWithIntent(t.Context(), id); err != nil {
-				t.Fatal(err)
+			if !tc.failure {
+				if err := state.CancelLifecycleWithIntent(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
 			}
 			close(release)
 			value, err := runtimeStateWaitLifecycleResult(t.Context(), result)
@@ -607,11 +620,15 @@ func TestCancelledCrossTargetMoveLogsCleanupFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			moved, ok := value.(daemonLifecycleResultMove)
-			if !ok || moved.value.Outcome != "cancelled" {
-				t.Fatalf("outcome = %#v", value)
+			wantOutcome := "cancelled"
+			if tc.failure {
+				wantOutcome = "failed"
+			}
+			if !ok || moved.value.Outcome != wantOutcome {
+				t.Fatalf("outcome = %#v, want %s", value, wantOutcome)
 			}
 			want := "level=DEBUG msg=\"lifecycle operation cancelled\""
-			if cleanupFailure {
+			if tc.failure || (cleanupFailure && !tc.retry) {
 				want = "level=ERROR msg=\"lifecycle operation failed\""
 			}
 			found := false
@@ -621,7 +638,7 @@ func TestCancelledCrossTargetMoveLogsCleanupFailure(t *testing.T) {
 						found = true
 					}
 				}
-				if !cleanupFailure && strings.Contains(line, "session_id="+id) && (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) {
+				if (!cleanupFailure || (tc.retry && !tc.failure)) && strings.Contains(line, "session_id="+id) && (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) {
 					t.Errorf("unexpected warning or error: %s", line)
 				}
 			}
@@ -629,5 +646,59 @@ func TestCancelledCrossTargetMoveLogsCleanupFailure(t *testing.T) {
 				t.Fatalf("missing Move terminal log:\n%s", logs.String())
 			}
 		})
+	}
+}
+
+// Hard-won: #1989: a scheduled Move destination cleanup retry logged every failed attempt at ERROR.
+func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	bin := t.TempDir()
+	core.InstallFakeCommand(bin, "aws", "#!/bin/sh\necho retry-fixture-denied >&2\nexit 1\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	session := runtimeTestSession("move-cleanup-retry", core.DefaultWorkspaceID, core.SessionStateStopped)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	operation := controller.SourceRecoveryOperation(&session)
+	operation.OperationID = "move-cleanup-retry"
+	operation.Phase = core.MovePhaseCancelled
+	instance := "i-0123456789abcdef0"
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS})
+	operation.PreparedDestination = &core.PreparedMoveDestination{Runtime: runtime, State: core.PreparedDestinationStateCleanupPending{InstanceID: &instance}}
+	if err := store.SaveMoveOperation(&operation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	committed, err := store.SubscribeCommittedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.committed = committed
+	state.resumeMoveDestinationCleanups(t.Context(), true)
+	pollDaemonTest(t, 30*time.Second, "Move cleanup retry warning", func() bool {
+		return strings.Contains(logs.String(), "EC2 Move destination cleanup remains pending; retry in 30s")
+	})
+	text := logs.String()
+	if !strings.Contains(text, "level=DEBUG msg=\"lifecycle cleanup will retry\"") {
+		t.Fatalf("missing retry lifecycle diagnostic:\n%s", text)
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, "level=ERROR") {
+			t.Errorf("retry logged at ERROR: %s", line)
+		}
+	}
+	saved, err := store.LoadMoveOperation(session.ID)
+	if err != nil || saved == nil || saved.PreparedDestination == nil {
+		t.Fatalf("durable retry missing: %#v (%v)", saved, err)
+	}
+	if _, ok := saved.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); !ok {
+		t.Fatalf("destination retry state = %#v", saved.PreparedDestination.State)
 	}
 }

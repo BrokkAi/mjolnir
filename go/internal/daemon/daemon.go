@@ -940,6 +940,7 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 // failure rebuilt from a string alone would arrive as an internal fault.
 type lifecycleFailure struct {
 	cancellationOnly bool
+	retryOnly        bool
 	detail           string
 	refusal          *core.Refusal
 	reason           *sessiontypes.LifecycleFailureReason
@@ -963,7 +964,11 @@ type startedLifecycle struct {
 }
 
 // A joined error is cancellation-only only if every constituent is cancellation.
-func lifecycleCancellationOnly(err error) bool {
+func lifecycleCancellationOnly(err error) bool { return lifecycleExpectedOnly(err, true) }
+
+// lifecycleExpectedOnly treats a durable retry as a terminal leaf; its
+// underlying failure remains available to callers through Unwrap.
+func lifecycleExpectedOnly(err error, cancellation bool) bool {
 	if err == nil {
 		return false
 	}
@@ -972,7 +977,7 @@ func lifecycleCancellationOnly(err error) bool {
 		for _, cause := range composed.ClassificationCauses() {
 			if cause != nil {
 				anyCause = true
-				if !lifecycleCancellationOnly(cause) {
+				if !lifecycleExpectedOnly(cause, cancellation) {
 					return false
 				}
 			}
@@ -983,7 +988,7 @@ func lifecycleCancellationOnly(err error) bool {
 		children := joined.Unwrap()
 		if len(children) != 0 {
 			for _, child := range children {
-				if !lifecycleCancellationOnly(child) {
+				if !lifecycleExpectedOnly(child, cancellation) {
 					return false
 				}
 			}
@@ -992,10 +997,13 @@ func lifecycleCancellationOnly(err error) bool {
 	}
 	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
 		if child := wrapped.Unwrap(); child != nil {
-			return lifecycleCancellationOnly(child)
+			if errors.Is(err, core.ErrRetryScheduled) && !errors.Is(child, core.ErrRetryScheduled) {
+				return true
+			}
+			return lifecycleExpectedOnly(child, cancellation)
 		}
 	}
-	return errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)
+	return errors.Is(err, core.ErrRetryScheduled) || (cancellation && (errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)))
 }
 
 // Rust: `LifecycleFailure::of`.
@@ -1017,7 +1025,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		refusal := core.RefusalPrecondition(*message)
 		relayRefusal = &refusal
 	}
-	failure := lifecycleFailure{detail: strings.Join(core.ErrorChain(errorArg), ": "), cancellationOnly: lifecycleCancellationOnly(errorArg)}
+	failure := lifecycleFailure{detail: strings.Join(core.ErrorChain(errorArg), ": "), cancellationOnly: lifecycleCancellationOnly(errorArg), retryOnly: lifecycleExpectedOnly(errorArg, false)}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
 	} else {

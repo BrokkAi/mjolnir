@@ -3058,7 +3058,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	if createErr != nil {
 		cleanupExists, err := targets.PathExistsOnManagedTarget(executor, checkout.Target, cleanup)
 		if err != nil {
-			return nil, fmt.Errorf("%w (creating the clone failed first: %v)", err, createErr)
+			return nil, &core.CleanupError{Message: fmt.Sprintf("%s (creating the clone failed first: %v)", err, createErr), Wrapped: err, Primary: createErr, Cleanup: err}
 		}
 		if cleanupExists {
 			remove := targets.ManagedTargetCommand(
@@ -3068,7 +3068,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				[]string{"-rf", "--", cleanup},
 			).WithPurpose("remove failed managed clone staging directory")
 			if _, err := targets.ExecuteChecked(executor, remove); err != nil {
-				return nil, fmt.Errorf("%w (creating the clone failed first: %v)", err, createErr)
+				return nil, &core.CleanupError{Message: fmt.Sprintf("%s (creating the clone failed first: %v)", err, createErr), Wrapped: err, Primary: createErr, Cleanup: err}
 			}
 		}
 		return nil, createErr
@@ -3667,7 +3667,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 			[]string{"-rf", cleanupPath},
 		).WithPurpose("remove failed legacy managed clone")
 		if _, err := executor.Execute(&remove); err != nil {
-			return nil, fmt.Errorf("%w (removing the failed legacy managed clone also failed: %v)", createErr, err)
+			return nil, &core.CleanupError{Message: fmt.Sprintf("%s (removing the failed legacy managed clone also failed: %v)", createErr, err), Wrapped: createErr, Primary: createErr, Cleanup: err}
 		}
 		return nil, createErr
 	}

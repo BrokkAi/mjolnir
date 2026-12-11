@@ -1120,6 +1120,8 @@ func (t *lifecycleTask) run() {
 			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		case cancellationOnly:
 			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
+		case (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) && failure.retryOnly:
+			slog.Debug("lifecycle cleanup will retry", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", failure.detail)
 		default:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		}

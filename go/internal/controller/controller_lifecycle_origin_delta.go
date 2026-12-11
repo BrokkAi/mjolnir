@@ -933,23 +933,28 @@ func (o *originDeltaSuspend) cutCheckedStopOutcome(ctx context.Context, admissio
 	if executor.ShutdownInterrupted() {
 		return quiescenceHandedOff()
 	}
-	barrierClosed, handedOff := o.confirmBarrierClosedUntilShutdown(ctx, admission, relay, barrierCommandID, executor)
+	barrierClosed, handedOff, confirmErr := o.confirmBarrierClosedUntilShutdown(ctx, admission, relay, barrierCommandID, executor)
 	if handedOff {
 		return quiescenceHandedOff()
 	}
 	if executor.ShutdownInterrupted() {
 		return quiescenceHandedOff()
 	}
+	checkExecutor := executor
 	if executor.CancellationRequested() {
-		return o.confirmCutCheckedStop(failure, barrierClosed, cleanup)
+		checkExecutor = cleanup
 	}
-	return o.confirmCutCheckedStop(failure, barrierClosed, executor)
+	result := o.confirmCutCheckedStop(failure, barrierClosed, checkExecutor)
+	if result != nil && confirmErr != nil {
+		return &core.CleanupError{Message: result.Error(), Wrapped: result, Primary: result, Cleanup: confirmErr}
+	}
+	return result
 }
 
 // Confirm the cut barrier closed, abandoning the confirmation when daemon
 // shutdown interrupts it first (handedOff). A confirmation that fails
 // counts as not closed.
-func (o *originDeltaSuspend) confirmBarrierClosedUntilShutdown(ctx context.Context, admission *core.SessionAdmission, relay *controllerRelayLease, barrierCommandID string, executor core.CommandExecutor) (closed bool, handedOff bool) {
+func (o *originDeltaSuspend) confirmBarrierClosedUntilShutdown(ctx context.Context, admission *core.SessionAdmission, relay *controllerRelayLease, barrierCommandID string, executor core.CommandExecutor) (closed bool, handedOff bool, failure error) {
 	confirmCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	shutdown := make(chan struct{})
@@ -963,14 +968,14 @@ func (o *originDeltaSuspend) confirmBarrierClosedUntilShutdown(ctx context.Conte
 	closed, err := controllerRelayLeaseConfirmBarrierClosed(confirmCtx, relay, admission, barrierCommandID)
 	select {
 	case <-shutdown:
-		return false, true
+		return false, true, nil
 	default:
 	}
 	if err != nil {
 		slog.Warn("could not confirm cut barrier closure", "session_id", o.sessionID, "close_error", err.Error())
-		return false, false
+		return false, false, err
 	}
-	return closed, false
+	return closed, false, nil
 }
 
 func (o *originDeltaSuspend) confirmCutCheckedStop(errorArg error, barrierClosed bool, executor core.CommandExecutor) error {

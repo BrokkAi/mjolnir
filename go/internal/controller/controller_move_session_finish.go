@@ -184,6 +184,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		c.State.Sessions.Index(operation.Selection.SessionID).State == core.SessionStateError &&
 		!operation.InPlaceState.IsFenced()
 	resultErr := result.Err
+	var retainedCleanup *core.CleanupError
 	if resultErr != nil &&
 		!operation.QueueAdmissionStarted &&
 		operation.PreparedDestination != nil &&
@@ -196,7 +197,8 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 			return MoveResult{}, err
 		}
 		if cleaned != nil {
-			resultErr = &core.CleanupError{Message: fmt.Sprintf("EC2 destination cleanup is pending and will retry automatically: %s: %s", alternateErrorText(cleaned), resultErr), Wrapped: resultErr, Primary: resultErr, Cleanup: cleaned}
+			retainedCleanup = &core.CleanupError{Message: fmt.Sprintf("EC2 destination cleanup is pending and will retry automatically: %s: %s", alternateErrorText(cleaned), resultErr), Wrapped: resultErr, Primary: resultErr, Cleanup: cleaned}
+			resultErr = retainedCleanup
 		}
 	}
 	sessionID := operation.Selection.SessionID
@@ -306,6 +308,11 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, failClosingSource)
 	if err != nil {
 		return MoveResult{}, err
+	}
+	if retainedCleanup != nil && operation.PreparedDestination != nil {
+		if _, pending := operation.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); pending {
+			retainedCleanup.Cleanup = core.RetryScheduled(retainedCleanup.Cleanup)
+		}
 	}
 	// Every terminal result releases the process-local queue hold before
 	// `MoveMutationGuard::drop` can turn it back into a pending hold.

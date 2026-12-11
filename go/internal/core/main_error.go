@@ -56,6 +56,17 @@ func AnyhowDebug(err error) string {
 func ErrorChain(err error) []string {
 	var messages []string
 	for err != nil {
+		// Classification-only wrappers must not change the displayed chain.
+		switch wrapper := err.(type) {
+		case *retryScheduledError:
+			err = wrapper.err
+			continue
+		case *CleanupError:
+			if wrapper.Wrapped != nil && wrapper.Message == wrapper.Wrapped.Error() {
+				err = wrapper.Wrapped
+				continue
+			}
+		}
 		// A refusal attached as context reads as its message alone, so its
 		// cause is not a suffix of its text; the cause is the next layer.
 		if refusal, ok := err.(Refusal); ok && refusal.source != nil {

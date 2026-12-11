@@ -59,7 +59,7 @@ func ConnectRelayClientWithTimeouts(ctx context.Context, spec *core.CommandSpec,
 			}
 			next, persisted := refusals.Next(retry.Refusal, retry.WalksOn, destination, purpose, retry.Stderr)
 			if persisted != nil {
-				return nil, fmt.Errorf("%s: %w", persisted.Error(), failure.Err)
+				return nil, &core.CleanupError{Message: fmt.Sprintf("%s: %s", persisted.Error(), failure.Err), Wrapped: failure.Err, Primary: failure.Err, Cleanup: persisted}
 			}
 			delay = next
 		case ConnectRetrySocketMissing:

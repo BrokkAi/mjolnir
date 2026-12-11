@@ -595,7 +595,10 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 			c.State.Sessions.Insert(sessionID, previous)
 			return struct{}{}, fmt.Errorf("record startup cleanup outcome: %w", err)
 		}
-		return struct{}{}, outcome
+		if outcome != nil {
+			return struct{}{}, core.RetryScheduled(outcome)
+		}
+		return struct{}{}, nil
 	})
 	return err
 }

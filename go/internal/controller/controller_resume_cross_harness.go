@@ -270,7 +270,7 @@ func executeJoinedCrossHarnessWork[A any, B any](ctx context.Context, firstName 
 	}
 	switch {
 	case firstResult.err != nil && secondResult.err != nil:
-		return zeroA, zeroB, fmt.Errorf("%s lane also failed: %s: %w", secondName, alternateErrorText(secondResult.err), firstResult.err)
+		return zeroA, zeroB, &core.CleanupError{Message: fmt.Sprintf("%s lane also failed: %s: %s", secondName, alternateErrorText(secondResult.err), firstResult.err), Wrapped: firstResult.err, Primary: firstResult.err, Cleanup: secondResult.err}
 	case firstResult.err != nil:
 		return zeroA, zeroB, firstResult.err
 	case secondResult.err != nil:

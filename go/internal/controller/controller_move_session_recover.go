@@ -478,6 +478,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 					"operation_id", operation.OperationID,
 					"error", err.Error(),
 				)
+				rollbackErr = &core.CleanupError{Message: rollbackErr.Error(), Wrapped: rollbackErr, Primary: rollbackErr, Cleanup: err}
 			} else if restarted {
 				operation.RecoverySession = nil
 				operation.SourceSnapshot = nil
@@ -487,6 +488,15 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 				"session_id", id,
 				"operation_id", operation.OperationID,
 			)
+		}
+		if cleanupResult != nil {
+			cause := cleanupResult
+			if operation.PreparedDestination != nil {
+				if _, pending := operation.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); pending {
+					cause = core.RetryScheduled(cause)
+				}
+			}
+			rollbackErr = &core.CleanupError{Message: rollbackErr.Error(), Wrapped: rollbackErr, Primary: rollbackErr, Cleanup: cause}
 		}
 		return rollbackErr
 	case core.RecoveryContinuationRecoverCapture:

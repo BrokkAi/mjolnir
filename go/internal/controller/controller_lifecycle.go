@@ -181,7 +181,7 @@ func classifyPostStopError(errorArg error, shutdownOrCancelled bool, quotaUnrequ
 		mode,
 	)
 	if decision == core.PostStopErrorDecisionProbeFailed {
-		return nil, 0, fmt.Errorf("could not establish worker liveness after failed suspend stop: %s: %w", alternateErrorText(probeError), errorArg)
+		return nil, 0, &core.CleanupError{Message: fmt.Sprintf("could not establish worker liveness after failed suspend stop: %s: %s", alternateErrorText(probeError), errorArg), Wrapped: errorArg, Primary: errorArg, Cleanup: probeError}
 	}
 	return errorArg, decision, nil
 }
@@ -690,6 +690,7 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 	if relay := takeHeldRelay(heldRelay); relay != nil {
 		if cancel := controllerRelayLeaseCancelAbandonedBarrier(ctx, &relay, admission); cancel != nil {
 			slog.Warn("could not release final checkpoint barrier", "session_id", sessionID, "cancel", alternateErrorText(cancel))
+			errorArg = &core.CleanupError{Message: errorArg.Error(), Wrapped: errorArg, Primary: errorArg, Cleanup: cancel}
 		}
 		dropSubagentCloseRelay(relay)
 	}
@@ -1835,7 +1836,7 @@ func (c *Controller) ensureSuspendTargetRunning(ctx context.Context, admission *
 			first := err
 			outcome, err = targets.EnsureRecoveryTargetRunning(core.NewShutdownOnly(executor), plan)
 			if err != nil {
-				err = fmt.Errorf("recover suspend target after interrupted probe: %s: %w", alternateErrorText(first), err)
+				err = &core.CleanupError{Message: fmt.Sprintf("recover suspend target after interrupted probe: %s: %s", alternateErrorText(first), err), Wrapped: err, Primary: first, Cleanup: err}
 			}
 		}
 		if ended := executor.EndResumableWork("continue suspend on retained target"); ended != nil {
@@ -2151,7 +2152,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				// Keep its durable intent until recovery has settled it.
 				if waitForStop {
 					if waitErr := originDelta.waitForStop(ctx, executor); waitErr != nil {
-						return false, fmt.Errorf("wait for accepted suspend: %s: %w", alternateErrorText(waitErr), preflightErr)
+						return false, &core.CleanupError{Message: fmt.Sprintf("wait for accepted suspend: %s: %s", alternateErrorText(waitErr), preflightErr), Wrapped: preflightErr, Primary: preflightErr, Cleanup: waitErr}
 					}
 				}
 				dropHeldRelay(&heldRelay)
@@ -2359,8 +2360,9 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		case parked == nil, executor.ShutdownInterrupted():
 			return errorArg
 		}
-		return fmt.Errorf("restore parked session: %s: %w", alternateErrorText(parked), errorArg)
+		return &core.CleanupError{Message: fmt.Sprintf("restore parked session: %s: %s", alternateErrorText(parked), errorArg), Wrapped: errorArg, Primary: errorArg, Cleanup: parked}
 	}
+	var clearFailure error
 	recovered := func() error {
 		cancelled := executor.CancellationRequested() && !executor.ShutdownInterrupted()
 		var recorded error
@@ -2418,14 +2420,20 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 				return cleared
 			}
 			slog.Warn("could not clear worker suspend records", "session_id", sessionID, "failure", alternateErrorText(cleared))
+			clearFailure = cleared
 		}
 		return nil
 	}()
 	switch {
-	case recovered == nil, executor.ShutdownInterrupted():
+	case executor.ShutdownInterrupted():
+		return errorArg
+	case recovered == nil:
+		if clearFailure != nil {
+			return &core.CleanupError{Message: errorArg.Error(), Wrapped: errorArg, Primary: errorArg, Cleanup: clearFailure}
+		}
 		return errorArg
 	}
-	return fmt.Errorf("restart the retained session: %s: %w", alternateErrorText(recovered), errorArg)
+	return &core.CleanupError{Message: fmt.Sprintf("restart the retained session: %s: %s", alternateErrorText(recovered), errorArg), Wrapped: errorArg, Primary: errorArg, Cleanup: recovered}
 }
 
 // Restart a retained cross-target Move source in place after tearing down
@@ -2645,7 +2653,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			if err := verifyPublishedSuspendMirror(
 				sessionID, c.State.Sessions.Index(sessionID), &c.Config, current, historyOnly, executor,
 			); err != nil {
-				earlyError = fmt.Errorf("suspend recovery copy failed verification: %s", alternateErrorText(err))
+				earlyError = &core.CleanupError{Message: fmt.Sprintf("suspend recovery copy failed verification: %s", alternateErrorText(err)), Primary: err}
 			}
 		} else {
 			earlyError = errors.New("suspend recovery copy changed before teardown")
@@ -2847,7 +2855,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		}()
 		if err != nil {
 			return false, withLifecycleFailureReason(
-				fmt.Errorf("start the worker without its harness, which failed to open: %s: %w", failure.Error(), err),
+				&core.CleanupError{Message: fmt.Sprintf("start the worker without its harness, which failed to open: %s: %s", failure.Error(), err), Wrapped: err, Primary: failure, Cleanup: err},
 				sessiontypes.LifecycleFailureReasonWorkerContact,
 			)
 		}
