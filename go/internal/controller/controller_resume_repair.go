@@ -552,7 +552,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err != nil {
 					return core.MaterializedSession{}, err
 				}
-				if err := workerstaging.PrepareManagedHarnessForUpgrade(executor, &backend, sessionID, worker, &launch); err != nil {
+				if err := workerstaging.PrepareManagedHarnessForResumeRepair(executor, &backend, sessionID, worker, &launch); err != nil {
 					return core.MaterializedSession{}, err
 				}
 			}
