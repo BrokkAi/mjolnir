@@ -764,7 +764,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	// configuration is carried through registration and provisioning.
 	unpreparedWindows := errors.New("Windows destination requires preparation")
 prepareDestination:
-	var preparedConfig *core.Config
+	var preparedTarget *preparedCreateTarget
 	for {
 		template, windows := config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare)
 		if !windows || !template.SSH.Os.IsWindows() {
@@ -780,7 +780,7 @@ prepareDestination:
 			return client.RegisteredSession{}, nil, nil, err
 		}
 		if reflect.DeepEqual(config.Targets[request.TargetTemplateID], checked.Config.Targets[request.TargetTemplateID]) {
-			preparedConfig = &checked.Config
+			preparedTarget = &preparedCreateTarget{id: request.TargetTemplateID, template: checked.Config.Targets[request.TargetTemplateID]}
 			break
 		}
 		config = checked.Config
@@ -818,8 +818,8 @@ prepareDestination:
 		if err != nil {
 			return createRegistration{}, err
 		}
-		if preparedConfig != nil {
-			loaded.Config = *preparedConfig
+		if preparedTarget != nil {
+			loaded.Config.Targets[preparedTarget.id] = preparedTarget.template
 		} else if template, ok := loaded.Config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
 			retryConfig = loaded.Config
 			return createRegistration{}, unpreparedWindows
@@ -928,7 +928,7 @@ prepareDestination:
 	// accepts it.
 	owned = true
 	if err := r.startCreateLifecycle(ctx, sessionID, control, createInputs{
-		preparedConfig:        preparedConfig,
+		preparedTarget:        preparedTarget,
 		child:                 nil,
 		publication:           publication,
 		rememberLaunchChoices: request.RememberLaunchChoices,
@@ -1028,7 +1028,7 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 					return daemonLifecycleResultDone{}, nil
 				}
 			}
-			if inputs.preparedConfig != nil {
+			if inputs.preparedTarget != nil {
 				if core.TestHooksEnabled() {
 					if err := core.ReachTestHook("fresh_create_before_controller_load"); err != nil {
 						return nil, err
@@ -1038,7 +1038,7 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 				if err != nil {
 					return nil, err
 				}
-				loaded.Config = *inputs.preparedConfig
+				loaded.Config.Targets[inputs.preparedTarget.id] = inputs.preparedTarget.template
 				inputs.preparedController = &loaded
 			}
 			return state.runAdmittedCreate(ctx, sessionID, control.Cancelled, control, inputs, recovering, scheduledAt)
@@ -1521,13 +1521,19 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 	}
 }
 
+// preparedCreateTarget is the exact Windows template whose host was prepared.
+type preparedCreateTarget struct {
+	id       string
+	template core.TargetTemplate
+}
+
 type createInputs struct {
 	publication           publication
 	rememberLaunchChoices bool
 	child                 *core.SubagentRecord
 	preparedWindowsHosts  *windowsCreateHostInventory
 	preparedController    *controller.Controller
-	preparedConfig        *core.Config
+	preparedTarget        *preparedCreateTarget
 	releasePreparation    func()
 }
 

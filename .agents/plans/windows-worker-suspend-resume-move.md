@@ -12,7 +12,7 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
-- [ ] Speculative round 24 follow-up: only a prepared Windows SSH Create carries a configuration snapshot; POSIX registration reloads after capacity, and a POSIX-to-Windows change returns to preparation. Pending the user’s decision.
+- [x] Fresh Create pins only the prepared Windows target; POSIX registration reloads after capacity, and a POSIX-to-Windows change returns to preparation. Provisioning reads the current profile and other configuration.
 
 - [x] Round 24: admitted create replay rechecks its exact durable intent before mutation, sharing the failed-replay settlement check.
 

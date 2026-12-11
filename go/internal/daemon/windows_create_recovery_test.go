@@ -439,10 +439,23 @@ func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testi
 }
 
 func TestFreshWindowsCreatePreparesRepointedDestinationBeforeRegistration(t *testing.T) {
+	freshWindowsCreateRepointedDestination(t, "unchanged")
+}
+
+func TestFreshWindowsCreateUsesChangedProfileWithPreparedTarget(t *testing.T) {
+	freshWindowsCreateRepointedDestination(t, "changed")
+}
+
+func TestFreshWindowsCreateUsesRemovedProfileWithPreparedTarget(t *testing.T) {
+	freshWindowsCreateRepointedDestination(t, "removed")
+}
+
+func freshWindowsCreateRepointedDestination(t *testing.T, profileChange string) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
 	root := t.TempDir()
+	defer func() { _ = os.WriteFile(filepath.Join(root, "allow-provision"), nil, 0600) }()
 	bin := filepath.Join(root, "bin")
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
@@ -502,7 +515,7 @@ esac
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := store.CreateWorkspace("fresh Windows create")
+	workspace, err := store.CreateWorkspace("fresh Windows create " + profileChange)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,6 +573,15 @@ esac
 		})
 		template.SSH.Host = "third.test"
 		config.Targets["winbox"] = template
+		switch profileChange {
+		case "removed":
+			delete(config.Profiles, "codex")
+		case "changed":
+			profile := config.Profiles["codex"]
+			model := "new-review-model"
+			profile.GuardianReviewModel = &model
+			config.Profiles["codex"] = profile
+		}
 		if err := config.Save(); err != nil {
 			t.Fatal(err)
 		}
@@ -574,6 +596,22 @@ esac
 		}
 		if !publisher.Send(async.Result[struct{}]{}) {
 			t.Fatal("publication was not accepted")
+		}
+		if profileChange != "unchanged" {
+			pollDaemonTest(t, daemonTestWait, "current profile checked", func() bool {
+				record, err := store.ReadDurableSessionRecord(got.registered.Session.ID)
+				_, contacted := os.Stat(filepath.Join(root, "provision-observed"))
+				return contacted == nil || (err == nil && record != nil && record.State == core.SessionStateError)
+			})
+			record, err := store.ReadDurableSessionRecord(got.registered.Session.ID)
+			want := "harness profile disappeared before provisioning"
+			if profileChange == "changed" {
+				want = "guardian_review_model"
+			}
+			if err != nil || record == nil || record.State != core.SessionStateError || record.LastError == nil || !strings.Contains(*record.LastError, want) {
+				t.Fatalf("current profile was not used: %+v, %v", record, err)
+			}
+			return
 		}
 		pollDaemonTest(t, daemonTestWait, "registered host provisioning", func() bool {
 			_, err := os.Stat(filepath.Join(root, "provision-observed"))
