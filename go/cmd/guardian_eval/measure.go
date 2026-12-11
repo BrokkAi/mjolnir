@@ -52,6 +52,43 @@ func gpuProcessMemory(data []byte, pid int) (uint64, error) {
 	return total, nil
 }
 
+type gpuPeakSample struct {
+	peak    uint64
+	sampled bool
+	err     error
+}
+
+// sampleGPUPeak excludes queries that start or finish after inference ends.
+func sampleGPUPeak(done <-chan struct{}, query func() (uint64, error)) gpuPeakSample {
+	var result gpuPeakSample
+	for {
+		select {
+		case <-done:
+			return result
+		default:
+		}
+		value, err := query()
+		select {
+		case <-done:
+			return result
+		default:
+		}
+		if err != nil {
+			result.err = err
+			return result
+		}
+		if !result.sampled || value > result.peak {
+			result.peak = value
+		}
+		result.sampled = true
+		select {
+		case <-done:
+			return result
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 func measure(args []string) error {
 	f := flag.NewFlagSet("measure", flag.ContinueOnError)
 	model := f.String("model", "", "ONNX model path")
@@ -172,50 +209,27 @@ func measure(args []string) error {
 		}
 		var timings []float64
 		var peak uint64
+		sampled := false
 		for i := 0; i < 21; i++ {
 			done := make(chan struct{})
-			samples := make(chan struct {
-				peak uint64
-				err  error
-			}, 1)
-			if available {
-				go func() {
-					var max uint64
-					for {
-						n, err := gpuMemory()
-						if err != nil {
-							samples <- struct {
-								peak uint64
-								err  error
-							}{max, err}
-							return
-						}
-						if n > max {
-							max = n
-						}
-						select {
-						case <-done:
-							samples <- struct {
-								peak uint64
-								err  error
-							}{max, nil}
-							return
-						case <-time.After(20 * time.Millisecond):
-						}
-					}
-				}()
-			}
+			samples := make(chan gpuPeakSample, 1)
 			start := time.Now()
+			if available {
+				go func() { samples <- sampleGPUPeak(done, gpuMemory) }()
+			}
 			result, err := scorer.Score(&r)
-			elapsed := time.Since(start)
 			close(done)
+			elapsed := time.Since(start)
 			if available {
 				sample := <-samples
 				if sample.err != nil {
 					unavailable(failureReason(sample.err))
 				}
-				if sample.peak > peak {
-					peak = sample.peak
+				if sample.sampled {
+					if !sampled || sample.peak > peak {
+						peak = sample.peak
+					}
+					sampled = true
 				}
 			}
 			if err != nil {
@@ -242,7 +256,12 @@ func measure(args []string) error {
 			if err != nil {
 				unavailable(failureReason(err))
 			} else {
-				fmt.Printf("gpu_mib_peak_%d=%d gpu_mib_idle_%d=%d\n", tokens, peak, tokens, idle)
+				if sampled {
+					fmt.Printf("gpu_mib_peak_%d=%d\n", tokens, peak)
+				} else {
+					fmt.Printf("gpu_mib_peak_%d=unavailable reason=no in-flight sample\n", tokens)
+				}
+				fmt.Printf("gpu_mib_idle_%d=%d\n", tokens, idle)
 			}
 		}
 	}
