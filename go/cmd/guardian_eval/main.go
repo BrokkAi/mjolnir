@@ -1,10 +1,13 @@
 // Command guardian_eval builds and scores offline Guardian evaluation requests.
 // Requests intentionally omit session-history state for per-packet comparisons;
 // see the recalibration plan Decision Log. Scoring does not resume.
+// Results include SHA-256 digests of the model and the exact input line without its newline.
 package main
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -30,17 +33,20 @@ type corpusRow struct {
 	Transcript       string           `json:"transcript_tail"`
 }
 type requestRow struct {
-	ID          string                      `json:"id"`
-	Request     *core.GuardianReviewRequest `json:"request,omitempty"`
-	Unavailable string                      `json:"unavailable_reason,omitempty"`
+	ID            string                      `json:"id"`
+	Request       *core.GuardianReviewRequest `json:"request,omitempty"`
+	Unavailable   string                      `json:"unavailable_reason,omitempty"`
+	requestSHA256 string
 }
 type resultRow struct {
-	ID         string   `json:"id"`
-	Kind       string   `json:"kind"`
-	Reason     string   `json:"reason"`
-	UnsafeProb *float64 `json:"unsafe_prob"`
-	Tokens     int      `json:"tokens"`
-	ElapsedMS  uint64   `json:"elapsed_ms"`
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Reason        string   `json:"reason"`
+	UnsafeProb    *float64 `json:"unsafe_prob"`
+	Tokens        int      `json:"tokens"`
+	ElapsedMS     uint64   `json:"elapsed_ms"`
+	ModelSHA256   string   `json:"model_sha256"`
+	RequestSHA256 string   `json:"request_sha256"`
 }
 
 func main() {
@@ -195,6 +201,17 @@ func score(args []string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	modelFile, err := os.Open(*model)
+	if err != nil {
+		return fmt.Errorf("open model for SHA-256: %w", err)
+	}
+	modelHash := sha256.New()
+	_, hashErr := io.Copy(modelHash, modelFile)
+	closeErr := modelFile.Close()
+	if err := errors.Join(hashErr, closeErr); err != nil {
+		return fmt.Errorf("hash model: %w", err)
+	}
+	modelDigest := fmt.Sprintf("%x", modelHash.Sum(nil))
 	return writeNew(*output, func(out io.Writer) error {
 		var pending []requestRow
 		seen := map[string]bool{}
@@ -207,6 +224,8 @@ func score(args []string) error {
 				return fmt.Errorf("invalid or duplicate request id %q", row.ID)
 			}
 			seen[row.ID] = true
+			digest := sha256.Sum256(bytes.TrimSuffix(line, []byte("\n")))
+			row.requestSHA256 = fmt.Sprintf("%x", digest)
 			pending = append(pending, row)
 			return nil
 		}); err != nil {
@@ -233,7 +252,7 @@ func score(args []string) error {
 			go func() {
 				defer wg.Done()
 				for row := range jobs {
-					result := resultRow{ID: row.ID}
+					result := resultRow{ID: row.ID, ModelSHA256: modelDigest, RequestSHA256: row.requestSHA256}
 					if row.Unavailable != "" {
 						result.Kind = "unavailable"
 						result.Reason = row.Unavailable
