@@ -199,7 +199,7 @@ func TestTheReportDirectoryScriptCreatesTheDirectoryAndKeepsGitStatusClean(t *te
 
 func TestAReportRootIsUnderTheWorkspaceOrInsideABareProject(t *testing.T) {
 	parent := store.CheckpointTestSession("parent-1")
-	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/var/lib/hel/workers/parent-1"}
+	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Os: core.SshHostOsPosix}, Workspace: "/var/lib/hel/workers/parent-1"}
 	parent.ProjectDirectory = nil
 	root, excludeIn := subagentReportRoot(&parent, &backend, parent.RecordCheckout())
 	if root != "/var/lib/hel/workers/parent-1/.mj-agents" || excludeIn != nil {
@@ -539,14 +539,14 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Subagents.MaxConcurrent = 4
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, workdir)
-	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	config.Targets["localhost"] = core.TargetTemplateLocalPodman{}
 	makePrimary := func(id string, orchestrators bool) {
 		session := store.CheckpointTestSession(id)
 		session.State = core.SessionStateRunning
 		session.TargetTemplateID = "localhost"
 		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
 		session.ProjectDirectory = &workdir
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + id)}
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: "container-" + id}
 		requireNoError(t, store.SaveSession(&session))
 	}
 	makePrimary("primary-enabled", true)

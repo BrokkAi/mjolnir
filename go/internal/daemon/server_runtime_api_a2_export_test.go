@@ -40,7 +40,8 @@ func TestAFileExportResolvesARelativePathAgainstTheAgentsDirectory(t *testing.T)
 	// agent is launched in `/home/dev/project`.
 	bare := controller.SessionExportLayout{
 		Backend: core.TargetsTargetLocator{
-			Kind:       core.TargetsTargetLocatorLocalBare,
+			Kind:       core.TargetsTargetLocatorSshBare,
+			SSH:        &core.SshTarget{Os: core.SshHostOsPosix},
 			WorkerRoot: "/home/dev/.local/share/hel/workers/session",
 		},
 		WorkspaceRoot:     "/home/dev",

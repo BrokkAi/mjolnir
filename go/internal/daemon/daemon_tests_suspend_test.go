@@ -760,7 +760,7 @@ func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBund
 	ctx, cancel := context.WithTimeout(t.Context(), suspendTestBound)
 	defer cancel()
 	config := core.DefaultConfig()
-	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Targets["local"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "linux.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 	for _, id := range []string{"container", "disabled"} {
 		template, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind": "local-podman"}`))
 		if err != nil {
