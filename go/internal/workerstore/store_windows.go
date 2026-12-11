@@ -1,6 +1,6 @@
 //go:build windows
 
-package workerstaging
+package workerstore
 
 import (
 	"crypto/sha256"

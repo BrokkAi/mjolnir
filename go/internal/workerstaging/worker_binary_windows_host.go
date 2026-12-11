@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 // WindowsHost is the SSH target of a locator that is a Windows host, or nil.
@@ -74,13 +75,6 @@ func EnsureWindowsWorkerPublished(executor core.CommandExecutor, locator *core.T
 	}
 	return windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe"), nil
 }
-
-// WindowsStoreDigestMismatchExitCode is 77, the existing worker-store digest
-// mismatch status shared with the POSIX publisher.
-const WindowsStoreDigestMismatchExitCode = 77
-
-// ErrWindowsStoreDigestMismatch identifies a repairable store digest mismatch.
-var ErrWindowsStoreDigestMismatch = errors.New("Windows worker digest mismatch")
 
 // installWindowsWorkerBinary checks a published build before starting it, or
 // uploads and checks an executable before using it to publish and link itself.
@@ -146,7 +140,7 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 		if err != nil {
 			return false, err
 		}
-		if output.Status == WindowsStoreDigestMismatchExitCode {
+		if output.Status == workerstore.WindowsStoreDigestMismatchExitCode {
 			return true, nil
 		}
 		if output.Status != 0 {
