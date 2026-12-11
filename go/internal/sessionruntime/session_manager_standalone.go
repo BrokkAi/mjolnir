@@ -457,7 +457,7 @@ func reconcileCommandRetentionOwners(ctx context.Context, sessionID string, stat
 			// Keep the worker's legacy receipt hold intact. Queue replay
 			// reports this error; ordinary attachment must still expose the
 			// live destination and its status.
-			slog.Warn(fmt.Sprintf("could not reconcile pending Move receipts; retaining legacy protection: %v", err), "session_id", sessionID)
+			slog.Warn("could not reconcile pending Move receipts; retaining legacy protection", "error", err, "session_id", sessionID)
 			legacy = nil
 		}
 		return retentionReconciliation{legacy: legacy, completed: completed}, nil
@@ -1088,7 +1088,7 @@ func (s *StandaloneSession) flushHistory(ctx context.Context) error {
 			// Aborted because the worker no longer lists the request.
 			continue
 		default:
-			slog.Error("history task failed; pending requests will retry", "error", completed.Err.Error())
+			slog.Warn("history task failed; pending requests will retry", "error", completed.Err.Error())
 			s.historyJobs.AbortAll()
 			for !s.historyJobs.IsEmpty() {
 				result, more := s.historyJobs.JoinNext(ctx)
@@ -1159,7 +1159,7 @@ func (s *StandaloneSession) deliverGuardianReview(ctx context.Context, result as
 		delete(s.guardianActive, result.Value.RequestID)
 		return s.Client.CompleteGuardianRequest(ctx, result.Value)
 	}
-	slog.Error("guardian review task failed; pending requests will retry", "error", result.Err.Error())
+	slog.Warn("guardian review task failed; pending requests will retry", "error", result.Err.Error())
 	s.cancelGuardianJobs()
 	return nil
 }

@@ -4756,7 +4756,7 @@ func MaintainAttachment(cancellation context.Context, clientID string) Attachmen
 			}
 			if err != nil {
 				reason := "could not refresh daemon attachment: " + err.Error()
-				slog.Warn(reason)
+				slog.Warn("could not refresh daemon attachment", "error", err)
 				observed, observedBuild = DaemonPresenceMissing{Reason: reason}, ""
 			}
 			// Only a change is sent, so a daemon that keeps answering does

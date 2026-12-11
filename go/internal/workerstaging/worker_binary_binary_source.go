@@ -350,7 +350,7 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 				pinned = WorkerBinarySourceResult{Availability: WorkerBinaryAvailabilityLocal{Path: outcome.cached, Source: availability.Source}}
 			} else {
 				message := fmt.Sprintf("pin worker source %s for %s (%s): %s", availability.Path, arch, requirement, outcome.err)
-				slog.Warn(message, "arch", arch, "requirement", string(requirement), "error", message)
+				slog.Warn("worker source unavailable", "arch", arch, "requirement", string(requirement), "error", message)
 				pinned = WorkerBinarySourceResult{Error: message}
 			}
 		case WorkerBinaryAvailabilityRemote:

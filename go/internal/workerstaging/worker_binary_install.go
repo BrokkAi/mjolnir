@@ -807,7 +807,7 @@ func StageContainerMbx(executor core.CommandExecutor, locator *core.TargetsTarge
 			_, cleanupErr = targets.ExecuteChecked(executor, cleanup)
 		}
 		if cleanupErr != nil {
-			slog.Warn(fmt.Sprintf("could not remove the failed mbx staging file %s: %s", staged, cleanupErr.Error()))
+			slog.Warn("could not remove the failed mbx staging file", "path", staged, "error", cleanupErr)
 		}
 		return "", err
 	}

@@ -1900,7 +1900,7 @@ func (a *sessionActor) relayOperation(operation string, failed string, receiverC
 	if a.lifecycle.IsLeased() {
 		slog.Debug("rejecting a relay operation while session is leased", "session_id", id, "operation", operation)
 		if !reply.Send(errors.New(reservedForLifecycle)) {
-			slog.Debug(operation+" rejection receiver was already closed", "session_id", id, "operation", operation)
+			slog.Debug("relay operation rejection receiver was already closed", "session_id", id, "operation", operation)
 		}
 		return
 	}
@@ -1920,11 +1920,11 @@ func (a *sessionActor) relayOperation(operation string, failed string, receiverC
 		a.dropConnection()
 	}
 	if err != nil {
-		slog.Warn(failed, "session_id", id, "operation", operation, "error", err)
+		slog.Warn("relay operation failed", "detail", failed, "session_id", id, "operation", operation, "error", err)
 		err = errors.New(err.Error())
 	}
 	if !reply.Send(err) {
-		slog.Debug(receiverClosed, "session_id", id, "operation", operation)
+		slog.Debug("relay operation result receiver was already closed", "detail", receiverClosed, "session_id", id, "operation", operation)
 	}
 }
 

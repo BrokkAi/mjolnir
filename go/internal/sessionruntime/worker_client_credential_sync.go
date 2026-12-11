@@ -1248,7 +1248,7 @@ func reconcileProfileObserved(ctx context.Context, access *SessionAccess, passTa
 		}
 		switch {
 		case read.err != nil:
-			slog.Warn(fmt.Sprintf("could not read the host's slopcop login; session copies stay as they are: %v", read.err),
+			slog.Warn("could not read the host's slopcop login; session copies stay as they are", "error", read.err,
 				"profile_id", first.ProfileID)
 		case read.login != nil:
 			slopcop = HostSlopcopLoginSignedIn{Login: *read.login}
@@ -2019,7 +2019,7 @@ func (t *RenewalTasks) Sync(ctx context.Context, published []core.CredentialSync
 		if _, err := task.handle.Join(ctx); err != nil {
 			how = err.Error()
 		}
-		slog.Warn(fmt.Sprintf("a credential renewal task ended: %s", how), "session_id", sessionID)
+		slog.Warn("a credential renewal task ended", "reason", how, "session_id", sessionID)
 		sent := env.Results.Send(core.CredentialSyncResult{
 			ProfileID: task.target.ProfileID,
 			Partial:   true,
@@ -2862,7 +2862,7 @@ func RunOnSession(ctx context.Context, relays SessionRelays, target *core.Creden
 		}
 		sync, syncErr := runWork(ctx, relay, target, work, hold.runtime())
 		if err := relay.Detach(ctx); err != nil {
-			slog.Warn(fmt.Sprintf("could not close the credential sync connection: %v", err), "session_id", target.SessionID)
+			slog.Warn("could not close the credential sync connection", "error", err, "session_id", target.SessionID)
 		}
 		if syncErr != nil {
 			return nil, syncErr

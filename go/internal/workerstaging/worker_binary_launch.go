@@ -97,10 +97,10 @@ func DisableMbxCacheShims(sessionID string, backend *core.TargetsTargetLocator, 
 	cleanup := RemoveGeneratedMbxShims(executor, backend, workerRoot)
 	cleanupNote := ""
 	if cleanup != nil {
-		slog.Warn("could not remove marked shared-mbx launchers: "+cleanup.Error(), "session_id", sessionID)
+		slog.Warn("could not remove marked shared-mbx launchers", "error", cleanup, "session_id", sessionID)
 		cleanupNote = fmt.Sprintf(" Mjolnir could not remove its marked launchers: %s.", cleanup)
 	}
-	slog.Warn("shared mbx is unavailable in this container: "+reason, "session_id", sessionID)
+	slog.Warn("shared mbx is unavailable in this container", "reason", reason, "session_id", sessionID)
 	executor.NotifyNotice(fmt.Sprintf(
 		"The Rust build cache is unavailable in this container: %s.%s The session will start without it.",
 		reason, cleanupNote))

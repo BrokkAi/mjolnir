@@ -221,7 +221,7 @@ func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sess
 				writing = nil
 			case <-warn:
 				warned = true
-				slog.Warn("relay pipeline slot is still waiting for its response", "session_id", sessionID, "operation", slot.operation, "request_id", slot.id)
+				slog.Info("relay pipeline slot is still waiting for its response", "session_id", sessionID, "operation", slot.operation, "request_id", slot.id)
 			case <-timeout.C:
 				failure = fmt.Errorf("relay pipeline %s timed out after %s seconds: deadline has elapsed", slot.operation, relaySeconds(slot.timeout))
 				break wait
@@ -236,7 +236,7 @@ func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sess
 			return nil, failure
 		}
 		if warned {
-			slog.Warn("slow relay pipeline slot finished", "session_id", sessionID, "operation", slot.operation, "request_id", slot.id, "elapsed_seconds", time.Since(started).Seconds())
+			slog.Info("slow relay pipeline slot finished", "session_id", sessionID, "operation", slot.operation, "request_id", slot.id, "elapsed_seconds", time.Since(started).Seconds())
 		}
 		if got.err != nil {
 			return nil, got.err
