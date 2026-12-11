@@ -14,6 +14,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M5 round 4: the runner owns a non-inheritable kill-on-close Windows job before spawning children. A native observer confirms that killing only the runner stops both a suspended unassigned child and an already spawned grandchild.
+
 - [x] (2026-12-11) M5 round 3: only a zero-status normal shutdown counts; Windows failure cleanup waits until its job is empty and reports any test home it cannot remove. Native timeout fixture, pinned Windows check and Linux check pass.
 
 - [x] (2026-12-11) M5 review: CLI and bridge exit normally after stdin closes before refresh and credential assertions; the positive control follows the same shutdown. Native Windows and Linux checks pass.
@@ -87,6 +89,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: assign the Windows test runner itself to an unnamed kill-on-close job, with breakaway disabled, before the first child is created. Per-child jobs and explicit normal-shutdown checks remain in place. Repository owner via M5 review check-in, 2026-12-11.
 
 - Decision: on Windows, the stripped-credentials test uses a local refusing HTTP proxy for the token endpoint and verifies it with a synthetic refresh-token positive control. Child processes start suspended and enter a Windows job before resuming, so cleanup stops their whole tree before removing test homes. Milestone 5 implementation, 2026-12-11.
 
