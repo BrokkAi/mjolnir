@@ -76,8 +76,12 @@ func Rates(model string) ([4]uint64, bool) {
 		return [4]uint64{10000, 50000, 1000, 12500}, true
 	case "gpt-6-luna":
 		return [4]uint64{100, 500, 10, 125}, true
+	// Checked 2026-12-11: https://developers.openai.com/api/docs/models/gpt-5.6-sol
 	case "gpt-5.6-sol":
-		return [4]uint64{4000, 20000, 400, 5000}, true
+		return [4]uint64{5000, 30000, 500, 6250}, true
+	// Checked 2026-12-11: https://developers.openai.com/api/docs/models/gpt-5.6-terra
+	case "gpt-5.6-terra":
+		return [4]uint64{2000, 12000, 200, 2500}, true
 	// Checked 2026-12-11: https://developers.openai.com/api/docs/models/gpt-5.6-luna
 	case "gpt-5.6-luna":
 		return [4]uint64{200, 1200, 20, 250}, true
