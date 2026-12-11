@@ -4,10 +4,11 @@
 package cli
 
 import (
-	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ProcessCommandLine is a process's arguments, from the command line the
@@ -73,7 +74,7 @@ func signalHostDaemon(pid uint32) error {
 			return checkErr
 		}
 		if daemon {
-			return fmt.Errorf("open superseded Mjolnir daemon: %w", err)
+			return l10n.Errorf("open superseded Mjolnir daemon: %w", err)
 		}
 		return nil
 	}
@@ -84,7 +85,7 @@ func signalHostDaemon(pid uint32) error {
 	}
 	if daemon {
 		if err := windows.TerminateProcess(handle, 1); err != nil {
-			return fmt.Errorf("stop superseded Mjolnir daemon: %w", err)
+			return l10n.Errorf("stop superseded Mjolnir daemon: %w", err)
 		}
 	}
 	return nil

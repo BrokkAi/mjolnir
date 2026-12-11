@@ -1790,6 +1790,57 @@ type goRecipeSave struct {
 	global    bool
 }
 
+func dashboardCreateRequest(create tui.DashboardActionCreateSession) client.CreateSessionRequest {
+	title := ""
+	if create.ProfileID != "" {
+		title = core.DefaultSessionTitle(create.ProjectDirectory, create.BundleID, create.ProfileID)
+	}
+	var (
+		review   core.SessionReview
+		provider core.QuotaProvider
+	)
+	if create.Review != nil {
+		review = *create.Review
+	}
+	if create.Provider != nil {
+		provider = *create.Provider
+	}
+	var providerOfProfile *string
+	if create.ProviderOfProfile != "" {
+		providerOfProfile = &create.ProviderOfProfile
+	}
+	return client.CreateSessionRequest{
+		OracleChoice:          create.OracleChoice,
+		RememberLaunchChoices: create.ProviderOfProfile == "",
+		RememberContainerSize: create.RememberContainerSize,
+		Review:                review,
+		NoProjectMemory:       create.Carried.NoProjectMemory,
+		NoGithubEvents:        create.Carried.NoGithubEvents,
+		NoGithubCredentials:   create.Carried.NoGithubCredentials,
+		NotificationsIgnored:  false,
+		At:                    nil,
+		Branch:                nil,
+		Base:                  nil,
+		NoLaterHistory:        false,
+		Subagents:             create.Subagents,
+		CreateManagedWorktree: create.CreateManagedWorktree,
+		InitialPrompt:         nil,
+		WorkspaceID:           create.WorkspaceID,
+		ProfileID:             create.ProfileID,
+		ProviderOfProfile:     providerOfProfile,
+		Provider:              provider,
+		BundleID:              create.BundleID,
+		ProjectDirectory:      create.ProjectDirectory,
+		TargetTemplateID:      create.TargetTemplateID,
+		AdditionalMounts:      create.AdditionalMounts,
+		// Local changes are never part of isolated creation;
+		// the compatibility field is intentionally ignored.
+		ResourceAllocation:   create.ResourceAllocation,
+		Title:                title,
+		SessionTitleOverride: nil,
+	}
+}
+
 // spawnDashboardCreateSession: registering a session and provisioning it
 // are one job with two answers: the dashboard shows the session as soon as
 // it exists, then follows the launch, so this stays separate from
@@ -1845,51 +1896,9 @@ func spawnDashboardCreateSession(
 			if cancelled.Load() {
 				return nil, errors.New("operation cancelled")
 			}
-			title := ""
-			if create.ProfileID != "" {
-				title = core.DefaultSessionTitle(create.ProjectDirectory, create.BundleID, create.ProfileID)
-			}
-			var (
-				review   core.SessionReview
-				provider core.QuotaProvider
-			)
-			if create.Review != nil {
-				review = *create.Review
-			}
-			if create.Provider != nil {
-				provider = *create.Provider
-			}
 			registered, err := blockOnResult(func(ctx context.Context) (client.RegisteredSession, error) {
 				return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (client.RegisteredSession, error) {
-					return daemonClient.StartCreateSession(ctx, client.CreateSessionRequest{
-						OracleChoice:          create.OracleChoice,
-						RememberLaunchChoices: true,
-						RememberContainerSize: create.RememberContainerSize,
-						Review:                review,
-						NoProjectMemory:       create.Carried.NoProjectMemory,
-						NoGithubEvents:        create.Carried.NoGithubEvents,
-						NoGithubCredentials:   create.Carried.NoGithubCredentials,
-						NotificationsIgnored:  false,
-						At:                    nil,
-						Branch:                nil,
-						Base:                  nil,
-						NoLaterHistory:        false,
-						Subagents:             create.Subagents,
-						CreateManagedWorktree: create.CreateManagedWorktree,
-						InitialPrompt:         nil,
-						WorkspaceID:           create.WorkspaceID,
-						ProfileID:             create.ProfileID,
-						Provider:              provider,
-						BundleID:              create.BundleID,
-						ProjectDirectory:      create.ProjectDirectory,
-						TargetTemplateID:      create.TargetTemplateID,
-						AdditionalMounts:      create.AdditionalMounts,
-						// Local changes are never part of isolated creation;
-						// the compatibility field is intentionally ignored.
-						ResourceAllocation:   create.ResourceAllocation,
-						Title:                title,
-						SessionTitleOverride: nil,
-					})
+					return daemonClient.StartCreateSession(ctx, dashboardCreateRequest(create))
 				})
 			})
 			if err != nil {

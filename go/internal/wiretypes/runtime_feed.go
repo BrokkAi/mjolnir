@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // FeedMarshalJSON encodes v as serde_json does for the shapes here: without
@@ -2193,4 +2194,24 @@ func serializeClientProjection(projection any) ([]byte, error) {
 		object.Set("last_turn_outcome", outcomeObject)
 	}
 	return jsonvalue.Marshal(object)
+}
+
+// NoticesIn is the frame with the notices it carries worded in l's language:
+// the daemon serves terminals of several languages from one publication, so
+// each response words them for the client it answers. The frame itself is not
+// changed; a notice made as a plain sentence stays English.
+func (f RuntimeFrame) NoticesIn(l l10n.Localizer) RuntimeFrame {
+	if f.Projection != nil {
+		projection := *f.Projection
+		projection.Metadata.Notices = NoticesIn(projection.Metadata.Notices, l)
+		f.Projection = &projection
+	}
+	if f.Changes != nil && f.Changes.Metadata != nil {
+		changes := *f.Changes
+		metadata := *changes.Metadata
+		metadata.Notices = NoticesIn(metadata.Notices, l)
+		changes.Metadata = &metadata
+		f.Changes = &changes
+	}
+	return f
 }

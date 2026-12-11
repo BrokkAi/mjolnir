@@ -54,6 +54,12 @@ func apiErrorNotFoundf(format l10n.Text, args ...any) *apiError {
 	return &apiError{status: http.StatusNotFound, message: words.English(), words: words}
 }
 
+// newApiErrorf is newApiError for a message the reader's language words.
+func newApiErrorf(status int, format l10n.Text, args ...any) *apiError {
+	words := l10n.Msg(format, args...)
+	return &apiError{status: status, message: words.English(), words: words}
+}
+
 func apiErrorUnauthorized() *apiError {
 	return newApiError(http.StatusUnauthorized, "unauthorized")
 }
