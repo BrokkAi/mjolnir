@@ -22,7 +22,7 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 - [x] (2026-12-11) Milestone 1 (prototype): Dawn's adapter eligibility and ordering, the probe, memory phases and failure survival, plus a follow-up on reuse after OOM, memory by input length and real request lengths (report: `.mj/agents/dac80857b3a34cc3b112e67a863fd238/m1-findings.md`, not committed; findings copied below).
 - [x] (2026-12-11) User decision on the residual software-adapter gap: ship gated, document the gap, push an upstream fix (see `Decision Log`).
 - [ ] Milestone 2: Linux `-webgpu` bundles, plugin binding, hardware gate, GPU failure transition, calibration tooling, full calibration; CUDA retired.
-- [ ] Milestone 3: macOS arm64 `-webgpu` bundle (macOS 14+), validated and calibrated on the Mac test host.
+- [x] (2026-12-11) Milestone 3: macOS arm64 `-webgpu` bundle (macOS 14+), validated on the Mac test host. The reference-score test passed on real WebGPU, and the side-by-side measurement is recorded. The user waived the Mac full calibration and chose to ship despite the higher footprint (#2055).
 - [x] (2026-12-11) Milestone 4: WebGPU does not qualify on Windows yet; Windows keeps DirectML on ORT 1.23 (#2052). See `Outcomes & Retrospective`.
 - [ ] Milestone 5: live install through normal daemon replacement, measurement, follow-up issues.
 
@@ -76,6 +76,13 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 
 - Observation: on `minastirith` (NVIDIA T1000 8 GB, driver 538.67, Developer Mode off, about 4.4 GB of GPU memory already used by desktop applications), D3D12 WebGPU worked for short and medium inputs. That held with the bundled `D3D12/` Agility folder removed too: Dawn logged that it skipped the Agility SDK without Developer Mode. Scores at 146 and 1,000 tokens matched the CPU within 1e-4. Both 6,099-token attempts lost the device, and the session then could not score a short request. Against DirectML on ORT 1.23, WebGPU was slower on short requests (63 vs 53 ms p50) and used more process memory at load (+1,048 vs +741 MiB). DirectML scored 6,099 tokens at 3.0 s p50. `dawnBackendType=Vulkan` failed to load `vulkan-1.dll` (Windows error 87). An earlier loss of contact with the machine turned out to be a user-initiated restart followed by an OS-upgrade restart, not a crash.
   Evidence: `.mj/agents/e021acbaf31ea8bf6087873630e3e816/windows-qualify.md` and the adjacent logs.
+
+- Observation: on the Mac test host (MacBook Air, Apple silicon, 16 GB, macOS 27), WebGPU on Metal loaded and matched the CPU reference scores. Medians of three interleaved runs:
+  - Physical footprint added at load: WebGPU 1,974 MiB, CPU (ORT 1.23) 1,625 MiB. On unified memory this includes GPU allocations.
+  - Latency at 146, 2,048 and 6,099 tokens: WebGPU 86 ms, 734 ms and 4,521 ms; CPU 52 ms, 1,309 ms and 8,582 ms.
+
+  `malloc_zone_pressure_relief` after load saved nothing, so macOS gets no trim. The ORT core and the plugin both define the Objective-C class `MATStreamingSessionDelegate`, and macOS logs a duplicate-class warning when the plugin loads.
+  Evidence: `.mj/agents/cb5790a151df942d8ba739401ac63aa6/` (measure, vm_stat, relief and parity logs).
 
 ## Decision Log
 
@@ -150,6 +157,10 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 - Decision: Windows keeps DirectML on ORT 1.23, and its device selection returns exactly to the behavior before this branch: the default adapter, with `gpu_device` ignored. The settings screen offers Automatic, plus clearing a stale `gpu_device`, on every platform. #2052 revisits WebGPU on Windows (device loss on long inputs, the Vulkan load error) and DirectML adapter selection.
   Rationale: WebGPU failed the Milestone 4 qualification and the side-by-side rule. Rounds 4, 5 and 9 of the Milestone 2 review kept extending a Windows device choice that had never worked and that cannot be tested on hardware here; returning to the previous behavior gives up nothing users had.
   Date/Author: 2026-12-11, user (review check-in after round 9), with the Windows qualification evidence.
+
+- Decision: ship WebGPU on Apple silicon Macs running macOS 14 or later, even though its footprint is about 350 MiB higher than the CPU path and short requests are slower. Skip the multi-hour full calibration on the Mac.
+  Rationale: the user chose this ("just ship it, we don't need hours-long tests"). The Mac reference-score test passed on real WebGPU, and the full Linux calibration on the same ORT 1.32 core and plugin showed identical decisions and no new escapes. This overrides, for macOS, the side-by-side rule and the per-configuration full-gate rule in this plan. #2055 tracks the footprint, the short-request latency and the duplicate Objective-C class.
+  Date/Author: 2026-12-11, user.
 
 ## Outcomes & Retrospective
 
@@ -554,3 +565,5 @@ Revision note (2026-12-11, Milestone 2 gate decision): the 450 MiB host-memory g
 Revision note (2026-12-11, memory investigation): most of the apparent load memory was freed pages. The daemon now trims glibc once after load, and `measure` scavenges Go pages before measuring. WebGPU adds about 69 MiB at load and CPU about 627 MiB. Memory regrowth after inference is #2045.
 
 Revision note (2026-12-11, Milestone 4 outcome and round-9 check-in): WebGPU did not qualify on Windows, so Windows keeps DirectML (#2052). DirectML device selection returns to its pre-branch behavior (default adapter, index ignored), and the plan no longer claims DirectML honors `gpu_device`.
+
+Revision note (2026-12-11, Milestone 3): WebGPU ships on macOS 14+ Apple silicon by the user's decision, without the Mac full calibration and despite a higher footprint. Follow-ups are in #2055.
