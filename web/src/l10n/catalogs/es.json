@@ -49,7 +49,7 @@
     },
     "profile availability": {
       "Available": "Disponible",
-      "Missing": "Ausente",
+      "Missing": "Inexistente",
       "Unknown": "Desconocido"
     },
     "prompt history scope": {
@@ -108,7 +108,7 @@
     },
     "target availability": {
       "Available": "Disponible",
-      "Missing": "Ausente",
+      "Missing": "Inexistente",
       "Unknown": "Desconocido"
     },
     "theme": {
@@ -881,6 +881,7 @@
     "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": "Los subagentes activos se detienen antes de que se cierre el origen. La sesión sabrá cuáles al reanudarse.",
     "Load earlier": "Cargar anteriores",
     "Load earlier messages": "Cargar mensajes anteriores",
+    "Load more": "Cargar más",
     "Load-balanced across configured primary models.": "Carga repartida entre los modelos principales configurados.",
     "Loading": "Cargando",
     "Loading Guardian stats…": "Cargando las estadísticas del guardián…",
@@ -1448,7 +1449,6 @@
     "This index was written by an older daemon. Run Sync to rebuild it.": "Este índice lo escribió un daemon más antiguo. Sincroniza para reconstruirlo.",
     "This message is truncated.": "Este mensaje está truncado.",
     "This notification cannot be dismissed.": "Esta notificación no se puede descartar.",
-    "This parent session is no longer available.": "Esta sesión principal ya no está disponible.",
     "This question is no longer waiting.": "Esta pregunta ya no está pendiente.",
     "This request has no fields. Confirm to continue.": "Esta solicitud no tiene campos. Confirma para continuar.",
     "This request offers no one-time rejection.": "Esta solicitud no ofrece un rechazo puntual.",
@@ -1466,7 +1466,6 @@
     "This session has not started any sub-agents.": "Esta sesión no ha iniciado ningún subagente.",
     "This session has stopped. Its stored history is shown read-only.": "Esta sesión se ha detenido. Su historial guardado se muestra en solo lectura.",
     "This session is no longer available, so the action cannot be prepared.": "Esta sesión ya no está disponible, así que no se puede preparar la acción.",
-    "This session is no longer in the snapshot.": "Esta sesión ya no está en el snapshot.",
     "This session is not accepting messages right now.": "Esta sesión no acepta mensajes en este momento.",
     "This session is not live.": "Esta sesión no está activa.",
     "This session is not running, so there is nowhere to open a shell.": "Esta sesión no se está ejecutando, así que no hay dónde abrir un shell.",
@@ -1478,7 +1477,6 @@
     "This session is suspending. Its conversation is paused.": "Esta sesión se está suspendiendo. Su conversación está en pausa.",
     "This session is transitioning…": "Esta sesión está cambiando de estado…",
     "This session needs a person.": "Esta sesión necesita a una persona.",
-    "This session no longer exists.": "Esta sesión ya no existe.",
     "This target allows at most %d CPU per container.": {
       "one": "Este destino permite como máximo %d CPU por contenedor.",
       "other": "Este destino permite como máximo %d CPU por contenedor."
@@ -1604,7 +1602,6 @@
     "new": "nuevo",
     "new file": "archivo nuevo",
     "next check %s": "próxima comprobación el %s",
-    "not loaded": "no cargado",
     "now": "ahora",
     "on pace · safe": "al ritmo · seguro",
     "over pace": "por encima del ritmo",

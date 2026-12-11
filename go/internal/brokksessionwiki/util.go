@@ -20,6 +20,8 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // MaxSessionFileBytes is the largest session file we will read into memory.
@@ -587,7 +589,7 @@ func CanonicalizeAsRecorded(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	canon, err := filepath.EvalSymlinks(absolute)
+	canon, err := core.EvalSymlinks(absolute)
 	if err != nil {
 		return "", err
 	}

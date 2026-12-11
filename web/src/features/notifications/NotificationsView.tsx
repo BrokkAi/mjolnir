@@ -104,7 +104,8 @@ function useRememberedScroll(ref: RefObject<HTMLElement | null>, tab: PriorityTa
 }
 
 export default function NotificationsView(_props: NotificationsViewProps) {
-  const meta = useSessionStore(state => state.meta);
+  const workspaces = useSessionStore(state => state.meta?.workspaces);
+  const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
@@ -144,6 +145,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
     [elicitationRows, rowMap, visibleCards],
   );
   const orderedDecisions = useMemo(() => flattenDecisionGroups(groups), [groups]);
+  const orderedDecisionKey = orderedDecisions.map(entry => entry.id).join("\n");
   const decisionCount = orderedDecisions.length;
   // Tracked by id, so a resolved entry moves the highlight instead of shifting it.
   const activeId = orderedDecisions.some(entry => entry.id === activeDecisionId)
@@ -158,12 +160,12 @@ export default function NotificationsView(_props: NotificationsViewProps) {
     activeIdRef.current = id;
     setActiveDecisionId(id);
   }, []);
-  const now = meta?.server_time_ms ?? Date.now();
+  const now = serverTime ?? Date.now();
   const workspaceNames = useMemo(() => {
     const names: Record<string, string> = {};
-    for (const workspace of meta?.workspaces ?? []) names[workspace.id] = workspace.name;
+    for (const workspace of workspaces ?? []) names[workspace.id] = workspace.name;
     return names;
-  }, [meta?.workspaces]);
+  }, [workspaces]);
 
   /** Move to the previous or next decision, always from the active one. */
   const stepDecision = useCallback(
@@ -204,7 +206,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
     if (current && inView(current)) return;
     const next = cards.find(inView)?.dataset.decisionId ?? orderedDecisions[0]?.id ?? null;
     if (next && next !== activeIdRef.current) setActive(next);
-  }, [tab, orderedDecisions, setActive]);
+  }, [tab, orderedDecisionKey, setActive]);
 
   // Scrolling by hand past the active card makes the topmost visible one active.
   useEffect(() => {

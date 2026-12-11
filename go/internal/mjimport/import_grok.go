@@ -223,7 +223,7 @@ func grokCandidates(sessions string) ([]kimiScanCandidate, error) {
 			if err != nil {
 				return nil, importIOError(err)
 			}
-			if metadata.Mode()&fs.ModeSymlink != 0 || !metadata.IsDir() {
+			if core.ModeIsLink(metadata.Mode()) || !metadata.IsDir() {
 				continue
 			}
 			nativeSessionID := sessionEntry.Name()

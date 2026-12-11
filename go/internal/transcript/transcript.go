@@ -2180,17 +2180,17 @@ func ApplyRuntimeEventToEntries(entries *[]core.ChatEntry, seq uint64, recordedA
 		}
 		return nil
 	case core.RuntimeEventWarning:
-		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, "warning: "+event.Message))
+		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, l10n.F("warning: %s", event.Message)))
 		return nil
 	case core.RuntimeEventSessionFault:
-		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, "warning: "+event.Message))
+		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, l10n.F("warning: %s", event.Message)))
 		return nil
 	case core.RuntimeEventConfigApplied:
-		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, event.Key+" set to "+event.Value))
+		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, l10n.F("%s set to %s", event.Key, event.Value)))
 		return nil
 	case core.RuntimeEventSessionStarted:
 		if !event.Resumed {
-			*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, "harness session started"))
+			*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, l10n.T("harness session started")))
 		}
 		return nil
 	case core.RuntimeEventElicitationResolved:

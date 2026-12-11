@@ -1789,14 +1789,15 @@ func TestInstallingOverASymlinkLeavesTheLinkTargetUntouched(t *testing.T) {
 	home := t.TempDir()
 	elsewhere := filepath.Join(home, "stolen.json")
 	runtimeRelayWriteFile(t, elsewhere, []byte("{}"))
-	runtimeRelayMust(t, os.Symlink(elsewhere, filepath.Join(home, "auth.json")))
+	refusable, err := core.InstallFileLink(elsewhere, filepath.Join(home, "auth.json"))
+	runtimeRelayMust(t, err)
 	config := launchConfig(home)
 	endpoint, err := credentialEndpoint(&config)
 	runtimeRelayMust(t, err)
 
 	_, err = credentialRequest(context.Background(), endpoint, installRequest(codexCredentials("2026-08-05T02:51:00Z")))
 
-	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if refusable && (err == nil || !strings.Contains(err.Error(), "symbolic link")) {
 		t.Fatalf("%v", err)
 	}
 	if got := runtimeRelayReadFile(t, elsewhere); string(got) != "{}" {

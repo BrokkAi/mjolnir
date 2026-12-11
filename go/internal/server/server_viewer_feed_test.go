@@ -266,7 +266,7 @@ func TestSummaryEqualInternalChangeMarksDetailAsChanged(t *testing.T) {
 
 func TestConversationVersionsRideSnapshotsAndListOnlyAdvancedSessionsInDeltas(t *testing.T) {
 	var feed testFeed
-	firstFrames, err := feed.updateWithSeqs(feedSnapshot(50), feedSeqs(map[string]uint64{"a": 3, "b": 7}))
+	firstFrames, err := feed.updateWithSeqs(feedSnapshot(50, feedRow(t, "a", "running"), feedRow(t, "b", "running"), feedRow(t, "c", "running")), feedSeqs(map[string]uint64{"a": 3, "b": 7}))
 	firstFrames = mustEncode(t, firstFrames, err)
 	first := decodeFrame(t, firstFrames[0])
 	if first["kind"] != "snapshot" {
@@ -277,7 +277,7 @@ func TestConversationVersionsRideSnapshotsAndListOnlyAdvancedSessionsInDeltas(t 
 	}
 
 	// "a" advances, "b" is unchanged, "c" is new.
-	deltaFrames, err := feed.updateWithSeqs(feedSnapshot(51), feedSeqs(map[string]uint64{"a": 4, "b": 7, "c": 1}))
+	deltaFrames, err := feed.updateWithSeqs(feedSnapshot(51, feedRow(t, "a", "running"), feedRow(t, "b", "running"), feedRow(t, "c", "running")), feedSeqs(map[string]uint64{"a": 4, "b": 7, "c": 1}))
 	deltaFrames = mustEncode(t, deltaFrames, err)
 	delta := decodeFrame(t, deltaFrames[0])
 	if delta["kind"] != "delta" {
@@ -288,7 +288,7 @@ func TestConversationVersionsRideSnapshotsAndListOnlyAdvancedSessionsInDeltas(t 
 	}
 
 	// No transcript moved: the field is omitted, not sent empty.
-	quietFrames, err := feed.updateWithSeqs(feedSnapshot(52), feedSeqs(map[string]uint64{"a": 4, "b": 7, "c": 1}))
+	quietFrames, err := feed.updateWithSeqs(feedSnapshot(52, feedRow(t, "a", "running"), feedRow(t, "b", "running"), feedRow(t, "c", "running")), feedSeqs(map[string]uint64{"a": 4, "b": 7, "c": 1}))
 	quietFrames = mustEncode(t, quietFrames, err)
 	if _, present := decodeFrame(t, quietFrames[0])["conversation_versions"]; present {
 		t.Fatal("an empty conversation_versions was sent")
@@ -304,10 +304,10 @@ func TestConversationVersionsRideSnapshotsAndListOnlyAdvancedSessionsInDeltas(t 
 
 func TestSameCursorPublicationEmitsOnlyWhenATranscriptAdvanced(t *testing.T) {
 	var feed testFeed
-	if _, err := feed.updateWithSeqs(feedSnapshot(70), feedSeqs(map[string]uint64{"a": 1})); err != nil {
+	if _, err := feed.updateWithSeqs(feedSnapshot(70, feedRow(t, "a", "running")), feedSeqs(map[string]uint64{"a": 1})); err != nil {
 		t.Fatal(err)
 	}
-	unchanged, err := feed.updateWithSeqs(feedSnapshot(70), feedSeqs(map[string]uint64{"a": 1}))
+	unchanged, err := feed.updateWithSeqs(feedSnapshot(70, feedRow(t, "a", "running")), feedSeqs(map[string]uint64{"a": 1}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestSameCursorPublicationEmitsOnlyWhenATranscriptAdvanced(t *testing.T) {
 		t.Fatalf("an unchanged publication emitted %d frames", len(unchanged))
 	}
 
-	advanced, err := feed.updateWithSeqs(feedSnapshot(70), feedSeqs(map[string]uint64{"a": 2}))
+	advanced, err := feed.updateWithSeqs(feedSnapshot(70, feedRow(t, "a", "running")), feedSeqs(map[string]uint64{"a": 2}))
 	advanced = mustEncode(t, advanced, err)
 	if len(advanced) != 1 {
 		t.Fatalf("frames = %d, want 1", len(advanced))
@@ -343,10 +343,10 @@ func TestPresentationKeyChangeAtTheSameSequenceEmitsADelta(t *testing.T) {
 	withKey := func(key string) map[string]conversationVersion {
 		return map[string]conversationVersion{"a": feedVersion(5, key)}
 	}
-	if _, err := feed.updateWithSeqs(feedSnapshot(80), withKey("grouped")); err != nil {
+	if _, err := feed.updateWithSeqs(feedSnapshot(80, feedRow(t, "a", "running")), withKey("grouped")); err != nil {
 		t.Fatal(err)
 	}
-	unchanged, err := feed.updateWithSeqs(feedSnapshot(80), withKey("grouped"))
+	unchanged, err := feed.updateWithSeqs(feedSnapshot(80, feedRow(t, "a", "running")), withKey("grouped"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +354,7 @@ func TestPresentationKeyChangeAtTheSameSequenceEmitsADelta(t *testing.T) {
 		t.Fatalf("an unchanged publication emitted %d frames", len(unchanged))
 	}
 
-	regrouped, err := feed.updateWithSeqs(feedSnapshot(80), withKey("regrouped"))
+	regrouped, err := feed.updateWithSeqs(feedSnapshot(80, feedRow(t, "a", "running")), withKey("regrouped"))
 	regrouped = mustEncode(t, regrouped, err)
 	if len(regrouped) != 1 {
 		t.Fatalf("frames = %d, want 1", len(regrouped))

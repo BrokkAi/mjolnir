@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"math"
@@ -13,67 +14,94 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// RecordUserPrompt records a prompt a person is sending to a session, under
-// the project the store holds for that session. Every surface a person types
-// into records through here before it submits the prompt, so the record
-// exists before the session can start or finish the turn, and nothing is
-// left to do once the session accepts it. A prompt the session then refuses
-// stays in the history, as an abandoned draft does. Agent messages do not
-// record.
-//
-// commandID is the command that will carry the prompt; a retry with the same
-// identity records nothing new.
+// RecordUserPrompt synchronously records a person's prompt under its session's
+// project. Retries with the same command ID do not create another entry.
 func RecordUserPrompt(sessionID, commandID, text string) error {
-	_, err := submitDatabaseWrite("record_user_prompt", func(*Connection) (struct{}, error) {
-		return struct{}{}, recordUserPromptTo(DatabasePath(), sessionID, commandID, text)
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	return submitPromptHistory(context.Background(), "record_user_prompt", queuedPromptHistory{
+		sessionID: sessionID,
+		commandID: commandID,
+		text:      text,
+		done:      make(chan error, 1),
 	})
-	return err
 }
 
 func recordUserPromptTo(path, sessionID, commandID, text string) error {
-	reader, err := openReader(path)
+	conn, err := open(path)
 	if err != nil {
 		return err
 	}
+	defer conn.Close()
+	return recordUserPromptWithConn(conn, sessionID, commandID, text)
+}
+
+func recordUserPromptWithConn(conn *Connection, sessionID, commandID, text string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	tx, err := conn.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var bundleID string
-	found, err := valuesOptional(reader.QueryRow("SELECT bundle_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&bundleID))
-	reader.Close()
+	found, err := valuesOptional(tx.QueryRow("SELECT bundle_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&bundleID))
 	if err != nil {
 		return err
 	}
-	// A session with no context has no row to keep history under; the
-	// history trigger would ignore the prompt anyway.
 	if !found {
 		return nil
 	}
-	return recordPromptTextTo(path, sessionID, bundleID, &commandID, text)
+	if err := recordPromptTextInTransaction(tx, sessionID, bundleID, &commandID, text); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func RecordAbandonedPrompt(sessionID, bundleID, text string) error {
-	_, err := submitDatabaseWrite("record_abandoned_prompt", func(*Connection) (struct{}, error) {
-		return struct{}{}, recordPromptTextTo(DatabasePath(), sessionID, bundleID, nil, text)
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	return submitPromptHistory(context.Background(), "record_abandoned_prompt", queuedPromptHistory{
+		sessionID: sessionID,
+		bundleID:  bundleID,
+		text:      text,
+		abandoned: true,
+		done:      make(chan error, 1),
 	})
-	return err
 }
 
 // recordPromptTextTo stores text as one of the session's prompts. A prompt
 // sent as a command is stored once per command; an abandoned draft, which
 // has no command, is stored unless it equals the session's newest prompt.
 func recordPromptTextTo(path, sessionID, bundleID string, commandID *string, text string) error {
-	if strings.TrimSpace(text) == "" {
-		return nil
-	}
-	submittedAt := core.FormatChronoRFC3339(time.Now())
-	connection, err := open(path)
+	conn, err := open(path)
 	if err != nil {
 		return err
 	}
-	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	defer conn.Close()
+	return recordPromptTextWithConn(conn, sessionID, bundleID, commandID, text)
+}
+
+func recordPromptTextWithConn(conn *Connection, sessionID, bundleID string, commandID *string, text string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	tx, err := conn.BeginWith(TransactionImmediate)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := recordPromptTextInTransaction(tx, sessionID, bundleID, commandID, text); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func recordPromptTextInTransaction(tx *Transaction, sessionID, bundleID string, commandID *string, text string) error {
+	submittedAt := core.FormatChronoRFC3339(time.Now())
 	canonicalBundle, err := sessionProjectID(tx, sessionID, bundleID)
 	if err != nil {
 		return err
@@ -110,24 +138,27 @@ func recordPromptTextTo(path, sessionID, bundleID string, commandID *string, tex
 			}
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // SearchPromptPage is one page of prompt history matching query, smallest
 // scope first.
 //
 // after is the Next cursor of the previous page, or nil to start.
-func SearchPromptPage(sessionID, bundleID string, scope core.HistoryScope, query string, after *core.HistoryCursor, limit int) (core.PromptHistoryPage, error) {
-	return searchPromptPageFrom(DatabasePath(), sessionID, bundleID, scope, query, after, limit)
+func SearchPromptPage(ctx context.Context, sessionID, bundleID string, scope core.HistoryScope, query string, after *core.HistoryCursor, limit int) (core.PromptHistoryPage, error) {
+	return searchPromptPageFrom(ctx, DatabasePath(), sessionID, bundleID, scope, query, after, limit)
 }
 
 // SessionPrompts is this session's stored prompts, newest first, each text
 // once.
-func SessionPrompts(sessionID string) ([]core.PromptHistoryEntry, error) {
-	return sessionPromptsFrom(DatabasePath(), sessionID)
+func SessionPrompts(ctx context.Context, sessionID string) ([]core.PromptHistoryEntry, error) {
+	return sessionPromptsFrom(ctx, DatabasePath(), sessionID)
 }
 
-func sessionPromptsFrom(path, sessionID string) ([]core.PromptHistoryEntry, error) {
+func sessionPromptsFrom(ctx context.Context, path, sessionID string) ([]core.PromptHistoryEntry, error) {
+	if err := FlushUserPrompts(ctx); err != nil {
+		return nil, err
+	}
 	connection, err := openReader(path)
 	if err != nil {
 		return nil, err
@@ -233,7 +264,10 @@ func fulltextPhrase(query string) (string, bool) {
 // matches it still needs plus one, and the search stops as soon as it holds
 // limit matches. Each prompt text is listed once across all pages, at its
 // smallest scope.
-func searchPromptPageFrom(path, sessionID, bundleID string, scope core.HistoryScope, query string, after *core.HistoryCursor, limit int) (core.PromptHistoryPage, error) {
+func searchPromptPageFrom(ctx context.Context, path, sessionID, bundleID string, scope core.HistoryScope, query string, after *core.HistoryCursor, limit int) (core.PromptHistoryPage, error) {
+	if err := FlushUserPrompts(ctx); err != nil {
+		return core.PromptHistoryPage{}, err
+	}
 	phrase, ok := fulltextPhrase(query)
 	if !ok {
 		return core.PromptHistoryPage{Entries: []core.PromptHistoryEntry{}}, nil

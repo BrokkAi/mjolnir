@@ -1,3 +1,4 @@
+import { useViewerSessionsPage } from '../useViewerSessionsPage';
 import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
@@ -7,7 +8,7 @@ import {
   Users,
 } from 'lucide-react';
 import { getNativeAgentHistory, getToolDetail } from '../../api/client';
-import type { NativeAgent, NativeHistoryItem, ToolCallDetailResponse } from '../../api/types';
+import type { NativeAgent, NativeHistoryItem, SessionRow, ToolCallDetailResponse } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { OverlaySheet } from './OverlaySheet';
@@ -243,8 +244,41 @@ export function SubagentsSheet({
   onClose,
 }: SubagentsSheetProps) {
   const rows = useSessionStore(state => state.sessionsById);
+  const page = useViewerSessionsPage({ scope: 'children', parent_id: sessionId });
   const navigating = useRef(false);
-  const total = subagentSessionIds.length + reviewerSessionIds.length + nativeAgents.length;
+  const reviewerSet = new Set(reviewerSessionIds);
+  const subagentIds = subagentSessionIds.filter(id => !reviewerSet.has(id));
+  const subagentSet = new Set(subagentIds);
+  const total = subagentIds.length + reviewerSessionIds.length + nativeAgents.length;
+
+  const loadedSubagents: SessionRow[] = [];
+  const loadedReviewers: SessionRow[] = [];
+  const seen = new Set<string>();
+  for (const id of subagentIds) {
+    const row = rows[id];
+    if (row && !seen.has(id)) {
+      seen.add(id);
+      loadedSubagents.push(row);
+    }
+  }
+  for (const id of reviewerSessionIds) {
+    const row = rows[id];
+    if (row && !seen.has(id)) {
+      seen.add(id);
+      loadedReviewers.push(row);
+    }
+  }
+  for (const pageRow of page.rows) {
+    const row = rows[pageRow.id] ?? pageRow;
+    if (seen.has(row.id)) continue;
+    if (reviewerSet.has(row.id)) {
+      seen.add(row.id);
+      loadedReviewers.push(row);
+    } else if (subagentSet.has(row.id)) {
+      seen.add(row.id);
+      loadedSubagents.push(row);
+    }
+  }
 
   const openChild = (childId: string, kind: 'subagent' | 'reviewer') => {
     navigating.current = true;
@@ -256,13 +290,7 @@ export function SubagentsSheet({
     });
   };
 
-  const childRow = (id: string) => {
-    const row = rows[id];
-    return {
-      title: row?.title || id,
-      meta: row ? (row.transitioning ? tf('%s · transitioning', row.lifecycle) : row.lifecycle) : t('not loaded'),
-    };
-  };
+  const childMeta = (row: SessionRow) => (row.transitioning ? tf('%s · transitioning', row.lifecycle) : row.lifecycle);
 
   return (
     <OverlaySheet
@@ -274,60 +302,60 @@ export function SubagentsSheet({
     >
       {total === 0 && <p className="py-6 text-center text-sm text-muted">{t('No sub-agents or reviewers.')}</p>}
 
-      {subagentSessionIds.length > 0 && (
+      {page.loading && loadedSubagents.length === 0 && loadedReviewers.length === 0 && (subagentIds.length > 0 || reviewerSessionIds.length > 0) && (
+        <p className="py-4 text-center text-sm text-muted" role="status">{t('Loading…')}</p>
+      )}
+
+      {loadedSubagents.length > 0 && (
         <section className="mb-4">
           <h3 className="mb-1 flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted">
             <Users className="size-3.5" aria-hidden />
-            {tf('Sub-agents (%d)', subagentSessionIds.length)}
+            {tf('Sub-agents (%d)', subagentIds.length)}
           </h3>
           <ul className="divide-y divide-line/60 overflow-hidden rounded-lg border border-line">
-            {subagentSessionIds.map(id => {
-              const child = childRow(id);
-              return (
-                <li key={id}>
-                  <button
-                    type="button"
-                    onClick={() => openChild(id, 'subagent')}
-                    className="flex min-h-10 w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-raised/60"
-                  >
-                    <span className="min-w-0 flex-1 truncate text-[13px] text-fg">{child.title}</span>
-                    <span className="shrink-0 text-[11px] text-muted">{child.meta}</span>
-                    <ChevronRight className="size-4 shrink-0 text-muted" aria-hidden />
-                  </button>
-                </li>
-              );
-            })}
+            {loadedSubagents.map(row => (
+              <li key={row.id}>
+                <button
+                  type="button"
+                  onClick={() => openChild(row.id, 'subagent')}
+                  className="flex min-h-10 w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-raised/60"
+                >
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-fg">{row.title || row.id}</span>
+                  <span className="shrink-0 text-[11px] text-muted">{childMeta(row)}</span>
+                  <ChevronRight className="size-4 shrink-0 text-muted" aria-hidden />
+                </button>
+              </li>
+            ))}
           </ul>
         </section>
       )}
 
-      {reviewerSessionIds.length > 0 && (
+      {loadedReviewers.length > 0 && (
         <section className="mb-4">
           <h3 className="mb-1 flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted">
             <MessagesSquare className="size-3.5" aria-hidden />
             {tf('Reviewers (%d)', reviewerSessionIds.length)}
           </h3>
           <ul className="divide-y divide-line/60 overflow-hidden rounded-lg border border-line">
-            {reviewerSessionIds.map(id => {
-              const child = childRow(id);
-              return (
-                <li key={id}>
-                  <button
-                    type="button"
-                    onClick={() => openChild(id, 'reviewer')}
-                    className="flex min-h-10 w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-raised/60"
-                  >
-                    <span className="min-w-0 flex-1 truncate text-[13px] text-fg">{child.title}</span>
-                    <span className="shrink-0 text-[11px] text-muted">{child.meta}</span>
-                    <ChevronRight className="size-4 shrink-0 text-muted" aria-hidden />
-                  </button>
-                </li>
-              );
-            })}
+            {loadedReviewers.map(row => (
+              <li key={row.id}>
+                <button
+                  type="button"
+                  onClick={() => openChild(row.id, 'reviewer')}
+                  className="flex min-h-10 w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-raised/60"
+                >
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-fg">{row.title || row.id}</span>
+                  <span className="shrink-0 text-[11px] text-muted">{childMeta(row)}</span>
+                  <ChevronRight className="size-4 shrink-0 text-muted" aria-hidden />
+                </button>
+              </li>
+            ))}
           </ul>
         </section>
       )}
 
+      {page.error && <div role="alert" className="text-sm text-danger">{page.error} <button type="button" onClick={page.retry}>{t('Retry')}</button></div>}
+      {page.hasMore && <button type="button" disabled={page.loading} onClick={page.loadMore}>{t('Load more')}</button>}
       {nativeAgents.length > 0 && (
         <section>
           <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">

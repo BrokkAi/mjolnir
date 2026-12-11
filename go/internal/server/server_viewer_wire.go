@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -29,7 +30,7 @@ var internedFields = [5]string{
 }
 
 // metadataFields are the snapshot members that are not sessions.
-var metadataFields = [23]string{
+var metadataFields = [24]string{
 	"profile_capabilities",
 	"last_subagent_policies",
 	"oracle_configured",
@@ -43,6 +44,7 @@ var metadataFields = [23]string{
 	"generated_at",
 	"server_time_ms",
 	"server_version",
+	"total_sessions",
 	"workspaces",
 	"profiles",
 	"targets",
@@ -123,6 +125,228 @@ var summaryFields = []string{
 	"capabilities",
 }
 
+var summaryFieldSet = func() map[string]struct{} {
+	set := make(map[string]struct{}, len(summaryFields))
+	for _, field := range summaryFields {
+		set[field] = struct{}{}
+	}
+	return set
+}()
+
+func isBrowserFeedStopped(row *ViewerSession) bool {
+	if row == nil {
+		return false
+	}
+	return row.State == "suspended" ||
+		row.State == core.SessionStateLost.AsStr() ||
+		row.State == core.SessionStateDestroyedWithDataLoss.AsStr() ||
+		(row.SubagentParentID != nil && row.State == core.SessionStateParked.AsStr())
+}
+
+func viewerSuspendedRow(row *ViewerSession) bool {
+	return row != nil && row.SubagentParentID == nil && (row.Lifecycle == sessionruntime.ViewerLifecycleCategorySuspended || row.Capabilities.Resume)
+}
+
+func viewerStoppedRoot(row *ViewerSession) bool {
+	return row != nil && row.SubagentParentID == nil && (viewerSuspendedRow(row) || isBrowserFeedStopped(row))
+}
+
+type browserFeedScope struct {
+	snapshot            *ViewerSnapshot
+	direct              map[string]struct{}
+	openDecisionCounts  map[string]int
+	launchFailureCounts map[string]int
+	directHolders       map[string][]string
+	holderCounts        map[string]int
+	heldBy              map[string]map[string]struct{}
+}
+
+func (s browserFeedScope) includes(id string) bool {
+	_, direct := s.direct[id]
+	return (direct || s.holderCounts[id] > 0) && s.snapshot.Sessions.getShared(id) != nil
+}
+func isDirectlyIncludedInBrowserFeed(s *ViewerSession, decisions, launchFailures map[string]int) bool {
+	decision := decisions[s.ID] > 0 || launchFailures[s.ID] > 0
+	exceptional := s.Operation != nil || s.Transitioning || s.MoveRecovery != nil || len(s.PendingElicitations) > 0 || s.NotificationCard != nil || decision || (s.Verdict.NeedsPerson && (s.Attention == core.SessionAttentionNeedsInput || s.Attention == core.SessionAttentionImportant || s.Attention == core.SessionAttentionFailed || s.Attention == core.SessionAttentionUnreachable))
+	return exceptional || !isBrowserFeedStopped(s)
+}
+
+// browserFeedHolders returns the FormHolder and SubagentParentID ancestor chain
+// needed to keep every live/exceptional session attached to its hierarchy in
+// the browser feed. Missing intermediate IDs are still recorded so advance()
+// re-evaluates the chain if that ancestor later appears.
+func browserFeedHolders(snapshot *ViewerSnapshot, s *ViewerSession) []string {
+	if s.FormHolder == nil && s.SubagentParentID == nil {
+		return nil
+	}
+	var holders []string
+	seen := map[string]struct{}{s.ID: {}}
+	addChain := func(start *string) {
+		for curr := start; curr != nil && *curr != ""; {
+			id := *curr
+			if _, ok := seen[id]; ok {
+				break
+			}
+			seen[id] = struct{}{}
+			holders = append(holders, id)
+			row := snapshot.Sessions.getShared(id)
+			if row == nil {
+				break
+			}
+			curr = row.SubagentParentID
+		}
+	}
+	addChain(s.FormHolder)
+	addChain(s.SubagentParentID)
+	return holders
+}
+
+func (s *browserFeedScope) addHolders(sourceID string, holders []string) {
+	if len(holders) == 0 {
+		return
+	}
+	s.directHolders[sourceID] = holders
+	for _, holder := range holders {
+		s.holderCounts[holder]++
+		by := s.heldBy[holder]
+		if by == nil {
+			by = map[string]struct{}{}
+			s.heldBy[holder] = by
+		}
+		by[sourceID] = struct{}{}
+	}
+}
+
+func (s *browserFeedScope) removeHolders(sourceID string) {
+	for _, holder := range s.directHolders[sourceID] {
+		s.holderCounts[holder]--
+		if s.holderCounts[holder] == 0 {
+			delete(s.holderCounts, holder)
+		}
+		if by := s.heldBy[holder]; by != nil {
+			delete(by, sourceID)
+			if len(by) == 0 {
+				delete(s.heldBy, holder)
+			}
+		}
+	}
+	delete(s.directHolders, sourceID)
+}
+
+func browserFeedScopeOf(snapshot *ViewerSnapshot) browserFeedScope {
+	scope := browserFeedScope{
+		snapshot:            snapshot,
+		direct:              map[string]struct{}{},
+		openDecisionCounts:  map[string]int{},
+		launchFailureCounts: map[string]int{},
+		directHolders:       map[string][]string{},
+		holderCounts:        map[string]int{},
+		heldBy:              map[string]map[string]struct{}{},
+	}
+	for card := range snapshot.DecisionCards.Values() {
+		if card.Status == core.DecisionCardStatusOpen {
+			scope.openDecisionCounts[card.SessionID]++
+		}
+	}
+	for _, failure := range snapshot.LaunchFailures {
+		if failure.SessionID != nil && *failure.SessionID != "" {
+			scope.launchFailureCounts[*failure.SessionID]++
+		}
+	}
+	for session := range snapshot.Sessions.Iter() {
+		if !isDirectlyIncludedInBrowserFeed(session, scope.openDecisionCounts, scope.launchFailureCounts) {
+			continue
+		}
+		scope.direct[session.ID] = struct{}{}
+		scope.addHolders(session.ID, browserFeedHolders(snapshot, session))
+	}
+	return scope
+}
+
+// advance updates membership from persistent-map changes and returns the old
+// membership of every row whose projection or membership may have changed.
+func (s *browserFeedScope) advance(previous, current *ViewerSnapshot) map[string]bool {
+	rowChanged := map[string]struct{}{}
+	for id := range previous.Sessions.Rows.Changes(current.Sessions.Rows, (*ViewerSession).Equal) {
+		rowChanged[id] = struct{}{}
+	}
+	for id, card := range previous.DecisionCards.Changes(current.DecisionCards, DecisionCardWireEqual) {
+		if old := previous.DecisionCards.GetShared(id); old != nil && old.Status == core.DecisionCardStatusOpen {
+			s.openDecisionCounts[old.SessionID]--
+			if s.openDecisionCounts[old.SessionID] == 0 {
+				delete(s.openDecisionCounts, old.SessionID)
+			}
+			rowChanged[old.SessionID] = struct{}{}
+		}
+		if card != nil && card.Status == core.DecisionCardStatusOpen {
+			s.openDecisionCounts[card.SessionID]++
+			rowChanged[card.SessionID] = struct{}{}
+		}
+	}
+	nextLaunchFailures := map[string]int{}
+	for _, failure := range current.LaunchFailures {
+		if failure.SessionID != nil && *failure.SessionID != "" {
+			nextLaunchFailures[*failure.SessionID]++
+		}
+	}
+	for id, count := range s.launchFailureCounts {
+		if nextLaunchFailures[id] != count {
+			rowChanged[id] = struct{}{}
+		}
+	}
+	for id, count := range nextLaunchFailures {
+		if s.launchFailureCounts[id] != count {
+			rowChanged[id] = struct{}{}
+		}
+	}
+	s.launchFailureCounts = nextLaunchFailures
+
+	nextParentID := func(row *ViewerSession) string {
+		if row == nil || row.SubagentParentID == nil {
+			return ""
+		}
+		return *row.SubagentParentID
+	}
+	recompute := maps.Clone(rowChanged)
+	for id := range rowChanged {
+		if nextParentID(previous.Sessions.getShared(id)) == nextParentID(current.Sessions.getShared(id)) {
+			continue
+		}
+		for sourceID := range s.heldBy[id] {
+			recompute[sourceID] = struct{}{}
+		}
+	}
+	candidates := map[string]bool{}
+	for id := range rowChanged {
+		candidates[id] = s.includes(id)
+	}
+	for id := range recompute {
+		for _, holder := range s.directHolders[id] {
+			candidates[holder] = s.includes(holder)
+		}
+		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts, s.launchFailureCounts) {
+			for _, holder := range browserFeedHolders(current, row) {
+				candidates[holder] = s.includes(holder)
+			}
+		}
+	}
+	for id := range recompute {
+		s.removeHolders(id)
+		delete(s.direct, id)
+		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts, s.launchFailureCounts) {
+			s.direct[id] = struct{}{}
+			s.addHolders(id, browserFeedHolders(current, row))
+		}
+	}
+	s.snapshot = current
+	for id, wasIn := range candidates {
+		if _, changed := rowChanged[id]; !changed && wasIn == s.includes(id) {
+			delete(candidates, id)
+		}
+	}
+	return candidates
+}
+
 // WireRow is one session projected for the browser: the row, and the values
 // it interned. Row and the interned values are serde_json `Value`s, held as
 // jsonvalue values (members in insertion order, as serde_json's
@@ -148,6 +372,7 @@ type snapshotMetadata struct {
 	GeneratedAt             string                            `json:"generated_at"`
 	ServerTimeMs            int64                             `json:"server_time_ms"`
 	ServerVersion           string                            `json:"server_version,omitempty"`
+	TotalSessions           int                               `json:"total_sessions"`
 	Workspaces              []ViewerWorkspace                 `json:"workspaces,omitempty"`
 	Profiles                []ViewerProfile                   `json:"profiles"`
 	Targets                 []ViewerTarget                    `json:"targets"`
@@ -186,13 +411,21 @@ func serdeObject(value any, what string) (jsonvalue.Object, error) {
 // wireSnapshot is the whole projection for a browser: metadata, then the
 // session rows with their interned values.
 func wireSnapshot(snapshot *ViewerSnapshot, cursor *wiretypes.RuntimeCursor, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
+	scope := browserFeedScopeOf(snapshot)
+	return wireSnapshotWithScope(snapshot, scope, cursor, serverTimeMs, language)
+}
+
+func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cursor *wiretypes.RuntimeCursor, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
 	top, err := wireMetadata(snapshot, serverTimeMs, language)
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]any, 0, snapshot.Sessions.Len())
+	rows := make([]any, 0, len(scope.direct)+len(scope.holderCounts))
 	interned := map[string]any{}
 	for session := range snapshot.Sessions.Iter() {
+		if !scope.includes(session.ID) {
+			continue
+		}
 		wire, err := WireRowOf(session)
 		if err != nil {
 			return nil, err
@@ -228,6 +461,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Lo
 		GeneratedAt:             snapshot.GeneratedAt,
 		ServerTimeMs:            serverTimeMs,
 		ServerVersion:           snapshot.ServerVersion,
+		TotalSessions:           snapshot.Sessions.Len(),
 		Workspaces:              snapshot.Workspaces,
 		Profiles:                snapshot.Profiles,
 		Targets:                 snapshot.Targets,
@@ -254,7 +488,8 @@ func projectRow(session *ViewerSession, summary bool) (WireRow, error) {
 	}
 	if summary {
 		row = slices.DeleteFunc(row, func(member jsonvalue.Member) bool {
-			return !slices.Contains(summaryFields, member.Key)
+			_, ok := summaryFieldSet[member.Key]
+			return !ok
 		})
 		row.Set("detail", false)
 		row.Set("queued_prompt_count", int64(len(session.QueuedPrompts)))
@@ -323,14 +558,28 @@ func wireDetailRow(session *ViewerSession) (jsonvalue.Object, error) {
 	return row, nil
 }
 
-func internedKeysFromSessions(sessions *ViewerSessions) (map[string]struct{}, error) {
+func internedKeysFromSnapshot(snapshot *ViewerSnapshot, scope browserFeedScope) (map[string]struct{}, error) {
 	keys := map[string]struct{}{}
-	for session := range sessions.Iter() {
-		wire, err := WireRowOf(session)
-		if err != nil {
-			return nil, err
+	for session := range snapshot.Sessions.Iter() {
+		if !scope.includes(session.ID) {
+			continue
 		}
-		for key := range wire.Interned {
+		values := []any{session.AvailableCommands, session.Capabilities, session.ConfigOptions, session.CompatibleResumeTargets, session.IncompatibleResumeTargets}
+		for i, value := range values {
+			if isSummary(session) && internedFields[i] != "capabilities" {
+				continue
+			}
+			parsed, err := serdeValue(value)
+			if err != nil {
+				return nil, err
+			}
+			if isEmptyDefault(parsed) {
+				continue
+			}
+			key, err := internKey(parsed)
+			if err != nil {
+				return nil, err
+			}
 			keys[key] = struct{}{}
 		}
 	}
