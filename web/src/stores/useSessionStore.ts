@@ -325,6 +325,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (route.name === 'conversation') {
       void useTranscriptStore.getState().openConversation(route.sessionId);
     }
+    // Panes that stayed mounted across a sign-out (the desktop split) watch
+    // the same conversations again.
+    for (const id of useTranscriptStore.getState().watchedIds) {
+      void useTranscriptStore.getState().watchConversation(id);
+    }
     try {
       const snapshot = await getSnapshot();
       if (generation !== bootGeneration) return;

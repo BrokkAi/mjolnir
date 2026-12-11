@@ -596,7 +596,9 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       for (const id of get().order) epochs.set(id, epochOf(id) + 1);
       inflight.clear();
       queued.clear();
-      set({ entries: {}, order: [], activeId: null, watchedIds: [] });
+      // Watch registrations belong to the panes that made them, which drop them
+      // on unmount; a pane still mounted across a sign-out is reopened by boot.
+      set({ entries: {}, order: [], activeId: null });
     },
   };
 });

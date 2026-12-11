@@ -47,6 +47,8 @@ function delta(
 
 function resetStores() {
   sessions().handleSignedOut();
+  // No pane stays mounted between tests.
+  useTranscriptStore.setState({ watchedIds: [] });
   useUiStore.setState({ layers: [], toasts: [], drawerOpen: false });
   location.hash = '';
 }
@@ -446,6 +448,25 @@ describe('boot', () => {
     expect(transcripts().entries.s1.latestSeq).toBe(3);
     // The conversation fetch recorded its sequence so a return visit needs no request.
     expect(sessions().conversationVersions.s1).toEqual(v(3));
+  });
+
+  it('reopens a watched pane that stayed mounted across signing out and back in', async () => {
+    location.hash = '#/conversation/s1';
+    const net = mockFetch({
+      '/api/v1/snapshot': () => jsonResponse(snapshot([liveRow('s1'), liveRow('split')])),
+      '/api/v1/conversations/s1': () => jsonResponse(transcript()),
+      '/api/v1/conversations/split': () => jsonResponse(transcript()),
+    });
+    sessions().boot();
+    await flush();
+    await transcripts().watchConversation('split');
+    sessions().handleSignedOut();
+    expect(transcripts().entries.split).toBeUndefined();
+
+    sessions().boot();
+    await flush();
+    expect(net.urls().filter(url => url === '/api/v1/conversations/split')).toHaveLength(2);
+    expect(transcripts().entries.split?.hasLoaded).toBe(true);
   });
 
   it('shows signed_out on a 401 snapshot and clears state', async () => {
