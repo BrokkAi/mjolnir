@@ -208,7 +208,7 @@ export default function UsageView() {
                     aria-pressed={selection?.includes(h.start_ms) ?? false}
                     className={`flex h-36 w-full items-end border-b-2 ${selection?.includes(h.start_ms) ? 'border-accent bg-accent/10' : 'border-line'}`}
                     onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === 'Escape') {
+                      if (e.key === 'Escape') {
                         e.preventDefault(); setSelected(null); anchor.current = null; return;
                       }
                       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;

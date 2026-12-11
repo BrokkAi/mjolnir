@@ -600,10 +600,6 @@
       "one": "%d chamada de ferramenta",
       "other": "%d chamadas de ferramenta"
     },
-    "%d turn unreported": {
-      "one": "%d turno não informado",
-      "other": "%d turnos não informados"
-    },
     "%d unreachable": {
       "one": "%d inacessível",
       "other": "%d inacessíveis"

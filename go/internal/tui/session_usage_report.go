@@ -759,9 +759,8 @@ const (
 )
 
 // sessionTableFor lays the table out for width, with the Est $ and Tokens
-// columns as wide as the sessions' widest values (byte lengths, as Rust's
-// String::len).
-func sessionTableFor(width int, sessions []core.SessionUsageEstimate) sessionTable {
+// columns as wide as the widest session and role values.
+func sessionTableFor(width int, sessions []core.SessionUsageEstimate, roles []core.AgentUsageEstimate) sessionTable {
 	est := sessionTableMinEst
 	maxTokens := 11
 	for index := range sessions {
@@ -773,6 +772,14 @@ func sessionTableFor(width int, sessions []core.SessionUsageEstimate) sessionTab
 			if counter, ok := model.Totals["total_tokens"]; ok {
 				maxTokens = max(maxTokens, len(formatTokens(counter.Tokens)))
 			}
+		}
+	}
+	for _, role := range roles {
+		est = max(est, len(dollars(role.CostUsdTicks, rolePartial(role.Models))))
+		maxTokens = max(maxTokens, len(roleTokens(role.Models)))
+		for _, model := range role.Models {
+			est = max(est, len(dollars(model.CostUsdTicks, model.UnreportedTurns > 0)))
+			maxTokens = max(maxTokens, len(roleTokens([]core.ModelUsageEstimate{model})))
 		}
 	}
 	fixedWidth := func(profile, tokens, coverage *int) int {
@@ -918,39 +925,29 @@ func roleTokens(models []core.ModelUsageEstimate) string {
 	return formatTokens(total)
 }
 
-func roleUsageLines(roles []core.AgentUsageEstimate, width int, push func(chat.Line, *UsageRow)) {
+func rolePartial(models []core.ModelUsageEstimate) bool {
+	return slices.ContainsFunc(models, func(model core.ModelUsageEstimate) bool { return model.UnreportedTurns > 0 })
+}
+
+// rowNameWithHiddenDetails retains details when their columns do not fit.
+func rowNameWithHiddenDetails(table *sessionTable, name, tokens, coverage string) string {
+	if table.tokens == nil && tokens != "—" {
+		name += " · " + l10n.F("%s tok", tokens)
+	}
+	if table.coverage == nil && coverage != "" {
+		name += " · " + coverage
+	}
+	return name
+}
+
+func roleUsageLines(roles []core.AgentUsageEstimate, table *sessionTable, push func(chat.Line, *UsageRow)) {
 	push(chat.StyledLine(l10n.T("Usage by Role"), chat.Title(false)), nil)
-	costWidth, tokenWidth := 0, 0
 	for _, role := range roles {
-		partial := false
-		for _, model := range role.Models {
-			partial = partial || model.UnreportedTurns > 0
-		}
-		costWidth = max(costWidth, cellWidth(dollars(role.CostUsdTicks, partial)))
-		tokenWidth = max(tokenWidth, cellWidth(roleTokens(role.Models)))
-		for _, model := range role.Models {
-			costWidth = max(costWidth, cellWidth(dollars(model.CostUsdTicks, model.UnreportedTurns > 0)))
-			tokenWidth = max(tokenWidth, cellWidth(roleTokens([]core.ModelUsageEstimate{model})))
-		}
-	}
-	line := func(name, cost, tokens, note string, style chat.Style) chat.Line {
-		// The name keeps its room; the note gets what is left.
-		nameWidth := max(min(32, width-costWidth-tokenWidth-4), 0)
-		text := tableCell(name, nameWidth, false, TruncatePlain) + "  " + tableCell(cost, costWidth, true, TruncatePlain) + "  " + tableCell(tokens, tokenWidth, true, TruncatePlain)
-		if rest := width - cellWidth(text) - 3; note != "" && rest > 0 {
-			if cellWidth(note) > rest {
-				note = tableCell(note, rest, false, TruncatePlain)
-			}
-			text += " · " + note
-		}
-		return chat.StyledLine(text, style)
-	}
-	for _, role := range roles {
-		partial := false
-		for _, model := range role.Models {
-			partial = partial || model.UnreportedTurns > 0
-		}
-		push(line(role.Role.Label(), dollars(role.CostUsdTicks, partial), roleTokens(role.Models), "", chat.Title(false)), &UsageRow{kind: usageRowRole, role: role.Role})
+		tokens := roleTokens(role.Models)
+		push(tableLine(table, tableRow{
+			name:      rowNameWithHiddenDetails(table, role.Role.Label(), tokens, ""),
+			nameStyle: chat.Title(false), est: dollars(role.CostUsdTicks, rolePartial(role.Models)), tokens: tokens,
+		}), &UsageRow{kind: usageRowRole, role: role.Role})
 		for _, model := range role.Models {
 			name := l10n.T("Unknown model")
 			if model.Model != nil {
@@ -958,13 +955,17 @@ func roleUsageLines(roles []core.AgentUsageEstimate, width int, push func(chat.L
 			}
 			note := ""
 			if model.UnreportedTurns > 0 {
-				note = l10n.Count(model.UnreportedTurns, "%d turn unreported", "%d turns unreported", model.UnreportedTurns)
+				note = l10n.Count(model.UnreportedTurns, "%d unreported", "%d unreported", model.UnreportedTurns)
 			}
+			tokens := roleTokens([]core.ModelUsageEstimate{model})
 			key := UsageRow{kind: usageRowRoleModel, role: role.Role}
 			if model.Model != nil {
 				key.model, key.hasModel = *model.Model, true
 			}
-			push(line("  "+name, dollars(model.CostUsdTicks, model.UnreportedTurns > 0), roleTokens([]core.ModelUsageEstimate{model}), note, chat.Muted()), &key)
+			push(tableLine(table, tableRow{
+				name: rowNameWithHiddenDetails(table, "  "+name, tokens, note), nameStyle: chat.Muted(),
+				est: dollars(model.CostUsdTicks, model.UnreportedTurns > 0), tokens: tokens, coverage: note,
+			}), &key)
 		}
 	}
 }
@@ -1978,7 +1979,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			)
 			break
 		}
-		table := sessionTableFor(inner.Dx(), report.Sessions)
+		table := sessionTableFor(inner.Dx(), report.Sessions, report.AgentUsage)
 		// The column header is pinned above the list; only the session and
 		// model and role rows scroll under it. A one-row area keeps the row and drops
 		// the header.
@@ -2066,13 +2067,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 				if model.UnreportedTurns > 0 {
 					unreported = l10n.Count(model.UnreportedTurns, "%d unreported", "%d unreported", model.UnreportedTurns)
 				}
-				name = branch + name
-				if table.tokens == nil && tokens != "—" {
-					name += " · " + l10n.F("%s tok", tokens)
-				}
-				if table.coverage == nil && unreported != "" {
-					name += " · " + unreported
-				}
+				name = rowNameWithHiddenDetails(&table, branch+name, tokens, unreported)
 				key := UsageRow{kind: usageRowModel, sessionID: session.SessionID}
 				if model.Model != nil {
 					key.model, key.hasModel = *model.Model, true
@@ -2089,7 +2084,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			}
 		}
 		if len(report.AgentUsage) > 0 {
-			roleUsageLines(report.AgentUsage, listArea.Dx(), pushRow)
+			roleUsageLines(report.AgentUsage, &table, pushRow)
 		}
 		selected := -1
 		if dialog.selectedKey != nil {

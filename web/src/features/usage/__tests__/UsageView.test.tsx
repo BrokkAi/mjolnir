@@ -169,7 +169,7 @@ it('navigates and extends the hour selection with the keyboard', async () => {
   expect(bars[3]).toHaveFocus();
   fireEvent.keyDown(bars[3], { key: 'ArrowRight', shiftKey: true });
   await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]?.hour_starts_ms).toEqual(hours.slice(3, 5).map(h => h.start_ms)));
-  fireEvent.keyDown(bars[4], { key: 'Enter' });
+  fireEvent.keyDown(bars[4], { key: 'Escape' });
   await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]?.hour_starts_ms).toBeUndefined());
 });
 

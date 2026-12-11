@@ -600,10 +600,6 @@
       "one": "%d appel d'outil",
       "other": "%d appels d'outil"
     },
-    "%d turn unreported": {
-      "one": "%d tour non signalé",
-      "other": "%d tours non signalés"
-    },
     "%d unreachable": {
       "one": "%d injoignable",
       "other": "%d injoignables"

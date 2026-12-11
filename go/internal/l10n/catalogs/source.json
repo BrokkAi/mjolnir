@@ -1867,12 +1867,6 @@
       ],
       "other": "%d tool calls"
     },
-    "%d turn unreported": {
-      "in": [
-        "internal/tui/session_usage_report.go"
-      ],
-      "other": "%d turns unreported"
-    },
     "%d unreachable": {
       "in": [
         "internal/tui/notify.go"

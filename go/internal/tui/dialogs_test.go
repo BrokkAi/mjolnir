@@ -1330,7 +1330,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		{
 			Role:         core.UsageAgentRolePrimary,
 			Models:       []core.ModelUsageEstimate{report.Sessions[0].Models[0], report.Sessions[0].Models[1], codexModels[1]},
-			CostUsdTicks: core.KnownCost(92_000_000_000),
+			CostUsdTicks: core.KnownCost(1_234_598_000_000_000),
 		},
 		roleModel(core.UsageAgentRoleOrchestrator, splitSol(20_000_000_000)),
 		{
@@ -1344,6 +1344,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		roleModel(core.UsageAgentRoleSubagent, codexModels[3]),
 		roleModel(core.UsageAgentRoleUnclassifiedSubagent, codexModels[4]),
 	}
+	report.AgentUsage[0].Models[0].CostUsdTicks = core.KnownCost(1_234_568_000_000_000)
 	claudeName, codexName := "claude", "codex"
 	u64 := func(value uint64) *uint64 { return &value }
 	u32 := func(value uint32) *uint32 { return &value }
@@ -1502,6 +1503,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		usage.HandleKey(key(tea.KeyDown))
 	}
 	appendDialogRender(&output, "Usage by role rows", 120, 36, drawn(usage, 120, 36))
+	appendDialogRender(&output, "Usage by role rows narrow", 72, 36, drawn(usage, 72, 36))
 	usage.HandleKey(key(tea.KeyHome))
 	if mode, ok := usage.mode.(ModeSessionUsageReport); ok {
 		mode.form.Focus(UsageControlProvider)
