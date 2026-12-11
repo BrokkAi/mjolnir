@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Ported the real Git clone and linked-worktree sandbox target fixture to Windows; live harness enforcement remains pending.
+
 - [ ] (2026-12-11) Speculative check-in option removes cross-operation recovery: an interrupted swap may leave no seed; abandoned trash is never restored and is swept best-effort. A failed in-process publication restores only its own aside immediately. Awaiting the user decision.
 
 - [ ] (2026-12-11) Seed cleanup warnings are best effort before staging and after publication, and successful SSH helper warnings reach the daemon with session and destination. Live memory proof remains pending.
