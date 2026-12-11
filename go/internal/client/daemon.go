@@ -1541,14 +1541,39 @@ func (v *RequestEnvelope) UnmarshalJSON(data []byte) error {
 // said why it did not carry it out.
 type DaemonRefusal struct {
 	Message string
+	// Code names the refusal's reason when the daemon gave one.
+	Code string
 }
 
 func (e DaemonRefusal) Error() string { return e.Message }
 
+// DeliveryUnconfirmedCode is the code of a daemon answer for a submission
+// whose delivery the daemon itself could not confirm.
+const DeliveryUnconfirmedCode = "delivery_unconfirmed"
+
+// FailureCodeOf is the code a daemon answer carries for err: the fact the
+// client decides by, so the answer's words are free to change.
+func FailureCodeOf(err error) *string {
+	if errors.As(err, new(DeliveryUnconfirmed)) {
+		code := DeliveryUnconfirmedCode
+		return &code
+	}
+	return nil
+}
+
+// refusalOf is the refusal for a failed HTTP answer, with its code.
+func refusalOf(failure *HttpApiError) DaemonRefusal {
+	refusal := DaemonRefusal{Message: failure.Message}
+	if failure.Code != nil {
+		refusal.Code = *failure.Code
+	}
+	return refusal
+}
+
 // DeliveryUnconfirmed reports whether the daemon itself could not confirm
-// delivery. Its message is then led by session's DeliveryUnconfirmed.
+// delivery: the answer's code says so, never its words.
 func (e DaemonRefusal) DeliveryUnconfirmed() bool {
-	return strings.HasPrefix(e.Message, DeliveryUnconfirmed{}.Error())
+	return e.Code == DeliveryUnconfirmedCode
 }
 
 // DaemonTransportLost: the connection to the daemon dropped after the request
@@ -1587,6 +1612,10 @@ type ResponseEnvelope struct {
 	RequestID       uint64 `json:"request_id"`
 	// Result is the reply, or the daemon's refusal text.
 	Result DaemonResult[DaemonReply] `json:"result"`
+	// FailureCode names the reason of a failed Result for a client that
+	// decides by it (DeliveryUnconfirmedCode). Written only to a client of
+	// FailureCodeProtocol or later.
+	FailureCode *string `json:"failure_code,omitempty"`
 }
 
 func (v ResponseEnvelope) MarshalJSON() ([]byte, error) {
@@ -2396,7 +2425,11 @@ func (c *DaemonClient) requestOnce(ctx context.Context, action DaemonAction) (Da
 		return nil, err
 	}
 	if response.Result.Err != nil {
-		return nil, DaemonRefusal{Message: *response.Result.Err}
+		refusal := DaemonRefusal{Message: *response.Result.Err}
+		if response.FailureCode != nil {
+			refusal.Code = *response.FailureCode
+		}
+		return nil, refusal
 	}
 	return response.Result.Ok, nil
 }
@@ -2859,7 +2892,7 @@ func (c *DaemonClient) StartSessionLifecycle(ctx context.Context, request Sessio
 	}
 	var failure *HttpApiError
 	if errors.As(err, &failure) {
-		return LifecycleReceipt{}, DaemonRefusal{Message: failure.Message}
+		return LifecycleReceipt{}, refusalOf(failure)
 	}
 	var refusal DaemonRefusal
 	if errors.As(err, &refusal) {
@@ -3031,7 +3064,7 @@ func (c *DaemonClient) MoveSession(ctx context.Context, request core.MoveSession
 func terminalActionRefusal(err error) error {
 	var failure *HttpApiError
 	if errors.As(err, &failure) {
-		return DaemonRefusal{Message: failure.Message}
+		return refusalOf(failure)
 	}
 	return err
 }
@@ -3257,8 +3290,12 @@ const (
 	unverifiedFeedErrorProtocol = sshHostBareProtocol + 1
 	// Older daemons silently ignore provider_of_profile with an empty profile_id,
 	// launching Auto (Primary) instead of placing the copied session.
-	ProtocolVersion = unverifiedFeedErrorProtocol + 1
-	MaxFrameBytes   = 8 * 1024 * 1024
+	providerOfProfileProtocol = unverifiedFeedErrorProtocol + 1
+	// FailureCodeProtocol: a failed reply names its reason with
+	// `failure_code`, which an older client's strict reader rejects.
+	FailureCodeProtocol = providerOfProfileProtocol + 1
+	ProtocolVersion     = FailureCodeProtocol
+	MaxFrameBytes       = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//
