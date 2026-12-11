@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestMain(m *testing.M) {
@@ -87,6 +89,9 @@ func TestWindowsSweepRemovesSymlinkNotTarget(t *testing.T) {
 	}
 	link := filepath.Join(root, "hel.prepared-stale.exe")
 	if err := os.Symlink(target, link); err != nil {
+		if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
+			t.Skip("Windows account cannot create symlinks")
+		}
 		t.Fatalf("create symlink: %v", err)
 	}
 	if err := sweepWindowsWorkerStagingsLocked(root, nil); err != nil {
@@ -98,6 +103,23 @@ func TestWindowsSweepRemovesSymlinkNotTarget(t *testing.T) {
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != "keep" {
 		t.Fatalf("symlink target changed: %q, %v", data, err)
+	}
+}
+
+func TestWindowsSweepRemovesReadOnlyStaging(t *testing.T) {
+	root := t.TempDir()
+	stale := filepath.Join(root, "hel.prepared-readonly.exe")
+	if err := os.WriteFile(stale, []byte("stale"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stale, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err := sweepWindowsWorkerStagingsLocked(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only staging remains: %v", err)
 	}
 }
 

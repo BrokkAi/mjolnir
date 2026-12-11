@@ -69,7 +69,8 @@ func withWindowsStoreLockCancelled(store string, cancelled func() bool, fn func(
 }
 
 // Windows SSH requires the built-in OpenSSH server (Windows 10 1809 or
-// Server 2019 and later), whose NTFS supports POSIX deletion. DeleteFile
+// Server 2019 and later), whose NTFS supports POSIX deletion and ignoring the
+// read-only attribute. DeleteFile
 // rejects hardlinks to a mapped executable, including the caller's own image.
 func removeWindowsStoreLink(path string) (result error) {
 	// Delete the named reparse point itself, never its target.
@@ -78,8 +79,8 @@ func removeWindowsStoreLink(path string) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, f.Close()) }()
-	const deleteFlag, posixSemantics = uint32(1), uint32(2)
-	flags := deleteFlag | posixSemantics
+	const deleteFlag, posixSemantics, ignoreReadOnly = uint32(1), uint32(2), uint32(0x10)
+	flags := deleteFlag | posixSemantics | ignoreReadOnly
 	err = windows.SetFileInformationByHandle(windows.Handle(f.Fd()), windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
 	if err == nil {
 		return nil
