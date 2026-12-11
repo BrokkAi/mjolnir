@@ -396,7 +396,7 @@ type SuspendConsent struct {
 // Validate refuses a history-only suspend that also skips the checkpoint.
 func (c *SuspendConsent) Validate() error {
 	if c.WithoutCheckpoint && c.HistoryOnly {
-		return RefusalPrecondition("history-only and without-checkpoint suspend are mutually exclusive")
+		return RefusalPreconditionf("history-only and without-checkpoint suspend are mutually exclusive")
 	}
 	return nil
 }

@@ -2101,14 +2101,14 @@ func SaveSuspensionIntentWithOriginsWithCommit(session *core.SessionRecord, read
 				return core.SessionRecord{}, err
 			}
 			if pending {
-				return core.SessionRecord{}, core.RefusalPrecondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
+				return core.SessionRecord{}, core.RefusalPreconditionf("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
 			}
 			undelivered, err := sessionHasUndeliveredMailboxEventsWith(tx, sessionID)
 			if err != nil {
 				return core.SessionRecord{}, err
 			}
 			if undelivered {
-				return core.SessionRecord{}, core.RefusalPrecondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
+				return core.SessionRecord{}, core.RefusalPreconditionf("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
 			}
 		}
 		loaded, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
@@ -3328,7 +3328,7 @@ func setSessionContainerSettingsTo(path string, sessionID string, allocation cor
 		return err
 	}
 	if restarting {
-		return core.RefusalPrecondition("finish Restart or suspend the session before changing container settings")
+		return core.RefusalPreconditionf("finish Restart or suspend the session before changing container settings")
 	}
 	if err := writeContainerSettings(tx, sessionID, allocation, mounts, updatedAt); err != nil {
 		return err

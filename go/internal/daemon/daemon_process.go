@@ -890,14 +890,14 @@ func spawnAppleContainerStartup(state *RuntimeState, cancellation context.Contex
 		switch {
 		case result.Err == nil && (!result.Value.ran || result.Value.runtime == targets.AppleContainerRuntimeRunning):
 		case result.Err == nil:
-			state.pushNotice("", "Started the Apple container runtime.")
+			state.pushNoticef("", "Started the Apple container runtime.")
 		case cancellation.Err() != nil:
 			slog.Debug("Apple container startup stopped with the daemon", "error", result.Err)
 		case targets.IsMissingCommand(result.Err):
 			slog.Debug("Apple container is not installed; skipping runtime startup", "error", result.Err)
 		default:
 			slog.Warn("could not start the Apple container runtime during daemon startup", "error", result.Err)
-			state.pushNotice("", fmt.Sprintf("Could not start the Apple container runtime: %v. Run `container system start` manually.", result.Err))
+			state.pushNoticef("", "Could not start the Apple container runtime: %v. Run `container system start` manually.", result.Err)
 		}
 		return struct{}{}
 	})

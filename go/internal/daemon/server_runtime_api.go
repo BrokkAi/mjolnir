@@ -2892,7 +2892,7 @@ func (a *ApiBackend) resolveOwnedChild(ctx context.Context, parentID string, req
 			return "", err
 		}
 		if relation != nil && relation.Kind.IsHiddenFromAgents() {
-			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+			return "", core.RefusalUnusablef("target session %s does not exist or was destroyed", requestedID)
 		}
 		if owned, found := loaded.State.Subagents.Get(childID); !found || owned.ParentSessionID != parentID || owned.Kind != core.SubagentKindWorker {
 			return "", fmt.Errorf("session %s does not belong to parent %s", requestedID, parentID)
@@ -4761,7 +4761,7 @@ func (a *ApiBackend) preflightSlot(ctx context.Context) (*async.SemaphorePermit,
 }
 
 func viewerUnavailable() *server.ApiFailure {
-	return server.ApiFailureUnavailable("controller unavailable")
+	return server.ApiFailureUnavailablef("controller unavailable")
 }
 
 func viewerActivity(label string) (*core.UpgradeWork, error) {

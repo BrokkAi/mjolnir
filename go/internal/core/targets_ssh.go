@@ -765,7 +765,7 @@ func ValidateBareProjectDirectory(ssh *SshTarget, path string, executor CommandE
 		return err
 	}
 	if output.Status == missingDirectoryStatus && strings.Contains(sshLossy(output.Stderr), missingDirectorySentinel) {
-		return RefusalUnusable(fmt.Sprintf("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination))
+		return RefusalUnusablef("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination)
 	}
 	if output.Status == sshTransportFailureStatus {
 		return remoteDirectoryCheckFailure(ssh, output.Status, output.Stderr)

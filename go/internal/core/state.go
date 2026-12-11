@@ -5300,16 +5300,16 @@ func TargetRuntimeSettingsFor(sessionID, targetTemplateID string, machineID *Mac
 	}
 	template, ok := config.Targets[targetTemplateID]
 	if !ok {
-		return nil, RefusalPrecondition(fmt.Sprintf(
+		return nil, RefusalPreconditionf(
 			"Session %s has no recorded target access settings. Restore target %s in config.toml once, then retry.",
-			debugString(sessionID), debugString(targetTemplateID)))
+			debugString(sessionID), debugString(targetTemplateID))
 	}
 	settings := TargetRuntimeSettingsFromTemplateWithGuardian(template, config.Guardian)
 	if target != nil {
 		if _, err := TargetsTargetLocatorFromRecordedTarget(RecordedTarget{Locator: target, Runtime: &settings, SessionID: sessionID}); err != nil {
-			return nil, RefusalPrecondition(fmt.Sprintf(
+			return nil, RefusalPreconditionf(
 				"Session %s cannot recover target %s: %s. Restore its original target settings, then retry.",
-				debugString(sessionID), debugString(targetTemplateID), err))
+				debugString(sessionID), debugString(targetTemplateID), err)
 		}
 	}
 	return &settings, nil

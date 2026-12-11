@@ -184,8 +184,8 @@ func retiredDestroyOrderWith(connection Queryer, sessionID string) ([]string, er
 			return nil, err
 		}
 		if !retired {
-			return nil, core.RefusalPrecondition(fmt.Sprintf(
-				"Cannot destroy retired-harness session %s while supported-harness child %s depends on it.", sessionID, id))
+			return nil, core.RefusalPreconditionf(
+				"Cannot destroy retired-harness session %s while supported-harness child %s depends on it.", sessionID, id)
 		}
 		children, err := retiredChildren(connection, id)
 		if err != nil {

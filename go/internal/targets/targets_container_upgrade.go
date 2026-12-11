@@ -831,7 +831,7 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 }
 
 func mountConflict(destination string, retained string) core.Refusal {
-	return core.RefusalPrecondition(fmt.Sprintf("attachment %s overlaps %s", destination, retained)).
+	return core.RefusalPreconditionf("attachment %s overlaps %s", destination, retained).
 		WithCode("container-mount-conflict")
 }
 
@@ -1401,9 +1401,9 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 			if mount.Kind == "bind" &&
 				(strings.Contains(detail, fmt.Sprintf("statfs %s: no such file or directory", mount.Source)) ||
 					strings.Contains(detail, fmt.Sprintf("bind source path does not exist: %s", mount.Source))) {
-				return core.RefusalPrecondition(fmt.Sprintf(
+				return core.RefusalPreconditionf(
 					"The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.",
-					mount.Destination)).Wrap(failure)
+					mount.Destination).Wrap(failure)
 			}
 		}
 		return failure

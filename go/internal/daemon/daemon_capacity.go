@@ -550,7 +550,7 @@ func (r *RuntimeState) joinedContainerCapacityLease(sessionID string, input *con
 	if !sameTargetGroup(reservation.targetIDs, input.targetIDs) ||
 		!reflect.DeepEqual(reservation.allocation, allocation) ||
 		reservation.hardMemory != hardMemory {
-		return containerCapacityLease{}, false, core.RefusalPrecondition(
+		return containerCapacityLease{}, false, core.RefusalPreconditionf(
 			"another container launch with different sizing or a different target is already in progress; wait for it to finish and retry",
 		)
 	}
@@ -665,11 +665,11 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 	if err != nil || !ready {
 		switch {
 		case hardMemory && err != nil:
-			return containerAdmission{}, nil, core.RefusalPrecondition(
+			return containerAdmission{}, nil, core.RefusalPreconditionf(
 				"Mjolnir could not read this host's CPU and RAM capacity; check the target and retry",
 			).Wrap(err)
 		case hardMemory:
-			return containerAdmission{}, nil, core.RefusalPrecondition(
+			return containerAdmission{}, nil, core.RefusalPreconditionf(
 				"this target's host capacity is not ready yet; refresh the target and retry",
 			).WithCode("container-capacity-unavailable")
 		case err != nil:
@@ -689,7 +689,7 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 		}
 	}
 	if _, sized := allocation.(core.SessionResourceAllocationContainer); !sized {
-		return containerAdmission{}, nil, core.RefusalUnusable(
+		return containerAdmission{}, nil, core.RefusalUnusablef(
 			"container sessions require an explicit CPU and RAM allocation; choose a size before continuing",
 		).WithCode("container-size-required")
 	}
@@ -1212,10 +1212,10 @@ func announceFullHosts(state *RuntimeState, announced map[string]struct{}) {
 			key := view.Host + "\n" + filesystem.Mount
 			if _, known := announced[key]; !known {
 				announced[key] = struct{}{}
-				state.pushNotice("", fmt.Sprintf(
+				state.pushNoticef("",
 					"Disk full: %s. Sessions that write there wait instead of retrying; free space to continue.",
 					view.Explanation(filesystem),
-				))
+				)
 			}
 			full[key] = struct{}{}
 		}

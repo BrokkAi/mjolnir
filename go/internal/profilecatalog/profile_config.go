@@ -88,9 +88,9 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 			kind.DisplayName()))
 	}
 	if policy.IsNative() && !kind.HasNativeSubagents() {
-		return core.RefusalUnusable(fmt.Sprintf(
+		return core.RefusalUnusablef(
 			"%s has no sub-agents of its own, so Native delegation does nothing for it; choose Mjolnir or None",
-			kind.DisplayName()))
+			kind.DisplayName())
 	}
 	if !policy.UsesMjolnir() {
 		return nil
