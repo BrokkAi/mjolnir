@@ -415,7 +415,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	// The project's identity also keys the shared tool cache and names the
 	// Claude project directory, so it is worked out for every session. Only
 	// the memory launch config below depends on the session's choice.
-	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, workerWorkspace.ParentWorktree, pinnedMemoryKey)
+	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, backend, workerWorkspace.ParentWorktree, pinnedMemoryKey)
 	if err != nil {
 		return fail(err)
 	}

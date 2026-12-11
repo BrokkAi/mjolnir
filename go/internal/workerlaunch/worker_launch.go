@@ -1335,7 +1335,7 @@ func ProjectMemorySyncTarget(config *core.Config, state *core.StateState, sessio
 	if err != nil {
 		return nil, err
 	}
-	launch, err := workerstaging.ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetHome, owner.ManagedWorktree, pinnedMemoryKey)
+	launch, err := workerstaging.ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetHome, &backend, owner.ManagedWorktree, pinnedMemoryKey)
 	if err != nil {
 		return nil, err
 	}

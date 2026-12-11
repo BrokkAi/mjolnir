@@ -313,6 +313,27 @@ func TestContainerAttachmentGuidanceMatchesEnginePermissionsAndHarnessInstructio
 	core.AssertGolden(t, "testdata", "container-attachment-instructions", output.String())
 }
 
+func TestProjectMemoryLaunchUsesTargetPathSyntax(t *testing.T) {
+	key := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	session := &core.SessionRecord{ID: "session-a"}
+	for _, check := range []struct {
+		os                   core.SshHostOs
+		home, root, baseline string
+	}{
+		{core.SshHostOsWindows, `C:\Users\test\profile`, `C:\Users\test\profile\projects\hel-0123456789abcdef-session-a\memory`, `C:\Users\test\profile\projects\hel-0123456789abcdef-session-a\.hel-memory-baseline`},
+		{core.SshHostOsPosix, `/home/test/profile`, `/home/test/profile/projects/hel-0123456789abcdef-session-a/memory`, `/home/test/profile/projects/hel-0123456789abcdef-session-a/.hel-memory-baseline`},
+	} {
+		backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Os: check.os}}
+		launch, err := ProjectMemoryLaunch(session, nil, nil, "", nil, check.home, backend, nil, &key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if launch.Root != check.root || launch.BaselineRoot != check.baseline {
+			t.Errorf("%s: root=%q baseline=%q", check.os, launch.Root, launch.BaselineRoot)
+		}
+	}
+}
+
 func TestProjectMemoryReplicasAreSessionPrivate(t *testing.T) {
 	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if got := ProjectMemoryReplicaSlug(key, "session-a"); got != "hel-0123456789abcdef-session-a" {
