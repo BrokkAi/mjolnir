@@ -12,7 +12,7 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
-- [x] Fresh Create pins only the prepared Windows target; POSIX registration reloads after capacity, and a POSIX-to-Windows change returns to preparation. Provisioning reads the current profile and other configuration.
+- [x] Fresh Create pins only the prepared Windows target; POSIX registration reloads after capacity, and a POSIX-to-Windows change returns to preparation. Fresh Create, Retry Launch, and interrupted-create replay read the current profile and other configuration through the same target overlay.
 
 - [x] Round 24: admitted create replay rechecks its exact durable intent before mutation, sharing the failed-replay settlement check.
 

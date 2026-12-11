@@ -134,8 +134,7 @@ func prepareRecoveringCreateHosts(ctx context.Context, session *core.SessionReco
 
 var errWindowsCreateDestinationChanged = errors.New("Windows launch destination changed during preparation")
 
-// The checked controller is also the one used to provision, so a later
-// configuration reload cannot silently send the create to an unprepared host.
+// Verify the prospective destination before carrying its prepared settings forward.
 func loadPreparedCreateController(ctx context.Context, sessionID string, hosts windowsCreateHostInventory) (*controller.Controller, error) {
 	loaded, err := blocking(ctx, controller.ControllerLoad)
 	if err != nil {

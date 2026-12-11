@@ -819,7 +819,7 @@ prepareDestination:
 			return createRegistration{}, err
 		}
 		if preparedTarget != nil {
-			loaded.Config.Targets[preparedTarget.id] = preparedTarget.template
+			preparedTarget.apply(&loaded.Config)
 		} else if template, ok := loaded.Config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
 			retryConfig = loaded.Config
 			return createRegistration{}, unpreparedWindows
@@ -985,7 +985,7 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 			return err
 		}
 		inputs.preparedWindowsHosts = &hosts
-		inputs.preparedController = loaded
+		inputs.preparedTarget = preparedTargetForRecovery(loaded, sessionID, hosts)
 		if inputs.releasePreparation != nil {
 			if control.Cancelled.Load() {
 				return context.Canceled
@@ -1038,7 +1038,7 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 				if err != nil {
 					return nil, err
 				}
-				loaded.Config.Targets[inputs.preparedTarget.id] = inputs.preparedTarget.template
+				inputs.preparedTarget.apply(&loaded.Config)
 				inputs.preparedController = &loaded
 			}
 			return state.runAdmittedCreate(ctx, sessionID, control.Cancelled, control, inputs, recovering, scheduledAt)
@@ -1096,6 +1096,11 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 				return nil, err
 			}
 			defer capacity.Drop()
+			if core.TestHooksEnabled() {
+				if err := core.ReachTestHook("failed_create_retry_after_capacity"); err != nil {
+					return nil, err
+				}
+			}
 			if err := func() error {
 				handoff, err := core.UpgradeActivityUnlessDraining("failed launch retry admission")
 				if err != nil {
@@ -1160,7 +1165,7 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 			if err != nil {
 				return nil, err
 			}
-			loaded.Config = prepared.Config
+			preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
 			capacity.Drop()
 			return state.runAdmittedCreate(ctx, sessionID, cancelled, control, createInputs{preparedController: &loaded}, true, scheduledAt)
 		})
@@ -1525,6 +1530,24 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 type preparedCreateTarget struct {
 	id       string
 	template core.TargetTemplate
+}
+
+// apply overlays only the destination whose Windows helper was prepared.
+func (p *preparedCreateTarget) apply(config *core.Config) {
+	if p != nil {
+		config.Targets[p.id] = p.template
+	}
+}
+
+func preparedTargetForRecovery(loaded *controller.Controller, sessionID string, hosts windowsCreateHostInventory) *preparedCreateTarget {
+	if hosts.prospective == nil {
+		return nil
+	}
+	session := loaded.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil
+	}
+	return &preparedCreateTarget{id: session.TargetTemplateID, template: loaded.Config.Targets[session.TargetTemplateID]}
 }
 
 type createInputs struct {

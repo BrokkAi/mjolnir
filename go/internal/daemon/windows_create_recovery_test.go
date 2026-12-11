@@ -455,7 +455,6 @@ func freshWindowsCreateRepointedDestination(t *testing.T, profileChange string) 
 		return
 	}
 	root := t.TempDir()
-	defer func() { _ = os.WriteFile(filepath.Join(root, "allow-provision"), nil, 0600) }()
 	bin := filepath.Join(root, "bin")
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
@@ -538,6 +537,36 @@ esac
 		err        error
 	}
 	result := make(chan createResult, 1)
+	var registeredID string
+	var received bool
+	t.Cleanup(func() {
+		control.RequestCancel("test cleanup")
+		_ = os.WriteFile(filepath.Join(root, "allow"), nil, 0600)
+		_ = os.WriteFile(filepath.Join(root, "allow-provision"), nil, 0600)
+		_ = os.WriteFile(filepath.Join(root, "fresh_create_before_controller_load.continue"), nil, 0600)
+		ctx, cancel := context.WithTimeout(context.Background(), daemonTestWait)
+		defer cancel()
+		if !received {
+			select {
+			case got := <-result:
+				registeredID = got.registered.Session.ID
+			case <-ctx.Done():
+				t.Error("create did not stop during cleanup")
+				return
+			}
+		}
+		for registeredID != "" && withOwner(state, func(owner *runtimeStateOwner) bool {
+			active := owner.lifecycle[registeredID]
+			return active != nil && active.isRunning()
+		}) {
+			select {
+			case <-ctx.Done():
+				t.Error("create lifecycle did not stop during cleanup")
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	})
 	go func() {
 		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication)
 		result <- createResult{registered, err}
@@ -553,6 +582,8 @@ esac
 	}
 	select {
 	case got := <-result:
+		received = true
+		registeredID = got.registered.Session.ID
 		if got.err != nil {
 			commands, _ := os.ReadFile(filepath.Join(root, "commands"))
 			t.Fatalf("%v; commands: %s", got.err, commands)
@@ -869,4 +900,108 @@ esac
 			}
 		})
 	}
+}
+
+func TestRetryPosixRepointAfterCapacity(t *testing.T) { recoveringCreateFreshConfig(t, false, false) }
+func TestRetryPosixRemovedProfileAfterCapacity(t *testing.T) {
+	recoveringCreateFreshConfig(t, false, true)
+}
+func TestReplayPosixRepointBeforeAdmission(t *testing.T) { recoveringCreateFreshConfig(t, true, false) }
+func TestReplayPosixRemovedProfileBeforeAdmission(t *testing.T) {
+	recoveringCreateFreshConfig(t, true, true)
+}
+
+func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	root := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	hook := "failed_create_retry_after_capacity"
+	if replay {
+		hook = "windows_create_replay_before_admission"
+	}
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_TEST_HOOK_DIR", root)
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	config.Targets["box"] = template
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("recovering fresh configuration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateProvisioning)
+	session.TargetTemplateID = "box"
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
+	session.TargetRuntime = &runtime
+	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("create intent: %+v, %v", intents, err)
+	}
+	if !replay {
+		session.State = core.SessionStateStartupCleanup
+		if err := store.SaveLifecycleSession(&session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), daemonTestWait)
+	control := NewLifecycleControl()
+	done := make(chan error, 1)
+	t.Cleanup(func() {
+		control.RequestCancel("test cleanup")
+		_ = os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600)
+		cancel()
+	})
+	go func() {
+		if replay {
+			done <- state.startCreateLifecycle(ctx, session.ID, control, createInputs{}, &intents[0].OperationID)
+			return
+		}
+		started, err := state.startResumeSession(ctx, resumeRequest(session.ID, workspace.ID, "codex", "box"), control)
+		if err == nil {
+			_, err = waitStartedLifecycle(ctx, started)
+		}
+		done <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "recovery configuration checkpoint", func() bool {
+		_, err := os.Stat(filepath.Join(root, hook+".reached"))
+		return err == nil
+	})
+	if removeProfile {
+		delete(config.Profiles, "codex")
+	} else {
+		template.SSH.Host = "new.test"
+		config.Targets["box"] = template
+	}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case startErr := <-done:
+		if replay && startErr != nil {
+			t.Fatalf("replay admission: %v", startErr)
+		}
+	case <-ctx.Done():
+		t.Fatal("recovery did not start")
+	}
+	want := "Destroy the session and create it again"
+	if removeProfile {
+		want = "harness profile disappeared before provisioning"
+	}
+	pollDaemonTest(t, daemonTestWait, "fresh configuration failure", func() bool {
+		record, err := store.ReadDurableSessionRecord(session.ID)
+		return err == nil && record != nil && record.State == core.SessionStateError && record.LastError != nil && strings.Contains(*record.LastError, want)
+	})
 }
