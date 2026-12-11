@@ -47,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: permit-held Windows store links use a nonblocking store lock and request preparation on contention. Collection is housekeeping: admitted links omit it, and collection failures after publication or linking are logged without failing the work.
+  Date/Author: 2026-12-10, parent after round 17 review.
+
 - Decision: permit-held Windows staging tries per-session and per-digest gates without waiting; contention requests preparation outside admission. Full storage blocks publication but establishes no liveness, so an unknown first probe proceeds to the admitted observation and is never labeled a dead worker on that evidence alone.
   Date/Author: 2026-12-10, parent after round 16 review.
 

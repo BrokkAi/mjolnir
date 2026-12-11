@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -87,6 +88,10 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 // ErrWindowsWorkerNeedsPreparation means publication must run without a permit.
 var ErrWindowsWorkerNeedsPreparation = errors.New("Windows worker build needs preparation")
 var errWindowsStoreGateBusy = errors.New("Windows worker store gate is busy")
+var ErrWindowsStoreBusy = errors.New("Windows worker store is busy")
+
+// WindowsStoreBusyExitCode is the no-wait link's contention status.
+const WindowsStoreBusyExitCode = 75
 
 func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination string, allowUpload bool, sweep ...windowsStagingSweep) error {
 	digest, err := core.WorkerExecutableDigest(source)
@@ -146,9 +151,20 @@ func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.Ssh
 		if destination == "" {
 			return nil
 		}
-		linkArgs := append([]string{"windows-store", "--operation", "link", "--store", store, "--expected-digest", digest, "--root", destination}, sweepArgs...)
+		linkOperation := "link"
+		if !allowUpload {
+			linkOperation = "try-link"
+		}
+		linkArgs := append([]string{"windows-store", "--operation", linkOperation, "--store", store, "--expected-digest", digest, "--root", destination}, sweepArgs...)
 		link := addSweep(targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, linkArgs).WithPurpose("link shared Mjolnir worker"))
-		if _, linkErr := targets.ExecuteChecked(executor, link); linkErr != nil {
+		linkOutput, linkErr := executor.Execute(&link)
+		if linkErr == nil && !allowUpload && linkOutput.Status == WindowsStoreBusyExitCode {
+			return ErrWindowsWorkerNeedsPreparation
+		}
+		if linkErr == nil {
+			_, linkErr = targets.CheckOutput(&link, linkOutput)
+		}
+		if linkErr != nil {
 			// Only a failed fresh verification permits a new upload; otherwise report
 			// the actual link failure instead of hiding it.
 			output, checkErr = executor.Execute(&check)
@@ -156,9 +172,10 @@ func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.Ssh
 				return linkErr
 			}
 		} else {
-			collect := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, []string{"windows-store", "--operation", "collect", "--store", store}).WithPurpose("collect unused worker builds")
-			_, err := targets.ExecuteChecked(executor, collect)
-			return err
+			if allowUpload {
+				collectWindowsWorkersBestEffort(executor, ssh, entry, store)
+			}
+			return nil
 		}
 	}
 
@@ -198,11 +215,17 @@ func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.Ssh
 	}
 	cleanup := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, []string{"windows-store", "--operation", "cleanup", "--store", store, "--upload", upload}).WithPurpose("remove completed worker upload")
 	if _, err := targets.ExecuteChecked(executor, cleanup); err != nil {
-		return err
+		slog.Warn("could not remove completed Windows worker upload", "upload", upload, "error", err.Error())
 	}
+	collectWindowsWorkersBestEffort(executor, ssh, entry, store)
+	return nil
+}
+
+func collectWindowsWorkersBestEffort(executor core.CommandExecutor, ssh *core.SshTarget, entry, store string) {
 	collect := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, []string{"windows-store", "--operation", "collect", "--store", store}).WithPurpose("collect unused worker builds")
-	_, err = targets.ExecuteChecked(executor, collect)
-	return err
+	if _, err := targets.ExecuteChecked(executor, collect); err != nil {
+		slog.Warn("could not collect unused Windows worker builds", "error", err.Error())
+	}
 }
 
 // WindowsPrivateWriteError explains a pre-release worker lacking the writer.

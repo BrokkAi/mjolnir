@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,10 @@ import (
 // withWindowsStoreLock serializes publication, linking and collection
 // across daemons sharing an account.
 func withWindowsStoreLock(store string, fn func() error) (result error) {
+	return withWindowsStoreLockMode(store, false, fn)
+}
+
+func withWindowsStoreLockMode(store string, noWait bool, fn func() error) (result error) {
 	if err := os.MkdirAll(store, 0700); err != nil {
 		return err
 	}
@@ -30,7 +35,14 @@ func withWindowsStoreLock(store string, fn func() error) (result error) {
 	}
 	defer f.Close()
 	ov := new(windows.Overlapped)
-	if err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, ov); err != nil {
+	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK)
+	if noWait {
+		flags |= windows.LOCKFILE_FAIL_IMMEDIATELY
+	}
+	if err := windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, ov); err != nil {
+		if noWait && errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			return ErrWindowsStoreBusy
+		}
 		return err
 	}
 	defer func() { result = errors.Join(result, windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, ov)) }()
@@ -289,7 +301,10 @@ func PublishAndLinkWindowsWorkerWithSweep(store, upload, digest, root, sweepRoot
 				return err
 			}
 		}
-		return collectWindowsWorkersLocked(store, time.Now())
+		if err := collectWindowsWorkersLocked(store, time.Now()); err != nil {
+			slog.Warn("could not collect unused Windows worker builds", "error", err.Error())
+		}
+		return nil
 	})
 }
 
@@ -348,10 +363,19 @@ func LinkWindowsWorker(store, digest, root string) error {
 
 // LinkWindowsWorkerWithSweep pins an existing image and sweeps in one lock.
 func LinkWindowsWorkerWithSweep(store, digest, root, sweepRoot string, live []string) error {
+	return linkWindowsWorkerWithSweep(store, digest, root, sweepRoot, live, false)
+}
+
+// TryLinkWindowsWorkerWithSweep never waits for another store owner.
+func TryLinkWindowsWorkerWithSweep(store, digest, root, sweepRoot string, live []string) error {
+	return linkWindowsWorkerWithSweep(store, digest, root, sweepRoot, live, true)
+}
+
+func linkWindowsWorkerWithSweep(store, digest, root, sweepRoot string, live []string, noWait bool) error {
 	if !windowsDigestName(digest) {
 		return errors.New("invalid worker digest")
 	}
-	return withWindowsStoreLock(store, func() error {
+	return withWindowsStoreLockMode(store, noWait, func() error {
 		entry := filepath.Join(store, digest, "hel.exe")
 		actual, err := windowsFileDigest(entry)
 		if err != nil {

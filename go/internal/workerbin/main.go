@@ -35,6 +35,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // cli is the worker's command line (Rust's clap-derived `Cli`; cli.go
@@ -721,6 +722,10 @@ func workerMain(argv []string) int {
 	if errors.Is(err, errWindowsWorkerDigestMismatch) {
 		core.DiagnosticStderr("%v", err)
 		return 77
+	}
+	if errors.Is(err, workerstaging.ErrWindowsStoreBusy) {
+		core.DiagnosticStderr("%v", err)
+		return workerstaging.WindowsStoreBusyExitCode
 	}
 	var refused exportRefused
 	if errors.As(err, &refused) {

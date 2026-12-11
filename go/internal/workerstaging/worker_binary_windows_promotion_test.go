@@ -20,12 +20,97 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if directory := os.Getenv("MJ_TEST_STORE_LOCK_HOLDER"); directory != "" {
+		err := withWindowsStoreLock(directory, func() error {
+			if err := os.WriteFile(filepath.Join(directory, "held"), []byte("held"), 0600); err != nil {
+				return err
+			}
+			for {
+				if _, err := os.Stat(filepath.Join(directory, "release")); err == nil {
+					return nil
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv("MJ_STORE_HELPER") == "1" {
 		for {
 			time.Sleep(time.Hour)
 		}
 	}
 	os.Exit(m.Run())
+}
+
+func TestWindowsTryLinkDoesNotWaitForOtherProcess(t *testing.T) {
+	directory := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(executable)
+	command.Env = append(os.Environ(), "MJ_TEST_STORE_LOCK_HOLDER="+directory)
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = command.Process.Kill(); _ = command.Wait() }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(directory, "held")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("lock holder did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	source := filepath.Join(directory, "source")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssh := &core.SshTarget{Destination: "native-lock-test", Os: core.SshHostOsWindows}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch command.Purpose {
+		case "verify shared Mjolnir worker":
+			return core.CommandOutput{}, nil
+		case "link shared Mjolnir worker":
+			if !strings.Contains(strings.Join(command.Args, " "), "try-link") {
+				return core.CommandOutput{}, errors.New("missing try-link")
+			}
+			err := TryLinkWindowsWorkerWithSweep(directory, digest, filepath.Join(directory, "root", "hel.exe"), "", nil)
+			if errors.Is(err, ErrWindowsStoreBusy) {
+				return core.CommandOutput{Status: WindowsStoreBusyExitCode}, nil
+			}
+			return core.CommandOutput{}, err
+		default:
+			return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
+		}
+	}}
+	result := make(chan error, 1)
+	go func() {
+		result <- installWindowsWorkerBinaryMode(executor, ssh, locator, "", source, `root\hel.exe`, false)
+	}()
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+			t.Fatalf("error=%v", err)
+		}
+	case <-time.After(time.Second):
+		if err := os.WriteFile(filepath.Join(directory, "release"), []byte("release"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := <-result
+		t.Fatalf("link waited for the store lock: %v", err)
+	}
 }
 
 func TestWindowsPreparedWorkerCleanupAfterSwapFailure(t *testing.T) {

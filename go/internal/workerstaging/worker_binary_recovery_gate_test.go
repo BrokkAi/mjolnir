@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,5 +62,62 @@ func TestWindowsRecoveryStagingDoesNotWaitForPublisher(t *testing.T) {
 	}
 	if names := liveStagingNames(session); len(names) != 0 {
 		t.Fatalf("staging registration leaked: %v", names)
+	}
+}
+
+func TestWindowsWorkerLinkCollectionIsBestEffort(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ssh := &core.SshTarget{Destination: "collection-test", Os: core.SshHostOsWindows}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
+	for _, admitted := range []bool{true, false} {
+		t.Run(fmt.Sprint("admitted=", admitted), func(t *testing.T) {
+			collected := 0
+			executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				switch command.Purpose {
+				case "verify shared Mjolnir worker":
+					return core.CommandOutput{}, nil
+				case "link shared Mjolnir worker":
+					if strings.Contains(strings.Join(command.Args, " "), "try-link") != admitted {
+						return core.CommandOutput{}, errors.New("wrong link mode")
+					}
+					return core.CommandOutput{}, nil
+				case "collect unused worker builds":
+					collected++
+					return core.CommandOutput{}, errors.New("collection failed")
+				default:
+					return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
+				}
+			}}
+			err := installWindowsWorkerBinaryMode(executor, ssh, locator, "", source, `root\hel.exe`, !admitted)
+			if err != nil || (admitted && collected != 0) || (!admitted && collected != 1) {
+				t.Fatalf("err=%v collected=%d", err, collected)
+			}
+		})
+	}
+}
+
+func TestWindowsWorkerLinkContentionNeedsPreparation(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ssh := &core.SshTarget{Destination: "busy-test", Os: core.SshHostOsWindows}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch command.Purpose {
+		case "verify shared Mjolnir worker":
+			return core.CommandOutput{}, nil
+		case "link shared Mjolnir worker":
+			return core.CommandOutput{Status: WindowsStoreBusyExitCode}, nil
+		default:
+			return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
+		}
+	}}
+	err := installWindowsWorkerBinaryMode(executor, ssh, locator, "", source, `root\hel.exe`, false)
+	if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		t.Fatalf("error=%v", err)
 	}
 }
