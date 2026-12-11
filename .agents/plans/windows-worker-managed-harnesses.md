@@ -23,6 +23,7 @@ This plan is the critical path for three other plans running in parallel: their 
 - [x] (2026-12-11) Round 11: concurrency fixtures release paused extraction and installer locks and wait for their goroutines on every test exit, before temporary directories are removed.
 - [x] (2026-12-11) Round 12: cached Node health checks run under the install lock; baked availability means a directory exists, and managed Node on POSIX PATH bypasses the ambient probe.
 - [x] (2026-12-11) Round 13: Windows repair and collection release the exclusive lease before unlinking under the install lock; native legacy-disposition and POSIX executable-decoy regressions pass.
+- [x] (2026-12-11) Round 14: a missing pinned cache entry uses a healthy baked runtime without creating a lock; a lockless read-only cache also falls back to baked content.
 - [ ] Milestone 2 (including Windows session-creation preparation; Windows storage tracking is #1967): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
 - [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
 - [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.

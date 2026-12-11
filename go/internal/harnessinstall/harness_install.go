@@ -2053,10 +2053,10 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 		}
 		return nil, cacheErr
 	}
-	// A baked image need not create a writable cache just to use its runtime.
-	// Existing caches are inspected only under their install lock below.
+	// A missing pinned install needs no cache lock or write before using an
+	// immutable baked runtime. Existing installs are probed under the lock.
 	if hasBaked {
-		if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+		if _, statErr := os.Stat(filepath.Join(root, filepath.Base(baked))); statErr != nil {
 			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
 			if err != nil {
 				return nil, err
@@ -2067,8 +2067,9 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 				}
 				return &ManagedNodeRuntime{path: baked}, nil
 			}
-		} else if err != nil {
-			return nil, err
+			if !errors.Is(statErr, fs.ErrNotExist) {
+				return nil, statErr
+			}
 		}
 	}
 	return installManagedNode(ctx, root, environment, metadata, minimumVersion)
@@ -2107,10 +2108,16 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 	}
 
 	if err := os.MkdirAll(root, 0o777); err != nil {
+		if baked, fallbackErr := fallbackBakedNode(environment, metadata, minimumVersion); baked != nil || fallbackErr != nil {
+			return baked, fallbackErr
+		}
 		return nil, fmt.Errorf("create managed Node.js cache %s: %w", root, err)
 	}
 	lockHandle, err := openLock(filepath.Join(root, installLockFile))
 	if err != nil {
+		if baked, fallbackErr := fallbackBakedNode(environment, metadata, minimumVersion); baked != nil || fallbackErr != nil {
+			return baked, fallbackErr
+		}
 		return nil, err
 	}
 	installLock, err := lockFile(ctx, lockHandle, false, "managed Node.js installer")
@@ -2183,6 +2190,23 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 		return nil, err
 	}
 	return &ManagedNodeRuntime{path: install, leasePath: &leasePath, lease: lease}, nil
+}
+
+// fallbackBakedNode uses immutable image content when the writable cache cannot
+// be opened. No cache executable is inspected without the install lock.
+func fallbackBakedNode(environment map[string]string, metadata any, minimumVersion string) (*ManagedNodeRuntime, error) {
+	baked, exists, err := bakedNodeDir(environment, metadata)
+	if err != nil || !exists {
+		return nil, err
+	}
+	usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
+	if err != nil || !usable {
+		return nil, err
+	}
+	if err := prependPath(environment, filepath.Join(baked, "bin")); err != nil {
+		return nil, err
+	}
+	return &ManagedNodeRuntime{path: baked}, nil
 }
 
 // publishManagedNode downloads, verifies and extracts the pinned Node.js
