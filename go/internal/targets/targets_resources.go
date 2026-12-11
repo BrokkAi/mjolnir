@@ -327,7 +327,7 @@ func ValidateResourceAllocation(targetKind core.ResourceAllocationKind, allocati
 		}
 	}
 	if targetKind == core.ResourceAllocationKindFixed {
-		return errors.New(core.BareTargetFixedResources)
+		return core.RefusalUnusablef("bare targets have fixed host resources").WithCode(core.BareTargetFixedResourcesCode)
 	}
 	return errors.New("resource allocation does not match the selected target kind")
 }

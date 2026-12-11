@@ -530,7 +530,7 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 //
 // targetID is the destination runtime; profiles that cannot launch there are
 // left out of every draw.
-func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend, config *core.Config, sourceProfile string, subagents *core.SubagentPolicy, targetID string) (ProviderSessionSelection, *string, error) {
+func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend, config *core.Config, sourceProfile string, subagents *core.SubagentPolicy, targetID string) (ProviderSessionSelection, *l10n.Message, error) {
 	target := config.Targets[targetID]
 	type pools struct {
 		provider      core.QuotaProvider
@@ -588,7 +588,9 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	if resolved.configured {
 		_, resolvable = resolved.provider.LaunchPreferenceKey()
 	}
-	var reason string
+	// reason is the refusal in the words each reader's language gives it,
+	// when the refusal was made in pieces.
+	var reason any
 	if resolvable {
 		selected, err := draw(resolved.matching, resolved.provider.DisplayName())
 		if err == nil {
@@ -599,6 +601,9 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 			return ProviderSessionSelection{}, nil, err
 		}
 		reason = refusal.failure.Message
+		if !refusal.failure.Words.IsZero() {
+			reason = refusal.failure.Words
+		}
 	}
 	selected, err := draw(resolved.all, enabledPoolName)
 	if err != nil {
@@ -607,14 +612,14 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 		}
 		return ProviderSessionSelection{}, nil, err
 	}
-	var notice string
+	var notice l10n.Message
 	switch {
 	case !resolved.configured:
-		notice = l10n.F("Profile %s is no longer configured, so this session uses profile %s.", sourceProfile, selected.ProfileID)
+		notice = l10n.Msg("Profile %s is no longer configured, so this session uses profile %s.", sourceProfile, selected.ProfileID)
 	case !resolvable:
-		notice = l10n.F("The provider of profile %s could not be determined (%s), so this session uses profile %s.", sourceProfile, resolved.provider.DisplayName(), selected.ProfileID)
+		notice = l10n.Msg("The provider of profile %s could not be determined (%s), so this session uses profile %s.", sourceProfile, resolved.provider.DisplayName(), selected.ProfileID)
 	default:
-		notice = l10n.F("Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.", sourceProfile, resolved.provider.DisplayName(), reason, selected.ProfileID)
+		notice = l10n.Msg("Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.", sourceProfile, resolved.provider.DisplayName(), reason, selected.ProfileID)
 	}
 	return selected, &notice, nil
 }

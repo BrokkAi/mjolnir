@@ -257,6 +257,19 @@ func TestRecoveryReportsAMissingBareWorkspaceWithoutRestarting(t *testing.T) {
 	mustNotExist(t, restarted, "a missing workspace must not be restarted")
 }
 
+func TestWindowsRecoveryLeavesWorkspaceCheckToWorker(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows.example", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{
+		WindowsProbeLocator: locator,
+		Workspace:           &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetSsh{Destination: "windows.example"}, Directory: `C:\project`},
+	}
+	// The executor cannot reach this synthetic host; a command is a failure.
+	missing, err := workspaceMissing(core.ProcessExecutor{}, &plan)
+	if err != nil || missing != nil {
+		t.Fatalf("Windows workspace precheck: %v, %v", missing, err)
+	}
+}
+
 // precision-3260: the worker stopped with "No space left on device", and
 // every recovery attempt uploaded a replacement into the same full disk.
 // Recovery now reads the dead worker's exit record, tells the storage owner,

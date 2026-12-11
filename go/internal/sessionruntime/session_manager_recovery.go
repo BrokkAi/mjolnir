@@ -554,6 +554,14 @@ func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRe
 	if plan.Workspace == nil {
 		return nil, nil
 	}
+	if plan.WindowsProbeLocator != nil {
+		if _, windows := targets.WindowsTargetOf(plan.WindowsProbeLocator); windows {
+			// The worker checks its own working directory during startup and
+			// records a permanent failure if it is missing. The managed-target
+			// probe only knows POSIX SSH and cannot inspect a Windows path.
+			return nil, nil
+		}
+	}
 	exists, err := targets.PathExistsOnManagedTarget(executor, plan.Workspace.Target, plan.Workspace.Directory)
 	if err != nil {
 		return nil, err

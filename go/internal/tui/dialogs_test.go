@@ -1329,8 +1329,8 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	report.AgentUsage = []core.AgentUsageEstimate{
 		{
 			Role:         core.UsageAgentRolePrimary,
-			Models:       []core.ModelUsageEstimate{report.Sessions[0].Models[0], codexModels[1]},
-			CostUsdTicks: core.KnownCost(72_000_000_000),
+			Models:       []core.ModelUsageEstimate{report.Sessions[0].Models[0], report.Sessions[0].Models[1], codexModels[1]},
+			CostUsdTicks: core.KnownCost(1_234_598_000_000_000),
 		},
 		roleModel(core.UsageAgentRoleOrchestrator, splitSol(20_000_000_000)),
 		{
@@ -1344,6 +1344,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		roleModel(core.UsageAgentRoleSubagent, codexModels[3]),
 		roleModel(core.UsageAgentRoleUnclassifiedSubagent, codexModels[4]),
 	}
+	report.AgentUsage[0].Models[0].CostUsdTicks = core.KnownCost(1_234_568_000_000_000)
 	claudeName, codexName := "claude", "codex"
 	u64 := func(value uint64) *uint64 { return &value }
 	u32 := func(value uint32) *uint32 { return &value }
@@ -1489,16 +1490,20 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		mode.form.Focus(UsageControlRows)
 	}
 	usage.HandleKey(key(tea.KeyHome))
-	// Down five times keeps the selection inside the rows list: one more
-	// Down past the last row moves focus to the action buttons, and End
-	// there would select an hour and reload the report.
+	// Move into the role rows using the existing list navigation.
 	for range 5 {
 		usage.HandleKey(key(tea.KeyDown))
 	}
 	appendDialogRender(&output, "Usage Dashboard All with sessions", 120, 36, drawn(usage, 120, 36))
 	appendDialogRender(&output, "Usage narrow session list", 70, 22, drawn(usage, 70, 22))
 	usage.HandleKey(key(tea.KeyEnd))
-	appendDialogRender(&output, "Usage narrow last session", 70, 22, drawn(usage, 70, 22))
+	appendDialogRender(&output, "Usage narrow last role", 70, 22, drawn(usage, 70, 22))
+	usage.HandleKey(key(tea.KeyHome))
+	for range 3 {
+		usage.HandleKey(key(tea.KeyDown))
+	}
+	appendDialogRender(&output, "Usage by role rows", 120, 36, drawn(usage, 120, 36))
+	appendDialogRender(&output, "Usage by role rows narrow", 72, 36, drawn(usage, 72, 36))
 	usage.HandleKey(key(tea.KeyHome))
 	if mode, ok := usage.mode.(ModeSessionUsageReport); ok {
 		mode.form.Focus(UsageControlProvider)

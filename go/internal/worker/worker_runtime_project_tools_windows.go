@@ -27,7 +27,7 @@ type backgroundInstall struct{}
 // projectToolsTakeRoots removes the project tools roots from environment and
 // reports none.
 func projectToolsTakeRoots(environment map[string]string) (*[]string, error) {
-	delete(environment, core.SessionProjectToolsRoots)
+	removeEnvKey(environment, core.SessionProjectToolsRoots)
 	return nil, nil
 }
 

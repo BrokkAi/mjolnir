@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -44,7 +43,8 @@ func TestDecisionRoutesResponseStatus(t *testing.T) {
 		}{
 			{nil, 200, "duplicate"}, {store.DecisionConflictError{}, 409, "conflicts"},
 			{core.RefusalPrecondition("resume session"), 409, "resume"}, {sql.ErrNoRows, 404, "not found"},
-			{errors.New("invalid note"), 400, "invalid"},
+			// The type decides, not the sentence: a reworded answer is still a bad request.
+			{core.InvalidDecisionResponse("the note is empty"), 400, "the note is empty"},
 		} {
 			backend.err = tc.err
 			response := request(app, http.MethodPost, route.path, jsonAPIHeaders, route.body)

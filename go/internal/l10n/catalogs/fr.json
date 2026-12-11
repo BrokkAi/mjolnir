@@ -207,6 +207,7 @@
       "rejected": "rejeté"
     },
     "reviewer effort": {
+      "%s default": "%s par défaut",
       "default": "par défaut"
     },
     "runtime choice": {
@@ -239,8 +240,20 @@
       "Setup": "Configuration"
     },
     "shell command": {
+      "%s · %d ms": "%s · %d ms",
       "Ran": "Exécuté",
-      "Running": "Exécution"
+      "Running": "Exécution",
+      "cancelled": "annulée",
+      "done": "terminée",
+      "failed": "échec",
+      "failed (exit %d)": "échec (code de sortie %d)",
+      "finished": "terminée",
+      "interrupted": "interrompue",
+      "queued": "en file d'attente",
+      "running": "en cours",
+      "signaled (%s)": "arrêtée par un signal (%s)",
+      "signaled (unknown signal)": "arrêtée par un signal (signal inconnu)",
+      "timed out": "délai dépassé"
     },
     "short age": {
       "now": "maintenant"
@@ -327,6 +340,10 @@
   "language": "fr",
   "messages": {
     "\n\nLeft out:\n%s": "\n\nLaissés de côté :\n%s",
+    "\n\nerror: %s": "\n\nerreur : %s",
+    "\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstderr:\n%s\n[la sortie continue ; la fin sera affichée une fois la commande terminée]",
+    "\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstdout:\n%s\n[la sortie continue ; la fin sera affichée une fois la commande terminée]",
+    "\nerror: %s": "\nerreur : %s",
     "      (empty)": "      (vide)",
     "    fix: %s": "    correction : %s",
     "    handback:": "    compte rendu :",
@@ -497,6 +514,10 @@
     "%d hour selected": {
       "one": "%d heure sélectionnée",
       "other": "%d heures sélectionnées"
+    },
+    "%d idle sub-agent was stopped too": {
+      "one": "%d sous-agent inactif a aussi été arrêté",
+      "other": "%d sous-agents inactifs ont aussi été arrêtés"
     },
     "%d important": {
       "one": "%d importante",
@@ -672,6 +693,7 @@
     "%s": "%s",
     "%s\nRunning · %s": "%s\nEn cours · %s",
     "%s  %s  (choices: %s)": "%s  %s  (choix : %s)",
+    "%s %s": "%s %s",
     "%s %s free of %s%s": "%s %s libres sur %s%s",
     "%s %s is not bound": "%s %s n'est associé à aucune commande",
     "%s %s is not bound; %s opens the command palette": "%s %s n'est associé à aucune commande ; %s ouvre la palette de commandes",
@@ -828,6 +850,8 @@
     "%s to cancel %s": "%s pour annuler : %s",
     "%s tok": "%s tok",
     "%s unknown": "%s inconnu",
+    "%s uses %s (%s is not offered)": "%s utilise %s (%s n'est pas proposé)",
+    "%s uses the default (%s is not offered)": "%s utilise la valeur par défaut (%s n'est pas proposé)",
     "%s was not run: %s": "La commande %s n'a pas été exécutée : %s",
     "%s was written by a newer Mjolnir (config version %d; this build supports %d)": "%s a été écrit par un Mjolnir plus récent (version de configuration %d ; ce build prend en charge la %d)",
     "%s worker is available from %s: %s": "Le worker %s est disponible depuis %s : %s",
@@ -845,6 +869,7 @@
     "%s · nothing to reclaim": "%s · rien à récupérer",
     "%s · sidebar %s": "%s · barre latérale %s",
     "%s%s hourly / %s%s recent": "%s%s horaire / %s%s récent",
+    "%s, %s": "%s, %s",
     "%s, +%d more": "%s, +%d autres",
     "%s, and remove the HTTPS rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`": "%s, et supprimez la réécriture HTTPS avec `git config --global --unset-all url.https://github.com/.insteadOf`",
     "%s, built %s": "%s, compilé le %s",
@@ -1101,6 +1126,9 @@
     "Attached directories:": "Répertoires attachés :",
     "Attachment failed: %s": "Échec de la pièce jointe : %s",
     "Attention: %d": "Attention : %d",
+    "Auth failure on profile %s (session %s): a refusal of the profile's current login was not established: %s.": "Échec d'authentification sur le profil %s (session %s) : le refus de la connexion actuelle du profil n'a pas été établi : %s.",
+    "Auth failure on profile %s (session %s): credential reconciliation failed: %s.": "Échec d'authentification sur le profil %s (session %s) : la réconciliation des identifiants a échoué : %s.",
+    "Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.": "Échec d'authentification sur le profil %s (session %s) : le fournisseur a refusé la connexion vérifiée pendant la réconciliation. Exécutez `mj login --profile %s`.",
     "Auto": "Auto",
     "Auto (%s)": "Auto (%s)",
     "Auto (Primary)": "Auto (principal)",
@@ -1110,6 +1138,7 @@
     "Auto: %s (terminal did not report its background)": "Auto : %s (le terminal n'a pas indiqué son arrière-plan)",
     "Autoconfigure": "Configurer automatiquement",
     "Autoconfigure unavailable: no supported models": "Configuration automatique indisponible : aucun modèle pris en charge",
+    "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": "La relecture de code automatique a été désactivée : aucun de vos profils ne propose un modèle pris en charge par Configurer automatiquement. Choisissez les relecteurs dans Paramètres › Relecture de code.",
     "Automatic review is off; /review reviews commits": "La relecture automatique est désactivée ; /review relit les commits",
     "Available logical CPUs": "CPU logiques disponibles",
     "BANK": "RÉSERVE",
@@ -1303,6 +1332,8 @@
     "Closed": "Fermée",
     "Closing": "Fermeture",
     "Code Review": "Relecture de code",
+    "Code review reviewers were configured from your profiles: %s.": "Les relecteurs de code ont été configurés à partir de vos profils : %s.",
+    "Code review reviewers were configured from your profiles: %s; %s.": "Les relecteurs de code ont été configurés à partir de vos profils : %s ; %s.",
     "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": "Codex sous Windows : %d autorisations de fichiers Linux omises (liste complète : journal du démon) : %s",
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Codex uniquement : le nom d'un fichier de profil dans le répertoire du compte, par exemple ds pour ds.config.toml, appliqué par-dessus config.toml comme codex -p ds.",
     "Codex profile": "Profil Codex",
@@ -1549,6 +1580,8 @@
     "Created %s. Next, Mjolnir prepares it and opens sign-in.": "%s créé. Mjolnir va maintenant le préparer et ouvrir la connexion.",
     "Creating %s. Recovery/cleanup: %s": "Création de %s. Récupération/nettoyage : %s",
     "Creating session": "Création de la session",
+    "Credential sync for profile %s (session %s) failed: %s": "La synchronisation des identifiants du profil %s (session %s) a échoué : %s",
+    "Credential sync for profile %s failed: %s": "La synchronisation des identifiants du profil %s a échoué : %s",
     "Credentials in config.toml": "Identifiants dans config.toml",
     "Ctrl+] cancels · Ctrl+Q quits": "Ctrl+] annuler · Ctrl+Q quitter",
     "Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": "Ctrl-Alt-R renvoyer · Ctrl-Alt-D fermer",
@@ -2005,6 +2038,10 @@
     "In Sessions, its actions menu has: Dismiss notification or Destroy session.": "Dans Sessions, son menu d'actions propose : Fermer la notification ou Détruire la session.",
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": "Dans une connexion SSH à l'hôte, exécutez `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` et vérifiez MaxSessions et MaxStartups ; mj recommande respectivement 200 et 100:30:300.",
     "In workspace %s: %s": "Dans l'espace de travail %s : %s",
+    "In-place harness swap kept %d sub-agent attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.": {
+      "one": "L'échange de harness sur place a conservé %d sous-agent attaché. Toute attente en cours a été interrompue ; relancez wait sans arguments pour recueillir les rapports. Vérifiez pending_messages dans list_agents avant de renvoyer un message.",
+      "other": "L'échange de harness sur place a conservé %d sous-agents attachés. Toute attente en cours a été interrompue ; relancez wait sans arguments pour recueillir les rapports. Vérifiez pending_messages dans list_agents avant de renvoyer un message."
+    },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": "L'opération Git en cours (%s) sera abandonnée, ainsi que la résolution des conflits.",
     "Include disabled profiles, probing once for any without a report": "Inclure les profils désactivés, en sondant une fois ceux qui n'ont pas de rapport",
     "Include sub-agents as well as top-level sessions": "Inclure les sous-agents en plus des sessions de premier niveau",
@@ -2825,7 +2862,15 @@
     },
     "Removed machine %s and its runtime %s.": "Machine %s retirée avec son environnement d'exécution %s.",
     "Removed project %s.": "Projet %s retiré.",
+    "Removed the GitHub CLI token from %d session.": {
+      "one": "Jeton GitHub CLI retiré de %d session.",
+      "other": "Jeton GitHub CLI retiré de %d sessions."
+    },
     "Removed the fence to %s. The next `mj` command starts a daemon on this store.": "Barrière vers %s retirée. La prochaine commande `mj` démarre un démon sur ce stockage.",
+    "Removed the slopcop login from %d session.": {
+      "one": "Connexion slopcop retirée de %d session.",
+      "other": "Connexion slopcop retirée de %d sessions."
+    },
     "Removed; kept so the old name says what replaced it": "Retirée ; conservée pour que l'ancien nom indique ce qui l'a remplacée",
     "Removed; suspend saves the session": "Retirée ; la suspension enregistre la session",
     "Removing project %s…": "Retrait du projet %s…",
@@ -3121,6 +3166,9 @@
     "Session %s is reachable again.": "La session %s est de nouveau joignable.",
     "Session %s is ready": "La session %s est prête",
     "Session %s lost its target, but its owned clone remains at %s; keeping the record for inspection": "La session %s a perdu sa cible, mais le clone qui lui appartient subsiste dans %s ; l'enregistrement de la session est conservé pour examen",
+    "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": "La session %s n'a renvoyé aucune réponse ; la réconciliation des identifiants du profil %s a échoué : %s. L'échec est consigné dans la transcription.",
+    "Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.": "La session %s n'a renvoyé aucune réponse ; des identifiants plus récents du profil %s ont été envoyés. Renvoyez le prompt.",
+    "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": "La session %s n'a renvoyé aucune réponse ; le profil %s n'avait pas d'identifiants plus récents à envoyer. L'échec est consigné dans la transcription.",
     "Session %s was lost because its managed target no longer exists; its record was removed.": "La session %s a été perdue, car sa cible gérée n'existe plus ; son enregistrement a été supprimé.",
     "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.": "La session %s a été perdue, car sa cible gérée n'existe plus ; son enregistrement a été supprimé. Sa copie de travail contient des modifications non commitées ; elle a donc été conservée dans %s.",
     "Session %s was lost, but its record could not be removed: %s": "La session %s a été perdue, mais son enregistrement n'a pas pu être supprimé : %s",
@@ -3203,6 +3251,7 @@
     "Shell cancellation failed: see daemon log reference %s": "L'annulation du shell a échoué : voir la référence %s du journal du démon",
     "Shell command was not sent: %s": "La commande shell n'a pas été envoyée : %s",
     "Shell command was not sent: %s\n%s": "La commande shell n'a pas été envoyée : %s\n%s",
+    "Shell · %s\n$ %s%s%s%s": "Shell · %s\n$ %s%s%s%s",
     "Show Priority": "Afficher Priorité",
     "Show a finished review's per-reviewer output: each reviewer's model, effort and profile, its full handback, its verdict, and its usage. Works after the reviewer sessions have been destroyed": "Afficher la sortie par relecteur d'une relecture terminée : le modèle, l'effort et le profil de chaque relecteur, son compte rendu complet, son verdict et son utilisation. Fonctionne même après la destruction des sessions de relecteur",
     "Show a session in the conversation area, or in a new pane beside it": "Afficher une session dans la zone de conversation, ou dans un nouveau volet à côté",
@@ -3350,6 +3399,18 @@
     "Suspend every active session first, saving a recovery copy of each, then stop the daemon. A session that does not suspend keeps the daemon running and is named": "Suspendre d'abord chaque session active en enregistrant une copie de récupération de chacune, puis arrêter le démon. Une session qui ne se suspend pas laisse le démon en marche et est citée par son nom",
     "Suspend now": "Suspendre maintenant",
     "Suspend session…": "Suspendre la session…",
+    "Suspend stopped %d idle sub-agent.": {
+      "one": "La suspension a arrêté %d sous-agent inactif.",
+      "other": "La suspension a arrêté %d sous-agents inactifs."
+    },
+    "Suspend stopped %d working sub-agent: %s.": {
+      "one": "La suspension a arrêté %d sous-agent au travail : %s.",
+      "other": "La suspension a arrêté %d sous-agents au travail : %s."
+    },
+    "Suspend stopped %d working sub-agent: %s; %s.": {
+      "one": "La suspension a arrêté %d sous-agent au travail : %s ; %s.",
+      "other": "La suspension a arrêté %d sous-agents au travail : %s ; %s."
+    },
     "Suspend with history only": "Suspendre avec l'historique seulement",
     "Suspend without checkpoint…": "Suspendre sans point de contrôle…",
     "Suspended %s": "Session %s suspendue",
@@ -3385,6 +3446,18 @@
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.": "Changement de %s vers %s sur place car %s ; l'espace de travail et l'environnement ont été conservés. Reprise du travail interrompu. Le travail en file d'attente a été accepté.",
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.": "Changement de %s vers %s sur place car %s ; l'espace de travail et l'environnement ont été conservés. Reprise du travail interrompu. Le travail en file d'attente a été abandonné ; session prête et inactive.",
     "Symbols": "Symboles",
+    "Synced skills for profile %s to %d session.": {
+      "one": "Skills du profil %s synchronisés vers %d session.",
+      "other": "Skills du profil %s synchronisés vers %d sessions."
+    },
+    "Synced the GitHub CLI token to %d session.": {
+      "one": "Jeton GitHub CLI synchronisé vers %d session.",
+      "other": "Jeton GitHub CLI synchronisé vers %d sessions."
+    },
+    "Synced the slopcop login to %d session.": {
+      "one": "Connexion slopcop synchronisée vers %d session.",
+      "other": "Connexion slopcop synchronisée vers %d sessions."
+    },
     "Syncing %s %d/%d ▕%s%s▏ %d/%d": "Synchronisation de %s %d/%d ▕%s%s▏ %d/%d",
     "Syncing session index…": "Synchronisation de l'index des sessions…",
     "TARGET": "CIBLE",
@@ -3461,6 +3534,8 @@
     "The agent no longer advertises values for %s; this configuration change was not sent": "L'agent n'annonce plus de valeurs pour %s ; ce changement de configuration n'a pas été envoyé",
     "The agent offers no configurable session settings": "L'agent ne propose aucun paramètre de session configurable",
     "The agent's account directory, such as ~/.codex. Save, then choose Sign in.": "Le répertoire du compte de l'agent, par exemple ~/.codex. Enregistrez, puis choisissez Se connecter.",
+    "The automatic switch to profile %s after the quota stop failed: %s.": "Le passage automatique au profil %s après l'arrêt pour quota a échoué : %s.",
+    "The automatic switch to profile %s after the quota stop failed: %s. %s": "Le passage automatique au profil %s après l'arrêt pour quota a échoué : %s. %s",
     "The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.": "La source du montage lié pour %s est introuvable. Recréez la source pour relancer ce remplacement, ou retirez le montage avant la prochaine création du conteneur.",
     "The cache directory reported by the machine's native mbx installation. Configure its location on that machine.": "Le répertoire du cache indiqué par l'installation mbx native de la machine. Configurez son emplacement sur cette machine.",
     "The cancel key to cancel %s": "Touche d'annulation pour annuler : %s",
@@ -3503,6 +3578,7 @@
     "The move ended before this prompt was admitted; its draft is kept.": "Le déplacement s'est terminé avant l'admission de ce prompt ; son brouillon est conservé.",
     "The operation ended before the prompt was ready; the draft is kept.": "L'opération s'est terminée avant que le prompt soit prêt ; le brouillon est conservé.",
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": "L'opération a été enregistrée, mais le flux d'exécution ne l'a pas confirmée. Reconnectez-vous pour actualiser la vue avant de réessayer",
+    "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": "L'oracle a été arrêté. Si vous attendiez sa réponse, reposez la question ; un nouvel oracle répondra.",
     "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.": "La copie de travail d'origine a été perdue avec son hôte, et ses modifications locales ne peuvent pas être récupérées. La conversation a repris dans une nouvelle copie de travail de la branche par défaut de l'origin.",
     "The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.": "La copie de travail d'origine a été perdue avec son hôte. Le Git capturé a été restauré, y compris les modifications suivies capturées ; les fichiers non suivis et les modifications de sous-modules n'ont pas été capturés.",
     "The pane to resize": "Le volet à redimensionner",
@@ -3694,6 +3770,7 @@
     "Usage Dashboard": "Tableau de bord d'utilisation",
     "Usage Dashboard: %s": "Tableau de bord d'utilisation : %s",
     "Usage Dashboard…": "Tableau de bord d'utilisation…",
+    "Usage by Role": "Utilisation par rôle",
     "Usage load failed: %s\nUse Refresh to retry.": "Le chargement de l'utilisation a échoué : %s\nUtilisez Actualiser pour réessayer.",
     "Usage:": "Utilisation :",
     "Usage…": "Utilisation…",
@@ -3961,6 +4038,7 @@
     "background task %s: %s": "tâche en arrière-plan %s : %s",
     "background task cannot be stopped": "la tâche en arrière-plan ne peut pas être arrêtée",
     "background task is no longer running": "la tâche en arrière-plan n'est plus en cours d'exécution",
+    "bare targets have fixed host resources": "les cibles bare ont les ressources fixes de leur hôte",
     "billing: %s": "facturation : %s",
     "blocked by other limit": "bloqué par une autre limite",
     "blockers:": "blocages :",
@@ -4117,6 +4195,7 @@
     "destroyed orphan worker resource %s": "ressource de worker orpheline %s détruite",
     "destruction accepted for %s": "destruction acceptée pour %s",
     "detach": "détacher",
+    "details are in the daemon log under reference %s": "les détails se trouvent dans le journal du daemon sous la référence %s",
     "detecting agent profiles": "détection des profils d'agent",
     "detecting runtimes": "détection des environnements d'exécution",
     "diagnosing session %s": "diagnostic de la session %s",
@@ -4765,6 +4844,7 @@
     "start Mjolnir daemon; details are in %s: %w": "démarrer le démon Mjolnir ; les détails sont dans %s: %w",
     "start a new conversation and clear pending mail, keeping workspace and history": "commencer une nouvelle conversation et vider le courrier en attente, en gardant l'espace de travail et l'historique",
     "starting": "démarrage",
+    "startup delivery gave up after %d attempts: %s": "la livraison au démarrage a abandonné après %d tentatives : %s",
     "startup request queue is unavailable: channel closed": "la file des requêtes de démarrage est indisponible : canal fermé",
     "startup request queue is unavailable: no available capacity": "la file des requêtes de démarrage est indisponible : aucune capacité disponible",
     "steers next": "réorienter avec le suivant",

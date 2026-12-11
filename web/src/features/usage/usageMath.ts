@@ -57,7 +57,7 @@ function mergeModels(models: ModelUsageEstimate[]): ModelUsageEstimate[] {
   return [...merged.values()];
 }
 
-const roleLabels: Record<string, () => string> = {
+export const roleLabels: Record<string, () => string> = {
   primary: () => t('Primary agents'), orchestrator: () => t('Orchestrators'), subtle: () => t('Subtle subagents'),
   straightforward: () => t('Straightforward subagents'), oracle: () => t('Oracles'), reviewer: () => t('Reviewers'),
   subagent: () => t('Other subagents'), unclassified_subagent: () => t('Unclassified subagents'),
@@ -74,6 +74,7 @@ export interface ProviderRow {
   forecast: string;
   /** The forecast says the quota runs dry. */
   dry: boolean;
+  tight: boolean;
   roles: { name: string; share: number; pace: number | null; cost: number; unknownCost: boolean; models: ModelUsageEstimate[] }[];
 }
 
@@ -207,6 +208,6 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
     if (!subVals.some(v => v > 0) && pace !== null && pace > 0) {
       roles.push({ name: t('External / untracked'), share: vals.some(v => v > 0) ? 0 : 100, pace, cost: 0, unknownCost: false, models: [] });
     }
-    return { name, pace, partial, tank, forecast, dry: dryForecast, roles, hasQuota, accountCount: quotaMembers.length, estimatedCost };
+    return { name, pace, partial, tank, forecast, dry: dryForecast, tight: !dryForecast && pace !== null && pace > 105, roles, hasQuota, accountCount: quotaMembers.length, estimatedCost };
   });
 }
