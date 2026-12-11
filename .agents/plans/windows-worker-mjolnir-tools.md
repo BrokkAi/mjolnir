@@ -46,6 +46,9 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Decision Log
 
+- Proposed (pending user check-in): retain master's remote classifier, raw fetch/push equality and receipt hash. On Windows only, an additional comparison accepts unambiguous equivalent drive or UNC paths, while URL, device and verbatim paths stay exact. The receipt continues to hash the configured fetch spelling.
+  Date/Author: 2026-12-11, parent recommendation; speculative scratch only.
+
 - Decision: retain the independent Go capture and self-contained shell hook, with one documented destination-identity rule and a cross-implementation test. Normalize separators only in Windows drive and UNC paths; Unix paths keep their exact bytes. Exact destination strings match even when relative, while stacked receipt identities require non-relative destinations.
   Date/Author: 2026-12-11, parent after review.
 

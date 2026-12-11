@@ -700,58 +700,82 @@ func isAncestor(runner checkpoint.GitCommandRunner, root, a, b string) (bool, er
 
 func isASCIIAlpha(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
 
-// remoteIdentity classifies non-relative destinations. Only Windows drive and
-// UNC paths normalize separators; Unix paths and URLs keep their spelling.
-// The hook follows the same rule; TestRemoteIdentityMatchesHook checks both.
-func remoteIdentity(url string) (string, bool) {
-	if url == "" || strings.ContainsAny(url, "\r\n") {
-		return "", false
-	}
+// isNonRelativeRemoteURL is whether a remote URL names the same place from
+// every directory: a relative path would name another repository when the
+// checkout moves.
+func isNonRelativeRemoteURL(url string) bool {
 	if strings.HasPrefix(url, "file://") {
-		return url, strings.HasPrefix(url, "file:///")
+		return strings.HasPrefix(url, "file:///")
 	}
-
-	drive := len(url) >= 3 && isASCIIAlpha(url[0]) && url[1] == ':' && (url[2] == '/' || url[2] == '\\')
-	unc := len(url) >= 2 && (url[0] == '/' || url[0] == '\\') && (url[1] == '/' || url[1] == '\\')
-	if runtime.GOOS == "windows" && (drive || unc) {
-		normalized := strings.ReplaceAll(url, `\`, "/")
-		for strings.Contains(normalized, "//") {
-			normalized = strings.ReplaceAll(normalized, "//", "/")
-		}
-		if unc {
-			normalized = "/" + normalized
-		}
-		return normalized, true
+	if strings.HasPrefix(url, "/") {
+		return true
 	}
 	if len(url) >= 2 && isASCIIAlpha(url[0]) && url[1] == ':' {
-		return "", false
+		return len(url) > 2 && (url[2] == '/' || url[2] == '\\')
 	}
 	if scheme, _, ok := strings.Cut(url, "://"); ok {
 		valid := scheme != "" && isASCIIAlpha(scheme[0])
-		for i := 1; valid && i < len(scheme); i++ {
-			c := scheme[i]
+		for index := 1; valid && index < len(scheme); index++ {
+			c := scheme[index]
 			valid = isASCIIAlpha(c) || c >= '0' && c <= '9' || c == '+' || c == '.' || c == '-'
 		}
 		if valid {
-			return url, true
+			return true
 		}
 	}
-	if strings.HasPrefix(url, "/") {
-		return url, true
-	}
 	host, path, ok := strings.Cut(url, ":")
-	return url, ok && host != "" && path != "" && !strings.ContainsAny(host, "/\\")
+	return ok && host != "" && path != "" && !strings.ContainsAny(host, "/\\")
 }
 
-// sameRemoteDestination keeps exact equality for relative destinations while
-// allowing Windows drive and UNC separator variants to match.
-func sameRemoteDestination(first, second string) bool {
-	if first == second {
-		return true
+// windowsLocalDestination recognizes only unambiguous local drive and UNC
+// paths. It is used only on Windows; every other destination stays byte-exact.
+func windowsLocalDestination(value string) (string, bool) {
+	if value == "" || strings.ContainsAny(value, "\r\n") {
+		return "", false
 	}
-	a, aOK := remoteIdentity(first)
-	b, bOK := remoteIdentity(second)
-	return aOK && bOK && a == b
+	drive := len(value) >= 3 && isASCIIAlpha(value[0]) && value[1] == ':' && (value[2] == '/' || value[2] == '\\')
+	if drive && strings.HasPrefix(value[1:], "://") {
+		return "", false
+	}
+	unc := len(value) >= 2 && (value[0] == '/' || value[0] == '\\') && (value[1] == '/' || value[1] == '\\')
+	if !drive && !unc {
+		return "", false
+	}
+	normalized := strings.ReplaceAll(value, `\`, "/")
+	for strings.Contains(normalized, "//") {
+		normalized = strings.ReplaceAll(normalized, "//", "/")
+	}
+	parts := strings.Split(strings.TrimPrefix(normalized, "/"), "/")
+	check := normalized
+	if drive {
+		check = normalized[2:]
+	}
+	if strings.ContainsAny(check, `:?*`) {
+		return "", false
+	}
+	if unc {
+		if len(parts) < 2 || parts[0] == "" || parts[1] == "" || parts[0] == "?" || parts[0] == "." {
+			return "", false
+		}
+	}
+	for _, part := range parts {
+		if part == "." || part == ".." {
+			return "", false
+		}
+	}
+	if unc {
+		return "unc:/" + normalized, true
+	}
+	return "drive:" + normalized, true
+}
+
+func sameWindowsLocalDestination(first, second string) bool {
+	a, ok := windowsLocalDestination(first)
+	if !ok {
+		return false
+	}
+	b, ok := windowsLocalDestination(second)
+	return ok && a == b
 }
 
 // originURLID names origin by a hash of its URL when fetch and push agree
@@ -768,11 +792,16 @@ func originURLID(runner checkpoint.GitCommandRunner, root string) (*string, erro
 	if fetch.Status != 0 || push.Status != 0 || !utf8.Valid(fetch.Stdout) || !utf8.Valid(push.Stdout) {
 		return nil, nil
 	}
-	fetchURL := strings.TrimRight(string(fetch.Stdout), "\r\n")
+	url := strings.TrimRight(string(fetch.Stdout), "\r\n")
 	pushURL := strings.TrimRight(string(push.Stdout), "\r\n")
-	url, fetchOK := remoteIdentity(fetchURL)
-	_, pushOK := remoteIdentity(pushURL)
-	if !fetchOK || !pushOK || !sameRemoteDestination(fetchURL, pushURL) {
+	if strings.ContainsAny(url, "\r\n") || strings.ContainsAny(pushURL, "\r\n") {
+		return nil, nil
+	}
+	windowsLocal := runtime.GOOS == "windows" && sameWindowsLocalDestination(url, pushURL)
+	if !bytes.Equal(fetch.Stdout, push.Stdout) && !windowsLocal {
+		return nil, nil
+	}
+	if !isNonRelativeRemoteURL(url) && !windowsLocal {
 		return nil, nil
 	}
 	output, err := runner.Run(root, &checkpoint.GitCommand{

@@ -1028,8 +1028,8 @@ func TestRelativeRemoteURLDisablesStackedCapture(t *testing.T) {
 		{"https://example.com/repo", true},
 		{"file:///tmp/repo", true},
 		{"/tmp/repo", true},
-		{"C:/repo", runtime.GOOS == "windows"},
-		{"C:\\repo", runtime.GOOS == "windows"},
+		{"C:/repo", true},
+		{"C:\\repo", true},
 		{"file://rel", false},
 		{"./origin.git", false},
 		{"../origin.git", false},
@@ -1038,7 +1038,7 @@ func TestRelativeRemoteURLDisablesStackedCapture(t *testing.T) {
 		{"C:repo.git", false},
 		{"", false},
 	} {
-		if _, got := remoteIdentity(test.url); got != test.expected {
+		if got := isNonRelativeRemoteURL(test.url); got != test.expected {
 			t.Fatalf("%q: %v", test.url, got)
 		}
 	}
