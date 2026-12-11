@@ -17,7 +17,7 @@
 // directory.
 //
 // The module's generic names carry a `container` prefix in this flat
-// package (containerEngine, containerFailure, stopContainer, ...).
+// package (containerEngine, engineExit, stopContainer, ...).
 
 package cli
 
@@ -163,7 +163,8 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 				return nil, err
 			}
 			if !removed.Status.Success() {
-				return nil, containerFailure(program, &removed, "%s could not remove idle daemon container (%s): %s")
+				exit, stderr := engineExit(&removed)
+				return nil, l10n.Errorf("%s could not remove idle daemon container (%s): %s", program, exit, stderr)
 			}
 			if err := ensureContainerRunning(ctx, program, spec); err != nil {
 				return nil, err
@@ -399,7 +400,8 @@ func listContainers(ctx context.Context, program, filter, format string) (string
 		return "", l10n.Errorf("list containers matching %s: %w", filter, err)
 	}
 	if !output.Status.Success() {
-		return "", containerFailure(program, &output, "%s could not list containers matching %s (%s): %s", filter)
+		exit, stderr := engineExit(&output)
+		return "", l10n.Errorf("%s could not list containers matching %s (%s): %s", program, filter, exit, stderr)
 	}
 	if _, err := cliFromUTF8(output.Stdout); err != nil {
 		return "", l10n.Errorf("container listing was not valid UTF-8: %w", err)
@@ -414,7 +416,8 @@ func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
 		return false, l10n.Errorf("inspect container %s: %w", id, err)
 	}
 	if !output.Status.Success() {
-		return false, containerFailure(program, &output, "%s could not inspect container %s (%s): %s", id)
+		exit, stderr := engineExit(&output)
+		return false, l10n.Errorf("%s could not inspect container %s (%s): %s", program, id, exit, stderr)
 	}
 	switch state := strings.TrimSpace(core.LossyUTF8(output.Stdout)); state {
 	case "true":
@@ -440,7 +443,8 @@ func containerTop(ctx context.Context, program, id, field string) (string, error
 		return "", l10n.Errorf("list processes in container %s: %w", id, err)
 	}
 	if !output.Status.Success() {
-		return "", containerFailure(program, &output, "%s could not list processes in container %s (%s): %s", id)
+		exit, stderr := engineExit(&output)
+		return "", l10n.Errorf("%s could not list processes in container %s (%s): %s", program, id, exit, stderr)
 	}
 	return core.LossyUTF8(output.Stdout), nil
 }
@@ -562,7 +566,8 @@ func stopContainer(ctx context.Context, runtime core.DaemonRuntime, name string)
 		return err
 	}
 	if !output.Status.Success() {
-		return containerFailure(program, &output, "%s could not stop %s (%s): %s", name)
+		exit, stderr := engineExit(&output)
+		return l10n.Errorf("%s could not stop %s (%s): %s", program, name, exit, stderr)
 	}
 	return nil
 }
@@ -731,7 +736,8 @@ func resolveImage(ctx context.Context, program string, config *core.DaemonConfig
 				return "", "", err
 			}
 		} else {
-			pullError = containerFailure(program, &pulled, "%s could not pull %s (%s): %s", candidate)
+			exit, stderr := engineExit(&pulled)
+			pullError = l10n.Errorf("%s could not pull %s (%s): %s", program, candidate, exit, stderr)
 		}
 	}
 	switch {
@@ -862,7 +868,8 @@ func publishedPortOptional(ctx context.Context, program, name string, insidePort
 		return nil, err
 	}
 	if !output.Status.Success() {
-		return nil, containerFailure(program, &output, "%s could not read the published ports of %s (%s): %s", name)
+		exit, stderr := engineExit(&output)
+		return nil, l10n.Errorf("%s could not read the published ports of %s (%s): %s", program, name, exit, stderr)
 	}
 	text := core.LossyUTF8(output.Stdout)
 	mapping := strconv.Itoa(int(insidePort)) + "/tcp -> "
@@ -913,13 +920,10 @@ func containerEngineWithEnv(ctx context.Context, program string, args []string, 
 	return output, nil
 }
 
-// containerFailure is the error of an engine command that did not succeed
-// (Rust `failure`). format is the whole sentence: it takes the engine's name,
-// then args, then the exit status and what the engine wrote to standard error.
-func containerFailure(program string, output *core.ProcessOutput, format l10n.Text, args ...any) error {
-	args = append([]any{program}, args...)
-	args = append(args, client.ExitStatusDisplay(output.Status), strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-	return l10n.Errorf(format, args...)
+// engineExit is what every failure of an engine command shows of it: its
+// exit status, and what it wrote to standard error.
+func engineExit(output *core.ProcessOutput) (exit, stderr string) {
+	return client.ExitStatusDisplay(output.Status), strings.TrimSpace(core.LossyUTF8(output.Stderr))
 }
 
 // removeIdlePredecessors removes this instance's containers from earlier
@@ -937,7 +941,8 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 		return err
 	}
 	if !listed.Status.Success() {
-		return containerFailure(program, &listed, "%s could not list daemon containers (%s): %s")
+		exit, stderr := engineExit(&listed)
+		return l10n.Errorf("%s could not list daemon containers (%s): %s", program, exit, stderr)
 	}
 	for _, name := range rustLines(core.LossyUTF8(listed.Stdout)) {
 		name = strings.TrimSpace(name)
@@ -1018,7 +1023,8 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 			return err
 		}
 		if !started.Status.Success() {
-			return containerFailure(program, &started, "%s could not start %s (%s): %s", spec.name)
+			exit, stderr := engineExit(&started)
+			return l10n.Errorf("%s could not start %s (%s): %s", program, spec.name, exit, stderr)
 		}
 		slog.Info("restarted the daemon container", "container", spec.name)
 		return nil
@@ -1028,14 +1034,16 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		return err
 	}
 	if !volume.Status.Success() {
-		return containerFailure(program, &volume, "%s could not create data volume %s (%s): %s", spec.volume)
+		exit, stderr := engineExit(&volume)
+		return l10n.Errorf("%s could not create data volume %s (%s): %s", program, spec.volume, exit, stderr)
 	}
 	created, err := containerEngine(ctx, program, spec.runCommand(), containerQueryTimeout)
 	if err != nil {
 		return err
 	}
 	if !created.Status.Success() {
-		return containerFailure(program, &created, "%s could not create %s (%s): %s", spec.name)
+		exit, stderr := engineExit(&created)
+		return l10n.Errorf("%s could not create %s (%s): %s", program, spec.name, exit, stderr)
 	}
 	slog.Info("created the daemon container", "container", spec.name, "image", spec.image)
 	return nil
@@ -1081,7 +1089,8 @@ func execContainerDaemon(ctx context.Context, program string, spec *containerSpe
 		return err
 	}
 	if !output.Status.Success() {
-		return containerFailure(program, &output, "%s could not start mj daemon-run in %s (%s): %s", spec.name)
+		exit, stderr := engineExit(&output)
+		return l10n.Errorf("%s could not start mj daemon-run in %s (%s): %s", program, spec.name, exit, stderr)
 	}
 	return nil
 }

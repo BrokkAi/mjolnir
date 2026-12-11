@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // imageArgs are the arguments of `mj image`.
@@ -137,7 +138,7 @@ func collectImageRecipe(path *string) (string, map[string]string, error) {
 	}
 	resolved, err := core.Canonicalize(start)
 	if err != nil {
-		return "", nil, fmt.Errorf("resolve recipe path: %w", err)
+		return "", nil, l10n.Errorf("resolve recipe path: %w", err)
 	}
 	root := ""
 	for ancestor := resolved; ; ancestor = filepath.Dir(ancestor) {
@@ -146,7 +147,7 @@ func collectImageRecipe(path *string) (string, map[string]string, error) {
 			break
 		}
 		if filepath.Dir(ancestor) == ancestor {
-			return "", nil, errors.New("--path must be inside a repository")
+			return "", nil, l10n.Errorf("--path must be inside a repository")
 		}
 	}
 	files := map[string]string{}
@@ -155,12 +156,12 @@ func collectImageRecipe(path *string) (string, map[string]string, error) {
 		switch {
 		case err == nil:
 			if !utf8.Valid(text) {
-				return "", nil, fmt.Errorf("read recipe %s: stream did not contain valid UTF-8", name)
+				return "", nil, l10n.Errorf("read recipe %s: stream did not contain valid UTF-8", name)
 			}
 			files[name] = string(text)
 		case errors.Is(err, os.ErrNotExist):
 		default:
-			return "", nil, fmt.Errorf("read recipe %s: %w", name, err)
+			return "", nil, l10n.Errorf("read recipe %s: %w", name, err)
 		}
 	}
 	return root, files, nil
@@ -194,7 +195,7 @@ func runImage(ctx context.Context, args imageArgs) error {
 		return collected{path: root, files: files, err: err}
 	}).Join(ctx)
 	if err != nil {
-		return fmt.Errorf("join recipe collection: %w", err)
+		return l10n.Errorf("join recipe collection: %w", err)
 	}
 	if recipe.err != nil {
 		return recipe.err
@@ -237,14 +238,14 @@ func runImage(ctx context.Context, args imageArgs) error {
 					return err
 				}
 				if follow == nil {
-					return errors.New("image operation ended with the previous daemon")
+					return l10n.Errorf("image operation ended with the previous daemon")
 				}
 				offset = follow.NextOffset
 				if follow.Result != nil {
 					if follow.Result.Err != nil {
-						return errors.New("image build cancelled")
+						return l10n.Errorf("image build cancelled")
 					}
-					fmt.Fprintln(os.Stderr, "The image operation completed before cancellation.")
+					fmt.Fprintln(os.Stderr, l10n.T("The image operation completed before cancellation."))
 					return printImageResult(follow.Result.Ok, status)
 				}
 			}
@@ -269,7 +270,7 @@ func runImage(ctx context.Context, args imageArgs) error {
 					return err
 				}
 				if !sameDaemonInstance(next, api) {
-					fmt.Fprintln(os.Stderr, "The daemon was replaced; resubmitting this reproducible image operation once.")
+					fmt.Fprintln(os.Stderr, l10n.T("The daemon was replaced; resubmitting this reproducible image operation once."))
 					api = next
 					if started, err = api.imageStart(ctx, &request, status); err != nil {
 						return err
@@ -296,9 +297,9 @@ func runImage(ctx context.Context, args imageArgs) error {
 			if followErr != nil {
 				return followErr
 			}
-			return errors.New("unknown image operation on the current daemon; rerun mj image build")
+			return l10n.Errorf("unknown image operation on the current daemon; rerun mj image build")
 		}
-		fmt.Fprintln(os.Stderr, "The daemon was replaced; resubmitting this reproducible image operation once.")
+		fmt.Fprintln(os.Stderr, l10n.T("The daemon was replaced; resubmitting this reproducible image operation once."))
 		api = next
 		if started, err = api.imageStart(ctx, &request, status); err != nil {
 			return err

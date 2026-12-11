@@ -607,7 +607,7 @@ func storeU64(target **uint64, minimum uint64) func(string) error {
 			return err
 		}
 		if value < minimum {
-			return fmt.Errorf("%d is not in %d..%d", value, minimum, uint64(1<<64-1))
+			return l10n.Errorf("%d is not in %d..%d", value, minimum, uint64(1<<64-1))
 		}
 		*target = &value
 		return nil
@@ -630,20 +630,20 @@ func storeUsize(target **int) func(string) error {
 // `str::parse` reports.
 func parseRustUint(raw string, bits int) (uint64, error) {
 	if raw == "" {
-		return 0, errors.New("cannot parse integer from empty string")
+		return 0, l10n.Errorf("cannot parse integer from empty string")
 	}
 	digits := strings.TrimPrefix(raw, "+")
 	if digits == "" {
-		return 0, errors.New("invalid digit found in string")
+		return 0, l10n.Errorf("invalid digit found in string")
 	}
 	for _, r := range digits {
 		if r < '0' || r > '9' {
-			return 0, errors.New("invalid digit found in string")
+			return 0, l10n.Errorf("invalid digit found in string")
 		}
 	}
 	value, err := strconv.ParseUint(digits, 10, bits)
 	if err != nil {
-		return 0, errors.New("number too large to fit in target type")
+		return 0, l10n.Errorf("number too large to fit in target type")
 	}
 	return value, nil
 }
@@ -652,7 +652,7 @@ func parseRustUint(raw string, bits int) (uint64, error) {
 // reports for an i64.
 func parseRustInt(raw string) (int64, error) {
 	if raw == "" {
-		return 0, errors.New("cannot parse integer from empty string")
+		return 0, l10n.Errorf("cannot parse integer from empty string")
 	}
 	digits, negative := raw, false
 	switch raw[0] {
@@ -662,11 +662,11 @@ func parseRustInt(raw string) (int64, error) {
 		digits, negative = raw[1:], true
 	}
 	if digits == "" {
-		return 0, errors.New("invalid digit found in string")
+		return 0, l10n.Errorf("invalid digit found in string")
 	}
 	for _, r := range digits {
 		if r < '0' || r > '9' {
-			return 0, errors.New("invalid digit found in string")
+			return 0, l10n.Errorf("invalid digit found in string")
 		}
 	}
 	if negative {
@@ -675,9 +675,9 @@ func parseRustInt(raw string) (int64, error) {
 	value, err := strconv.ParseInt(digits, 10, 64)
 	if err != nil {
 		if negative {
-			return 0, errors.New("number too small to fit in target type")
+			return 0, l10n.Errorf("number too small to fit in target type")
 		}
-		return 0, errors.New("number too large to fit in target type")
+		return 0, l10n.Errorf("number too large to fit in target type")
 	}
 	return value, nil
 }
@@ -692,7 +692,7 @@ func storeU32(target **uint32, minimum int64) func(string) error {
 			return err
 		}
 		if value < minimum || value > math.MaxUint32 {
-			return fmt.Errorf("%d is not in %d..=%d", value, minimum, uint64(math.MaxUint32))
+			return l10n.Errorf("%d is not in %d..=%d", value, minimum, uint64(math.MaxUint32))
 		}
 		converted := uint32(value)
 		*target = &converted

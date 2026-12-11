@@ -205,6 +205,23 @@ func Normalize(path string) string {
 			kept = append(kept, component)
 		}
 	}
+	if runtime.GOOS == "windows" && !filepath.IsAbs(path) {
+		// A target path keeps POSIX separators on a Windows controller, as
+		// in Join: a cache directory on a Linux host must not come back as
+		// `/srv/mbx-cache\targets` (#1293).
+		normalized := ""
+		for _, component := range kept {
+			switch {
+			case component.kind == pathComponentRootDir:
+				normalized += "/"
+			case normalized != "" && !strings.HasSuffix(normalized, "/"):
+				normalized += "/" + component.text
+			default:
+				normalized += component.text
+			}
+		}
+		return normalized
+	}
 	normalized := ""
 	for _, component := range kept {
 		normalized = rustPathPush(normalized, component.text)

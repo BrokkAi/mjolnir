@@ -1262,3 +1262,35 @@ func TestDesynchronizedDetailUnreadableHistoryFlag(t *testing.T) {
 		t.Fatalf("flagged detail missing the flag: %s", flagged)
 	}
 }
+
+func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
+	if RelayProtocolVersion != 117 || RelayRetireFinishedKeysProtocol != 117 {
+		t.Fatalf("protocol version = %d, retirement gate = %d; want 117", RelayProtocolVersion, RelayRetireFinishedKeysProtocol)
+	}
+	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
+		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {
+			t.Fatalf("%T must be supported starting at protocol 117", request)
+		}
+	}
+}
+
+func TestFinishedPinPageWireRoundTrip(t *testing.T) {
+	request := RelayRequestListPinnedFinishedKeys{AfterKey: "subagent-finished-a"}
+	data, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := UnmarshalRelayRequestJSON(data)
+	if err != nil || decoded != request {
+		t.Fatalf("request %s => %#v: %v", data, decoded, err)
+	}
+	page := RelayResponsePayloadPinnedFinishedKeys{Pins: []FinishedKeyPin{{EventKey: "subagent-finished-b", PinID: "pin-123"}}, NextAfter: "subagent-finished-b"}
+	data, err = json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := UnmarshalRelayResponsePayloadJSON(data)
+	if err != nil || !reflect.DeepEqual(payload, page) {
+		t.Fatalf("page %s => %#v: %v", data, payload, err)
+	}
+}

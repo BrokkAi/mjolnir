@@ -74,7 +74,8 @@ func TestPodmanProbeDistinguishesStoppedContainerAndLivePlaceholder(t *testing.T
 		[]string{"run", "--detach", "--name", name, image, "sleep", "3600"}, containerPullTimeout)
 	check(t, err)
 	if !run.Status.Success() {
-		t.Fatalf("%v", containerFailure("podman", &run, "%s could not run test container (%s): %s"))
+		exit, stderr := engineExit(&run)
+		t.Fatalf("podman could not run test container (%s): %s", exit, stderr)
 	}
 	id := strings.TrimSpace(string(run.Stdout))
 
@@ -87,7 +88,8 @@ func TestPodmanProbeDistinguishesStoppedContainerAndLivePlaceholder(t *testing.T
 	cleanup, err := containerEngine(ctx, "podman", []string{"rm", "--force", id}, containerQueryTimeout)
 	check(t, err)
 	if !cleanup.Status.Success() {
-		t.Fatalf("%v", containerFailure("podman", &cleanup, "%s could not remove test container (%s): %s"))
+		exit, stderr := engineExit(&cleanup)
+		t.Fatalf("podman could not remove test container (%s): %s", exit, stderr)
 	}
 
 	check(t, resolveErr)
