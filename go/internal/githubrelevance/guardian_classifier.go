@@ -79,10 +79,12 @@ const (
 	guardianClassifierStateDormant guardianClassifierStateKind = iota
 	guardianClassifierStateLoading
 	guardianClassifierStateReady
+	guardianClassifierStateRetiring
 	guardianClassifierStateFailed
+	guardianClassifierStateStopped
 )
 
-// guardianClassifierState is State<E>: Ready holds engine, Failed retryAt.
+// Ready and Retiring hold the engine; Failed holds retryAt.
 type guardianClassifierState[E any] struct {
 	kind    guardianClassifierStateKind
 	engine  *E
@@ -105,13 +107,17 @@ func (m *guardianClassifierMachine[E]) request(wake chan struct{}) (string, bool
 	switch m.state.kind {
 	case guardianClassifierStateReady:
 		return "", true
-	case guardianClassifierStateLoading:
+	case guardianClassifierStateLoading, guardianClassifierStateRetiring:
 		return "loading", false
+	case guardianClassifierStateStopped:
+		return "stopped", false
 	case guardianClassifierStateFailed:
 		if time.Now().Before(m.state.retryAt) {
 			return "load failed", false
 		}
 	case guardianClassifierStateDormant:
+	default:
+		panic("unknown classifier state")
 	}
 	m.state = guardianClassifierState[E]{kind: guardianClassifierStateLoading}
 	notifyOne(wake)
@@ -121,6 +127,9 @@ func (m *guardianClassifierMachine[E]) request(wake chan struct{}) (string, bool
 // loaded records a load's outcome: engine when err is nil. The caller
 // holds mu.
 func (m *guardianClassifierMachine[E]) loaded(engine *E, err error) {
+	if m.state.kind != guardianClassifierStateLoading {
+		panic("classifier load without admission")
+	}
 	if err == nil {
 		m.failures = 0
 		m.state = guardianClassifierState[E]{kind: guardianClassifierStateReady, engine: engine}
@@ -241,15 +250,25 @@ func (c *GuardianClassifier) Classify(ctx context.Context, request *core.Guardia
 func runGuardianInference[E any](machine *guardianClassifierMachine[E], permit guardianPermit, engine *E, cancellation context.Context, provider sessionProvider, score, check func() (GuardianStage1Result, error), release, exclude func()) GuardianStage1Result {
 	defer func() {
 		machine.mu.Lock()
+		retiring := machine.state.kind == guardianClassifierStateRetiring && machine.state.engine == engine
 		detached := machine.state.engine != engine
-		if !detached {
+		if !retiring && !detached {
 			permit.release()
+			machine.mu.Unlock()
+			return
 		}
 		machine.mu.Unlock()
-		if detached {
-			release()
-			permit.release()
+		release()
+		machine.mu.Lock()
+		if retiring {
+			if cancellation.Err() != nil {
+				machine.state = guardianClassifierState[E]{kind: guardianClassifierStateStopped}
+			} else {
+				machine.state = guardianClassifierState[E]{kind: guardianClassifierStateFailed, retryAt: time.Now().Add(time.Second)}
+			}
 		}
+		permit.release()
+		machine.mu.Unlock()
 	}()
 	if cancellation.Err() != nil {
 		return GuardianStage1ResultUnavailable{Reason: "stopped"}
@@ -270,7 +289,7 @@ func runGuardianInference[E any](machine *guardianClassifierMachine[E], permit g
 			machine.mu.Lock()
 			retired := machine.state.kind == guardianClassifierStateReady && machine.state.engine == engine
 			if retired {
-				machine.state = guardianClassifierState[E]{kind: guardianClassifierStateFailed, retryAt: time.Now().Add(time.Second)}
+				machine.state = guardianClassifierState[E]{kind: guardianClassifierStateRetiring, engine: engine}
 				exclude()
 			}
 			machine.mu.Unlock()
@@ -380,17 +399,33 @@ func (c *GuardianClassifier) Shutdown(ctx context.Context) error {
 // releaseEngine drops the engine. Releasing native weights runs in the
 // session's cleanup, off the caller's goroutine.
 func (c *GuardianClassifier) releaseEngine() {
-	c.inner.machine.mu.Lock()
-	engine := c.inner.machine.state.engine
-	c.inner.machine.state = guardianClassifierState[guardianClassifierEngine]{kind: guardianClassifierStateDormant}
-	if engine != nil {
-		select {
-		case c.inner.permits <- struct{}{}:
-			go func() { defer guardianPermit{permits: c.inner.permits}.release(); engine.release() }()
-		default: // The running native task releases it after cancellation.
-		}
+	if engine := c.inner.machine.stop(c.inner.permits); engine != nil {
+		go func() { defer guardianPermit{permits: c.inner.permits}.release(); engine.release() }()
 	}
-	c.inner.machine.mu.Unlock()
+}
+
+// stop leaves a retiring engine with its permit holder. An idle ready engine
+// is returned with the permit held; a busy one remains the task's to release.
+func (m *guardianClassifierMachine[E]) stop(permits chan struct{}) *E {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch m.state.kind {
+	case guardianClassifierStateRetiring:
+		return nil
+	case guardianClassifierStateReady:
+		engine := m.state.engine
+		m.state = guardianClassifierState[E]{kind: guardianClassifierStateStopped}
+		select {
+		case permits <- struct{}{}:
+			return engine
+		default:
+			return nil
+		}
+	case guardianClassifierStateDormant, guardianClassifierStateLoading, guardianClassifierStateFailed, guardianClassifierStateStopped:
+		m.state = guardianClassifierState[E]{kind: guardianClassifierStateStopped}
+		return nil
+	}
+	panic("unknown classifier state")
 }
 
 // Drop is Rust's Drop for GuardianClassifier.

@@ -453,29 +453,101 @@ func TestWebGPUFailureAfterRequesterCancellation(t *testing.T) {
 
 func TestWebGPUFailureShutdownWins(t *testing.T) {
 	type fakeEngine struct{ releases int }
-	engine := &fakeEngine{}
-	machine := &guardianClassifierMachine[fakeEngine]{state: guardianClassifierState[fakeEngine]{kind: guardianClassifierStateReady, engine: engine}}
-	permits := make(chan struct{}, 1)
-	permits <- struct{}{}
-	started, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	excluded := false
-	go func() {
-		defer close(done)
-		runGuardianInference(machine, guardianPermit{permits}, engine, context.Background(), providerWebGPU,
-			func() (GuardianStage1Result, error) {
-				close(started)
-				<-resume
-				return nil, &wolfRunError{err: errors.New("run failed")}
-			},
-			func() (GuardianStage1Result, error) { return nil, errors.New("check failed") }, func() { engine.releases++ }, func() { excluded = true })
-	}()
-	<-started
-	machine.mu.Lock()
-	machine.state = guardianClassifierState[fakeEngine]{kind: guardianClassifierStateDormant}
-	machine.mu.Unlock()
-	close(resume)
-	<-done
-	if engine.releases != 1 || excluded || machine.state.kind != guardianClassifierStateDormant {
-		t.Fatal("shutdown did not own retirement")
+	t.Run("shutdown before check", func(t *testing.T) {
+		engine := &fakeEngine{}
+		machine := &guardianClassifierMachine[fakeEngine]{state: guardianClassifierState[fakeEngine]{kind: guardianClassifierStateReady, engine: engine}}
+		permits := make(chan struct{}, 1)
+		permits <- struct{}{}
+		started, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		excluded := false
+		go func() {
+			defer close(done)
+			runGuardianInference(machine, guardianPermit{permits}, engine, ctx, providerWebGPU,
+				func() (GuardianStage1Result, error) {
+					close(started)
+					<-resume
+					return nil, &wolfRunError{err: errors.New("run failed")}
+				},
+				func() (GuardianStage1Result, error) { return nil, errors.New("check failed") }, func() { engine.releases++ }, func() { excluded = true })
+		}()
+		<-started
+		cancel()
+		if machine.stop(permits) != nil {
+			t.Fatal("shutdown took a busy engine")
+		}
+		close(resume)
+		<-done
+		if engine.releases != 1 || excluded || machine.state.kind != guardianClassifierStateStopped {
+			t.Fatal("shutdown did not own retirement")
+		}
+	})
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("slow teardown shutdown=%v", shutdown), func(t *testing.T) {
+			engine := &fakeEngine{}
+			machine := &guardianClassifierMachine[fakeEngine]{state: guardianClassifierState[fakeEngine]{kind: guardianClassifierStateReady, engine: engine}}
+			permits := make(chan struct{}, 1)
+			permits <- struct{}{}
+			releasing, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			excluded := false
+			go func() {
+				defer close(done)
+				runGuardianInference(machine, guardianPermit{permits}, engine, ctx, providerWebGPU,
+					func() (GuardianStage1Result, error) { return nil, &wolfRunError{err: errors.New("run failed")} },
+					func() (GuardianStage1Result, error) { return nil, errors.New("check failed") },
+					func() { close(releasing); <-resume; engine.releases++ }, func() { excluded = true })
+			}()
+			<-releasing
+			time.Sleep(1100 * time.Millisecond)
+			wake := make(chan struct{}, 1)
+			machine.mu.Lock()
+			reason, ready := machine.request(wake)
+			state := machine.state.kind
+			machine.mu.Unlock()
+			if ready || reason != "loading" || state != guardianClassifierStateRetiring || len(wake) != 0 {
+				t.Fatal("teardown admitted a reload")
+			}
+			if shutdown {
+				cancel()
+				if machine.stop(permits) != nil {
+					t.Fatal("shutdown took a retiring engine")
+				}
+			}
+			close(resume)
+			<-done
+			if engine.releases != 1 || !excluded {
+				t.Fatal("GPU engine was not released once")
+			}
+			if shutdown {
+				if machine.state.kind != guardianClassifierStateStopped {
+					t.Fatal("shutdown resurrected the engine")
+				}
+				if _, ready := machine.request(wake); ready || len(wake) != 0 {
+					t.Fatal("shutdown admitted a reload")
+				}
+				return
+			}
+			if machine.state.kind != guardianClassifierStateFailed || time.Until(machine.state.retryAt) <= 0 {
+				t.Fatal("backoff did not start after release")
+			}
+			machine.state.retryAt = time.Now().Add(-time.Second)
+			if _, ready := machine.request(wake); ready || machine.state.kind != guardianClassifierStateLoading {
+				t.Fatal("CPU reload not admitted")
+			}
+			cpu := &fakeEngine{}
+			machine.loaded(cpu, nil)
+			owned := machine.stop(permits)
+			if owned != cpu {
+				t.Fatal("shutdown did not take idle CPU engine")
+			}
+			owned.releases++
+			guardianPermit{permits}.release()
+			if cpu.releases != 1 || engine.releases != 1 {
+				t.Fatal("engines not released exactly once")
+			}
+		})
 	}
 }
