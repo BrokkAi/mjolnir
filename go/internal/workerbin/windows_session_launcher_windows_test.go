@@ -46,7 +46,7 @@ func init() {
 	if err != nil {
 		os.Exit(2)
 	}
-	if strings.EqualFold(filepath.Base(executable), "gh.exe") {
+	if strings.EqualFold(filepath.Base(executable), "gh.exe") || strings.EqualFold(filepath.Base(executable), "git.exe") {
 		os.Exit(Main())
 	}
 	info, err := os.Stat(executable)
@@ -150,6 +150,24 @@ func TestWindowsGitLauncherBootstrapUsesCurrentWorkerAndPreservesArgv(t *testing
 	}
 	if got := readRecord(); got.Size != after.Size {
 		t.Fatalf("Git Bash ran wrong worker size %d, want %d", got.Size, after.Size)
+	}
+	git := filepath.Join(bin, "git.exe")
+	copyExecutable(git, nil)
+	status, err = core.RunInteractive(exec.Command(git, "worker", "windows-session-launcher", "alias argument"))
+	if err != nil || !status.Success() {
+		t.Fatalf("git alias bootstrap status=%v err=%v", status, err)
+	}
+	body, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record launcherBootstrapRecord
+	if err := json.Unmarshal(body, &record); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"worker", "windows-session-launcher", "git", git, "worker", "windows-session-launcher", "alias argument"}
+	if !reflect.DeepEqual(record.Args, want) {
+		t.Fatalf("git alias argv=%q, want %q", record.Args, want)
 	}
 }
 

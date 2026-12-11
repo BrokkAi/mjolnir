@@ -3529,7 +3529,7 @@ func prepareHarnessPrivate(
 				gitSetupHandoff.deliver(setup)
 			}
 		}()
-		install, err := sessionLauncherInstaller(stepCtx, root, setup)
+		install, err := sessionLauncherInstaller(stepCtx, root, config.WindowsWorkerStore, setup)
 		if err != nil {
 			return nil, err
 		}

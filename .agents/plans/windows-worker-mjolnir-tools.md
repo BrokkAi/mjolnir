@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Review fixes pass staging’s selected Windows store to the worker for local and SSH targets, and reserve launcher delegation for hel.exe so Git aliases keep their arguments.
+
 - [ ] (2026-12-11) Preparing store-pinned Windows launchers that delegate to the current root executable; native tests exercise bootstrap argv, promotion and pin cleanup. Live harness enforcement remains pending.
 - [ ] (2026-12-11) Fixed the shared seed consumer (#2019) to build the baseline from the private replica copy, so replacing the live seed cannot make the initial trees differ. Live memory proof remains pending.
 
@@ -50,6 +52,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): the daemon staging path is the owner of the worker store selection. Persist that target path in an optional Windows-only launch field; the worker resolves only a home-relative SSH path against its home. Released POSIX workers see no new field, and no Windows worker has shipped (#1799). If the field is absent, fail clearly; recovery refreshes the launch before restart. Local Windows recovery of a pre-field launch config depends on #2012. The launch config, staging and new test files are otherwise unassigned and included under the standing ownership rule.
 
 - Decision (parent, 2026-12-11): use the existing native launcher policy with store-owned generation pins and a stable bootstrap to the current root worker. Worker-side preparation invokes the existing Windows store subcommands directly; rejected generations use lock-free remove-pin, while removal of an accepted worker root removes its links. The launcher, launcher tests and narrow workerbin dispatch additions are otherwise unassigned and are included under the standing ownership rule.
 - Decision (parent, 2026-12-11): fix the shared POSIX and Windows seed consumer under #2019. The worker runtime memory files were otherwise unassigned and are changed under the standing ownership rule.

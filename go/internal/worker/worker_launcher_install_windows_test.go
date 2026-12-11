@@ -4,14 +4,18 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 	"golang.org/x/sys/windows"
 )
@@ -62,6 +66,14 @@ func init() {
 }
 
 func TestWindowsLauncherInstallerPinsAndRemovesGeneration(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ssh-home-relative", true: "local-data-layout"}[local], func(t *testing.T) {
+			testWindowsLauncherInstaller(t, local)
+		})
+	}
+}
+
+func testWindowsLauncherInstaller(t *testing.T, local bool) {
 	t.Setenv("MJ_TEST_GIT_PIN_HELPER", "1")
 	temp := core.ShortTempDir(t)
 	t.Setenv("USERPROFILE", temp)
@@ -88,7 +100,14 @@ func TestWindowsLauncherInstallerPinsAndRemovesGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root := filepath.Join(temp, "worker")
+	root := filepath.Join(temp, core.WindowsWorkerDataRoot(), "workers", "session")
+	storePath := filepath.Join(core.WindowsWorkerDataRoot(), "worker-binaries")
+	actualStore := filepath.Join(temp, storePath)
+	if local {
+		root = filepath.Join(temp, "data", "workers", "session")
+		storePath = filepath.Join(filepath.Dir(root), "worker-binaries")
+		actualStore = storePath
+	}
 	bin := filepath.Join(root, "harness-git-test space", "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
@@ -99,8 +118,7 @@ func TestWindowsLauncherInstallerPinsAndRemovesGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := filepath.Join(temp, core.WindowsWorkerDataRoot(), "worker-binaries")
-	entry := filepath.Join(store, digest, "hel.exe")
+	entry := filepath.Join(actualStore, digest, "hel.exe")
 	if err := os.MkdirAll(filepath.Dir(entry), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +138,38 @@ func TestWindowsLauncherInstallerPinsAndRemovesGeneration(t *testing.T) {
 	}
 	before := count()
 	setup := &gitSetup{path: filepath.Dir(bin)}
-	install, err := sessionLauncherInstaller(context.Background(), root, setup)
+	if _, err := sessionLauncherInstaller(context.Background(), root, "", setup); err == nil || !strings.Contains(err.Error(), "no store path") {
+		t.Fatalf("missing store did not report its cause: %v", err)
+	}
+	if !local {
+		// Recovery detects the old launch's different digest and writes the
+		// staging-selected SSH store before restarting the worker.
+		legacy := launchConfig(root)
+		launchFile := filepath.Join(root, "launch.json")
+		if err := legacy.Write(launchFile); err != nil {
+			t.Fatal(err)
+		}
+		updated := legacy
+		updated.WindowsWorkerStore = storePath
+		locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}, Workspace: `C:\workspace\` + legacy.SessionID}
+		plan, err := workerstaging.WorkerLaunchRefreshPlan(locator, legacy.SessionID, &updated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		executor := &launcherRecoveryExecutor{path: launchFile}
+		if err := sessionruntime.RefreshWorkerLaunchIfStale(executor, &plan); err != nil {
+			t.Fatal(err)
+		}
+		if !executor.replaced {
+			t.Fatal("stale launch was not refreshed")
+		}
+		refreshed, err := core.WorkerLaunchConfigRead(launchFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storePath = refreshed.WindowsWorkerStore
+	}
+	install, err := sessionLauncherInstaller(context.Background(), root, storePath, setup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +188,7 @@ func TestWindowsLauncherInstallerPinsAndRemovesGeneration(t *testing.T) {
 	}
 	t.Setenv("MJ_TEST_GIT_PIN_LOST_RESULT", "git.exe")
 	setup = &gitSetup{path: filepath.Dir(bin)}
-	install, err = sessionLauncherInstaller(context.Background(), root, setup)
+	install, err = sessionLauncherInstaller(context.Background(), root, storePath, setup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,4 +199,25 @@ func TestWindowsLauncherInstallerPinsAndRemovesGeneration(t *testing.T) {
 	if got := count(); got != before {
 		t.Fatalf("lost link result left pins: %d, want %d", got, before)
 	}
+}
+
+// launcherRecoveryExecutor maps the SSH digest and private write in a recovery
+// plan onto one local file, so the real refresh decision sees stale bytes.
+type launcherRecoveryExecutor struct {
+	core.ProcessExecutor
+	path     string
+	replaced bool
+}
+
+func (e *launcherRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if data, ok := command.SensitiveStdin(); ok {
+		e.replaced = true
+		return core.CommandOutput{}, os.WriteFile(e.path, data, 0o600)
+	}
+	data, err := os.ReadFile(e.path)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	digest := sha256.Sum256(data)
+	return core.CommandOutput{Stdout: []byte(fmt.Sprintf("%x\n", digest))}, nil
 }

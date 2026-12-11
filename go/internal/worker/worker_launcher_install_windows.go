@@ -36,13 +36,21 @@ func runWindowsLauncherStore(ctx context.Context, worker string, arguments ...st
 	return output.Stdout, nil
 }
 
-func sessionLauncherInstaller(ctx context.Context, workerRoot string, setup *gitSetup) (launcherInstaller, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("locate Windows worker store: %w", err)
+func sessionLauncherInstaller(ctx context.Context, workerRoot, store string, setup *gitSetup) (launcherInstaller, error) {
+	if store == "" {
+		return nil, errors.New("Windows worker launch has no store path")
+	}
+	if !filepath.IsAbs(store) {
+		if !filepath.IsLocal(store) {
+			return nil, errors.New("invalid home-relative Windows worker store path")
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("locate Windows worker store: %w", err)
+		}
+		store = filepath.Join(home, store)
 	}
 	worker := filepath.Join(workerRoot, "hel.exe")
-	store := filepath.Join(home, core.WindowsWorkerDataRoot(), "worker-binaries")
 	output, err := runWindowsLauncherStore(ctx, worker, "--operation", "digest", "--root", worker)
 	if err != nil {
 		return nil, fmt.Errorf("hash worker for session launchers: %w", err)

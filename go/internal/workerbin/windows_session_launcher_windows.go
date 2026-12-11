@@ -17,7 +17,8 @@ import (
 // This protocol must stay usable by launchers pinned by older generations:
 // the old image forwards its name, path and native argv to the current root.
 func windowsSessionLauncherEntry(args []string) (int, bool) {
-	if len(args) >= 3 && args[1] == "worker" && args[2] == "windows-session-launcher" {
+	name, isLauncher := worker.LauncherName(args[0])
+	if !isLauncher && strings.EqualFold(filepath.Base(args[0]), "hel.exe") && len(args) >= 3 && args[1] == "worker" && args[2] == "windows-session-launcher" {
 		if len(args) < 5 {
 			return reportMainError(errors.New("session launcher requires a name and executable path")), true
 		}
@@ -27,8 +28,7 @@ func windowsSessionLauncherEntry(args []string) (int, bool) {
 		}
 		return worker.RunLauncherAt(name, args[4], args[5:]), true
 	}
-	name, ok := worker.LauncherName(args[0])
-	if !ok {
+	if !isLauncher {
 		return 0, false
 	}
 	self, err := os.Executable()

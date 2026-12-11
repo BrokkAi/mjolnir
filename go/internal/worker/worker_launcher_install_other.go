@@ -4,6 +4,6 @@ package worker
 
 import "context"
 
-func sessionLauncherInstaller(_ context.Context, _ string, _ *gitSetup) (launcherInstaller, error) {
+func sessionLauncherInstaller(_ context.Context, _ string, _ string, _ *gitSetup) (launcherInstaller, error) {
 	return installLaunchers, nil
 }
