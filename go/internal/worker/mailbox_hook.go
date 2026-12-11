@@ -394,8 +394,11 @@ func mailboxHookAcknowledge(socket string, leaseID string, deadline time.Time, c
 
 // mailboxHookSendRequest sends one relay request over the worker's control
 // socket and returns its payload, all within deadline. The connect and the
-// request-and-reply round trip are timed into connectUs and rpcUs. Workers
+// request-and-reply round trip are timed into connectUs and rpcUs.
 func mailboxHookSendRequest(socket string, request core.RelayRequest, deadline time.Time, connectUs, rpcUs **int64) (core.RelayResponsePayload, error) {
+	if !workerIntegrationRegistrationsReady() {
+		return nil, errors.New("mailbox integration is not yet available on Windows workers")
+	}
 	requestID, err := core.NewSessionID()
 	if err != nil {
 		return nil, err

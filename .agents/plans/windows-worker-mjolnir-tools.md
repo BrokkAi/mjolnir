@@ -23,7 +23,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Surprises & Discoveries
 
-- Observation: Windows local authentication timeouts must retain their underlying error so mailbox timing records identify them as timeouts; native tests cover both authentication and response timeouts.
+- Observation: Windows local authentication timeouts must retain their underlying error so mailbox timing records identify them as timeouts; native transport tests cover authentication timeouts and the hook timing test covers response timeouts.
 
 - Observation: Windows UNC, verbatim and device prefixes imply a root even without a trailing separator. The native path test covers both spellings. Symlink fixtures skip only when Windows reports the specific missing symlink privilege.
 
@@ -39,6 +39,9 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision: gate mailbox requests on Windows until Milestone 2 proves a unique message reaches the pinned harness (Claude at a tool boundary and Codex at turn end). Hooks fail open, while mailbox-request reports the refusal.
+  Date/Author: 2026-12-10, user after the round 6 check-in.
 
 - Decision: ship the transport and path work as a clean subset with Windows integrations gated until Milestone 2 supplies Windows registrations. Windows path comparison is case-insensitive; per-directory Windows case sensitivity is a stated limitation tracked by #1969.
   Reconsideration pending: folded path comparisons also affect Git sandbox authorization in case-sensitive directories; do not ship them until the user decides.

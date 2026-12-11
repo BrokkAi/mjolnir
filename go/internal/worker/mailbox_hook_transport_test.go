@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +41,13 @@ func mailboxListen(t *testing.T, socket string) *mailboxTestListener {
 		t.Fatal(err)
 	}
 	return &mailboxTestListener{listener, guard}
+}
+
+func requireMailboxIntegration(t *testing.T) {
+	t.Helper()
+	if !workerIntegrationRegistrationsReady() {
+		t.Skip("Windows mailbox integration is gated until milestone 2")
+	}
 }
 
 // mailboxHookServe answers one request per payload on listener, in order, as
@@ -107,6 +113,7 @@ func mailboxHookTimingRecord(t *testing.T, root string) map[string]any {
 }
 
 func TestMailboxHookTimingDeadlineAndJSONOutput(t *testing.T) {
+	requireMailboxIntegration(t)
 	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener := mailboxListen(t, socket)
@@ -156,6 +163,7 @@ func TestMailboxHookTimingDeadlineAndJSONOutput(t *testing.T) {
 }
 
 func TestMailboxHookTimingDeliveredAndAcknowledged(t *testing.T) {
+	requireMailboxIntegration(t)
 	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener := mailboxListen(t, socket)
@@ -200,6 +208,7 @@ func TestMailboxHookTimingDeliveredAndAcknowledged(t *testing.T) {
 }
 
 func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
+	requireMailboxIntegration(t)
 	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener := mailboxListen(t, socket)
@@ -256,51 +265,10 @@ func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
 	if record["total_us"].(float64) < float64(timeout.Microseconds()) {
 		t.Fatalf("total_us %v below the timeout", record["total_us"])
 	}
-	if runtime.GOOS == "windows" {
-		t.Run("authentication timeout", func(t *testing.T) {
-			root := core.ShortTempDir(t)
-			socket := filepath.Join(root, "control.sock")
-			listener := mailboxListen(t, socket)
-			defer listener.Close()
-			if err := listener.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-				t.Fatal(err)
-			}
-			release := make(chan struct{})
-			served := make(chan error, 1)
-			go func() {
-				pending, err := listener.listener.AcceptPending()
-				if err != nil {
-					served <- err
-					return
-				}
-				defer pending.Close()
-				<-release
-				served <- nil
-			}()
-			var output bytes.Buffer
-			err := mailboxHookRunWithTimeout(socket, "PostToolBatch", HookOutputFormatStandard, strings.NewReader("{}"), &output, 5*time.Second)
-			close(release)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := <-served; err != nil {
-				t.Fatal(err)
-			}
-			if output.String() != "{}\n" {
-				t.Fatalf("output = %q", output.String())
-			}
-			record := mailboxHookTimingRecord(t, root)
-			if record["outcome"] != "timeout" {
-				t.Fatalf("outcome = %v", record["outcome"])
-			}
-			if record["drain_connect_us"] == nil || record["drain_rpc_us"] != nil {
-				t.Fatalf("timing = %v", record)
-			}
-		})
-	}
 }
 
 func TestMailboxHookSlowInputAndOutputDoNotConsumeRPCDeadlines(t *testing.T) {
+	requireMailboxIntegration(t)
 	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener := mailboxListen(t, socket)
@@ -406,6 +374,7 @@ func (s *slowOutput) Write(buffer []byte) (int, error) {
 
 // Hard-won: eab4bed08: macOS inherited nonblocking mode on the fake Stop socket.
 func TestMailboxHookAntigravityStopObservesMainConversationAndStaysPassive(t *testing.T) {
+	requireMailboxIntegration(t)
 	socket := filepath.Join(core.ShortTempDir(t), "control.sock")
 	listener := mailboxListen(t, socket)
 	unix := listener
