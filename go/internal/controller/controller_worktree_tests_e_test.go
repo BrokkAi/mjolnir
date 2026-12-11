@@ -192,7 +192,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 	if !ok {
 		t.Fatal("a Windows target has no direct checkout notice")
 	}
-	for _, lacking := range []string{"selected checkout", "pre-push review gate", "Git sandbox", "Mjolnir tools", "end of a turn", "starting sub-agents with report folders", "Codex Git sandbox enforcement on Windows has not been verified"} {
+	for _, lacking := range []string{"selected checkout", "Git sandbox", "Mjolnir tools", "end of a turn", "starting sub-agents with report folders", "Codex Git sandbox enforcement on Windows has not been verified"} {
 		if !strings.Contains(notice, lacking) {
 			t.Fatalf("%s: %s", lacking, notice)
 		}

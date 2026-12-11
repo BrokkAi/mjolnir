@@ -9179,7 +9179,6 @@ func runtimeRelayAwait[T any](t *testing.T, task *core.JoinHandle[T]) {
 }
 
 func TestPushGateStartupAndEnvironmentFollowHarnessAndPrimaryOwnership(t *testing.T) {
-	skipOnWindows(t, windowsLacksReviewGate)
 	for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMuse} {
 		temp := t.TempDir()
 		repository := gitRepository(t, temp)
@@ -9235,7 +9234,6 @@ func TestPushGateStartupAndEnvironmentFollowHarnessAndPrimaryOwnership(t *testin
 }
 
 func TestAnOwningOrchestratorPinsTheStartAndInstallsThePushGate(t *testing.T) {
-	skipOnWindows(t, windowsLacksReviewGate)
 	temp := t.TempDir()
 	repository := gitRepository(t, temp)
 	launch := launchConfig("/test/profile")
@@ -9281,7 +9279,6 @@ func TestAnOwningOrchestratorPinsTheStartAndInstallsThePushGate(t *testing.T) {
 }
 
 func TestPushGateStartupReportsARefusedHookInstallOnce(t *testing.T) {
-	skipOnWindows(t, windowsLacksReviewGate)
 	temp := t.TempDir()
 	repository := gitRepository(t, temp)
 	hooks := filepath.Join(repository, ".git/hooks")

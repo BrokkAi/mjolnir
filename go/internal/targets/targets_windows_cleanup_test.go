@@ -71,3 +71,44 @@ func TestWindowsCloseUsesExactOwnedPathsThroughStore(t *testing.T) {
 		t.Fatalf("missing retry guidance: %v", err)
 	}
 }
+
+func TestWindowsBorrowedCleanupUsesOnlyOwnedPathsThroughStore(t *testing.T) {
+	locator := windowsLocator()
+	child := windowsWorkerSession
+	locator.WorkerID = &child
+	locator.Workspace = `.local\share\hel\workspaces\parent-session`
+	root, err := core.WorkerRoot(locator, windowsWorkerSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BorrowedWorkerCleanupPlan(locator, windowsWorkerSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := &windowsCleanupFixture{}
+	if _, err := plan.Execute(&testExecutor{}, fixture); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"windows-cleanup", "--root", root, "--stop", "--path", root, "--path", sessionProfileRoot(locator, windowsWorkerSession)}
+	if !reflect.DeepEqual(fixture.args, want) {
+		t.Fatalf("args = %#v, want %#v", fixture.args, want)
+	}
+	stopped, err := StoppedBorrowedWorkerCleanupPlan(stoppedWindowsWorker{locator: locator, root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stopped.Execute(&testExecutor{}, fixture); err != nil {
+		t.Fatal(err)
+	}
+	stoppedWant := append(append([]string{}, want[:3]...), want[4:]...)
+	if !reflect.DeepEqual(fixture.args, stoppedWant) {
+		t.Fatalf("stopped args = %#v, want %#v", fixture.args, stoppedWant)
+	}
+	if _, err := plan.CommandsWithoutStaging(); err == nil {
+		t.Fatal("cleanup bypassed the read-only store runner")
+	}
+	fixture.err = fmt.Errorf("pinned helper unavailable")
+	if _, err := plan.Execute(&testExecutor{}, fixture); err == nil || !strings.Contains(err.Error(), "pinned helper unavailable") {
+		t.Fatalf("missing helper error = %v", err)
+	}
+}

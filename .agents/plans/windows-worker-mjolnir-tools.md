@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [x] (2026-12-11) Windows SSH borrowed-worker cleanup uses the typed cleanup plan and the read-only pinned worker, targeting only the child worker and profile. On minastirith, an unreviewed push of e8caf682 was refused, request_review returned clean, and the same commit pushed to the disposable bare remote; the reviewer worker, profile and report paths were absent afterwards. The isolated daemon was stopped and its PID exited.
+
 - [x] (2026-12-11) Windows review preparation uses the shared Git long-path arguments; native gate-startup tests cover long session-start refs.
 
 - [ ] (2026-12-11) Windows-to-POSIX fetch translates the source path at the daemon boundary, retains the original in the response, and uses the existing worker arguments.
@@ -133,6 +135,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): route Windows SSH borrowed-child cleanup through the existing typed cleanup plan and read-only pinned-store runner. Stop the child before deleting only its worker and profile roots; never touch the parent checkout or upload during cleanup. This extends the target-operations cleanup-plan owner.
 
 - Decision (2026-12-11): review preparation uses checkpoint.HostGitArguments like other host Git operations. Native Windows startup tests found that Git cannot create the long session-start refs under an ordinary profile path unless core.longpaths is enabled. The shared helper owns that setting; checkpoint/archive_git.go and its test helper are supporting changes not assigned to another Windows track.
 
