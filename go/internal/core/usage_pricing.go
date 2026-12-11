@@ -167,7 +167,7 @@ func Rates(model string) ([4]uint64, bool) {
 		return [4]uint64{100, 500, 4, 0}, true
 	case "muse-ember-1.1":
 		return [4]uint64{70, 350, 2, 0}, true
-	case "muse-spark-1.2", "muse-spark-1.3":
+	case "muse-spark-1.1", "muse-spark-1.2", "muse-spark-1.3":
 		return [4]uint64{1250, 4250, 150, 0}, true
 	case "muse-spark-1.2-contributor", "muse-spark-1.3-contributor":
 		return [4]uint64{100, 200, 2, 0}, true
