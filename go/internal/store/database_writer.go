@@ -604,20 +604,22 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 
 // submitPromptHistory appends one prompt-history operation to the writer's
 // single FIFO prompt queue so async prompt submissions and synchronous
-// prompt/draft writes always commit in exact enqueue order.
-func submitPromptHistory(ctx context.Context, item queuedPromptHistory) (bool, error) {
+// prompt/draft writes always commit in exact enqueue order. Like every other
+// write it refuses when no writer is installed, before startup or after
+// shutdown.
+func submitPromptHistory(ctx context.Context, label string, item queuedPromptHistory) error {
 	slot := databaseWriterSlot()
 	slot.mu.Lock()
 	writer := slot.writer
 	if writer == nil {
 		slot.mu.Unlock()
-		return false, nil
+		return errDatabaseWriterUnavailable(label)
 	}
 	writer.promptHistoryMu.Lock()
 	if writer.promptHistoryClosed {
 		writer.promptHistoryMu.Unlock()
 		slot.mu.Unlock()
-		return true, errors.New("database writer stopped")
+		return errors.New("database writer stopped")
 	}
 	writer.promptHistoryQueue = append(writer.promptHistoryQueue, item)
 	select {
@@ -627,20 +629,20 @@ func submitPromptHistory(ctx context.Context, item queuedPromptHistory) (bool, e
 	writer.promptHistoryMu.Unlock()
 	slot.mu.Unlock()
 	if item.done == nil {
-		return true, nil
+		return nil
 	}
 	select {
 	case err := <-item.done:
-		return true, err
+		return err
 	case <-writer.stopped:
 		select {
 		case err := <-item.done:
-			return true, err
+			return err
 		default:
-			return true, errors.New("database writer stopped")
+			return errors.New("database writer stopped")
 		}
 	case <-ctx.Done():
-		return true, ctx.Err()
+		return ctx.Err()
 	}
 }
 
@@ -649,29 +651,22 @@ func EnqueueUserPrompt(sessionID, commandID, text string) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	handled, err := submitPromptHistory(context.Background(), queuedPromptHistory{
+	err := submitPromptHistory(context.Background(), "record_user_prompt", queuedPromptHistory{
 		sessionID: sessionID,
 		commandID: commandID,
 		text:      text,
 	})
-	if handled {
-		if err != nil {
-			slog.Warn("prompt history could not be stored", "session_id", sessionID, "error", err)
-		}
-		return
-	}
-	if err := recordUserPromptTo(DatabasePath(), sessionID, commandID, text); err != nil {
+	if err != nil {
 		slog.Warn("prompt history could not be stored", "session_id", sessionID, "error", err)
 	}
 }
 
 // FlushUserPrompts waits for prompts accepted before this call.
 func FlushUserPrompts(ctx context.Context) error {
-	_, err := submitPromptHistory(ctx, queuedPromptHistory{
+	return submitPromptHistory(ctx, "flush_user_prompts", queuedPromptHistory{
 		flushOnly: true,
 		done:      make(chan error, 1),
 	})
-	return err
 }
 
 // writerSchemaState refuses incompatible stores, rollback, and unreadable
@@ -708,10 +703,15 @@ func submitDatabaseWrite[T any](label string, operation func(conn *Connection) (
 	if writer != nil {
 		return DatabaseWriterExecute(writer, label, operation)
 	}
-	// There is one way to write, and this is not it. In production the
-	// daemon installs the writer after ControllerStoreGuard establishes
-	// exclusivity, and it is the only process that writes; a caller reaching
-	// here has no exclusivity and would be competing with whatever does.
 	var zero T
-	return zero, fmt.Errorf("database writer is not available for operation %s", label)
+	return zero, errDatabaseWriterUnavailable(label)
+}
+
+// errDatabaseWriterUnavailable refuses a write made with no installed writer.
+// There is one way to write, and this is not it. In production the daemon
+// installs the writer after ControllerStoreGuard establishes exclusivity, and
+// it is the only process that writes; a caller reaching here has no
+// exclusivity and would be competing with whatever does.
+func errDatabaseWriterUnavailable(label string) error {
+	return fmt.Errorf("database writer is not available for operation %s", label)
 }

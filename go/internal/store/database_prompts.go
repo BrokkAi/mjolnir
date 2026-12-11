@@ -20,15 +20,12 @@ func RecordUserPrompt(sessionID, commandID, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	if handled, err := submitPromptHistory(context.Background(), queuedPromptHistory{
+	return submitPromptHistory(context.Background(), "record_user_prompt", queuedPromptHistory{
 		sessionID: sessionID,
 		commandID: commandID,
 		text:      text,
 		done:      make(chan error, 1),
-	}); handled {
-		return err
-	}
-	return recordUserPromptTo(DatabasePath(), sessionID, commandID, text)
+	})
 }
 
 func recordUserPromptTo(path, sessionID, commandID, text string) error {
@@ -67,16 +64,13 @@ func RecordAbandonedPrompt(sessionID, bundleID, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	if handled, err := submitPromptHistory(context.Background(), queuedPromptHistory{
+	return submitPromptHistory(context.Background(), "record_abandoned_prompt", queuedPromptHistory{
 		sessionID: sessionID,
 		bundleID:  bundleID,
 		text:      text,
 		abandoned: true,
 		done:      make(chan error, 1),
-	}); handled {
-		return err
-	}
-	return recordPromptTextTo(DatabasePath(), sessionID, bundleID, nil, text)
+	})
 }
 
 // recordPromptTextTo stores text as one of the session's prompts. A prompt

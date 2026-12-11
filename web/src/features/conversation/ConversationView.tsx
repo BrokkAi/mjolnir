@@ -145,6 +145,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
     prependVersion: cached?.olderPrepends ?? 0,
+    historyEpoch: cached?.historyEpoch ?? 0,
     latestSeq: cached?.latestSeq ?? 0,
     streaming: streamingKey,
     canMarkRead: sessionCanMarkRead(session),

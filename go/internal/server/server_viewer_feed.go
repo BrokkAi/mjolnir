@@ -712,18 +712,6 @@ func parseCursor(text string) *wiretypes.RuntimeCursor {
 	return &wiretypes.RuntimeCursor{Incarnation: incarnation, Sequence: parsed}
 }
 
-func changedMetadata(previous, current *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Object, error) {
-	before, err := wireMetadata(previous, serverTimeMs)
-	if err != nil {
-		return nil, err
-	}
-	after, err := wireMetadata(current, serverTimeMs)
-	if err != nil {
-		return nil, err
-	}
-	return compareMetadata(before, after), nil
-}
-
 func compareMetadata(before, after jsonvalue.Object) jsonvalue.Object {
 	changed := jsonvalue.Object{}
 	for _, key := range metadataFields {

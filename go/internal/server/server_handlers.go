@@ -194,6 +194,8 @@ func childKey(scope string, row *ViewerSession) childCursor {
 		rank = 5
 	case core.SessionAttentionInactive:
 		rank = 6
+	case core.SessionAttentionUnknown:
+		// Ranked last, like a value this build does not recognize.
 	}
 	var stamp int64
 	if row.LastMessageAtMs != nil {

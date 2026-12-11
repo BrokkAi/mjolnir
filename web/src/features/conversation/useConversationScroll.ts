@@ -35,6 +35,12 @@ export interface ConversationScrollOptions {
    * messages adds rows above the rendered ones.
    */
   prependVersion: number;
+  /**
+   * The transcript's `historyEpoch`: it advances whenever the stored-history
+   * window is replaced, which is never a prepend even if it lands together
+   * with one.
+   */
+  historyEpoch: number;
   /** Newest transcript sequence, for the read receipt. */
   latestSeq: number;
   /** Key of the assistant reply still being written, or `null`. */
@@ -86,6 +92,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     hasLoaded,
     contentVersion,
     prependVersion,
+    historyEpoch,
     latestSeq,
     streaming,
     canMarkRead,
@@ -127,6 +134,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   const snappedSession = useRef<string | null>(null);
   const previousContent = useRef(contentVersion);
   const previousPrepends = useRef(prependVersion);
+  const previousEpoch = useRef(historyEpoch);
   const previousHeight = useRef(0);
   const previousTop = useRef(0);
   const lastObservedContentHeight = useRef(0);
@@ -289,13 +297,16 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   }, [enabled, hasLoaded, sessionId, scheduleFollow, update]);
 
   // Prepend anchoring: the store reports earlier rows added above the
-  // viewport. Only an increase counts, so a recreated cache (back at zero)
-  // never anchors. The layout effect runs synchronously after the DOM commit and
+  // viewport. Only an increase within the same history window counts, so a
+  // recreated cache (back at zero) or a replaced window never anchors. The layout effect runs synchronously after the DOM commit and
   // before paint, so restoring the delta cannot produce a visible jump.
   useLayoutEffect(() => {
     const element = scrollerRef.current;
     // The first load of a session is snapped to the end, not anchored.
-    const prepended = prependVersion > previousPrepends.current && snappedSession.current === sessionId;
+    const prepended =
+      prependVersion > previousPrepends.current &&
+      historyEpoch === previousEpoch.current &&
+      snappedSession.current === sessionId;
     if (element) {
       if (prepended) {
         element.scrollTop = previousTop.current + (element.scrollHeight - previousHeight.current);
@@ -304,6 +315,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
       previousTop.current = element.scrollTop;
     }
     previousPrepends.current = prependVersion;
+    previousEpoch.current = historyEpoch;
   });
 
   // A read receipt is a courtesy, not a correctness path: debounce it while

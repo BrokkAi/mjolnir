@@ -39,6 +39,7 @@ function Harness({ apiRef, ...options }: HarnessProps) {
     hasLoaded: true,
     contentVersion: 'v1',
     prependVersion: 0,
+    historyEpoch: 0,
     latestSeq: 0,
     streaming: null,
     canMarkRead: false,
@@ -204,7 +205,7 @@ describe('useConversationScroll', () => {
     expect(apiRef.current?.paused).toBe(true);
   });
 
-  it('compensates the viewport synchronously when earlier history is prepended, not on appends, replacements or a recreated cache', () => {
+  it('compensates the viewport synchronously when earlier history is prepended, not on appends, replacements (even batched with a prepend) or a recreated cache', () => {
     const apiRef: { current: ConversationScroll | null } = { current: null };
     const geometry = { scrollHeight: 1000, clientHeight: 500 };
     const { rerender } = render(<Harness apiRef={apiRef} prependVersion={0} contentVersion="v1" />);
@@ -231,6 +232,17 @@ describe('useConversationScroll', () => {
     geometry.scrollHeight = 900;
     rerender(<Harness apiRef={apiRef} prependVersion={0} contentVersion="v3" />);
     expect(scroller.scrollTop).toBe(400);
+
+    // An earlier page and a window replacement landing in one render: the
+    // replaced window is not a prepend.
+    geometry.scrollHeight = 1200;
+    rerender(<Harness apiRef={apiRef} prependVersion={1} historyEpoch={1} contentVersion="v4" />);
+    expect(scroller.scrollTop).toBe(400);
+
+    // A later earlier page within that window anchors again.
+    geometry.scrollHeight = 1400;
+    rerender(<Harness apiRef={apiRef} prependVersion={2} historyEpoch={1} contentVersion="v4" />);
+    expect(scroller.scrollTop).toBe(600);
   });
 
   it('anchors a prepend to where the reader is now when they scrolled while earlier history loaded', () => {
@@ -315,6 +327,7 @@ describe('useConversationScroll', () => {
         hasLoaded: true,
         contentVersion: 'v1',
         prependVersion: 0,
+    historyEpoch: 0,
         latestSeq: 0,
         streaming: null,
         canMarkRead: false,

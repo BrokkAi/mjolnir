@@ -100,7 +100,9 @@ func TestPromptWriterQueueAndPersistentConnection(t *testing.T) {
 	case <-returned:
 	case <-time.After(time.Second):
 		close(release)
-		<-done
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
 		t.Fatal("enqueue blocked behind the writer")
 	}
 	close(release)
@@ -110,6 +112,17 @@ func TestPromptWriterQueueAndPersistentConnection(t *testing.T) {
 	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-1"))), []string{"second", "first"})
 	EnqueueUserPrompt("session-1", "cmd-3", "shutdown")
 	dtOK(t, owner.Shutdown())
+	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-1"))), []string{"shutdown", "second", "first"})
+
+	// With no writer installed, prompt history is refused like every other
+	// write instead of opening the database directly.
+	if err := RecordUserPrompt("session-1", "cmd-4", "after shutdown"); err == nil {
+		t.Fatal("RecordUserPrompt wrote without a writer")
+	}
+	if err := RecordAbandonedPrompt("session-1", "project-1", "draft after shutdown"); err == nil {
+		t.Fatal("RecordAbandonedPrompt wrote without a writer")
+	}
+	EnqueueUserPrompt("session-1", "cmd-5", "queued after shutdown")
 	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-1"))), []string{"shutdown", "second", "first"})
 }
 
@@ -170,8 +183,11 @@ func TestPromptQueuePreservesOrderWithAbandonedPrompts(t *testing.T) {
 			go func() { draftDone <- RecordAbandonedPrompt("session-1", "project-1", draft) }()
 			if !waitQueueLen(owner.Writer(), 2) {
 				close(release)
-				<-heldDone
-				<-draftDone
+				for _, err := range []error{<-heldDone, <-draftDone} {
+					if err != nil {
+						t.Error(err)
+					}
+				}
 				t.Fatal("abandoned prompt was not queued")
 			}
 			close(release)
@@ -210,8 +226,11 @@ func TestPromptQueuePreservesOrderWithAbandonedPrompts(t *testing.T) {
 			go func() { draftDone <- RecordAbandonedPrompt("session-1", "project-1", draft) }()
 			if !waitQueueLen(owner.Writer(), 1) {
 				close(release)
-				<-heldDone
-				<-draftDone
+				for _, err := range []error{<-heldDone, <-draftDone} {
+					if err != nil {
+						t.Error(err)
+					}
+				}
 				t.Fatal("earlier abandoned prompt was not queued")
 			}
 			EnqueueUserPrompt("session-1", "cmd-1", "same text")
