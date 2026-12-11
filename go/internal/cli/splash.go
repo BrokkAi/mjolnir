@@ -125,7 +125,7 @@ func isInterrupt(event tea.Msg) bool {
 // ioctl fails.)
 func terminalColumns() (int, error) {
 	if tty, err := os.Open("/dev/tty"); err == nil {
-		defer tty.Close()
+		defer tty.Close() //nolint:errcheck // read-only handle
 		width, _, err := term.GetSize(tty.Fd())
 		return width, err
 	}

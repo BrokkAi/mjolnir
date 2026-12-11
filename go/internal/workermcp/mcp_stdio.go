@@ -123,7 +123,7 @@ func Serve(reader io.Reader, writer io.Writer, server MCPServer) error {
 		// Closing the reader is Rust's drop of the line iterator, which ends
 		// the loop on every path, the early returns included.
 		if closer, ok := reader.(io.Closer); ok {
-			defer closer.Close()
+			defer closer.Close() //nolint:errcheck // read-only handle
 		}
 		for {
 			line, ok, err := mcpReadLine(lines)

@@ -617,7 +617,7 @@ func readLogin(ctx context.Context, home string) (museLogin, error) {
 		}
 		return museLogin{}, errors.New("Muse credentials are unavailable")
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	contents, err := io.ReadAll(io.LimitReader(file, core.MaxCredentialBytes+1))
 	if err != nil {
 		return museLogin{}, errors.New("Muse credentials are unavailable")

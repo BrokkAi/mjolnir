@@ -44,7 +44,7 @@ func WriteSessionFileFromReader(root, relative string, reader io.Reader, expecte
 	if confined == nil {
 		return 0, SessionExportErrorFailed{errors.New("session workspace disappeared")}
 	}
-	defer confined.Close()
+	defer confined.Close() //nolint:errcheck // directory handle: closing it cannot lose data
 	// The destination is validated: every component is a plain name.
 	var names []string
 	for _, component := range archivePathComponents(relative) {
@@ -58,7 +58,7 @@ func WriteSessionFileFromReader(root, relative string, reader io.Reader, expecte
 	if err != nil {
 		return 0, refuse(err)
 	}
-	defer directory.Close()
+	defer directory.Close() //nolint:errcheck // directory handle: closing it cannot lose data
 	publish := core.PublishCreateNew
 	if overwrite {
 		publish = core.PublishReplace

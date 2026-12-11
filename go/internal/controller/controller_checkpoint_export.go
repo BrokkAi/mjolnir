@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -118,6 +119,14 @@ func (s *ScratchCheckout) Close() error {
 		return nil
 	}
 	return os.RemoveAll(s.directory)
+}
+
+// discard is Close for an owner that cannot return its error. Nothing sweeps
+// the system temporary directory, so a checkout left behind is logged.
+func (s *ScratchCheckout) discard() {
+	if err := s.Close(); err != nil {
+		slog.Warn("could not remove a scratch export checkout; it stays on disk", "path", s.directory, "error", err.Error())
+	}
 }
 
 // Verify the session's stored checkpoint and restore its primary repository
@@ -291,7 +300,7 @@ func ExportCheckpointPatch(record *core.SessionRecord, executor core.CommandExec
 	if err != nil {
 		return CheckpointPatch{}, err
 	}
-	defer scratch.Close()
+	defer scratch.discard()
 	patch, err := patchFromScratch(&scratch, executor)
 	if err != nil {
 		return CheckpointPatch{}, exportFailed(err)
@@ -381,7 +390,7 @@ func ExportCheckpointBundle(record *core.SessionRecord, executor core.CommandExe
 	if err != nil {
 		return CheckpointBundle{}, err
 	}
-	defer scratch.Close()
+	defer scratch.discard()
 	// The refs the session saved, in the name order of Rust's BTreeMap. An
 	// empty selection is still a selection: it bundles nothing but HEAD.
 	selectedRefs := []string{}
@@ -435,7 +444,7 @@ func storedBundle(checkpointArg *verifiedCheckpoint, executor core.CommandExecut
 	if err != nil {
 		return CheckpointBundle{}, exportFailed(err)
 	}
-	defer reader.Close()
+	defer reader.Close() //nolint:errcheck // read-only handle
 	var data bytes.Buffer
 	if err := reader.CopyPayloadUnless(descriptor, &data, executor.CancellationRequested); err != nil {
 		return CheckpointBundle{}, exportFailed(fmt.Errorf("read the checkpoint's committed bundle: %w", err))

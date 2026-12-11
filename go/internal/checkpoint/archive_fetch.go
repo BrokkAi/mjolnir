@@ -173,7 +173,7 @@ func (p *FetchedPath) LocalPath(temp, session string) (string, error) {
 func FetchedPathFromFile(kind FetchedKind, path string, file *os.File) (*FetchedPath, error) {
 	info, err := file.Stat()
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, fmt.Errorf("inspect fetched payload: %w", err)
 	}
 	return &FetchedPath{Kind: kind, Path: path, payload: file, length: uint64(info.Size())}, nil
@@ -183,7 +183,7 @@ func FetchedPathFromFile(kind FetchedKind, path string, file *os.File) (*Fetched
 // ownership of file, closing it on failure.
 func FetchedPathFromReader(kind FetchedKind, path string, reader io.Reader, file *os.File) (*FetchedPath, error) {
 	if _, err := io.Copy(file, reader); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, fmt.Errorf("spool fetched payload: %w", err)
 	}
 	return FetchedPathFromFile(kind, path, file)
@@ -233,7 +233,7 @@ func FetchedPathStore(kind FetchedKind, source, temp, session string, expected u
 	if err != nil {
 		return SavedFetch{}, fmt.Errorf("open fetch destination lock: %w", err)
 	}
-	defer lockFile.Close()
+	defer lockFile.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	if err := fetchLockExclusive(lockFile); err != nil {
 		return SavedFetch{}, fmt.Errorf("lock fetch destination: %w", err)
 	}
@@ -264,9 +264,12 @@ func FetchedPathStore(kind FetchedKind, source, temp, session string, expected u
 	file := staged.file
 	staged.file = nil
 	err = file.Sync()
-	file.Close()
+	closeErr := file.Close()
 	if err != nil {
 		return SavedFetch{}, fmt.Errorf("sync fetched payload: %w", err)
+	}
+	if closeErr != nil {
+		return SavedFetch{}, fmt.Errorf("close fetched payload: %w", closeErr)
 	}
 	if err := os.Rename(staged.path, path); err != nil {
 		return SavedFetch{}, fmt.Errorf("publish fetched payload: %w", err)
@@ -309,7 +312,7 @@ func (p *FetchedPath) WriteTo(writer io.Writer) (int64, error) {
 func FetchedPathReadFrom(file *os.File) (*FetchedPath, error) {
 	fetched, err := fetchedPathReadFrom(file)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 	}
 	return fetched, err
 }
@@ -373,7 +376,7 @@ type stagedFetch struct {
 // drop is Rust's Drop for StagedFetch.
 func (s *stagedFetch) drop() {
 	if s.file != nil {
-		s.file.Close()
+		s.file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		s.file = nil
 	}
 	if err := os.Remove(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -418,7 +421,7 @@ func FetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 	if err != nil {
 		// The payload file was handed over; a failed fetch releases it, as
 		// Rust drops it.
-		payload.Close()
+		payload.Close() //nolint:errcheck // already failing; the earlier error is reported
 	}
 	return fetched, err
 }
@@ -492,7 +495,7 @@ func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 			return nil, SessionExportErrorFailed{fmt.Errorf("open %s: %w", display, err)}
 		}
 		_, err = io.Copy(payload, file)
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		if err != nil {
 			return nil, SessionExportErrorFailed{fmt.Errorf("read %s: %w", display, err)}
 		}
@@ -950,7 +953,7 @@ func zipDirectory(directory string, output io.Writer) error {
 				return SessionExportErrorFailed{fmt.Errorf("open %s: %w", path, err)}
 			}
 			_, err = io.Copy(content, file)
-			file.Close()
+			file.Close() //nolint:errcheck // read-only handle
 			if err != nil {
 				return SessionExportErrorFailed{fmt.Errorf("archive %s: %w", path, err)}
 			}

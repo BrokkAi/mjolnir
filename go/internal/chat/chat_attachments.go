@@ -661,7 +661,7 @@ func readPath(path string, limit int, limitName string) ([]byte, *AttachmentFail
 	if err != nil {
 		return nil, ioError("open attachment %s: %s", err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil {
 		return nil, ioError("read attachment %s: %s", err)

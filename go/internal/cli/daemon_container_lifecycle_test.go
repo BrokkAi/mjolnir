@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 // Port of the container_tests module of the tests in mj-cli/src/daemon.rs.
 
 package cli

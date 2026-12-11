@@ -1686,7 +1686,7 @@ func spawnImportedSessionApply(
 			// The staged archive lives until the apply ends (Rust: the
 			// success's TempDir drops with the async block).
 			if imported.archiveDirectory != "" {
-				defer os.RemoveAll(imported.archiveDirectory)
+				defer core.RemoveAllLeftover(imported.archiveDirectory, core.LeftoverScratch)
 			}
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (importedDashboardSessionApply, error) {
 				published, err := api.SessionRecordWithVerdict(ctx, imported.sessionID)

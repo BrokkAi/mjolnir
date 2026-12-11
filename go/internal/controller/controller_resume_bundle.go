@@ -274,7 +274,7 @@ func conversionCheckpoint(previousArchive string, snapshot checkpoint.Repository
 	if err != nil {
 		return core.CheckpointMetadata{}, err
 	}
-	defer payloadReader.Close()
+	defer payloadReader.Close() //nolint:errcheck // read-only handle
 	var nativeArtifacts []core.NativeArtifact
 	for index := range previous.Manifest.Payloads {
 		descriptor := &previous.Manifest.Payloads[index]

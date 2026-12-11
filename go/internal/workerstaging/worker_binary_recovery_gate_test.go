@@ -19,7 +19,7 @@ func TestWindowsWorkerLinkDoesNotRunSeparateCollection(t *testing.T) {
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
 		case "verify shared Mjolnir worker":
-			return core.CommandOutput{Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		case "link shared Mjolnir worker":
 			return core.CommandOutput{}, nil
 		default:

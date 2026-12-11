@@ -415,7 +415,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	// The project's identity also keys the shared tool cache and names the
 	// Claude project directory, so it is worked out for every session. Only
 	// the memory launch config below depends on the session's choice.
-	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, workerWorkspace.ParentWorktree, pinnedMemoryKey)
+	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, backend, workerWorkspace.ParentWorktree, pinnedMemoryKey)
 	if err != nil {
 		return fail(err)
 	}
@@ -424,7 +424,11 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	if err != nil {
 		return fail(err)
 	}
-	historySocket := core.Join(sessionWorkerRoot, "control.sock")
+	historyOS := core.SshHostOsPosix
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		historyOS = core.SshHostOsWindows
+	}
+	historySocket := core.JoinForSSH(historyOS, sessionWorkerRoot, "control.sock")
 	projectMemory.HistorySocket = &historySocket
 	if cache := target.ToolCache; cache != nil {
 		workerRoot, err := core.WorkerRoot(backend, sessionID)
@@ -510,7 +514,15 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		copied.RepositoryRoots = maps.Clone(memory.RepositoryRoots)
 		launchMemory = &copied
 	}
+	var windowsWorkerStore string
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		windowsWorkerStore, err = StoreRoot(backend, sessionID)
+		if err != nil {
+			return fail(err)
+		}
+	}
 	launch := core.WorkerLaunchConfig{
+		WindowsWorkerStore:    windowsWorkerStore,
 		CPUAccounting:         backend.CPUAccounting(),
 		NoGithubCredentials:   session.NoGithubCredentials,
 		Oracle:                false,

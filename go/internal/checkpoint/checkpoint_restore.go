@@ -266,7 +266,7 @@ func RestoreCheckpointWithNotices(spec *CheckpointRestoreSpec, git GitCommandRun
 	if err != nil {
 		return nil, err
 	}
-	defer payloadReader.Close()
+	defer payloadReader.Close() //nolint:errcheck // read-only handle
 	// Deserialize and validate the schema-2 canonical projection before any
 	// repository, relay, or native-session state can be mutated.
 	canonicalSession, err := archive.CanonicalSession()
@@ -522,7 +522,7 @@ func RestoreMissingParentCheckpoint(spec *CheckpointRestoreSpec, nativeState Nat
 	if err != nil {
 		return ParentRecoveryOutcome{}, err
 	}
-	defer payloadReader.Close()
+	defer payloadReader.Close() //nolint:errcheck // read-only handle
 	canonical, err := archive.CanonicalSession()
 	if err != nil {
 		return ParentRecoveryOutcome{}, err
@@ -603,8 +603,8 @@ func restoreMissingParentRelay(root string, seed *core.RestoredRelaySeed) (bool,
 	persisted := false
 	defer func() {
 		if !persisted {
-			temporary.Close()
-			os.Remove(temporary.Name())
+			temporary.Close() //nolint:errcheck // closed and checked on the success path
+			core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		}
 	}()
 	if _, err := temporary.Write(body); err != nil {
@@ -626,7 +626,7 @@ func restoreMissingParentRelay(root string, seed *core.RestoredRelaySeed) (bool,
 			return false, err
 		}
 		err = directory.Sync()
-		directory.Close()
+		directory.Close() //nolint:errcheck // directory handle: closing it cannot lose data
 		if err != nil {
 			return false, err
 		}
@@ -709,7 +709,7 @@ func restoreSqliteFamily(archive *VerifiedArchive, payloadReader *CheckpointPayl
 	if err != nil {
 		return false, err
 	}
-	defer os.RemoveAll(scratch)
+	defer core.RemoveAllLeftover(scratch, core.LeftoverScratch)
 	copyPayload := func(descriptor *core.PayloadDescriptor) func(*os.File) (struct{}, error) {
 		return func(file *os.File) (struct{}, error) {
 			return struct{}{}, payloadReader.CopyPayload(descriptor, file)
@@ -752,7 +752,7 @@ func restoreSqliteFamily(archive *VerifiedArchive, payloadReader *CheckpointPayl
 		if err != nil {
 			return err
 		}
-		defer source.Close()
+		defer source.Close() //nolint:errcheck // read-only handle
 		_, err = io.Copy(file, source)
 		return err
 	}
@@ -1054,8 +1054,8 @@ func (s *SpooledWorkspaceSnapshot) Snapshot() WorkspaceSnapshot {
 // Close removes the spooled pack, as dropping Rust's NamedTempFile does.
 func (s *SpooledWorkspaceSnapshot) Close() {
 	if s.pack != nil {
-		s.pack.Close()
-		os.Remove(s.pack.Name())
+		s.pack.Close() //nolint:errcheck // scratch file removed right after; its contents are not kept
+		core.RemoveLeftover(s.pack.Name(), core.LeftoverScratch)
 		s.pack = nil
 	}
 }
@@ -1101,7 +1101,7 @@ func SpoolOriginDeltaSnapshotUnless(archivePath string, manifest *core.ArchiveMa
 			return nil, err
 		}
 		err = reader.CopyPayloadUnless(descriptor, temporary, cancelled)
-		reader.Close()
+		reader.Close() //nolint:errcheck // read-only handle
 		if err != nil {
 			spooled.Close()
 			return nil, fmt.Errorf("stream origin delta pack payload: %w", err)
@@ -1616,7 +1616,7 @@ func rewriteDshNativeLogCwd(data []byte, nativeSessionID string, targetCwd strin
 	if err != nil {
 		return nil, err
 	}
-	defer encoder.Close()
+	defer encoder.Close() //nolint:errcheck // EncodeAll only: the encoder has no stream to finish
 	rewritten := encoder.EncodeAll(encoded, nil)
 	return encoder.EncodeAll(rest, rewritten), nil
 }
@@ -1836,8 +1836,8 @@ func publishMissingPrivateFile(path string, mode uint32, write func(*os.File) er
 	}
 	// Rust's NamedTempFile removes the staged copy unless it was published.
 	defer func() {
-		temporary.Close()
-		os.Remove(temporary.Name())
+		temporary.Close() //nolint:errcheck // closed and checked on the success path
+		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 	}()
 	if err := write(temporary); err != nil {
 		return false, err
@@ -1848,6 +1848,9 @@ func publishMissingPrivateFile(path string, mode uint32, write func(*os.File) er
 		}
 	}
 	if err := temporary.Sync(); err != nil {
+		return false, err
+	}
+	if err := temporary.Close(); err != nil {
 		return false, err
 	}
 	// Publishing links the staged copy under its name, which fails rather

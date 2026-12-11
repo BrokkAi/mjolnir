@@ -368,7 +368,6 @@
       "one": " (%d turno iniciado sem relatório de conclusão)",
       "other": " (%d turnos iniciados sem relatório de conclusão)"
     },
-    " A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.": " Uma máquina Windows não executa sessões por conta própria, então não tem um destino localhost; execute-as em um contêiner ou em um host SSH.",
     " AFK ": " Ausente ",
     " Access ": " Acesso ",
     " Apply container settings and restart? ": " Aplicar as configurações do contêiner e reiniciar? ",
@@ -4325,8 +4324,8 @@
     "mj go needs an interactive terminal": "mj go precisa de um terminal interativo",
     "mj go selects its workspace from the folder; omit --workspace": "mj go escolhe o espaço de trabalho pela pasta; omita --workspace",
     "mj new needs more than it was given. Pass:\n  %s": "mj new precisa de mais do que recebeu. Informe:\n  %s",
-    "mj new: there is no target named %q.%s Pass --target with one of: %s": "mj new: não existe nenhum destino chamado %q.%s Passe --target com um de: %s",
-    "mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).": "mj new: não existe nenhum destino chamado %q.%s Esta instância não tem destinos (veja `mj hosts`).",
+    "mj new: there is no target named %q. Pass --target with one of: %s": "mj new: não existe nenhum destino chamado %q. Passe --target com um de: %s",
+    "mj new: there is no target named %q. This instance has no targets (see `mj hosts`).": "mj new: não existe nenhum destino chamado %q. Esta instância não tem destinos (veja `mj hosts`).",
     "mj simple needs an enabled agent profile; add one in Settings → Agent Profiles and enable it first": "mj simple precisa de um perfil de agente ativado; adicione um em Configurações → Perfis de agente e ative-o primeiro",
     "mj simple needs an interactive terminal": "mj simple precisa de um terminal interativo",
     "mj simple requires `%s` to be a local bare target": "mj simple exige que `%s` seja um destino bare local",

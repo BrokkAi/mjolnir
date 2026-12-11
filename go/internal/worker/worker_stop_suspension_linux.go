@@ -40,7 +40,7 @@ func signalVerified(expected *processEntry, signalNumber syscall.Signal, stillOw
 	if err != nil {
 		return disappeared(err)
 	}
-	defer unix.Close(descriptor)
+	defer unix.Close(descriptor) //nolint:errcheck // pidfd: closing it cannot lose data
 	entry, found, err := processTableLookup(expected.pid)
 	if err != nil {
 		return err

@@ -163,18 +163,18 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 	}
 	stderr, stderrWriter, err := os.Pipe()
 	if err != nil {
-		stdout.Close()
-		stdoutWriter.Close()
+		stdout.Close()       //nolint:errcheck // pipe end: closing it cannot lose data
+		stdoutWriter.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		abandon()
 		return nil, err
 	}
 	child.Stdout, child.Stderr = stdoutWriter, stderrWriter
 	err = core.SpawnChild(child)
-	stdoutWriter.Close()
-	stderrWriter.Close()
+	stdoutWriter.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+	stderrWriter.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	if err != nil {
-		stdout.Close()
-		stderr.Close()
+		stdout.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+		stderr.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		abandon()
 		return nil, err
 	}
@@ -205,8 +205,8 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 		var closeOnce sync.Once
 		closeReads := func() {
 			closeOnce.Do(func() {
-				stdout.Close()
-				stderr.Close()
+				stdout.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+				stderr.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 			})
 		}
 		defer closeReads()

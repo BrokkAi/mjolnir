@@ -560,6 +560,7 @@ var goPackageCrates = map[string]string{
 	"internal/workermcp":        "mj_worker_mcp",
 	"internal/workerreview":     "mj_worker_review",
 	"internal/workerstaging":    "mj_worker_staging",
+	"internal/workerstore":      "mj_worker_staging",
 }
 
 // goPackageCrate is the Rust crate a Go function's package ports, from the
