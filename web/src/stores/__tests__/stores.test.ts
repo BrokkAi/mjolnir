@@ -286,7 +286,7 @@ describe('session store: snapshot and stream frames', () => {
     release();
   });
 
-  it('keeps a session missing and reports its Retry when that 404 raced a stream update', async () => {
+  it.each([404, 500])('keeps a session missing and reports its Retry when that %d raced a stream update', async status => {
     sessions().applySnapshot(snapshot([], { sequence: 1 }));
     const release = retainSessionDetail('s1');
     let reads = 0;
@@ -300,12 +300,13 @@ describe('session store: snapshot and stream frames', () => {
     const retry = sessions().ensureSessionDetail('s1', { force: true });
     await vi.waitFor(() => expect(answer).toBeDefined());
     sessions().applyFrame(delta(1, 2, { sessions: [['s1', summaryRow('s1')]] }));
-    answer?.(jsonResponse({ error: 'still gone' }, { status: 404 }));
-    await expect(retry).rejects.toThrow('still gone');
+    answer?.(jsonResponse({ error: 'still failing' }, { status }));
+    await expect(retry).rejects.toThrow('still failing');
+    // Still missing, so nothing reads it again until the next Retry.
     expect(sessions().missingSessions.s1).toBe(true);
     expect(sessions().missingEpoch).toBe(missingEpoch);
     expect(sessions().details.s1?.retry).toBeUndefined();
-    expect(selectDetailError(sessions(), 's1')).toBe('still gone');
+    expect(selectDetailError(sessions(), 's1')).toBe('still failing');
     release();
   });
 

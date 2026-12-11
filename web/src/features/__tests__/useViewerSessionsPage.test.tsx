@@ -47,7 +47,7 @@ it('retries a failed second page and deduplicates rows by id', async () => {
   expect(pageTwoAttempts).toBe(2);
 });
 
-it('keeps a failed Load more reported when an unrelated 404 refreshes the list', async () => {
+it('keeps a failed Load more reported through list refreshes, including one that fails', async () => {
   useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
   let pageTwoAttempts = 0;
   let firstPageReads = 0;
@@ -57,7 +57,8 @@ it('keeps a failed Load more reported when an unrelated 404 refreshes the list',
       const cursor = new URL(url, 'http://localhost').searchParams.get('cursor');
       if (!cursor) {
         firstPageReads += 1;
-        // The refresh moves the page boundary: the first page now ends at another row.
+        if (firstPageReads === 2) return jsonResponse({ error: 'refresh failed' }, { status: 500 });
+        // The later refresh moves the page boundary: the first page now ends at another row.
         return jsonResponse({ sessions: [liveRow('a')], total: 2, has_more: true, next_cursor: firstPageReads === 1 ? 'old-boundary' : 'new-boundary' });
       }
       cursors.push(cursor);
@@ -70,11 +71,13 @@ it('keeps a failed Load more reported when an unrelated 404 refreshes the list',
   await waitFor(() => expect(result.current.hasMore).toBe(true));
   act(() => result.current.loadMore());
   await waitFor(() => expect(result.current.error).toBe('failed'));
-  // Another session going missing refreshes every list, but only pages that loaded are re-read:
-  // the page that failed stays reported, with Retry.
+  // Another session going missing refreshes every list, and that refresh fails: it is reported first.
   await act(async () => { await useSessionStore.getState().ensureSessionDetail('other').catch(() => {}); });
-  await waitFor(() => expect(firstPageReads).toBe(2));
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  await waitFor(() => expect(result.current.error).toBe('refresh failed'));
+  // Only pages that loaded are re-read, so once the refresh succeeds the failed page is reported again.
+  act(() => result.current.retry());
+  await waitFor(() => expect(firstPageReads).toBe(3));
+  await waitFor(() => expect(result.current.loading).toBe(false));
   expect(result.current.error).toBe('failed');
   act(() => result.current.retry());
   await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['a', 'b']));

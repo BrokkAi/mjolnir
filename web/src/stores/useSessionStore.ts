@@ -254,8 +254,11 @@ function cancelDetailRetry(id: string): void {
   if (useSessionStore.getState().details[id]?.retry !== undefined) setDetailRetry(id, undefined);
 }
 
+// A confirmed-missing session is read again only on request (Retry), never by a timer; marking a
+// session missing also cancels its pending timer (`putDetail`).
 function scheduleDetailRetry(id: string): void {
-  if (useSessionStore.getState().details[id]?.retry !== undefined) return;
+  const state = useSessionStore.getState();
+  if (state.missingSessions[id] || state.details[id]?.retry !== undefined) return;
   const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
     if (useSessionStore.getState().details[id]?.retry !== timer) return;
     setDetailRetry(id, undefined);
@@ -727,8 +730,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         if (!authoritative()) return;
         // The caller always learns how its read failed. If the session changed meanwhile, the
         // failure may describe the older state: a 404 then marks nothing missing (only a 404 for
-        // the current state may) and leaves any existing mark, since a missing session is read
-        // again only on request; any other failure is read again after a backoff.
+        // the current state may) and leaves any existing mark; any other failure is read again
+        // after a backoff, unless the session is missing (see `scheduleDetailRetry`).
         const raced = get().details[id]?.epoch !== epoch;
         const notFound = error instanceof ApiError && error.status === 404;
         if (notFound && !raced) {

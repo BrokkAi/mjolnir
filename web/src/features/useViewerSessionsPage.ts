@@ -16,14 +16,16 @@ export interface ViewerSessionsPageState {
   refresh: () => void;
 }
 
+// `error` is the failure of the read that loads the list (the first read or a refresh), and
+// `moreError` that of Load more. Each read clears and sets only its own, so neither hides the other.
 type PageData = Omit<ViewerSessionsPageState, 'loadMore' | 'retry' | 'refresh'> & {
   queryKey: string;
   nextCursor?: string;
-  failedCursor?: string;
+  moreError: string;
 };
 // One shared empty list, so an empty or not-yet-loaded page keeps its identity across renders.
 const NO_ROWS: SessionRow[] = [];
-const emptyPage = (queryKey = '', loading = false): PageData => ({ queryKey, rows: NO_ROWS, total: 0, loading, error: '', hasMore: false });
+const emptyPage = (queryKey = '', loading = false): PageData => ({ queryKey, rows: NO_ROWS, total: 0, loading, error: '', moreError: '', hasMore: false });
 
 export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, options?: { enabled?: boolean; limit?: number }): ViewerSessionsPageState {
   // Confirmed-missing sessions the stream does not hold; the stream's own sessions always stay.
@@ -64,7 +66,6 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
   const previousKey = useRef<string | undefined>(undefined);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
   const pagesLoaded = useRef(1);
-  const failedReplay = useRef(false);
   const pendingRefresh = useRef(false);
   const observedScopeEpoch = useRef(scopeEpoch);
 
@@ -73,8 +74,7 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
     active.current = true;
     setPage(previous => {
       const base = previous.queryKey === key ? previous : emptyPage(key);
-      // A refresh keeps a failed Load more on screen; any other read starts clean.
-      return { ...base, loading: true, error: replay && base.failedCursor !== undefined ? base.error : '' };
+      return { ...base, loading: true, ...(cursor ? { moreError: '' } : { error: '' }) };
     });
     const run = async () => {
       let next = cursor;
@@ -91,7 +91,6 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
       if (!result || request.signal.aborted || generation.current !== currentGeneration) return;
       if (cursor && !replay) pagesLoaded.current++;
       if (replay) pagesLoaded.current = fetched;
-      failedReplay.current = false;
       setPage(previous => {
         const seen = new Set<string>();
         const rows = (cursor && !replay ? [...previous.rows, ...accumulated] : accumulated).filter(row => {
@@ -99,21 +98,19 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
           seen.add(row.id);
           return true;
         });
-        // A refresh re-reads only pages that loaded; a Load more that failed stays reported until it
-        // is retried or the query changes. It was a request for the page after the loaded ones, so
-        // Retry resumes from the refreshed boundary, and nothing is left to retry without more pages.
-        const keepFailure = replay && previous.queryKey === key && previous.failedCursor !== undefined && result.has_more;
+        const kept = previous.queryKey === key ? previous : emptyPage(key);
+        // A refresh re-reads only pages that loaded, so a failed Load more stays reported until it is
+        // retried, unless the refreshed list has no further page to ask for.
         return {
           queryKey: key, rows, total: result.total, loading: false, hasMore: result.has_more, nextCursor: result.next_cursor,
-          error: keepFailure ? previous.error : '',
-          failedCursor: keepFailure ? result.next_cursor : undefined,
+          error: cursor ? kept.error : '',
+          moreError: cursor || !result.has_more ? '' : kept.moreError,
         };
       });
     };
     void run().catch(error => {
       if (request.signal.aborted || generation.current !== currentGeneration) return;
-      failedReplay.current = replay;
-      setPage(previous => ({ ...(previous.queryKey === key ? previous : emptyPage(key)), loading: false, error: describeError(error), failedCursor: cursor }));
+      setPage(previous => ({ ...(previous.queryKey === key ? previous : emptyPage(key)), loading: false, [cursor ? 'moreError' : 'error']: describeError(error) }));
     }).finally(() => {
       if (request.signal.aborted || generation.current !== currentGeneration) return;
       active.current = false;
@@ -134,14 +131,12 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
     previousKey.current = key;
     if (!enabled || !params) {
       pagesLoaded.current = 1;
-      failedReplay.current = false;
       controller.current = null;
       setPage(emptyPage(key, false));
       return;
     }
     if (changed) {
       pagesLoaded.current = 1;
-      failedReplay.current = false;
       setPage(emptyPage(key, true));
     }
     const request = new AbortController();
@@ -173,11 +168,14 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
     if (!request || request.signal.aborted || active.current || current.loading || current.queryKey !== key || !current.nextCursor) return;
     fetchPage(current.nextCursor, request, generation.current);
   }, [fetchPage, key]);
+  // Retry the list's own read first; a failed Load more asks for the page after the loaded ones.
   const retry = useCallback(() => {
     const request = controller.current;
-    if (!request || request.signal.aborted || active.current || pageRef.current.loading) return;
-    fetchPage(pageRef.current.failedCursor, request, generation.current, failedReplay.current);
-  }, [fetchPage]);
+    const current = pageRef.current;
+    if (!request || request.signal.aborted || active.current || current.loading || current.queryKey !== key) return;
+    if (current.error) fetchPage(undefined, request, generation.current, true);
+    else if (current.moreError && current.nextCursor) fetchPage(current.nextCursor, request, generation.current);
+  }, [fetchPage, key]);
   const refresh = useCallback(() => setRefreshEpoch(value => value + 1), []);
   const visible = page.queryKey === key ? page : emptyPage(key, enabled);
   // Keep the page's own array unless a confirmed-missing session has to leave it, so callers' memoization holds.
@@ -185,5 +183,5 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
     const kept = visible.rows.filter(row => !hidden.has(row.id));
     return kept.length === visible.rows.length ? visible.rows : kept;
   }, [visible.rows, hidden]);
-  return { rows, total: Math.max(0, visible.total - (visible.rows.length - rows.length)), loading: visible.loading, error: visible.error, hasMore: visible.hasMore, loadMore, retry, refresh };
+  return { rows, total: Math.max(0, visible.total - (visible.rows.length - rows.length)), loading: visible.loading, error: visible.error || visible.moreError, hasMore: visible.hasMore, loadMore, retry, refresh };
 }
