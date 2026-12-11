@@ -1380,17 +1380,13 @@ func observeQuestion(t *testing.T, host TurnReviewHost, child, message string) {
 	}
 }
 
-// restoreBusyGroup is a group restored from the store with one busy child per
-// role, as a new daemon finds it. It returns once every child has been
-// started.
-func restoreBusyGroup(t *testing.T, manager *fakeManager, environment *fakeEnvironment, count int, notStarted ...string) (TurnReviewHost, []string) {
-	return restoreBusyGroupWithRetry(t, manager, environment, count, 0, notStarted...)
-}
-
 func fastReviewHost(control sessionruntime.SessionManagerControl, config ReviewConfigSource, environment ReviewEnvironment) TurnReviewHost {
 	return spawnInNotifying(control, config, environment, func() {}, func() {}, 50*time.Millisecond)
 }
 
+// restoreBusyGroupWithRetry is a group restored from the store with one busy
+// child per role, as a new daemon finds it, on a host that waits delay between
+// retries. It returns once every child has been started.
 func restoreBusyGroupWithRetry(t *testing.T, manager *fakeManager, environment *fakeEnvironment, count int, delay time.Duration, notStarted ...string) (TurnReviewHost, []string) {
 	t.Helper()
 	driver, _ := newTestDriver("restored-group", count)
