@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -281,6 +282,8 @@ type viewerFeed struct {
 	// decisionCardsSent is whether this client has been caught up on the open
 	// Decision Cards; until it has, changes to them mean nothing to it.
 	decisionCardsSent bool
+	// language words what the daemon says in this feed: the notices.
+	language l10n.Localizer
 }
 
 type viewerFeedCapture struct {
@@ -375,7 +378,7 @@ func (f *viewerFeed) write(views BrowserViews, reconnect *wiretypes.RuntimeCurso
 		return err
 	}
 
-	body, err := wireSnapshot(current, &cursor, core.EpochMillis())
+	body, err := wireSnapshot(current, &cursor, core.EpochMillis(), f.language)
 	if err != nil {
 		return err
 	}
@@ -524,7 +527,7 @@ func (f *viewerFeed) delta(
 	cardsChanged bool,
 ) ([]encodedFrame, bool, error) {
 	now := core.EpochMillis()
-	metadata, err := changedMetadata(previous, current, now)
+	metadata, err := changedMetadata(previous, current, now, f.language)
 	if err != nil {
 		return nil, false, err
 	}
@@ -592,7 +595,7 @@ func (f *viewerFeed) delta(
 		return []encodedFrame{{id: cursorText(cursor), data: string(data)}}, false, nil
 	}
 
-	body, err := wireSnapshot(current, &cursor, now)
+	body, err := wireSnapshot(current, &cursor, now, f.language)
 	if err != nil {
 		return nil, false, err
 	}
@@ -643,12 +646,12 @@ func parseCursor(text string) *wiretypes.RuntimeCursor {
 	return &wiretypes.RuntimeCursor{Incarnation: incarnation, Sequence: parsed}
 }
 
-func changedMetadata(previous, current *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Object, error) {
-	before, err := wireMetadata(previous, serverTimeMs)
+func changedMetadata(previous, current *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
+	before, err := wireMetadata(previous, serverTimeMs, language)
 	if err != nil {
 		return nil, err
 	}
-	after, err := wireMetadata(current, serverTimeMs)
+	after, err := wireMetadata(current, serverTimeMs, language)
 	if err != nil {
 		return nil, err
 	}

@@ -14,14 +14,22 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/9f349803de056c639c9da6c792711633/recon.md`, not checked in); plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/dba2eb3b72e9353b7820ed909f8a6de9/windows-tools-review.md` of that session's clone).
-- [ ] Milestone 1: one local transport on every platform for the MCP stdio client, the history client, the mailbox hook and the root-owner probe; `supportsWorkerIntegrations()` removed; endpoint and mailbox test fixtures ported so they run natively on Windows.
-- [ ] Milestone 2: target-aware staging of MCP registrations and hooks for Windows (root `hel.exe` path, Windows paths, no POSIX shell); the launch gates removed. Live check waits for the managed-harness track's Milestone 2 on `master`.
+- [ ] Milestone 1: transport clients and native path helpers updated; Windows integrations remain gated pending Milestone 2; Linux and Windows MCP, mailbox and path tests pass. Remaining: port applicable worker endpoint fixtures and finish milestone validation. One local transport on every platform for the MCP stdio client, the history client, the mailbox hook and the root-owner probe; `supportsWorkerIntegrations()` removed; endpoint and mailbox test fixtures ported so they run natively on Windows.
+- [ ] Milestone 2: live check pending managed-harness Milestone 2 on master; target-aware staging of MCP registrations and hooks for Windows (root `hel.exe` path, Windows paths, no POSIX shell); the launch gates removed. Live check waits for the managed-harness track's Milestone 2 on `master`.
 - [ ] Milestone 3: children (create, park, wake, close and clean up), session messages, `mj-util` including its monitor, and mailbox delivery, end to end on `minastirith`.
-- [ ] Milestone 4: reviewer capture, pre-push review gate, and our own Windows path matching for the Git sandbox and `gh` rules; enforcement checked against the pinned harnesses; hook tests ported to Windows.
+- [ ] Milestone 4: implement Windows GitHub CLI credential handling for harnesses (#1796); reviewer capture, pre-push review gate, and our own Windows path matching for the Git sandbox and `gh` rules; enforcement checked against the pinned harnesses; hook tests ported to Windows.
 - [ ] Milestone 5: project memory for new Windows sessions (the initial seed over Windows commands).
 
 
 ## Surprises & Discoveries
+
+- Observation: Windows private profiles now pass ownership checks, so the whole harness integration profile phase and staged `gh` rules stay behind the same readiness predicate. Audit: `.mj/agents/79cc29417dfe786cd8d042d9b279e3b5/profile-gate-audit.md`.
+
+- Observation: Windows local authentication timeouts must retain their underlying error so mailbox timing records identify them as timeouts; native transport tests cover authentication timeouts and the hook timing test covers response timeouts.
+
+- Observation: Windows UNC, verbatim and device prefixes imply a root even without a trailing separator. The native path test covers both spellings. Symlink fixtures skip only when Windows reports the specific missing symlink privilege.
+
+- Observation: root ownership locks protect current Windows workers, but the control endpoint probe also protects legacy workers without the lock; use the authenticated local transport on both platforms.
 
 - Observation: the Windows local transport already exists and is tested; what is missing is its use by the clients.
   Evidence: `go/internal/core/local_sockets_windows.go:129-164,175-260` implements a loopback TCP listener on an ephemeral port with a descriptor file (port, 256-bit token, PID, birth time) and a mutual HMAC-SHA256 handshake; `go/internal/core/local_sockets_windows_test.go` covers wrong and reflected proofs, a rogue server, pipelining and half-close. The clients `go/internal/workermcp/mcp_stdio.go:410-420`, `go/internal/workermcp/memory_mcp_history.go:121` and `go/internal/worker/mailbox_hook.go:400-413` dial Unix sockets directly.
@@ -33,6 +41,23 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision: fail closed on Windows path authorization by folding only the drive or volume prefix; compare all ordinary components by exact spelling and retain case-distinct additional directories. This supersedes the case-insensitive comparison choice. Two spellings of the same path on ordinary NTFS can consequently be denied; #1969 tracks comparison by filesystem identity.
+  Date/Author: 2026-12-10, parent session as the safe default while the user is away.
+
+- Decision: Mjolnir runs no PowerShell on Windows targets; target-side steps use direct programs. Interactive user shells are out of scope. The Windows `mj-util` monitor will use Git for Windows bash in a Job Object, resolved like `sessionruntime.POSIXShell`.
+  Date/Author: 2026-12-10, user and parent session.
+
+- Decision: gate mailbox requests on Windows until Milestone 2 proves a unique message reaches the pinned harness (Claude at a tool boundary and Codex at turn end). Hooks fail open, while mailbox-request reports the refusal.
+  Date/Author: 2026-12-10, user after the round 6 check-in.
+
+- Decision: ship the transport and path work as a clean subset with Windows integrations gated until Milestone 2 supplies Windows registrations. Windows path comparison is case-insensitive; per-directory Windows case sensitivity is a stated limitation tracked by #1969.
+  Reconsideration pending: folded path comparisons also affect Git sandbox authorization in case-sensitive directories; do not ship them until the user decides.
+  Date/Author: 2026-12-10, user after the round 3 design check-in.
+
+- Decision: move the worker path-helper fix and its native Windows test into Milestone 1. Use filepath rules on the worker, with Windows-only case folding; retain backslash as a normal Unix filename character. The managed-harness track also depends on these helpers.
+  The cross-platform regression lives in the previously unassigned `go/internal/worker/worker_runtime_paths_test.go`. Components preserve `..` and leading `.`, following Rust path semantics; they do not resolve parents. Windows comparisons fold case without changing stored components.
+  Date/Author: 2026-12-10, parent session after advisor review.
 
 - Decision: every helper connection uses `core.LocalListener` and `core.ConnectLocalStream` (Unix sockets on POSIX, authenticated loopback TCP on Windows). Convert the direct Unix dialers to that API; add no unauthenticated or second transport.
   Rationale: one transport with platform implementations is one mechanism; the Windows implementation is already tested against impersonation.
@@ -49,9 +74,6 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 - Decision: our own path matching for the Git sandbox and `gh` rules is fixed for Windows paths (both separators, drive letters and UNC prefixes, case-insensitive comparison on Windows) as part of this plan. Separately, the protections count as working on Windows only after a test shows the pinned harness enforces them there; if a pinned harness emits the configuration but does not enforce it, the Windows notice names that harness and the missing protection, and an issue is filed. The rest of the plan proceeds.
   Rationale: a defect in our own matching is ours to fix and must not be absorbed by the "harness does not enforce" rule; a harness that silently ignores its configuration must be reported, not hidden.
   Date/Author: 2026-12-10, parent session after advisor review.
-- Decision: the `mj-util` monitor on Windows runs its command through the same mechanism a user's `!` command uses on a Windows worker (Windows PowerShell inside a Job Object, added in commit 4397c115f), not `sh -c`.
-  Rationale: one way to run a user-supplied command line on a Windows worker, with a Job Object so the whole process tree stops with it.
-  Date/Author: 2026-12-10, parent session.
 - Decision: new Windows sessions get project memory like any other session. Existing Windows sessions keep the `NoProjectMemory` value stored in their records; no migration.
   Rationale: the stored value cannot tell a forced opt-out from a user's choice, but no Windows worker has been released (the release bundle carries Linux workers only, `go/scripts/package-release.sh:114-119`; packaging is issue #1799), so only test sessions carry the forced value.
   Date/Author: 2026-12-10, parent session.
@@ -99,7 +121,7 @@ Milestone 1 makes the helper connections platform-neutral. Change `go/internal/w
 
 Milestone 2 makes staging target-aware and removes the launch gates. Everything the daemon stages for a Windows target must use Windows paths (the helpers in `go/internal/core/target_path.go`), the root executable `<worker-root>\hel.exe`, and no POSIX shell syntax. Rework the Claude mailbox hook and the Kimi MCP registration in `worker_binary_staging.go` (around 117-173) accordingly, using the hook form chosen per the Decision Log; read the pinned Claude Code (version in `go/internal/core/harness_runtime.go`; its package is in the managed install the managed-harness track builds, or download the pinned tarball from the npm registry to read it) to decide. For Codex, read the pinned `@brokkai/codex-acp` bridge source to see how it runs the per-thread hook and give it what it accepts. Then remove the gates in `worker_launch.go` (413-440, 1024-1037, 1071-1075, 1091), the history strip (`worker_runtime_unix.go:1820`, `acp_launch.go:390`) and the MCP launch definitions' Unix-only guard (`acp_launch_unix.go`). Replace assertions in `go/internal/workerlaunch/worker_launch_unix_test.go` around line 869 that expect "no integration on Windows" with positive checks of the Windows launch file for Claude, Codex and Kimi. Change the Windows notice so it no longer says MCP tools are missing. Prove it live once the managed harness is on `master`: a Windows session's agent lists the Mjolnir tools.
 
-Milestone 3 proves children, messages and utilities end to end on `minastirith`. Give `targets_cleanup.go:259` and the park and wake paths Windows forms (Windows paths, `hel.exe`, the Windows command builders in `go/internal/core/targets_windows_ssh.go`; never a composed POSIX script). Make the `mj-util` monitor use the `!` command mechanism on Windows. Then show live: the agent spawns a child (which runs on the same Windows target), the child finishes, and its report arrives through the mailbox hook; the child is parked, a message wakes it and it answers; closing the child cleans up its directories; a message sent to the session from another session arrives; `gh_subscribe` is accepted and a monitor command runs; the tools still work after the daemon restarts while the worker keeps running.
+Milestone 3 proves children, messages and utilities end to end on `minastirith`. Give `targets_cleanup.go:259` and the park and wake paths Windows forms (Windows paths, `hel.exe`, the Windows command builders in `go/internal/core/targets_windows_ssh.go`; never a composed POSIX script). Run the `mj-util` monitor through Git for Windows bash in a Job Object; resolve bash like `sessionruntime.POSIXShell` and report a missing binary. Then show live: the agent spawns a child (which runs on the same Windows target), the child finishes, and its report arrives through the mailbox hook; the child is parked, a message wakes it and it answers; closing the child cleans up its directories; a message sent to the session from another session arrives; `gh_subscribe` is accepted and a monitor command runs; the tools still work after the daemon restarts while the worker keeps running.
 
 Milestone 4 enables review and the protections. Make reviewer capture work on Windows (move the implementation out of its Unix-only file if it has no POSIX dependency, otherwise add a Windows form) and remove the refusal at `worker_runtime_review_capture_windows.go:26-28`. Remove the refusal at `worker_runtime_harness_launch.go:581-582`. Port the hook tests in `go/internal/workerreview` (`hook_test.go`, `capture_test.go`, `lib_test.go`) so they run on Windows with Git for Windows, and fix the script where they fail (watch `mktemp`, `/tmp`, executable bits, `core.hooksPath`, linked worktrees and paths with spaces). Fix the path-prefix helpers in `worker_runtime.go` for Windows paths (Decision Log) and add a native test with drive letters, mixed separators, UNC paths and case differences against the Git sandbox's ancestor matching and the `gh` rules. Then check enforcement against the pinned harnesses on `minastirith`: an agent request to edit `.git/config` or a file under `.git/hooks` is denied, an ordinary source edit works, and a `gh` command outside the rules asks for approval. Where a harness does not enforce on Windows, follow the Decision Log (notice plus issue). Change the Windows notice to match.
 

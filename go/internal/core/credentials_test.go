@@ -299,9 +299,6 @@ func TestCanonicalWriteIsOwnerOnlyAndReplacesThePreviousFile(t *testing.T) {
 }
 
 func TestCanonicalWriteRefusesASymlinkedDestination(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	home := t.TempDir()
 	elsewhere := filepath.Join(home, "elsewhere.json")
 	if err := os.WriteFile(elsewhere, []byte("{}"), 0o666); err != nil {
@@ -564,9 +561,6 @@ func credentialsMode(t *testing.T, path string) os.FileMode {
 }
 
 func TestGithubTokensAreValidatedFingerprintedAndRemovedSafely(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	if _, err := ValidateGithubToken([]byte("")); err == nil {
 		t.Fatal("empty")
 	}
@@ -585,7 +579,8 @@ func TestGithubTokensAreValidatedFingerprintedAndRemovedSafely(t *testing.T) {
 	if installed != GithubTokenSnapshotOf("controller-token") {
 		t.Fatalf("installed %+v", installed)
 	}
-	if mode := credentialsMode(t, path); mode != 0o600 {
+	// Windows has no file modes; an owner-only ACL there is #1788.
+	if mode := credentialsMode(t, path); runtime.GOOS != "windows" && mode != 0o600 {
 		t.Fatalf("mode %o", mode)
 	}
 	state, token, err := ReadGithubToken(path)
@@ -608,9 +603,6 @@ func TestGithubTokensAreValidatedFingerprintedAndRemovedSafely(t *testing.T) {
 }
 
 func TestClaudeSetupTokensRoundTripThroughAnOwnerOnlyProfileDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	if _, err := ValidateClaudeOauthToken([]byte("")); err == nil {
 		t.Fatal("empty")
 	}
@@ -633,10 +625,11 @@ func TestClaudeSetupTokensRoundTripThroughAnOwnerOnlyProfileDirectory(t *testing
 	if token, ok, err := ReadClaudeOauthToken(path); err != nil || !ok || token != "sk-ant-oat01-example" {
 		t.Fatalf("read %q %v %v", token, ok, err)
 	}
-	if mode := credentialsMode(t, path); mode != 0o600 {
+	// Windows has no file modes; an owner-only ACL there is #1788.
+	if mode := credentialsMode(t, path); runtime.GOOS != "windows" && mode != 0o600 {
 		t.Fatalf("file mode %o", mode)
 	}
-	if mode := credentialsMode(t, directory); mode != 0o700 {
+	if mode := credentialsMode(t, directory); runtime.GOOS != "windows" && mode != 0o700 {
 		t.Fatalf("directory mode %o", mode)
 	}
 
@@ -650,9 +643,6 @@ func TestClaudeSetupTokensRoundTripThroughAnOwnerOnlyProfileDirectory(t *testing
 }
 
 func TestClaudeSetupTokenReadsAndWritesRefuseSymlinkDestinations(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	root := t.TempDir()
 	elsewhere := filepath.Join(root, "elsewhere")
 	if err := os.WriteFile(elsewhere, []byte("keep"), 0o666); err != nil {
@@ -684,9 +674,6 @@ func TestAProfileSetupTokenLivesBesideTheConfigurationNotInTheProfileHome(t *tes
 }
 
 func TestGithubTokenInstallAndRemoveRefuseSymlinkDestinations(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	root := t.TempDir()
 	elsewhere := filepath.Join(root, "elsewhere")
 	if err := os.WriteFile(elsewhere, []byte("keep"), 0o666); err != nil {
@@ -1128,9 +1115,6 @@ func TestClaudeInstallsNeverDropTheHostsRefreshTokenAndConvergeCopies(t *testing
 
 // Hard-won: d633dfdbd: signing in a custom Antigravity home used the default account.
 func TestAntigravityLoginKeepsTheDefaultAccountUntouched(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	root := t.TempDir()
 	defaultHome := filepath.Join(root, ".gemini")
 	selected := filepath.Join(root, "other Google account")
@@ -1143,18 +1127,15 @@ func TestAntigravityLoginKeepsTheDefaultAccountUntouched(t *testing.T) {
 	}
 	// A CLI-side fake uses agy's documented argument, and otherwise its
 	// default home; the Mjolnir-only environment variable cannot select it.
-	shim := filepath.Join(root, "agy")
-	if err := os.WriteFile(shim, []byte(`#!/bin/sh
-selected="$HOME/.gemini"
+	// Installed as a fake command, so Windows runs it too.
+	InstallFakeCommand(root, "agy", `selected="$HOME/.gemini"
 while [ "$#" -gt 0 ]; do
     case "$1" in --gemini-dir) shift; selected="$1" ;; esac
     shift
 done
 mkdir -p "$selected/antigravity-cli"
 printf signed-in > "$selected/antigravity-cli/antigravity-oauth-token"
-`), 0o755); err != nil {
-		t.Fatal(err)
-	}
+`)
 	profile := NewHarnessProfile(HarnessKindAntigravity, selected)
 	program, args, err := LoginCommand(&profile)
 	if err != nil {

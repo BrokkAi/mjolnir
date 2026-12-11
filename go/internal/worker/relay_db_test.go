@@ -1007,6 +1007,9 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	}
 	s.PendingMailboxEvents = []core.MailboxEvent{event("b"), event("a")}
 	s.DeliveredMailboxEventKeys["delivered"] = 5
+	released := core.SubagentReportKey("parent", "child", nil)
+	s.DeliveredMailboxEventKeys[released] = 5
+	s.ReleasedFinishedKeys = []string{released}
 	s.NotificationsReadThrough = 2
 	s.PersonInputThrough = 3
 	s.TrustedUserInputs = append(s.TrustedUserInputs, core.TrustedUserInput{
@@ -1464,9 +1467,6 @@ func TestLegacyImportReplaysJournalWhenSnapshotIsAbsent(t *testing.T) {
 }
 
 func TestUnreadableExistingDatabaseIsNotOverwrittenOnOpenError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only, as in Rust")
-	}
 	root := t.TempDir()
 	db, state := dbOpen(root)
 	preserved := "preserve-me"
@@ -1985,6 +1985,21 @@ func TestLegacyImportOpensPastDamagedHistoricalSealedSegmentAndAttachRecovers(t 
 	}
 	if !slices.Equal(ordinals, []uint64{4, 5, 6}) {
 		t.Fatalf("ordinals = %v", ordinals)
+	}
+}
+
+func TestRelayDBLoadsMailboxPendingWithoutReleasedFinishedKeys(t *testing.T) {
+	root := t.TempDir()
+	db, snapshot := dbOpen(root)
+	snapshot.PendingMailboxEvents = []core.MailboxEvent{mailboxFixtureEvent("legacy-pending", false)}
+	dbCommit(db, &snapshot, nil, nil)
+	dbExec(db.conn, "UPDATE state_parts SET payload_json = json_remove(payload_json, '$.released_finished_keys') WHERE part = 'mailbox_pending'")
+	dbClose(db)
+	db, loaded := dbOpen(root)
+	defer dbClose(db)
+	rtEqual(t, loaded.PendingMailboxEvents, snapshot.PendingMailboxEvents)
+	if len(loaded.ReleasedFinishedKeys) != 0 {
+		t.Fatalf("unexpected released keys: %v", loaded.ReleasedFinishedKeys)
 	}
 }
 

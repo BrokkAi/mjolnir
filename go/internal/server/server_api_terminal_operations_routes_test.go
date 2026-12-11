@@ -237,3 +237,66 @@ func TestViewerOnlyRoutesAnswerACookieAndRefuseTheAPITokenAndTheLoopbackCredenti
 		}
 	}
 }
+
+type unavailableCopyBackend struct{ *profileBackend }
+
+func (b *unavailableCopyBackend) TerminalStartCreateSession(ctx context.Context, req client.CreateSessionRequest) (client.RegisteredSession, error) {
+	config := core.DefaultConfig()
+	_, _, err := ResolveCopiedSessionPlacement(ctx, &fakeSelectionBackend{}, &config, *req.ProviderOfProfile, req.Subagents, req.TargetTemplateID)
+	return client.RegisteredSession{}, err
+}
+
+func TestCopiedCreateHandlerReportsUnavailableProfilesAsConflict(t *testing.T) {
+	backend := &unavailableCopyBackend{profileBackend: &profileBackend{}}
+	fixture := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: backend}, nil, absentPreferencesPath(t), nil)
+	fixture.options.SetLoopbackToken("terminal-token")
+	source := "missing"
+	body := string(mustMarshal(t, client.CreateSessionRequest{ProviderOfProfile: &source, AdditionalMounts: []core.AdditionalMount{}}))
+	response := request(serve(fixture.options), http.MethodPost, "/api/v1/sessions/create", map[string]string{"Authorization": "Bearer terminal-token", "Content-Type": "application/json"}, body)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "No profile can start") {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+// placementStatusBackend exercises the same selection errors through the create route.
+type placementStatusBackend struct{ *profileBackend }
+
+func (b *placementStatusBackend) TerminalStartCreateSession(ctx context.Context, req client.CreateSessionRequest) (client.RegisteredSession, error) {
+	if req.ProviderOfProfile != nil && (req.ProfileID != "" || req.Provider != nil) {
+		return client.RegisteredSession{}, core.RefusalUnusable("provider_of_profile cannot be combined with profile_id or provider")
+	}
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, "")
+	if req.Provider != nil {
+		_, err := ResolveProviderSessionSelection(ctx, &fakeSelectionBackend{}, &config, req.Provider, req.Subagents)
+		return client.RegisteredSession{}, err
+	}
+	_, _, err := ResolveCopiedSessionPlacement(ctx, &fakeSelectionBackend{}, &config, *req.ProviderOfProfile, req.Subagents, req.TargetTemplateID)
+	return client.RegisteredSession{}, err
+}
+
+func TestCreatePlacementRefusalHTTPStatus(t *testing.T) {
+	source := "missing"
+	for _, tc := range []struct {
+		name   string
+		req    client.CreateSessionRequest
+		status int
+	}{
+		{"conflicting profile", client.CreateSessionRequest{ProviderOfProfile: &source, ProfileID: "other"}, http.StatusBadRequest},
+		{"conflicting provider", client.CreateSessionRequest{ProviderOfProfile: &source, Provider: core.QuotaProviderOpenAI{}}, http.StatusBadRequest},
+		{"provider absent", client.CreateSessionRequest{Provider: core.QuotaProviderOther{Value: "missing"}}, http.StatusBadRequest},
+		{"provider unavailable", client.CreateSessionRequest{Provider: core.QuotaProviderOpenAI{}}, http.StatusConflict},
+		{"copy unavailable", client.CreateSessionRequest{ProviderOfProfile: &source}, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &placementStatusBackend{profileBackend: &profileBackend{}}
+			fixture := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: backend}, nil, absentPreferencesPath(t), nil)
+			fixture.options.SetLoopbackToken("terminal-token")
+			body := string(mustMarshal(t, tc.req))
+			response := request(serve(fixture.options), http.MethodPost, "/api/v1/sessions/create", map[string]string{"Authorization": "Bearer terminal-token", "Content-Type": "application/json"}, body)
+			if response.Code != tc.status {
+				t.Fatalf("status=%d, want %d: %s", response.Code, tc.status, response.Body.String())
+			}
+		})
+	}
+}

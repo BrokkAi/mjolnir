@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -72,13 +73,13 @@ func parsePlacementAnswer(answer string, preferSSH bool) (option placementOption
 // placementPrompt is the two options' lines and the question.
 func placementPrompt(preferSSH bool) (localOption, sshOption, prompt string) {
 	if preferSSH {
-		return "  1) Start a daemon on this computer (experimental on Windows)",
-			"  2) Connect to a daemon on another computer over SSH (recommended)",
-			"Choose 1 or 2 [2]: "
+		return l10n.T("  1) Start a daemon on this computer (experimental on Windows)"),
+			l10n.T("  2) Connect to a daemon on another computer over SSH (recommended)"),
+			l10n.T("Choose 1 or 2 [2]: ")
 	}
-	return "  1) Start a daemon on this computer",
-		"  2) Connect to a daemon on another computer over SSH",
-		"Choose 1 or 2 [1]: "
+	return l10n.T("  1) Start a daemon on this computer"),
+		l10n.T("  2) Connect to a daemon on another computer over SSH"),
+		l10n.T("Choose 1 or 2 [1]: ")
 }
 
 // isFirstLaunch is whether no daemon has ever run on this computer: no
@@ -120,7 +121,7 @@ func askWhereDaemonRuns(ctx context.Context) (placementChoice, error) {
 	preferSSH := runtime.GOOS == "windows"
 	localOption, sshOption, prompt := placementPrompt(preferSSH)
 	for {
-		fmt.Println("No Mjolnir daemon has run on this computer. Where should it run?")
+		fmt.Println(l10n.T("No Mjolnir daemon has run on this computer. Where should it run?"))
 		fmt.Println(localOption)
 		fmt.Println(sshOption)
 		answer, err := choiceAsk(ctx, prompt)
@@ -147,7 +148,7 @@ func askWhereDaemonRuns(ctx context.Context) (placementChoice, error) {
 				return placementChoiceCancelled, nil
 			}
 		default:
-			fmt.Println("Enter 1 or 2.")
+			fmt.Println(l10n.T("Enter 1 or 2."))
 		}
 	}
 }
@@ -215,7 +216,7 @@ func choiceAsk(ctx context.Context, label string) (choiceAnswer, error) {
 			return
 		}
 		if err != nil {
-			lines <- choiceLine{err: fmt.Errorf("read terminal response: %w", err)}
+			lines <- choiceLine{err: l10n.Errorf("read terminal response: %w", err)}
 			return
 		}
 		lines <- choiceLine{text: text, read: true}
@@ -255,7 +256,7 @@ func choiceInterrupted(ctx context.Context) <-chan struct{} {
 
 func connectRemote(ctx context.Context) (choiceRemote, error) {
 	for {
-		answer, err := choiceAsk(ctx, "SSH destination (user@host, or a Host from your SSH config; empty to go back): ")
+		answer, err := choiceAsk(ctx, l10n.T("SSH destination (user@host, or a Host from your SSH config; empty to go back): "))
 		if err != nil {
 			return 0, err
 		}
@@ -267,15 +268,16 @@ func connectRemote(ctx context.Context) (choiceRemote, error) {
 			return choiceRemoteBack, nil
 		}
 		if strings.HasPrefix(host, "-") {
-			fmt.Println("An SSH destination cannot start with '-'.")
+			fmt.Println(l10n.T("An SSH destination cannot start with '-'."))
 			continue
 		}
 		placement := core.DefaultDaemonConfig()
 		placement.Runtime = core.DaemonRuntimeSsh
 		placement.Host = &host
-		fmt.Printf("Connecting to %s, starting its daemon if needed... (Ctrl-C to cancel)\n", host)
+		fmt.Println(l10n.F("Connecting to %s, starting its daemon if needed... (Ctrl-C to cancel)", host))
 		if err := tryConnect(ctx, &placement); err != nil {
-			fmt.Printf("Could not use the daemon on %s: %s\n\n", host, err)
+			fmt.Println(l10n.F("Could not use the daemon on %s: %s", host, err))
+			fmt.Println()
 			continue
 		}
 		// The file must still have no `[daemon]` table, as when this prompt
@@ -284,10 +286,11 @@ func connectRemote(ctx context.Context) (choiceRemote, error) {
 		if err := placement.ReplacePlacement(core.ConfigPath(), nil); err != nil {
 			// The connection worked; only the saving did not. Report it and
 			// leave the menu open so local remains a choice.
-			fmt.Printf("The connection works, but it could not be saved: %s\n\n", err)
+			fmt.Println(l10n.F("The connection works, but it could not be saved: %s", err))
+			fmt.Println()
 			continue
 		}
-		fmt.Printf("This computer will use the daemon on %s. To change that, edit [daemon] in %s.\n", host, core.ConfigPath())
+		fmt.Println(l10n.F("This computer will use the daemon on %s. To change that, edit [daemon] in %s.", host, core.ConfigPath()))
 		return choiceRemoteSaved, nil
 	}
 }

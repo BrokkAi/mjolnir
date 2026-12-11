@@ -5,7 +5,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -54,7 +54,7 @@ func goPrepare(args goArgs) (tui.GoMode, error) {
 		return tui.GoMode{}, err
 	}
 	if !stdinAndStdoutAreTerminals() {
-		return tui.GoMode{}, errors.New("mj go needs an interactive terminal")
+		return tui.GoMode{}, l10n.Errorf("mj go needs an interactive terminal")
 	}
 	preferences, err := core.GoPreferencesLoad(core.GoPreferencesPath())
 	if err != nil {
@@ -123,7 +123,7 @@ func resolveGoWorkspace(ctx context.Context, daemon *client.HttpDaemonClient, mo
 		return core.GoPreferencesBindWorkspace(core.GoPreferencesPath(), directory, id)
 	}).Join(ctx)
 	if err != nil {
-		return "", fmt.Errorf("save project workspace task failed: %w", err)
+		return "", l10n.Errorf("save project workspace task failed: %w", err)
 	}
 	if bound != nil {
 		return "", bound
@@ -156,7 +156,7 @@ func existingDirectoryWorkspace(ctx context.Context, workspaces []core.Workspace
 		return loaded{preferences: preferences, err: err}
 	}).Join(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("load project workspace bindings task failed: %w", err)
+		return nil, l10n.Errorf("load project workspace bindings task failed: %w", err)
 	}
 	if read.err != nil {
 		return nil, read.err
@@ -215,18 +215,18 @@ func savedWorkspaceModes() ([]tui.GoMode, error) {
 func resolveGoRecipe(config *core.Config, directory string, recipe core.GoRecipe) (core.GoRecipe, error) {
 	// The settings key is whatever `[keys]` says it is, so the advice names
 	// the binding in force rather than a key that may have been rebound.
-	settings := "Settings"
+	settings := l10n.T("Settings")
 	if labels := config.Keybinds().Labels(core.KeyActionOpenSettings); len(labels) > 0 {
-		settings = labels[0] + " Settings"
+		settings = l10n.F("%s Settings", labels[0])
 	}
 	if _, ok := config.EnabledProfile(recipe.ProfileID); !ok {
-		return core.GoRecipe{}, fmt.Errorf(
+		return core.GoRecipe{}, l10n.Errorf(
 			"Saved account %s is unavailable. Use Change setup to choose an account, or %s to restore it.",
 			core.RustDebugString(recipe.ProfileID), settings)
 	}
 	target, ok := config.Targets[recipe.TargetID]
 	if !ok {
-		return core.GoRecipe{}, fmt.Errorf(
+		return core.GoRecipe{}, l10n.Errorf(
 			"Saved target %s is unavailable. Use Change setup or %s to restore it.",
 			core.RustDebugString(recipe.TargetID), settings)
 	}
@@ -235,7 +235,7 @@ func resolveGoRecipe(config *core.Config, directory string, recipe core.GoRecipe
 		recipe.ProjectDirectory = &directory
 	case core.TargetTemplateSshBare:
 		if recipe.ProjectDirectory == nil {
-			return core.GoRecipe{}, errors.New("Choose the remote project folder once using Change setup. A local path is not a remote path.")
+			return core.GoRecipe{}, l10n.Errorf("Choose the remote project folder once using Change setup. A local path is not a remote path.")
 		}
 	default:
 		recipe.ProjectDirectory = nil
@@ -269,7 +269,7 @@ func projectDirectory(path *string, command string) (string, error) {
 			host = *placement.Host
 		}
 		if path == nil {
-			return "", fmt.Errorf("SSH daemon launches require an explicit remote path; use `mj %s --path /path/on/%s`", command, host)
+			return "", l10n.Errorf("SSH daemon launches require an explicit remote path; use `mj %s --path /path/on/%s`", command, host)
 		}
 		return *path, nil
 	}
@@ -279,16 +279,16 @@ func projectDirectory(path *string, command string) (string, error) {
 	} else {
 		current, err := os.Getwd()
 		if err != nil {
-			return "", fmt.Errorf("read current folder: %w", err)
+			return "", l10n.Errorf("read current folder: %w", err)
 		}
 		directory = current
 	}
 	canonical, err := core.Canonicalize(directory)
 	if err != nil {
-		return "", fmt.Errorf("open folder %s: %w", directory, err)
+		return "", l10n.Errorf("open folder %s: %w", directory, err)
 	}
 	if info, err := os.Stat(canonical); err != nil || !info.IsDir() {
-		return "", fmt.Errorf("%s is not a folder", canonical)
+		return "", l10n.Errorf("%s is not a folder", canonical)
 	}
 	return canonical, nil
 }

@@ -14,10 +14,14 @@ import (
 // fakeCommandLauncherSource is the program installed as <program>.exe for a
 // fake command on Windows. It runs the dispatcher copy beside it (the same
 // path without .exe, so the dispatcher's $0 names its directory and its
-// <program>.script) under a POSIX shell, passing the arguments exactly, and
-// exits with the shell's status. A .cmd launcher would not do: cmd.exe ends
-// a command line at the first line feed, and fakes receive multi-line
-// scripts.
+// <program>.script) under a POSIX shell, and exits with the shell's status.
+//
+// The arguments travel in the environment, not on the shell's command line:
+// the MSYS runtime parses a Windows command line itself and takes `'` as a
+// quote, so an argument such as `quote'and$dollar` (no space, so Go does not
+// wrap it in double quotes) would lose its quote. The shell rebuilds "$@"
+// from MJ_FAKE_ARG_<i>. A .cmd launcher would not do either: cmd.exe ends a
+// command line at the first line feed, and fakes receive multi-line scripts.
 const fakeCommandLauncherSource = `package main
 
 import (
@@ -25,10 +29,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 const shell = %q
+
+// rebuild sets "$@" from MJ_FAKE_ARG_<i> and runs the dispatcher with it.
+// It holds no backslash, so its own trip through the command line is safe.
+const rebuild = ` + "`" + `i=0; set --; while [ "$i" -lt "$MJ_FAKE_ARGN" ]; do eval 'set -- "$@" "${MJ_FAKE_ARG_'"$i"'}"'; unset "MJ_FAKE_ARG_$i"; i=$((i+1)); done; dispatcher=$MJ_FAKE_DISPATCHER; unset MJ_FAKE_ARGN MJ_FAKE_DISPATCHER; exec /bin/sh "$dispatcher" "$@"` + "`" + `
 
 func main() {
 	self, err := os.Executable()
@@ -36,7 +45,14 @@ func main() {
 		fail(err)
 	}
 	dispatcher := filepath.ToSlash(strings.TrimSuffix(self, filepath.Ext(self)))
-	command := exec.Command(shell, append([]string{dispatcher}, os.Args[1:]...)...)
+	arguments := os.Args[1:]
+	environment := append(os.Environ(),
+		"MJ_FAKE_DISPATCHER="+dispatcher, "MJ_FAKE_ARGN="+strconv.Itoa(len(arguments)))
+	for index, argument := range arguments {
+		environment = append(environment, "MJ_FAKE_ARG_"+strconv.Itoa(index)+"="+argument)
+	}
+	command := exec.Command(shell, "-c", rebuild)
+	command.Env = environment
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	err = command.Run()
 	var exit *exec.ExitError

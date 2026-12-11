@@ -120,14 +120,14 @@ describe('ViewerEventStream', () => {
       vi.advanceTimersByTime(MIN_BACKOFF_MS);
       expect(FakeEventSource.last.url).toContain('cards_since=inc%3A4');
       local.restartFresh();
-      expect(FakeEventSource.last.url).toBe('/api/v1/viewer/events?format=changes');
+      expect(FakeEventSource.last.url).toBe('/api/v1/viewer/events?format=changes&language=en');
     } finally { local.stop(); }
   });
 
   it('parses snapshot, delta and reset_required frames, including conversation_versions', () => {
     stream.start();
     const source = FakeEventSource.last;
-    expect(source.url).toBe('/api/v1/viewer/events?format=changes');
+    expect(source.url).toBe('/api/v1/viewer/events?format=changes&language=en');
     source.emit('open');
     const delta: ViewerFrame = {
       kind: 'delta',
@@ -246,7 +246,7 @@ describe('ViewerEventStream', () => {
     expect(FakeEventSource.last.url).toContain('since=inc%3A9');
     FakeEventSource.last.emit('runtime', { kind: 'reset_required' });
     vi.advanceTimersByTime(MIN_BACKOFF_MS);
-    expect(FakeEventSource.last.url).toBe('/api/v1/viewer/events?format=changes');
+    expect(FakeEventSource.last.url).toBe('/api/v1/viewer/events?format=changes&language=en');
     local.stop();
   });
 });

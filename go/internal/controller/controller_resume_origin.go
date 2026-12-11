@@ -349,6 +349,8 @@ func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonic
 	var mirror *store.MirrorMailboxSeed
 	if mirrorMailbox != nil {
 		mirror = &store.MirrorMailboxSeed{Mailbox: &mirrorMailbox.V0, Ordinal: mirrorMailbox.V1}
+	} else if canonicalSession.Mailbox != nil {
+		mirror = &store.MirrorMailboxSeed{Mailbox: canonicalSession.Mailbox, Ordinal: canonicalSession.EventFrontier}
 	}
 	build := projectionBuild
 	if build == nil {

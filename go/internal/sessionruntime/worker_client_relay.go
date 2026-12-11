@@ -2018,3 +2018,31 @@ func (c *RelayClient) SessionTerminal(ctx context.Context, request core.RelayReq
 // ErrSessionTerminalUnsupported: the session's worker was started by a build
 // that does not host a terminal.
 var ErrSessionTerminalUnsupported = errors.New("the session's worker predates the session terminal")
+
+func (c *RelayClient) ListPinnedFinishedKeys(ctx context.Context, after string) (core.RelayResponsePayloadPinnedFinishedKeys, error) {
+	payload, err := c.Call(ctx, core.RelayRequestListPinnedFinishedKeys{AfterKey: after})
+	if err != nil {
+		return core.RelayResponsePayloadPinnedFinishedKeys{}, err
+	}
+	page, ok := payload.(core.RelayResponsePayloadPinnedFinishedKeys)
+	if !ok {
+		return page, errors.New("relay returned an unexpected finished pin page")
+	}
+	return page, nil
+}
+
+// RetireFinishedKeys releases finish-key pins after durable settlement.
+func (c *RelayClient) RetireFinishedKeys(ctx context.Context, pins []core.FinishedKeyPin) error {
+	request := core.RelayRequestRetireFinishedKeys{Pins: pins}
+	if !core.RelayRequestSupportedAt(request, c.protocolVersion) {
+		return nil
+	}
+	payload, err := c.Call(ctx, request)
+	if err != nil {
+		return err
+	}
+	if _, ok := payload.(core.RelayResponsePayloadFinishedKeysRetired); !ok {
+		return errors.New("relay returned an unexpected finished keys retirement response")
+	}
+	return nil
+}

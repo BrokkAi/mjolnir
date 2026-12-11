@@ -30,7 +30,7 @@ type pinnedCertificate struct {
 
 // errPinMismatch is rustls's
 // `InvalidCertificate(ApplicationVerificationFailure)`.
-var errPinMismatch = errors.New("invalid peer certificate: ApplicationVerificationFailure")
+var errPinMismatch = errors.New("invalid peer certificate: ApplicationVerificationFailure") //l10n:ignore wrapped cause: the TLS library's name for a failed certificate pin
 
 // verifyServerCert is the tls.Config VerifyPeerCertificate hook. The pin
 // names one exact certificate, so the host name, chain, and validity window

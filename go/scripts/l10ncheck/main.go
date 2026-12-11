@@ -237,12 +237,15 @@ func (c *collector) call(pkg *packages.Package, path string, call *ast.CallExpr,
 		return
 	}
 	function := callee(info, call)
+	if function != nil && function.Pkg() != nil && function.Pkg().Path() != l10nPackage {
+		c.formatWrapper(info, call, function, at)
+	}
 	// The package's own wrappers pass their parameters on.
 	if function == nil || function.Pkg() == nil || function.Pkg().Path() != l10nPackage || pkg.PkgPath == l10nPackage {
 		return
 	}
 	switch function.Name() {
-	case "Tc", "Fc":
+	case "Tc", "Fc", "MsgC":
 		if len(call.Args) < 2 {
 			return
 		}
@@ -260,12 +263,12 @@ func (c *collector) call(pkg *packages.Package, path string, call *ast.CallExpr,
 		handled[call.Args[1]] = true
 		e := c.entry(name+contextSeparator+message, path)
 		e.plain = true
-		if function.Name() == "Fc" && !call.Ellipsis.IsValid() {
+		if function.Name() != "Tc" && !call.Ellipsis.IsValid() {
 			if want := argumentCount(message); want != len(call.Args)-2 {
 				c.problems[fmt.Sprintf("%s: the format %q takes %d arguments and the call passes %d", at(), message, want, len(call.Args)-2)] = true
 			}
 		}
-	case "F", "Errorf":
+	case "F", "Errorf", "Msg":
 		if len(call.Args) == 0 {
 			return
 		}
@@ -274,7 +277,7 @@ func (c *collector) call(pkg *packages.Package, path string, call *ast.CallExpr,
 				c.problems[fmt.Sprintf("%s: the format %q takes %d arguments and the call passes %d", at(), format, want, len(call.Args)-1)] = true
 			}
 		}
-	case "Count":
+	case "Count", "CountMsg":
 		if len(call.Args) < 3 {
 			return
 		}
@@ -297,6 +300,31 @@ func (c *collector) call(pkg *packages.Package, path string, call *ast.CallExpr,
 				}
 			}
 		}
+	}
+}
+
+// formatWrapper checks a call of a function that takes a message as
+// `format l10n.Text` followed by `args ...any` (core.RefusalPreconditionf, the
+// server's apiErrorBadRequestf): the arguments must be the ones its format
+// formats, as for l10n.F.
+func (c *collector) formatWrapper(info *types.Info, call *ast.CallExpr, function *types.Func, at func() string) {
+	signature, ok := function.Type().(*types.Signature)
+	if !ok || !signature.Variadic() || signature.Params().Len() < 2 || call.Ellipsis.IsValid() {
+		return
+	}
+	last := signature.Params().Len() - 1
+	if signature.Params().At(last-1).Name() != "format" || !isText(signature.Params().At(last-1).Type()) {
+		return
+	}
+	if len(call.Args) < last {
+		return
+	}
+	format, constantFormat := textConstant(info, call.Args[last-1])
+	if !constantFormat {
+		return
+	}
+	if want := argumentCount(format); want != len(call.Args)-last {
+		c.problems[fmt.Sprintf("%s: the format %q takes %d arguments and the call passes %d", at(), format, want, len(call.Args)-last)] = true
 	}
 }
 

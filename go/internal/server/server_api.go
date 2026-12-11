@@ -129,5 +129,5 @@ func requireTerminal(state *serverState, headers http.Header) error {
 	if loopbackAuthenticated(state, headers) {
 		return nil
 	}
-	return NewApiFailure(http.StatusForbidden, "terminal authentication is required")
+	return NewApiFailuref(http.StatusForbidden, "terminal authentication is required")
 }

@@ -315,7 +315,6 @@ func directoryKib(t *testing.T, path string) uint64 {
 }
 
 func TestCutoffGcExpiresOldEntriesAndSharesTheMirrorBudget(t *testing.T) {
-	skipOnWindows(t, "runs sh and touch on the controller")
 	root := t.TempDir()
 	cutoff := filepath.Join(root, "cutoffs/old")
 	mirror := filepath.Join(root, "mirrors/new")
@@ -399,7 +398,6 @@ func TestCutoffGcExpiresOldEntriesAndSharesTheMirrorBudget(t *testing.T) {
 // Hard-won: 932a8969f: interrupted GC left its eviction lock.
 // Hard-won: 13c4fc559: interrupted eviction left a partial mirror.
 func TestCacheGcEvictsTheOldestMirrorToMeetItsSoftCap(t *testing.T) {
-	skipOnWindows(t, "#1297: runs sh, du or touch on the controller")
 	temporary := t.TempDir()
 	cacheRoot := filepath.Join(temporary, "cache")
 	mirrors := filepath.Join(cacheRoot, "mirrors")
@@ -557,7 +555,6 @@ exec /bin/rm "$@"
 }
 
 func TestCacheGcRemovesOnlyOldOrphanSessionSnapshots(t *testing.T) {
-	skipOnWindows(t, "#1297: runs sh, du or touch on the controller")
 	temporary := t.TempDir()
 	cacheRoot := filepath.Join(temporary, "cache")
 	orphan := filepath.Join(cacheRoot, "sessions/orphan-session")

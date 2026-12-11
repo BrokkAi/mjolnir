@@ -80,7 +80,6 @@ func configWithLocalMachine(settings core.TargetBuildCache) core.Config {
 
 // Hard-won: #1330: bare sessions on a Mac got no native build caches or mbx launchers.
 func TestAMacPreparesNativeCachesForBareSessionsButNotContainers(t *testing.T) {
-	requireUnix(t)
 	config := configWithLocalMachine(core.TargetBuildCache{ToolsDirectory: stringPointer("/cache/native")})
 
 	bare := &macHost{}
@@ -110,7 +109,7 @@ func TestAMacPreparesNativeCachesForBareSessionsButNotContainers(t *testing.T) {
 }
 
 func TestFailedCachePreparationCannotPublishAPartialMountSet(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	skipLocalLinuxCacheHostOnWindows(t)
 	settings := core.TargetBuildCache{ToolsDirectory: stringPointer("/cache/native")}
 	config := configWithLocalMachine(settings)
 	encodedSettings, err := json.Marshal(settings)
@@ -209,7 +208,6 @@ func remoteConfig(t *testing.T) core.Config {
 }
 
 func TestAnSSHHostPreparesBothNativeCachesInThreeRoundTrips(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	host := &remoteHost{filesystems: [2]string{"ext4", "xfs"}}
 	var mounts []core.AdditionalMount
 	config := remoteConfig(t)
@@ -243,7 +241,6 @@ func TestAnSSHHostPreparesBothNativeCachesInThreeRoundTrips(t *testing.T) {
 }
 
 func TestANetworkFilesystemUnderEitherDirectoryOrAnOverlappingMountRefusesBeforeAnyMount(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	// The second directory's filesystem is the one that is refused.
 	host := &remoteHost{filesystems: [2]string{"ext4", "nfs"}}
 	var mounts []core.AdditionalMount
