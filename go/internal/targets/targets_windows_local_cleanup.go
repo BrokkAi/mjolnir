@@ -9,9 +9,14 @@
 package targets
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -44,26 +49,51 @@ type localWindowsCleanup struct {
 }
 
 // run stops the worker, when the root has one, then removes the paths.
-func (c *localWindowsCleanup) run(executor core.CommandExecutor) ([]core.CommandOutput, error) {
+func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlWorkerStager) ([]core.CommandOutput, error) {
 	var outputs []core.CommandOutput
 	if c.stop != localStopNone {
 		control := ControlCommand{
 			command:     WindowsTarget{}.ControlCommand(c.root, "stop", c.stop == localStopKill).WithPurpose(c.purpose),
 			localWorker: &localWorkerControl{root: c.root},
 		}
-		output, answered, err := control.localWorker.answerWithoutWorker()
+
+		output, answered, err := control.localWorker.answerWithoutWorker(stager)
+		fallback := false
 		if err != nil {
-			return nil, err
-		}
-		if !answered {
+			present, existsErr := LocalWorkerBinaryExists(c.root)
+			fallback = (!present && existsErr == nil) || errors.Is(existsErr, errLocalWorkerNotRegular)
+		} else if !answered {
 			output, err = executor.Execute(&control.command)
 			if err != nil {
-				return nil, err
-			}
-			if output, err = core.CheckedCommandOutput(&control.command, output); err != nil {
-				return nil, err
+				fallback = isUnstartableLocalWindowsWorker(control.command.Program, err)
+			} else {
+				output, err = core.CheckedCommandOutput(&control.command, output)
 			}
 		}
+		if err != nil {
+			if errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || executor.CancellationRequested() {
+				return nil, err
+			}
+			if !fallback || c.stop != localStopKill || stager == nil {
+				return nil, err
+			}
+			output = core.CommandOutput{}
+		}
+		if executor.CancellationRequested() {
+			return nil, core.ErrOperationCancelled
+		}
+		if c.stop == localStopKill {
+			if stager == nil {
+				return nil, errors.New("cannot stop the local Windows worker without a control stager")
+			}
+			if stopErr := stager.StopLocalWindowsOwner(c.root); stopErr != nil {
+				return nil, fmt.Errorf("%s: %w", c.purpose, stopErr)
+			}
+			if executor.CancellationRequested() {
+				return nil, core.ErrOperationCancelled
+			}
+		}
+
 		outputs = append(outputs, output)
 	}
 	for _, path := range c.remove {
@@ -77,6 +107,18 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor) ([]core.Command
 		}
 	}
 	return outputs, nil
+}
+
+// A failed process start can be repaired by stopping the owner in-process.
+// Do not interpret failures after the worker started as an unloadable image.
+func isUnstartableLocalWindowsWorker(executable string, err error) bool {
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || !strings.EqualFold(filepath.Clean(pathErr.Path), filepath.Clean(executable)) {
+		return false
+	}
+	// ERROR_BAD_EXE_FORMAT is 193 and ERROR_EXE_MACHINE_TYPE_MISMATCH
+	// is 216 in the Windows system error codes.
+	return errors.Is(pathErr, os.ErrNotExist) || errors.Is(pathErr, os.ErrPermission) || errors.Is(pathErr, syscall.Errno(193)) || errors.Is(pathErr, syscall.Errno(216))
 }
 
 // removeLocalWindowsTree removes path and everything under it; a path that

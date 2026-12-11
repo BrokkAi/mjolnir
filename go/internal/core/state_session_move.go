@@ -17,10 +17,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
-// BareTargetFixedResources is the refusal for a resource allocation aimed at
-// a bare target. Callers match on it to add their own remedy (a flag, a
-// checkbox).
-const BareTargetFixedResources = "bare targets have fixed host resources"
+// BareTargetFixedResourcesCode is the code of the refusal for a resource
+// allocation aimed at a bare target. A surface reads the code to add its own
+// remedy (a flag, a checkbox); the refusal's words are free to change.
+const BareTargetFixedResourcesCode = "bare_target_fixed_resources"
 
 type ResumeQueueDisposition string
 

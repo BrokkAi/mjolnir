@@ -800,6 +800,11 @@
       }
     },
     "shell command": {
+      "%s · %d ms": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
       "Ran": {
         "in": [
           "internal/chat/chat_transcript_render.go"
@@ -808,6 +813,61 @@
       "Running": {
         "in": [
           "internal/chat/chat_transcript_render.go"
+        ]
+      },
+      "cancelled": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "done": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "failed": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "failed (exit %d)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "finished": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "interrupted": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "queued": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "signaled (%s)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "signaled (unknown signal)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "timed out": {
+        "in": [
+          "internal/transcript/projection_observation.go"
         ]
       }
     },
@@ -1096,6 +1156,26 @@
     "\n\nLeft out:\n%s": {
       "in": [
         "internal/server/server_settings.go"
+      ]
+    },
+    "\n\nerror: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\nerror: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "      (empty)": {
@@ -14487,6 +14567,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Shell · %s\n$ %s%s%s%s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "Show Priority": {
       "in": [
         "internal/tui/actions.go"
@@ -18140,6 +18225,11 @@
     "background task is no longer running": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "bare targets have fixed host resources": {
+      "in": [
+        "internal/targets/targets_resources.go"
       ]
     },
     "billing: %s": {
