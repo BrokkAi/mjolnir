@@ -48,6 +48,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: a preparation skipped on an unlocked full-storage hint does not consume recovery's single preparation retry; a subsequent admitted storage check permits the real preparation without repeating the stale hint. Unknown ownership on a still-full host stays unknown.
+  Date/Author: 2026-12-11, parent after #2012 review.
+
 - Decision: local Windows recovery follows the same prepared-pin lifecycle and missing-executable rule as SSH. The local daemon observes the existing root lock in process, and destroy stops the identified owner using the existing birth-qualified worker job before removing files. Readiness and diagnosis use one coherent lock/record observation. The stager interface owns both local checks and stop; #2012 must land before local sessions are offered.
   Date/Author: 2026-12-11, parent after the local-sessions plan merge.
 

@@ -432,3 +432,61 @@ func TestWindowsRecoveryFullDiskMissingControl(t *testing.T) {
 		})
 	}
 }
+
+type storageFlapRecoveryExecutor struct {
+	observedRecoveryExecutor
+	host   string
+	paths  []string
+	marked bool
+}
+
+func (e *storageFlapRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "probe Mjolnir worker daemon liveness" && e.probes == 2 {
+		targets.RecordSamples([]core.HostStorageSample{{Host: e.host}}, uint64(time.Now().Unix())+86400)
+	}
+	output, err := e.observedRecoveryExecutor.Execute(command)
+	if command.Purpose == "" && strings.Contains(strings.Join(command.Args, " "), "windows-probe") && !e.marked {
+		e.marked = true
+		targets.ObserveNoSpaceOn(e.host, e.paths, "No space left on device", uint64(time.Now().Unix()))
+	}
+	return output, err
+}
+func TestWindowsRecoveryStorageSkipDoesNotSpendPreparationRetry(t *testing.T) {
+	const marker = "MJ_TEST_STORAGE_SKIP_RETRY"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	record, err := store.ReadDurableSessionRecord(id)
+	if err != nil || record == nil {
+		t.Fatalf("session: %v", err)
+	}
+	host := "windows-storage-flap"
+	target := core.TargetLocatorSshBare{Host: host, Workspace: "workspace/" + id}
+	record.Target = target
+	if err := store.SaveSession(record); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
+	gate := core.NewRecoveryGate()
+	paths := core.SessionStoragePathsOf(target, id, nil)
+	fixture := &storageFlapRecoveryExecutor{observedRecoveryExecutor: observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}, answers: []string{"alive", "dead", "dead", "dead"}}, host: host, paths: paths.All()}
+	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		fixture.CancellableProcessExecutor = executor
+		return fixture
+	})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || fixture.probes != 4 || fixture.publications != 1 || !fixture.staged || !fixture.restarted {
+		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
+	}
+}

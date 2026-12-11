@@ -247,9 +247,11 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				staged.Close()
 			}
 		}()
-		prepare := func(executor core.CommandExecutor) (WorkerRecoveryOutcome, bool, error) {
-			if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
-				return full, true, nil
+		prepare := func(executor core.CommandExecutor, checkStorage bool) (WorkerRecoveryOutcome, bool, error) {
+			if checkStorage {
+				if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
+					return full, true, nil
+				}
 			}
 			if staged != nil {
 				staged.Close()
@@ -300,6 +302,7 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			return WorkerRecoveryOutcome{}, false, err
 		}
 		var preparationError error
+		skippedStorage := false
 		if windowsLocator != nil {
 			cancelled := new(atomic.Bool)
 			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
@@ -312,12 +315,13 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			if probeFailed || strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead" {
 				var outcome WorkerRecoveryOutcome
 				var blocked bool
-				outcome, blocked, err = prepare(executor)
+				outcome, blocked, err = prepare(executor, true)
 				if blocked {
 					if outcome.Kind == WorkerRecoveryOutcomeKindAdmissionRefused {
 						stop()
 						return outcome, nil
 					}
+					skippedStorage = true
 					err = nil
 				}
 			}
@@ -333,7 +337,9 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				}
 			}
 		}
-		for round := 0; ; round++ {
+		retriedPreparation := false
+		for {
+			storageReady := false
 			outcome, err := func() (WorkerRecoveryOutcome, error) {
 				var attempt *core.RecoveryAttempt
 				if sessionID != nil {
@@ -355,17 +361,25 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 					admission = &held
 				}
 				executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout)
-				return recoverWorkerWithAdmission(work, plan, restartUnresponsive, sessionID, admission, wrap(executor), state, staged)
+				result, err := recoverWorkerWithAdmission(work, plan, restartUnresponsive, sessionID, admission, wrap(executor), state, staged)
+				if errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+					_, forbidden := storageForbidsRestart(&plan, sessionID)
+					storageReady = !forbidden
+				}
+				return result, err
 			}()
-			if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || windowsLocator == nil || round != 0 {
+			if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || windowsLocator == nil || retriedPreparation {
 				return outcome, err
 			}
 			if preparationError != nil {
 				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery worker: %w", preparationError)
 			}
+			if skippedStorage && !storageReady {
+				return outcome, err
+			}
 			cancelled := new(atomic.Bool)
 			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
-			full, blocked, prepareErr := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)))
+			full, blocked, prepareErr := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)), !storageReady)
 			stop()
 			if err := ctx.Err(); err != nil {
 				return WorkerRecoveryOutcome{}, err
@@ -375,12 +389,15 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 					return full, nil
 				}
 				// Recheck ownership under admission before deciding whether
-				// full storage is relevant to this worker.
+				// full storage is relevant to this worker. A skipped write is
+				// not the one real preparation retry.
+				skippedStorage = true
 				continue
 			}
 			if prepareErr != nil {
 				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery worker: %w", prepareErr)
 			}
+			retriedPreparation = true
 		}
 	})
 }
