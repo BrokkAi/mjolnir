@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -200,6 +201,57 @@ func TestUnpublishedCreateCancellationLogsAtDebug(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("missing cancellation log:\n%s", logs.String())
+	}
+}
+
+func TestChildCreateKeepsProvisionFailureWhenParentReloadFails(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	workspace, err := store.CreateWorkspace("Child create reload failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("create-parent", workspace.ID, core.SessionStateRunning)
+	child := runtimeTestSession("create-child", workspace.ID, core.SessionStateProvisioning)
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterSubagentWithStartup(&child, &relation, []store.StartupDelivery{}, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	var reloads atomic.Int32
+	state.controllerLoader = func() (controller.Controller, error) {
+		if reloads.Add(1) == 1 {
+			return controller.Controller{}, errors.New("fixture parent reload failure")
+		}
+		return controller.ControllerLoad()
+	}
+	if err := state.startCreateLifecycle(t.Context(), child.ID, NewLifecycleControl(), createInputs{child: &relation}, nil); err != nil {
+		t.Fatal(err)
+	}
+	result := state.waitCreateOutcome(t.Context(), child.ID)
+	failed, ok := result.(createWaitFailed)
+	if !ok || failed.value == nil || !strings.Contains(failed.value.Error(), "session target is missing") || strings.Contains(failed.value.Error(), "fixture parent reload failure") {
+		t.Fatalf("caller outcome = %#v, want the provisioning failure", result)
+	}
+	if reloads.Load() < 2 {
+		t.Fatalf("reloads = %d, want parent and final reload", reloads.Load())
+	}
+	var found bool
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "msg=\"lifecycle operation failed\"") && strings.Contains(line, "session target is missing") {
+			found = true
+		}
+	}
+	if !found || !strings.Contains(logs.String(), "could not reload the controller to reconcile the parent's child reports") {
+		t.Fatalf("missing provisioning error or parent reload warning (caller %v):\n%s", failed.value, logs.String())
 	}
 }
 

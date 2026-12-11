@@ -1120,10 +1120,14 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	provision := loadedState.RunCreate(ctx, sessionID, &executor, inputs.rememberLaunchChoices, recovering, commit, interrupted)
 	commitAdmission.Release()
 	if parent != nil && provision != nil {
+		// The provisioning failure stays the result whatever happens here:
+		// it is what the caller and the outcome log must see. The mailbox
+		// sweep reconciles the parent's reports later, and the operation's
+		// own reload after this work reports a reload problem that persists.
 		if err := state.ReloadController(ctx); err != nil {
-			return nil, err
-		}
-		if err := state.reconcileParentReports(ctx, *parent); err != nil {
+			slog.Warn("could not reload the controller to reconcile the parent's child reports",
+				"child_session_id", sessionID, "parent_session_id", *parent, "error", errorChainText(err))
+		} else if err := state.reconcileParentReports(ctx, *parent); err != nil {
 			slog.Warn("could not enqueue the parent's finished child reports after provisioning failure",
 				"child_session_id", sessionID, "parent_session_id", *parent, "error", errorChainText(err))
 		}
