@@ -37,6 +37,13 @@ func UsagePricingNormalizeModel(model string) string {
 
 func baseModel(model string) string {
 	base := strings.TrimSuffix(UsagePricingNormalizeModel(model), "-latest")
+	// MiniMax Code names a model `m:<provider>:<model>:v:<variant>`; every
+	// variant (default, thinking, none-thinking) is the same model's price.
+	if strings.HasPrefix(base, "m:") {
+		if index := strings.Index(base, ":v:"); index >= 0 {
+			return base[:index]
+		}
+	}
 	if index := strings.LastIndex(base, "-"); index >= 0 {
 		date := base[index+1:]
 		if len(date) == 8 && strings.Trim(date, "0123456789") == "" {
@@ -143,9 +150,9 @@ func Rates(model string) ([4]uint64, bool) {
 	case "grok-build-0.1":
 		return [4]uint64{1000, 2000, 200, 1000}, true
 	// Checked 2026-12-11: https://platform.kimi.ai/
-	case "kimi-code/k3.1-pro":
+	case "kimi-k3.1-pro", "kimi-code/k3.1-pro":
 		return [4]uint64{2000, 10000, 200, 2000}, true
-	case "kimi-code/k3.1-pro-highspeed":
+	case "kimi-k3.1-pro-highspeed", "kimi-code/k3.1-pro-highspeed":
 		return [4]uint64{4000, 20000, 200, 4000}, true
 	case "kimi-k3", "kimi-code/k3":
 		return [4]uint64{3000, 15000, 300, 3000}, true
@@ -167,13 +174,12 @@ func Rates(model string) ([4]uint64, bool) {
 	case "muse-wonder-1.0":
 		return [4]uint64{4000, 20000, 200, 0}, true
 	// Checked 2026-12-11: https://platform.minimax.io/docs/pricing/overview.md
-	// MiniMax Code names a model `m:<provider>:<model>:v:<variant>`; the
-	// thinking variant is priced as the model. MiniMax lists no cache write.
-	case "m:minimax:minimax-m4:v:", "m:minimax:minimax-m4:v:thinking":
+	// MiniMax lists no cache write.
+	case "m:minimax:minimax-m4":
 		return [4]uint64{800, 3100, 50, 0}, true
-	case "m:minimax:minimax-m3.1-flash:v:", "m:minimax:minimax-m3.1-flash:v:thinking":
+	case "m:minimax:minimax-m3.1-flash":
 		return [4]uint64{150, 600, 15, 0}, true
-	case "m:minimax:minimax-m3:v:", "m:minimax:minimax-m3:v:thinking":
+	case "m:minimax:minimax-m3":
 		return [4]uint64{300, 1200, 60, 0}, true
 	}
 	return [4]uint64{}, false
