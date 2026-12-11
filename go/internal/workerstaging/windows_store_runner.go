@@ -2,7 +2,9 @@ package workerstaging
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -117,15 +119,56 @@ func newWindowsStoreRunnerReadOnlyDigest(executor core.CommandExecutor, locator 
 func (r *WindowsStoreRunner) Run(args []string) (core.CommandOutput, error) {
 	return r.run(args, !r.readOnly, false)
 }
+
+// RunWithInput opens a fresh input stream for every attempt, including the
+// retry after a confirmed missing build. It closes each stream after execution.
+func (r *WindowsStoreRunner) RunWithInput(args []string, open func() (io.ReadCloser, error)) (core.CommandOutput, error) {
+	if open == nil {
+		return core.CommandOutput{}, errors.New("Windows worker input must be reopenable")
+	}
+	return r.runWithInput(args, !r.readOnly, false, open)
+}
+
+func runWindowsStoreWithInput(open func() (io.ReadCloser, error), execute func(io.Reader) (core.CommandOutput, error)) (core.CommandOutput, error) {
+	input, err := open()
+	if err != nil {
+		return core.CommandOutput{}, fmt.Errorf("open Windows worker input: %w", err)
+	}
+	if input == nil {
+		return core.CommandOutput{}, errors.New("open Windows worker input: nil stream")
+	}
+	output, runErr := execute(input)
+	if closeErr := input.Close(); closeErr != nil {
+		return output, errors.Join(runErr, fmt.Errorf("close Windows worker input: %w", closeErr))
+	}
+	return output, runErr
+}
+
 func (r *WindowsStoreRunner) run(args []string, allowEnsure, recovery bool) (core.CommandOutput, error) {
+	return r.runWithInput(args, allowEnsure, recovery, nil)
+}
+
+func (r *WindowsStoreRunner) runWithInput(args []string, allowEnsure, recovery bool, open func() (io.ReadCloser, error)) (core.CommandOutput, error) {
 	ssh := WindowsHost(r.locator)
 	if ssh == nil {
 		return core.CommandOutput{}, fmt.Errorf("Windows host required")
 	}
 	var last core.CommandOutput
 	run := func() (core.CommandOutput, error) {
-		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, r.executable, append([]string{"--hel-run"}, args...))
-		output, err := r.executor.Execute(&command)
+		traffic := core.SshTrafficClassControl
+		if open != nil {
+			traffic = core.SshTrafficClassBulk
+		}
+		command := targets.WindowsWorkerSubcommand(traffic, ssh, r.executable, append([]string{"--hel-run"}, args...))
+		var output core.CommandOutput
+		var err error
+		if open == nil {
+			output, err = r.executor.Execute(&command)
+		} else {
+			output, err = runWindowsStoreWithInput(open, func(input io.Reader) (core.CommandOutput, error) {
+				return r.executor.ExecuteWithStdin(&command, input)
+			})
+		}
 		last = output
 		return output, err
 	}
