@@ -711,6 +711,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			}, func() workerCommand { return writePrivate }),
 		leaf("windows-store", "Mutate the Windows worker binary store", true,
 			func(flags *pflag.FlagSet) {
+				addClapArg(flags, clapTrueValue{&windowsStore.requireRoot}, clapArgSpec{id: "require_root", long: "require-root", action: clapSetTrue})
 				addClapArg(flags, clapStringValue{&windowsStore.store}, clapArgSpec{id: "store", long: "store", action: clapSet, nonEmpty: true})
 				addClapArg(flags, clapStringValue{&windowsStore.upload}, clapArgSpec{id: "upload", long: "upload", action: clapSet, nonEmpty: true})
 				addClapArg(flags, clapStringValue{&windowsStore.digest}, clapArgSpec{id: "digest", long: "expected-digest", action: clapSet, nonEmpty: true})

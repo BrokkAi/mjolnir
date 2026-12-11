@@ -22,10 +22,6 @@ import (
 // withWindowsStoreLock serializes publication, linking and collection
 // across daemons sharing an account.
 func withWindowsStoreLock(store string, fn func() error) (result error) {
-	return withWindowsStoreLockMode(store, false, fn)
-}
-
-func withWindowsStoreLockMode(store string, noWait bool, fn func() error) (result error) {
 	if err := os.MkdirAll(store, 0700); err != nil {
 		return err
 	}
@@ -35,14 +31,7 @@ func withWindowsStoreLockMode(store string, noWait bool, fn func() error) (resul
 	}
 	defer f.Close()
 	ov := new(windows.Overlapped)
-	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK)
-	if noWait {
-		flags |= windows.LOCKFILE_FAIL_IMMEDIATELY
-	}
-	if err := windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, ov); err != nil {
-		if noWait && errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-			return ErrWindowsStoreBusy
-		}
+	if err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, ov); err != nil {
 		return err
 	}
 	defer func() { result = errors.Join(result, windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, ov)) }()
@@ -245,6 +234,10 @@ func PublishAndLinkWindowsWorker(store, upload, digest, root string) error {
 
 // PublishAndLinkWindowsWorkerWithSweep pins the image and sweeps its session root in one lock.
 func PublishAndLinkWindowsWorkerWithSweep(store, upload, digest, root, sweepRoot string, live []string) error {
+	return PublishAndLinkWindowsWorkerForRoot(store, upload, digest, root, sweepRoot, live, false)
+}
+
+func PublishAndLinkWindowsWorkerForRoot(store, upload, digest, root, sweepRoot string, live []string, requireRoot bool) error {
 	if !windowsDigestName(digest) {
 		return errors.New("invalid worker digest")
 	}
@@ -292,7 +285,7 @@ func PublishAndLinkWindowsWorkerWithSweep(store, upload, digest, root, sweepRoot
 			return err
 		}
 		if root != "" {
-			if err := linkWindowsEntry(entry, root); err != nil {
+			if err := linkWindowsEntry(entry, root, requireRoot); err != nil {
 				return err
 			}
 		}
@@ -309,9 +302,11 @@ func PublishAndLinkWindowsWorkerWithSweep(store, upload, digest, root, sweepRoot
 }
 
 // linkWindowsEntry installs a store hard link atomically; caller holds the store lock.
-func linkWindowsEntry(entry, root string) error {
-	if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
-		return err
+func linkWindowsEntry(entry, root string, requireRoot bool) error {
+	if !requireRoot {
+		if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
+			return err
+		}
 	}
 	// Every creator holds the store lock, so no matching temporary link can
 	// still belong to an active installation once we acquire it.
@@ -363,19 +358,14 @@ func LinkWindowsWorker(store, digest, root string) error {
 
 // LinkWindowsWorkerWithSweep pins an existing image and sweeps in one lock.
 func LinkWindowsWorkerWithSweep(store, digest, root, sweepRoot string, live []string) error {
-	return linkWindowsWorkerWithSweep(store, digest, root, sweepRoot, live, false)
+	return LinkWindowsWorkerForRoot(store, digest, root, sweepRoot, live, false)
 }
 
-// TryLinkWindowsWorkerWithSweep never waits for another store owner.
-func TryLinkWindowsWorkerWithSweep(store, digest, root, sweepRoot string, live []string) error {
-	return linkWindowsWorkerWithSweep(store, digest, root, sweepRoot, live, true)
-}
-
-func linkWindowsWorkerWithSweep(store, digest, root, sweepRoot string, live []string, noWait bool) error {
+func LinkWindowsWorkerForRoot(store, digest, root, sweepRoot string, live []string, requireRoot bool) error {
 	if !windowsDigestName(digest) {
 		return errors.New("invalid worker digest")
 	}
-	return withWindowsStoreLockMode(store, noWait, func() error {
+	return withWindowsStoreLock(store, func() error {
 		entry := filepath.Join(store, digest, "hel.exe")
 		actual, err := windowsFileDigest(entry)
 		if err != nil {
@@ -384,7 +374,7 @@ func linkWindowsWorkerWithSweep(store, digest, root, sweepRoot string, live []st
 		if actual != digest {
 			return errors.New("stored Mjolnir worker digest mismatch")
 		}
-		if err := linkWindowsEntry(entry, root); err != nil {
+		if err := linkWindowsEntry(entry, root, requireRoot); err != nil {
 			return err
 		}
 		if sweepRoot != "" {

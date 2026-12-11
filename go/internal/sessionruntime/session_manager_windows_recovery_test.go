@@ -15,13 +15,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type unresponsiveRecoveryExecutor struct {
 	core.CancellableProcessExecutor
 	gate                                           *core.RecoveryGate
 	id                                             string
+	installedDigest                                string
 	missingAfterPublish, checkPermit               bool
 	published, staged, linked, promoted, restarted bool
 }
@@ -128,6 +128,101 @@ func TestWindowsRecoveryLivenessAccessDeniedStaysPending(t *testing.T) {
 	runWindowsObservationRecovery(t, []string{"alive", "control-failed", "control-failed"}, true, 0, false)
 }
 
+type blockedCleanupRecoveryExecutor struct {
+	observedRecoveryExecutor
+	cleanupStarted chan struct{}
+	releaseCleanup chan struct{}
+	pinPath        string
+}
+
+func (e *blockedCleanupRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "link shared Mjolnir worker":
+		if err := os.WriteFile(e.pinPath, []byte("linked"), 0600); err != nil {
+			return core.CommandOutput{}, err
+		}
+		return core.CommandOutput{}, errors.New("sweep failed after linking")
+	case "discard private worker staging":
+		close(e.cleanupStarted)
+		<-e.releaseCleanup
+		return core.CommandOutput{}, os.Remove(e.pinPath)
+	}
+	return e.observedRecoveryExecutor.Execute(command)
+}
+
+func TestWindowsRecoveryBlockedCleanupReleasesSession(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_BLOCKED_RECOVERY_CLEANUP"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	record, err := store.ReadDurableSessionRecord(id)
+	if err != nil || record == nil {
+		t.Fatalf("session: %v", err)
+	}
+	target := core.TargetLocatorSshBare{Host: "blocked-cleanup-test", Workspace: "workspace/" + id}
+	record.Target = target
+	if err := store.SaveSession(record); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: "workspace/" + id, SSH: &core.SshTarget{Destination: "blocked-cleanup-test", Os: core.SshHostOsWindows}}
+	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: locator, SessionID: id, InstalledDigest: core.NewCommandSpec("unused", nil).WithPurpose("test installed digest")}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: &locator, WindowsProbeRoot: "worker", BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}}
+	gate := core.NewRecoveryGate()
+	fixture := &blockedCleanupRecoveryExecutor{observedRecoveryExecutor: observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, published: true}, answers: []string{"dead", "dead"}}, cleanupStarted: make(chan struct{}), releaseCleanup: make(chan struct{}), pinPath: filepath.Join(t.TempDir(), "prepared")}
+	done := make(chan error, 1)
+	go func() {
+		_, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+			fixture.CancellableProcessExecutor = executor
+			return fixture
+		})
+		done <- err
+	}()
+	select {
+	case <-fixture.cleanupStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup did not start")
+	}
+	if _, err := os.Stat(fixture.pinPath); err != nil {
+		close(fixture.releaseCleanup)
+		t.Fatalf("link not present before cleanup: %v", err)
+	}
+	attempt, refusal := gate.TryStart(id, core.BackgroundWorkRelayRecovery)
+	if refusal != nil {
+		close(fixture.releaseCleanup)
+		t.Fatalf("cleanup held session admission: %+v", refusal)
+	}
+	admission := attempt.Admission()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	permit, err := store.WorkerPermitAcquire(ctx, id, admission)
+	cancel()
+	if err != nil {
+		admission.Release()
+		attempt.Release()
+		close(fixture.releaseCleanup)
+		t.Fatalf("cleanup held worker permit: %v", err)
+	}
+	permit.Release()
+	admission.Release()
+	attempt.Release()
+	close(fixture.releaseCleanup)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "sweep failed after linking") {
+		t.Fatalf("error=%v", err)
+	}
+	if _, err := os.Stat(fixture.pinPath); !os.IsNotExist(err) {
+		t.Fatalf("cleanup left pin: %v", err)
+	}
+}
+
 func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	switch command.Purpose {
 	case "probe Mjolnir worker daemon liveness":
@@ -135,6 +230,9 @@ func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.
 	case "detect target platform":
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 	case "test installed digest":
+		if e.installedDigest != "" {
+			return core.CommandOutput{Stdout: []byte(e.installedDigest)}, nil
+		}
 		return core.CommandOutput{Stdout: []byte("old")}, nil
 	case "verify shared Mjolnir worker":
 		if !e.published || e.missingAfterPublish {
@@ -145,6 +243,9 @@ func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.
 		e.published = true
 		return core.CommandOutput{}, nil
 	case "link shared Mjolnir worker":
+		if !strings.Contains(strings.Join(command.Args, " "), "--require-root") {
+			return core.CommandOutput{}, errors.New("recovery link may create its root")
+		}
 		e.linked = true
 		return core.CommandOutput{}, nil
 	case "remove completed worker upload", "collect unused worker builds", "discard private worker staging":
@@ -157,6 +258,30 @@ func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.
 		return core.CommandOutput{}, nil
 	}
 	return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
+}
+
+func TestWindowsUnresponsiveRecoveryCurrentBinaryNeedsNoPreparation(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: "workspace/" + id, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: locator, SessionID: id, InstalledDigest: core.NewCommandSpec("unused", nil).WithPurpose("test installed digest")}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: &locator, WindowsProbeRoot: "worker", BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
+	fixture := &unresponsiveRecoveryExecutor{installedDigest: digest}
+	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, true, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		fixture.CancellableProcessExecutor = executor
+		return fixture
+	})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedUnresponsive || !fixture.restarted || fixture.published {
+		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
+	}
 }
 
 func (e *unresponsiveRecoveryExecutor) ExecuteWithStdinWithoutDeadline(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
@@ -222,25 +347,5 @@ func TestWindowsUnresponsiveRecoveryPreparesOutsidePermit(t *testing.T) {
 	})
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedUnresponsive || !fixture.staged || !fixture.published || !fixture.linked || !fixture.promoted || !fixture.restarted {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
-	}
-}
-
-func TestWindowsUnresponsiveRecoveryReportsSecondStoreMiss(t *testing.T) {
-	source := filepath.Join(t.TempDir(), "worker")
-	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MJ_WORKER_BINARY", source)
-	const id = "018f9dd2-a3b4-7c8d-9000-123456789abc"
-	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: "workspace/" + id, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
-	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: locator, SessionID: id, InstalledDigest: core.NewCommandSpec("unused", nil).WithPurpose("test installed digest")}
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: &locator, WindowsProbeRoot: "worker", BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}}
-	fixture := &unresponsiveRecoveryExecutor{missingAfterPublish: true}
-	_, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, true, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
-		fixture.CancellableProcessExecutor = executor
-		return fixture
-	})
-	if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || !fixture.published || fixture.restarted {
-		t.Fatalf("fixture=%+v err=%v", fixture, err)
 	}
 }

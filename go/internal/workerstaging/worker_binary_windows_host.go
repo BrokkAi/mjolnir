@@ -77,23 +77,12 @@ func EnsureWindowsWorkerPublished(executor core.CommandExecutor, locator *core.T
 // installWindowsWorkerBinary checks a published build before starting it, or
 // uploads and checks an executable before using it to publish and link itself.
 type windowsStagingSweep struct {
-	root string
-	live []string
+	root        string
+	live        []string
+	requireRoot bool
 }
 
 func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination string, sweep ...windowsStagingSweep) error {
-	return installWindowsWorkerBinaryMode(executor, ssh, locator, sessionID, source, destination, true, sweep...)
-}
-
-// ErrWindowsWorkerNeedsPreparation means publication must run without a permit.
-var ErrWindowsWorkerNeedsPreparation = errors.New("Windows worker build needs preparation")
-var errWindowsStoreGateBusy = errors.New("Windows worker store gate is busy")
-var ErrWindowsStoreBusy = errors.New("Windows worker store is busy")
-
-// WindowsStoreBusyExitCode is the no-wait link's contention status.
-const WindowsStoreBusyExitCode = 75
-
-func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination string, allowUpload bool, sweep ...windowsStagingSweep) error {
 	digest, err := core.WorkerExecutableDigest(source)
 	if err != nil {
 		return err
@@ -111,24 +100,18 @@ func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.Ssh
 	if gateOwner == "" {
 		gateOwner = "host action"
 	}
-	gate := StoreGateFor(locator, entry)
-	var guard *GateGuard
-	if !allowUpload {
-		guard = gate.TryLock(gateOwner, "link a prepared worker build")
-		if guard == nil {
-			return fmt.Errorf("%w: %w", ErrWindowsWorkerNeedsPreparation, errWindowsStoreGateBusy)
-		}
-	} else {
-		guard, err = LockGate(executor, gate, gateOwner, "publish a worker build")
-		if err != nil {
-			return err
-		}
+	guard, err := LockGate(executor, StoreGateFor(locator, entry), gateOwner, "publish a worker build")
+	if err != nil {
+		return err
 	}
 	defer guard.Release()
 	var sweepArgs []string
 	var sweepInput []byte
 	if len(sweep) > 0 {
 		sweepArgs = []string{"--sweep-root", windowsText(sweep[0].root)}
+		if sweep[0].requireRoot {
+			sweepArgs = append(sweepArgs, "--require-root")
+		}
 		sweepInput, err = json.Marshal(sweep[0].live)
 		if err != nil {
 			return err
@@ -151,16 +134,9 @@ func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.Ssh
 		if destination == "" {
 			return nil
 		}
-		linkOperation := "link"
-		if !allowUpload {
-			linkOperation = "try-link"
-		}
-		linkArgs := append([]string{"windows-store", "--operation", linkOperation, "--store", store, "--expected-digest", digest, "--root", destination}, sweepArgs...)
+		linkArgs := append([]string{"windows-store", "--operation", "link", "--store", store, "--expected-digest", digest, "--root", destination}, sweepArgs...)
 		link := addSweep(targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, linkArgs).WithPurpose("link shared Mjolnir worker"))
 		linkOutput, linkErr := executor.Execute(&link)
-		if linkErr == nil && !allowUpload && linkOutput.Status == WindowsStoreBusyExitCode {
-			return ErrWindowsWorkerNeedsPreparation
-		}
 		if linkErr == nil {
 			_, linkErr = targets.CheckOutput(&link, linkOutput)
 		}
@@ -172,16 +148,11 @@ func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.Ssh
 				return linkErr
 			}
 		} else {
-			if allowUpload {
-				collectWindowsWorkersBestEffort(executor, ssh, entry, store)
-			}
+			collectWindowsWorkersBestEffort(executor, ssh, entry, store)
 			return nil
 		}
 	}
 
-	if !allowUpload {
-		return ErrWindowsWorkerNeedsPreparation
-	}
 	id, err := core.NewCommandID("worker-store")
 	if err != nil {
 		return err
@@ -220,6 +191,9 @@ func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.Ssh
 	collectWindowsWorkersBestEffort(executor, ssh, entry, store)
 	return nil
 }
+
+// ErrWindowsWorkerNeedsPreparation means preparation must run outside a permit.
+var ErrWindowsWorkerNeedsPreparation = errors.New("Windows worker build needs preparation")
 
 func collectWindowsWorkersBestEffort(executor core.CommandExecutor, ssh *core.SshTarget, entry, store string) {
 	collect := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, []string{"windows-store", "--operation", "collect", "--store", store}).WithPurpose("collect unused worker builds")

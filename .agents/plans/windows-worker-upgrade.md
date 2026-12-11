@@ -47,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Proposed (awaiting repository owner decision): recovery prepares and pins the candidate beneath an existing root outside its swap admission and worker permit, under cancellable worker-preparation admission. The admitted decision uses only read-only evidence and lock-free promotion, with its own executor; pin cleanup belongs to preparation after the swap releases ownership. Full storage skips preparation but is reported only by an admitted restart decision. This supersedes the no-wait store-link and pre-admission storage decisions below.
+  Date/Author: 2026-12-10, parent recommendation after round 18 review.
+
 - Decision: permit-held Windows store links use a nonblocking store lock and request preparation on contention. Collection is housekeeping: admitted links omit it, and collection failures after publication or linking are logged without failing the work.
   Date/Author: 2026-12-10, parent after round 17 review.
 

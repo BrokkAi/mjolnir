@@ -52,8 +52,8 @@ func windowsWorkerStore(c workerCommandWindowsStore) error {
 		if err != nil {
 			return err
 		}
-		return workerstaging.PublishAndLinkWindowsWorkerWithSweep(c.store, c.upload, c.digest, c.root, c.sweepRoot, live)
-	case "link", "try-link":
+		return workerstaging.PublishAndLinkWindowsWorkerForRoot(c.store, c.upload, c.digest, c.root, c.sweepRoot, live, c.requireRoot)
+	case "link":
 		if c.store == "" || c.digest == "" || c.root == "" {
 			return errors.New("link requires store, digest and root")
 		}
@@ -61,10 +61,7 @@ func windowsWorkerStore(c workerCommandWindowsStore) error {
 		if err != nil {
 			return err
 		}
-		if c.operation == "try-link" {
-			return workerstaging.TryLinkWindowsWorkerWithSweep(c.store, c.digest, c.root, c.sweepRoot, live)
-		}
-		return workerstaging.LinkWindowsWorkerWithSweep(c.store, c.digest, c.root, c.sweepRoot, live)
+		return workerstaging.LinkWindowsWorkerForRoot(c.store, c.digest, c.root, c.sweepRoot, live, c.requireRoot)
 	case "cleanup":
 		if c.store == "" || c.upload == "" {
 			return errors.New("cleanup requires store and upload")

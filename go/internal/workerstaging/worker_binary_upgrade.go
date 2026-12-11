@@ -85,25 +85,12 @@ var liveStagings struct {
 // LiveStagingRegisterAndSweep is Rust's `LiveStaging::register_and_sweep`:
 // register name and remove every other private staging file in root.
 func LiveStagingRegisterAndSweep(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, root, name string) (*LiveStaging, error) {
-	return liveStagingRegisterAndSweep(executor, locator, sessionID, root, name, true)
-}
-
-func liveStagingRegisterAndSweep(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, root, name string, wait bool) (*LiveStaging, error) {
 	// A snapshot must remain current until its sweep finishes. Other
 	// registrations wait here before creating their first directory entry.
 	gate := StoreGateFor(locator, root+"/staging")
-	var owner *GateGuard
-	if !wait {
-		owner = gate.TryLock(sessionID, "register private worker staging")
-		if owner == nil {
-			return nil, ErrWindowsWorkerNeedsPreparation
-		}
-	} else {
-		var err error
-		owner, err = LockGate(executor, gate, sessionID, "register and sweep private worker staging")
-		if err != nil {
-			return nil, err
-		}
+	owner, err := LockGate(executor, gate, sessionID, "register and sweep private worker staging")
+	if err != nil {
+		return nil, err
 	}
 	defer owner.Release()
 	live, names := liveStagingRegister(sessionID, name)
@@ -194,7 +181,11 @@ func sweepStaleStagingsCommand(locator *core.TargetsTargetLocator, workerRoot st
 
 // Install promotes the prepared binary while owner is held.
 func (p *PreparedWorkerBinary) Install(owner *store.WorkerPermit) error {
-	err := InstallStagedWorkerBinary(owner, p.name, p.executor, &p.locator, p.sessionID)
+	return p.InstallWithExecutor(owner, p.executor)
+}
+
+func (p *PreparedWorkerBinary) InstallWithExecutor(owner *store.WorkerPermit, executor core.CommandExecutor) error {
+	err := InstallStagedWorkerBinary(owner, p.name, executor, &p.locator, p.sessionID)
 	if err == nil && WindowsHost(&p.locator) != nil {
 		p.cleanupNeeded = false
 		p.live.Release()
@@ -225,18 +216,7 @@ func (p *PreparedWorkerBinary) Close() {
 // image's worker and a host copy never share bytes, so the digest gate below
 // would otherwise copy a host worker over a current one.
 func PrepareRecoveryWorkerBinary(executor core.CommandExecutor, refresh *sessiontypes.DeferredWorkerBinaryRefresh) (*PreparedWorkerBinary, error) {
-	var worker WorkerInstall
-	var err error
-	if WindowsHost(&refresh.Locator) != nil {
-		var source string
-		source, err = WindowsWorkerSourceIfAvailable(executor, &refresh.Locator)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrWindowsWorkerNeedsPreparation, err)
-		}
-		worker = WorkerInstallHost{Path: source}
-	} else {
-		worker, err = WorkerInstallForTarget(&refresh.Locator, executor)
-	}
+	worker, err := WorkerInstallForTarget(&refresh.Locator, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +231,7 @@ func PrepareRecoveryWorkerBinary(executor core.CommandExecutor, refresh *session
 	if targets.InstalledDigestMatches(executor, &refresh.InstalledDigest, expected) {
 		return nil, nil
 	}
-	return stageWorkerBinaryForUpgrade(executor, &refresh.Locator, refresh.SessionID, worker, WindowsHost(&refresh.Locator) == nil)
+	return stageWorkerBinaryForUpgrade(executor, &refresh.Locator, refresh.SessionID, worker, WindowsHost(&refresh.Locator) != nil)
 }
 
 // FileSize is the bytes a local file will take on the target.
@@ -264,10 +244,10 @@ func FileSize(path string) (uint64, error) {
 }
 
 func StageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall) (*PreparedWorkerBinary, error) {
-	return stageWorkerBinaryForUpgrade(executor, locator, sessionID, worker, true)
+	return stageWorkerBinaryForUpgrade(executor, locator, sessionID, worker, false)
 }
 
-func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, allowUpload bool) (*PreparedWorkerBinary, error) {
+func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, requireRoot bool) (*PreparedWorkerBinary, error) {
 	id, err := core.NewCommandID("upgrade-stage")
 	if err != nil {
 		return nil, err
@@ -280,7 +260,7 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 	if err != nil {
 		return nil, err
 	}
-	live, err := liveStagingRegisterAndSweep(executor, locator, sessionID, root, staging, allowUpload)
+	live, err := LiveStagingRegisterAndSweep(executor, locator, sessionID, root, staging)
 	if err != nil {
 		return nil, err
 	}
@@ -297,53 +277,41 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		sessionID: sessionID,
 		live:      live,
 	}
+	fail := func(err error) (*PreparedWorkerBinary, error) {
+		if requireRoot {
+			return prepared, err
+		}
+		prepared.Close()
+		return nil, err
+	}
 
 	if ssh := WindowsHost(locator); ssh != nil {
 		source, ok := worker.HostBinary()
 		if !ok {
-			prepared.Close()
-			return nil, errors.New("Windows worker needs a host binary")
+			return fail(errors.New("Windows worker needs a host binary"))
 		}
 		if err := core.VerifyWorkerBuild(source); err != nil {
-			prepared.Close()
-			return nil, err
+			return fail(err)
 		}
 		storeRoot, err := StoreRoot(locator, sessionID)
 		if err != nil {
-			prepared.Close()
-			return nil, err
+			return fail(err)
 		}
 		stagedPath := windowsJoin(root, staging)
 		prepared.cleanup = targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, stagedPath, []string{"windows-store", "--operation", "remove-pin", "--store", windowsText(storeRoot), "--root", stagedPath}).WithPurpose("discard private worker staging")
 		prepared.cleanupNeeded = true
 		gate := StoreGateFor(locator, root+"/staging")
-		var guard *GateGuard
-		if !allowUpload {
-			guard = gate.TryLock(sessionID, "stage private worker binary")
-			if guard == nil {
-				prepared.cleanupNeeded = false
-				prepared.Close()
-				return nil, ErrWindowsWorkerNeedsPreparation
-			}
-		} else {
-			guard, err = LockGate(executor, gate, sessionID, "stage and sweep private worker binary")
-			if err != nil {
-				prepared.Close()
-				return nil, err
-			}
+		guard, err := LockGate(executor, gate, sessionID, "stage and sweep private worker binary")
+		if err != nil {
+			return fail(err)
 		}
-		err = installWindowsWorkerBinaryMode(executor, ssh, locator, sessionID, source, stagedPath, allowUpload, windowsStagingSweep{root: root, live: liveStagingNames(sessionID)})
+		err = installWindowsWorkerBinary(executor, ssh, locator, sessionID, source, stagedPath, windowsStagingSweep{root: root, live: liveStagingNames(sessionID), requireRoot: requireRoot})
 		guard.Release()
 		if err != nil {
-			if errors.Is(err, errWindowsStoreGateBusy) {
-				prepared.cleanupNeeded = false
-			}
-			prepared.Close()
-			return nil, err
+			return fail(err)
 		}
 	} else if err := InstallWorkerBinary(executor, locator, sessionID, worker, prepared.name); err != nil {
-		prepared.Close()
-		return nil, err
+		return fail(err)
 	}
 
 	return prepared, nil
