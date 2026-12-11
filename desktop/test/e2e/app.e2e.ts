@@ -77,6 +77,7 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.getByText('No sessions yet', { exact: true }).waitFor();
     assert.equal(page.url().startsWith('mj://app/'), true);
 
+    // Hard-won: 1cb207db7: New session on a fresh install only showed a toast telling the person to run `mj workspaces create`.
     // This daemon has no workspace yet, and a new session belongs to one. New
     // session makes the first one and opens the form, instead of sending the
     // person to the command line.
