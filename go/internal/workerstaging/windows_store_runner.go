@@ -44,7 +44,7 @@ func runWindowsStoreOperation(run func() (core.CommandOutput, error), ensure fun
 		stderr := append([]byte{}, output.Stderr[:start]...)
 		stderr = append(stderr, output.Stderr[start+len(windowsStoreStart):]...)
 		end := bytes.LastIndex(stderr, windowsStoreExit)
-		if end < 0 || (end > 0 && stderr[end-1] != '\n') || len(stderr) == 0 || stderr[len(stderr)-1] != '\n' {
+		if end <= 0 || stderr[end-1] != '\n' || len(stderr) == 0 || stderr[len(stderr)-1] != '\n' {
 			output.Stderr = stderr
 			return output, fmt.Errorf("Windows worker started but did not report completion: %s", stderr)
 		}
@@ -53,7 +53,8 @@ func runWindowsStoreOperation(run func() (core.CommandOutput, error), ensure fun
 			output.Stderr = stderr
 			return output, fmt.Errorf("Windows worker reported an invalid exit status: %s", stderr[end:])
 		}
-		output.Stderr = stderr[:end]
+		// The writer adds exactly one newline to put the marker on its own line.
+		output.Stderr = stderr[:end-1]
 		return output, nil
 	}
 }

@@ -58,12 +58,12 @@ func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 				return core.CommandOutput{Status: 1, Stderr: []byte("missing helper")}, nil
 			}
 			if e.denied {
-				return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\naccess denied\nhel-run-exit: 1\n")}, nil
+				return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\naccess denied\n\nhel-run-exit: 1\n")}, nil
 			}
 			if strings.Contains(args, "missing-control") {
-				return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+				return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 			}
-			return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+			return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}
 	}
 	return e.unresponsiveRecoveryExecutor.Execute(command)
@@ -249,7 +249,7 @@ func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.
 		if !e.published || e.missingAfterPublish {
 			return core.CommandOutput{Status: 1}, nil
 		}
-		return core.CommandOutput{Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	case "publish and link Mjolnir worker":
 		e.published = true
 		return core.CommandOutput{}, nil
@@ -388,7 +388,7 @@ func (e *fullMissingControlExecutor) Execute(command *core.CommandSpec) (core.Co
 		if !e.available {
 			return core.CommandOutput{Status: 1, Stderr: []byte("missing helper")}, nil
 		}
-		return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+		return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	default:
 		return core.CommandOutput{}, fmt.Errorf("unexpected publication or command: %s", command.Purpose)
 	}
