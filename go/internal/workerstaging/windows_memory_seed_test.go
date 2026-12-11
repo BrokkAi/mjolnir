@@ -48,7 +48,7 @@ func TestWindowsMemorySeedPublishesCompleteStreamAndRejectsTruncation(t *testing
 		if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, sequence, bytes.NewReader(stream[:size])); err == nil {
 			t.Fatalf("accepted truncated stream of %d bytes", size)
 		}
-		stage := filepath.Join(filepath.Dir(destination), fmt.Sprintf(".memory-seed-stage-%s-%d", testMemorySeedBoot, sequence))
+		stage := filepath.Join(filepath.Dir(destination), fmt.Sprintf(".memory-seed-stage-%s-%d-1", testMemorySeedBoot, sequence))
 		if _, err := os.Stat(stage); !os.IsNotExist(err) {
 			t.Fatalf("incomplete stage remains: %v", err)
 		}
@@ -143,54 +143,23 @@ func TestWindowsMemorySeedHoldsLockWhileReceivingStream(t *testing.T) {
 	}
 }
 
-func TestWindowsMemorySeedRecoversInterruptedSwap(t *testing.T) {
+func TestWindowsMemorySeedDoesNotRecoverAbandonedTrash(t *testing.T) {
 	root := t.TempDir()
 	destination := filepath.Join(root, ".hel-memory-seed")
-	previous := filepath.Join(root, ".memory-seed-previous-"+testMemorySeedBoot+"-1-1")
-	if err := os.Mkdir(destination, 0o700); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{".memory-seed-previous-" + testMemorySeedBoot + "-1-1", ".memory-seed-previous-fedcba9876543210-999-1"} {
+		trash := filepath.Join(root, name)
+		if err := os.Mkdir(trash, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(trash, "old"), []byte("old seed"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(destination, "old"), []byte("old seed"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(destination, previous); err != nil {
-		t.Fatal(err)
-	}
-	older := filepath.Join(root, ".memory-seed-previous-"+testMemorySeedBoot+"-0-1")
-	if err := os.Mkdir(older, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(older, "older"), []byte("older seed"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// A crash before the new seed's rename leaves only the aside copy.
 	if err := core.WindowsMemorySeed("discard", destination, testMemorySeedBoot, 1, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(filepath.Join(destination, "old")); err != nil || string(got) != "old seed" {
-		t.Fatalf("previous seed was not restored: %q %v", got, err)
-	}
-	if err := os.Mkdir(previous, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(previous, "obsolete"), []byte("old"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// A crash after the new seed's rename leaves both; the live seed wins.
-	if err := core.WindowsMemorySeed("discard", destination, testMemorySeedBoot, 2, nil); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := os.ReadFile(filepath.Join(destination, "old")); err != nil || string(got) != "old seed" {
-		t.Fatalf("live seed changed during recovery: %q %v", got, err)
-	}
-	if _, err := os.Lstat(previous); !os.IsNotExist(err) {
-		t.Fatalf("aside seed remains: %v", err)
-	}
-	if err := core.WindowsMemorySeed("discard", previous, testMemorySeedBoot, 3, nil); err == nil {
-		t.Fatal("accepted a destination equal to the aside path")
-	}
-	if got, err := os.ReadFile(filepath.Join(destination, "old")); err != nil || string(got) != "old seed" {
-		t.Fatalf("rejecting the aside path changed the live seed: %q %v", got, err)
+	if _, err := os.Stat(destination); !os.IsNotExist(err) {
+		t.Fatalf("abandoned trash was restored: %v", err)
 	}
 }
 
@@ -241,8 +210,12 @@ func TestWindowsMemorySeedCrashKeepsSequenceAheadOfPublication(t *testing.T) {
 			if boundary == "memory_seed_after_rename" {
 				want = "new"
 			}
-			if got, err := os.ReadFile(filepath.Join(destination, "MEMORY.md")); err != nil || string(got) != want {
-				t.Fatalf("live seed after recovery = %q, %v; want %q", got, err, want)
+			if boundary == "memory_seed_after_aside" {
+				if _, err := os.Stat(destination); !os.IsNotExist(err) {
+					t.Fatalf("crash restored trash: %v", err)
+				}
+			} else if got, err := os.ReadFile(filepath.Join(destination, "MEMORY.md")); err != nil || string(got) != want {
+				t.Fatalf("live seed after crash = %q, %v; want %q", got, err, want)
 			}
 			// Retrying the same sequence restages even if the crash left an
 			// incomplete or already-published stage.

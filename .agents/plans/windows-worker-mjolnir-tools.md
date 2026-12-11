@@ -12,7 +12,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
-- [ ] (2026-12-11) Seed recovery uses unique staged and aside names, restores the newest aside only when no live seed exists, and warns on blocked cleanup; native repeated-publication and crash recovery tests cover both cases.
+- [ ] (2026-12-11) Speculative check-in option removes cross-operation recovery: an interrupted swap may leave no seed; abandoned trash is never restored and is swept best-effort. A failed in-process publication restores only its own aside immediately. Awaiting the user decision.
 
 - [ ] (2026-12-11) Seed cleanup warnings are best effort before staging and after publication, and successful SSH helper warnings reach the daemon with session and destination. Live memory proof remains pending.
 
@@ -20,7 +20,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 - [ ] (2026-12-11) Sequence publication is synced before the seed swap; native tests cover interruption after recording, moving aside, and renaming, with same-sequence retries, later attempts and torn-record recovery. Live memory proof remains pending.
 
-- [ ] (2026-12-11) Review fix preserves the previous seed beside the destination during publication, restores it on a failed rename, and recovers an interrupted swap on the next operation. Native handle-contention and recovery tests pass. The earlier runner fixture now checks its stdout write error, as Windows-target lint requires.
+- [ ] (2026-12-11) Review fix preserves the previous seed beside the destination during publication, restores it on a failed rename. The speculative follow-up removes cross-operation recovery. Native handle-contention tests pass. The earlier runner fixture now checks its stdout write error, as Windows-target lint requires.
 - [ ] (2026-12-11) Prepared one native Windows seed operation for creation on local and SSH targets, with streaming, attempt ordering, truncation, cleanup and target-side locking tests. The SSH input is a private temporary file removed after the runner finishes; existing Windows memory opt-outs and integration gates remain in place. Live memory sync remains pending.
 - [ ] (2026-12-11) Ported the existing utility HTTP fetch, redirect, decoding and cache tests to native Windows and fixed least-recently-used ordering when clock readings tie; live tool checks remain pending.
 
@@ -76,6 +76,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (speculative parent recommendation, 2026-12-11): never recover trash across seed operations; a crash can leave no live seed. A failed rename-in immediately restores only the current operation’s own aside, while abandoned trash cleanup is best effort. This awaits the user check-in.
 
 - Decision (parent, 2026-12-11): keep the Windows memory-seed publication sequence in its lock file, not in the consumed and retired seed. Append and sync the sequence before the directory swap; a crash may leave the recorded sequence ahead of the live seed, so older attempts fail closed while an equal or newer attempt can retry. Complete lock-file records survive torn appends.
 

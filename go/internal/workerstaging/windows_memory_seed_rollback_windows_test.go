@@ -199,7 +199,7 @@ func TestWindowsMemorySeedHeldAsideDoesNotBlockLaterPublications(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	aside := filepath.Join(root, ".memory-seed-previous-"+testMemorySeedBoot+"-1-held")
+	aside := filepath.Join(root, ".memory-seed-previous-fedcba9876543210-999-held")
 	if err := os.Mkdir(aside, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -224,8 +224,14 @@ func TestWindowsMemorySeedHeldAsideDoesNotBlockLaterPublications(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if err := os.Mkdir(destination, 0700); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{".memory-seed-previous-fedcba9876543210-500-old", ".memory-seed-previous-" + testMemorySeedBoot + "-1-old"} {
+		old := filepath.Join(root, name)
+		if err := os.Mkdir(old, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(old, "unwanted"), []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
@@ -239,6 +245,14 @@ func TestWindowsMemorySeedHeldAsideDoesNotBlockLaterPublications(t *testing.T) {
 		}
 		if !strings.Contains(logs.String(), "could not remove previous project memory seed") {
 			t.Fatalf("missing warning: %s", logs.String())
+		}
+		entries, err := os.ReadDir(destination)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "note" {
+			t.Fatalf("unexpected live seed contents: %v, %v", entries, err)
+		}
+		content, err := os.ReadFile(filepath.Join(destination, "note"))
+		if err != nil || string(content) != "seed" {
+			t.Fatalf("live content: %q, %v", content, err)
 		}
 	}
 }

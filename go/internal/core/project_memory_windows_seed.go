@@ -56,8 +56,8 @@ func WindowsMemorySeedWithLogger(operation, destination, boot string, sequence u
 	if strings.HasPrefix(strings.ToLower(filepath.Base(cleanDestination)), ".memory-seed-") {
 		return errors.New("project memory seed destination conflicts with its recovery path")
 	}
-	if err := recoverWindowsMemorySeed(destination, logger); err != nil {
-		return err
+	if err := sweepWindowsMemorySeedTrash(parent); err != nil {
+		logger.Warn("could not remove previous project memory seed", "error", err)
 	}
 	file := lock.File()
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -177,6 +177,9 @@ func WindowsMemorySeedWithLogger(operation, destination, boot string, sequence u
 		}
 		return nil
 	case "discard":
+		if err := sweepWindowsMemorySeedStages(parent, boot, sequence, false); err != nil {
+			logger.Warn("could not remove superseded project memory seed stages", "error", err)
+		}
 		if staging != "" {
 			if err := os.RemoveAll(staging); err != nil {
 				logger.Warn("could not discard project memory seed stage", "error", err)
@@ -187,49 +190,22 @@ func WindowsMemorySeedWithLogger(operation, destination, boot string, sequence u
 	panic("validated project memory seed operation is unknown")
 }
 
-// Recovery restores the newest aside only when there is no live seed.
-func recoverWindowsMemorySeed(destination string, logger *slog.Logger) error {
-	parent := filepath.Dir(destination)
+// An interrupted swap leaves trash, never a candidate for a later restore.
+func sweepWindowsMemorySeedTrash(parent string) error {
 	entries, err := os.ReadDir(parent)
 	if err != nil {
 		return err
 	}
-	var asides []string
-	var newest string
-	var newestSeq uint64
+	var cleanupErr error
 	for _, entry := range entries {
-		rest, ok := strings.CutPrefix(entry.Name(), ".memory-seed-previous-")
-		if !ok {
+		if !strings.HasPrefix(entry.Name(), ".memory-seed-previous-") {
 			continue
 		}
-		_, tail, ok := strings.Cut(rest, "-")
-		seqText, _, ok2 := strings.Cut(tail, "-")
-		seq, parseErr := strconv.ParseUint(seqText, 10, 64)
-		if !ok || !ok2 || parseErr != nil {
-			continue
-		}
-		name := filepath.Join(parent, entry.Name())
-		asides = append(asides, name)
-		if newest == "" || seq > newestSeq || (seq == newestSeq && name > newest) {
-			newest, newestSeq = name, seq
+		if err := os.RemoveAll(filepath.Join(parent, entry.Name())); err != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove previous project memory seed %s: %w", entry.Name(), err))
 		}
 	}
-	if _, err := os.Lstat(destination); errors.Is(err, os.ErrNotExist) {
-		if newest != "" {
-			if err := os.Rename(newest, destination); err != nil {
-				return fmt.Errorf("restore previous project memory seed: %w", err)
-			}
-		}
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("inspect project memory seed: %w", err)
-	}
-	for _, name := range asides {
-		if err := os.RemoveAll(name); err != nil {
-			logger.Warn("could not remove previous project memory seed", "path", name, "error", err)
-		}
-	}
-	return nil
+	return cleanupErr
 }
 
 func reserveWindowsMemoryAside(parent, boot string, sequence uint64) (string, error) {
