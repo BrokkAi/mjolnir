@@ -201,17 +201,18 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	// does not imply that its executable can read this launch format.
 	upgradeRetainedWorker := false
 	if preparation.Kind == workerstaging.WorkerFilePreparationRefreshProfile {
-		executable := core.Join(workerRoot, "hel")
-		command, err := core.CommandOnLocator(
-			core.SshTrafficClassControl,
-			backend,
-			sessionID,
-			[]string{core.Text(executable), "worker", "build-id"},
-			"read retained worker build",
-		)
-		if err != nil {
-			return fail(err)
+		var command core.CommandSpec
+		if ssh := workerstaging.WindowsHost(backend); ssh != nil {
+			command = targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, targets.WindowsWorkerBinary(workerRoot), []string{"build-id"}).WithPurpose("read retained worker build")
+		} else {
+			executable := core.Join(workerRoot, "hel")
+			var err error
+			command, err = core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, []string{core.Text(executable), "worker", "build-id"}, "read retained worker build")
+			if err != nil {
+				return fail(err)
+			}
 		}
+
 		output, err := targets.ExecuteChecked(executor, command)
 		if err != nil {
 			return fail(err)
@@ -865,7 +866,13 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 	if err != nil {
 		return fail(err)
 	}
-	exitRecord := workerstaging.WorkerExitRecordCommand(&backend, workerRoot)
+
+	var exitRecord *targets.WorkerExitRecordRead
+	if workerstaging.WindowsHost(&backend) == nil {
+		record := workerstaging.WorkerExitRecordReadOf(&backend, workerRoot)
+		exitRecord = &record
+	}
+
 	binaryRefresh, err := workerstaging.WorkerBinaryRefreshPlan(&backend, sessionID)
 	if err != nil {
 		return fail(err)
@@ -891,10 +898,17 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 		Target:        target,
 		Workspace:     workspace,
 		LivenessProbe: livenessProbe,
-		ExitRecord:    &exitRecord,
-		BinaryRefresh: binaryRefresh,
-		LaunchRefresh: &launchRefresh,
-		Restart:       restart,
+		ExitRecord:    exitRecord,
+		WindowsProbeLocator: func() *core.TargetsTargetLocator {
+			if workerstaging.WindowsHost(&backend) != nil {
+				return &backend
+			}
+			return nil
+		}(),
+		WindowsProbeRoot: workerRoot,
+		BinaryRefresh:    binaryRefresh,
+		LaunchRefresh:    &launchRefresh,
+		Restart:          restart,
 	}, nil
 }
 

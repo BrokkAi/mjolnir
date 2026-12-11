@@ -71,11 +71,16 @@ const (
 
 // conversationNotice is the line a failed action leaves in its session's
 // conversation. Each action and each way of failing is a whole sentence, so a
-// translation can reorder it; the refusal's own sentence is an argument, as it
-// is English wherever it was made.
+// translation can reorder it; the refusal's own sentence is an argument, worded
+// with it.
 func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, actionID uint64) l10n.Message {
 	if p.refusal != nil {
-		detail := p.refusal.Message()
+		// The refusal's own sentence is worded with the notice that reports
+		// it; a refusal made from plain text has no words and stays as written.
+		var detail any = p.refusal.Message()
+		if words := p.refusal.Words(); !words.IsZero() {
+			detail = words
+		}
 		switch action {
 		case phoneNoticeConfigurationChange:
 			return l10n.Msg("Configuration change failed: %s", detail)
@@ -87,6 +92,8 @@ func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, action
 			return l10n.Msg("Queued prompt removal failed: %s", detail)
 		case phoneNoticeAnswer:
 			return l10n.Msg("Answer failed: %s", detail)
+		case phoneNoticeNone:
+			// An action that records no notice.
 		}
 		return l10n.Message{}
 	}
@@ -102,6 +109,8 @@ func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, action
 		return l10n.Msg("Queued prompt removal failed: see daemon log reference %s", reference)
 	case phoneNoticeAnswer:
 		return l10n.Msg("Answer failed: see daemon log reference %s", reference)
+	case phoneNoticeNone:
+		// An action that records no notice.
 	}
 	return l10n.Message{}
 }

@@ -666,6 +666,12 @@ func expectDaemonLaunchFailure(t *testing.T, root string, config core.WorkerLaun
 // stubRuntimeBridge writes an executable bridge that exits with status 1.
 func stubRuntimeBridge(t *testing.T, root string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		// Windows starts only a file with an executable extension: the
+		// fake-command launcher, stub-bridge.exe.
+		core.InstallFakeCommand(root, "stub-bridge", "#!/bin/sh\nexit 1\n")
+		return filepath.Join(root, "stub-bridge.exe")
+	}
 	path := filepath.Join(root, "stub-bridge")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -683,9 +689,15 @@ func TestHarnessLaunchRecordsTheProfileTempDirRelativeToItsWorkspace(t *testing.
 	relative := fmt.Sprintf("harness-temp-%s ", filepath.Base(temp))
 	expected := core.Join(workspace, relative)
 	runtimeRelayMust(t, os.MkdirAll(expected, 0o755))
+	// The variable that names a process's temporary directory: TMPDIR, or
+	// TMP on Windows, which a program reads before TEMP.
+	variable := "TMPDIR"
+	if runtime.GOOS == "windows" {
+		variable = "TMP"
+	}
 	login, err := resolveLoginEnvironment(context.Background())
 	runtimeRelayMust(t, err)
-	if value, ok := login["TMPDIR"]; ok && value == relative {
+	if value, ok := login[variable]; ok && value == relative {
 		t.Fatalf("the login environment already names %q", relative)
 	}
 
@@ -693,7 +705,7 @@ func TestHarnessLaunchRecordsTheProfileTempDirRelativeToItsWorkspace(t *testing.
 	config.Cwd = workspace
 	config.BridgeCommand = stubRuntimeBridge(t, temp)
 	config.HarnessRuntime = core.HarnessRuntimePolicyImage
-	config.Environment["TMPDIR"] = relative
+	config.Environment[variable] = relative
 	expectDaemonLaunchFailure(t, root, config)
 
 	if !filepath.IsAbs(expected) {
@@ -1421,7 +1433,7 @@ func TestCredentialExchangeStaysOnTheConnectionAndOutOfRelayState(t *testing.T) 
 				t.Fatalf("%s: repaired credentials are absent: %#v", step.name, state)
 			}
 			for _, name := range []string{"aws-config", "aws-empty-credentials"} {
-				if mode := runtimeRelayFileMode(t, filepath.Join(temp, name)); mode != 0o600 {
+				if mode := runtimeRelayFileMode(t, filepath.Join(temp, name)); testHasOwnerOnlyModes() && mode != 0o600 {
 					t.Fatalf("%s mode = %o", name, mode)
 				}
 			}
@@ -5875,6 +5887,7 @@ func TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel(t *testing.T) {
 
 // Hard-won: ac93f8ce9: the managed-child marker was re-read after the environment filter removed it, so no override applied
 func TestAWorkerLaunchAppliesProfileOverridesOnlyToManagedSubagents(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	codexFeatures := []string{
 		"apps",
 		"plugins",
@@ -8432,6 +8445,7 @@ func TestASessionWithoutReviewCaptureBindsItsSocketInATreeThatCannotBeStaged(t *
 // #1192: the worker answers the daemon during harness preparation, and the
 // status response names the step currently owned by the preparation task.
 func TestTheControlSocketAnswersWhileTheHarnessIsPrepared(t *testing.T) {
+	skipOnWindows(t, windowsLacksHarnessResolution)
 	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
 	runtimeRelayMkdirAll(t, root)

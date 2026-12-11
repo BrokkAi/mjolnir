@@ -559,6 +559,7 @@ func reloadCommitCopiedFixture(t *testing.T, root string, kind core.HarnessKind,
 }
 
 func TestReloadCommitRestoresMissingCopiesButNeverSharedLogins(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindKimi, core.HarnessKindClaude} {
 		for _, shared := range []bool{false, true} {
 			root := t.TempDir()

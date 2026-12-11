@@ -741,7 +741,7 @@ func TestACustomProviderSessionCarriesItsKeyAndRunsFromAPrivateHome(t *testing.T
 	if launch.Environment["ZAI_API_KEY"] != "coding-plan-key" || launch.Environment["CODEX_HOME"] != targetHome {
 		t.Fatalf("%v", launch.Environment)
 	}
-	if targetHome != root+"/profile" {
+	if targetHome != filepath.Join(root, "profile") {
 		t.Fatalf("the session runs from the staged copy, not the user's profile home: %s", targetHome)
 	}
 	if launch.AuthenticationMarker == nil || *launch.AuthenticationMarker != "config.toml" {

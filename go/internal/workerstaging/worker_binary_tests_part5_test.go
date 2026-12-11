@@ -400,6 +400,9 @@ func TestRemoteUpgradePreparesManagedHarnessWithoutTouchingRunningWorker(t *test
 }
 
 func TestLocalUpgradePreflightUsesCurrentBinaryAndPreservesLaunchPolicy(t *testing.T) {
+	if !core.LocalSessionsAvailable {
+		t.Skip("#1291: prepares a local bare worker's managed harness; a Windows host runs the harness it provides")
+	}
 	var recorded *core.CommandSpec
 	var prepared *core.WorkerLaunchConfig
 	configRecording := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {

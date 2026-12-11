@@ -389,6 +389,20 @@ func SSHWindowsDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args [
 	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
 }
 
+// SSHWindowsSystemTarCommandInHome runs the OS-provided tar, independent of PATH.
+func SSHWindowsSystemTarCommandInHome(class SshTrafficClass, ssh *SshTarget, args []string) CommandSpec {
+	argv := append([]string{"tar.exe"}, args...)
+	direct, err := WindowsDirectCommandLine(argv)
+	if err == nil {
+		direct = `"%SystemRoot%\System32\tar.exe"` + strings.TrimPrefix(direct, `"tar.exe"`)
+	}
+	line := `cd /d "%USERPROFILE%" && ` + direct
+	if err == nil && utf8.RuneCountInString(line) > WindowsCmdMaxChars {
+		err = fmt.Errorf("Windows command line exceeds cmd.exe's limit of %d", WindowsCmdMaxChars)
+	}
+	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
+}
+
 // WindowsDirectCommandLineInHome is WindowsDirectCommandLine after a change
 // into the profile directory.
 func WindowsDirectCommandLineInHome(args []string) (string, error) {

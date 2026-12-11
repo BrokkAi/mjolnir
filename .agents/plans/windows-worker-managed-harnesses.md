@@ -14,6 +14,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M1 CI follow-up: Windows skips the two not-yet-available native artifact metadata checks and three Linux-image shell fixtures; the same five tests still run on Linux.
+
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/66414dddf1921dc29a7ef9093860ef1b/recon.md`, not checked in) and the parent's artifact checks; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1285b37b007a2bf3321e0f89ee21c094/findings.md` of that session's clone).
 - [x] (2026-12-11) Milestone 1: Windows Node zip installation, cache roots from the passed environment and npm through `node.exe`; Windows Node fixtures and zip rejection test passed on minastirith.

@@ -5,6 +5,7 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -86,6 +87,14 @@ func TestFencedMemoryCaptureUsesFinalSnapshotAndSkipsMissingIdentity(t *testing.
 		t.Fatalf("pinned key = %q", keys["pinned"])
 	}
 	requireNoError(t, connection.Close())
+	if runtime.GOOS == "windows" {
+		// A Windows controller is not a migration source or receiver
+		// (`mj migrate` refuses there), and the rewrite records the source's
+		// data root as a host-bare target, which is the source host's POSIX
+		// path. The rewrite itself runs on Unix here and, over rows spelled
+		// as a source machine wrote them, in the store's rewrite tests.
+		return
+	}
 	sourceMachine, err := core.NewMachineID("source")
 	requireNoError(t, err)
 	spec := store.MigrationRewriteSpec{

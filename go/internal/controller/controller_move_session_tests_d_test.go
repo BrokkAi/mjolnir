@@ -559,7 +559,7 @@ func (b *tdBoundedProbe) PauseDeadline() *core.DeadlinePause { return core.Deadl
 func TestStopKeepsTheCleanupBoundAndTheExecutorsCancellation(t *testing.T) {
 	backend := &core.TargetsTargetLocator{
 		Kind:       core.TargetsTargetLocatorLocalBare,
-		WorkerRoot: "/tmp/mj-retained-source-stop/retained-session",
+		WorkerRoot: core.LocalPathFixture("/tmp/mj-retained-source-stop/retained-session"),
 	}
 	probe := &tdBoundedProbe{}
 	if err := stopRetainedSourceWorker(backend, "retained-session", probe); err != nil {

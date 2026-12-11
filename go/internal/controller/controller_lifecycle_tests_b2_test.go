@@ -402,8 +402,11 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	requireNoError(t, controller.removeRawLaunchRecord(&rawSession, core.ProcessExecutor{}))
 	record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repo, "raw-session")
 	requireNoError(t, err)
-	if record != nil {
-		t.Fatalf("the raw session's launch record remains: %+v", record)
+	// A Windows session runs in the attached checkout and never wrote a
+	// launch record, so destroying it removes none.
+	windows := (core.TargetTemplateLocalBare{}).HostOS().IsWindows()
+	if removed := record == nil; removed == windows {
+		t.Fatalf("the raw session's launch record %+v was removed = %v, on a Windows host = %v", record, removed, windows)
 	}
 	record, err = checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repo, "sibling-session")
 	requireNoError(t, err)

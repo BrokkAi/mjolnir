@@ -646,3 +646,10 @@ func TestDockerCgroupLimitsReuseLocalPreflightAndProbeSSHOnce(t *testing.T) {
 		t.Fatalf("%q", notices)
 	}
 }
+
+func TestSubagentRetryRefusesUnknownWorkerOwnership(t *testing.T) {
+	err := sessionruntime.WorkerStartupFailure{OwnershipUnknown: true}
+	if subagentStartIsRetryable(err) {
+		t.Fatal("unknown ownership allowed retry")
+	}
+}

@@ -5160,6 +5160,9 @@ func LocatorCommand(class SshTrafficClass, locator *TargetsTargetLocator, args [
 	}
 }
 
+// WindowsWorkerDataRoot is the home-relative root for Windows SSH workers.
+func WindowsWorkerDataRoot() string { return `.local\share\hel` }
+
 // WorkerRoot is the worker root of a session on its target.
 func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error) {
 	if err := VerifyLocator(locator, sessionID); err != nil {
@@ -5181,7 +5184,7 @@ func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error)
 		case SshHostOsPosix:
 			return ".local/share/hel/workers/" + worker, nil
 		case SshHostOsWindows:
-			return `.local\share\hel\workers\` + worker, nil
+			return JoinForSSH(SshHostOsWindows, WindowsWorkerDataRoot(), `workers\`+worker), nil
 		}
 		panic("unclassified SSH host os " + string(locator.SSH.hostOS()))
 	default:

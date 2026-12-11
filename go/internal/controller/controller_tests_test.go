@@ -662,6 +662,9 @@ func TestRegistrationRejectsAStartCommitItCannotHonour(t *testing.T) {
 			options.Branch = ctlStr("HEAD")
 			expected = "`branch`"
 		case "raw":
+			// Only `at` is under test. A Windows target refuses `branch`
+			// before it reads `at` (#1791), which its own tests cover.
+			options.Branch = nil
 			options.ProjectDirectory = ctlStr(core.LocalPathFixture("/project"))
 			expected = "requires a bundle-backed session"
 		case "no_isolated_workspace":

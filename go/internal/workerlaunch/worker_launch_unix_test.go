@@ -714,17 +714,16 @@ func (h *windowsLaunchHost) ExecuteWithStdin(command *core.CommandSpec, input io
 	if len(command.Args) > 0 {
 		line = command.Args[len(command.Args)-1]
 	}
-	// Both uploads are PowerShell scripts that run `tar.exe` on stdin.
+	// The profile is a tar; private configuration arrives through the worker.
 	script, err := core.DecodePowershellCommand(line)
 	if err != nil {
 		script = line
 	}
 	h.mu.Lock()
 	switch {
-	case strings.Contains(script, "& $tar -xf - -C $d"):
-		// The worker's private files, as a plain tar.
+	case strings.Contains(script, "write-private-file") && strings.Contains(script, "launch.json"):
 		h.launch = bytes
-	case strings.Contains(script, "& $tar -xzf - -C $d"):
+	case strings.Contains(script, `\System32\tar.exe" "-xzf" "-" "-C"`):
 		// The profile, as a gzipped tar (a worker upload is `-C $up`).
 		h.archive = bytes
 	}
@@ -849,18 +848,7 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 		if host.launch == nil {
 			t.Fatal("a launch file")
 		}
-		var launchBody []byte
-		private := tar.NewReader(bytes.NewReader(host.launch))
-		for {
-			header, err := private.Next()
-			if err == io.EOF {
-				break
-			}
-			workerLaunchMust(t, err)
-			if header.Name == "launch.json" {
-				launchBody, _ = io.ReadAll(private)
-			}
-		}
+		launchBody := host.launch
 		launchPath := filepath.Join(dir, "launch.json")
 		workerLaunchMust(t, os.WriteFile(launchPath, launchBody, 0o666))
 		launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(launchPath))

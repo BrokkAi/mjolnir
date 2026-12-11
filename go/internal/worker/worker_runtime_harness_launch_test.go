@@ -193,7 +193,12 @@ func TestHarnessLaunchResolvesEmptyPathEntryInBridgeCwd(t *testing.T) {
 // A native harness may be configured with a JavaScript entrypoint even when
 // it does not normally use npm. Preparation must select Node before freezing.
 func TestNativeHarnessJavaScriptEntrypointNeedsOnlyImageInterpreter(t *testing.T) {
-	root := t.TempDir()
+	skipOnWindows(t, windowsLacksHarnessResolution+"; image policy runs in Linux containers")
+	// The launch resolves symbolic links, as macOS's /var -> /private/var is.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0755); err != nil {
 		t.Fatal(err)
@@ -222,6 +227,7 @@ func TestNativeHarnessJavaScriptEntrypointNeedsOnlyImageInterpreter(t *testing.T
 }
 
 func TestShimInterpreterIsFrozenForBridgeInWorkspace(t *testing.T) {
+	skipOnWindows(t, windowsLacksHarnessResolution+"; image policy runs in Linux containers")
 	root := t.TempDir()
 	shim, real, workspace := filepath.Join(root, "shim"), filepath.Join(root, "real"), filepath.Join(root, "workspace")
 	for _, dir := range []string{shim, real, workspace} {
@@ -259,7 +265,12 @@ func TestShimInterpreterIsFrozenForBridgeInWorkspace(t *testing.T) {
 }
 
 func TestImageNativeCustomCodexDoesNotNeedNode(t *testing.T) {
-	root := t.TempDir()
+	skipOnWindows(t, windowsLacksHarnessResolution+"; image policy runs in Linux containers")
+	// The launch resolves symbolic links, as macOS's /var -> /private/var is.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	command := filepath.Join(root, "custom")
 	if err := os.WriteFile(command, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
