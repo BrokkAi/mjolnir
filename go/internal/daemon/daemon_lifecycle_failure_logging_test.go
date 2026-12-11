@@ -1,0 +1,530 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+type lifecycleLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lifecycleLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+func (b *lifecycleLogBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.buf.String() }
+
+// Hard-won: #1989: lifecycle cancellation and cleanup failures shared a WARN line.
+func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	tests := []struct {
+		name                   string
+		kind                   lifecycleKind
+		cancellation           int
+		workErr                error
+		wantLevel, wantMessage string
+	}{
+		{"person suspend", lifecycleKindSuspend, 1, context.Canceled, "DEBUG", "lifecycle operation cancelled"},
+		{"person resume", lifecycleKindResume, 1, context.Canceled, "DEBUG", "lifecycle operation cancelled"},
+		{"person move", lifecycleKindMove, 1, context.Canceled, "DEBUG", "lifecycle operation cancelled"},
+		{"failure driven", lifecycleKindSuspend, 2, context.Canceled, "ERROR", "lifecycle operation failed"},
+		{"person before phone failure", lifecycleKindSuspend, 3, context.Canceled, "DEBUG", "lifecycle operation cancelled"},
+		{"plain failure", lifecycleKindSuspend, 0, errors.New("target refused connection"), "ERROR", "lifecycle operation failed"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			id := strings.ReplaceAll(tc.name, " ", "-")
+			session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+			if err := store.SaveSession(&session); err != nil {
+				t.Fatal(err)
+			}
+			state := testRuntimeState(t)
+			control := NewLifecycleControl()
+			started, release := make(chan struct{}), make(chan struct{})
+			result, err := state.startOrJoinLifecycleControlled(t.Context(), id, tc.kind, nil, nil, &control,
+				func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+					close(started)
+					<-release
+					return nil, tc.workErr
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-started:
+			case <-time.After(30 * time.Second):
+				t.Fatal("lifecycle did not start")
+			}
+			switch tc.cancellation {
+			case 1:
+				if !control.RequestCancel("person") {
+					t.Fatal("cancel refused")
+				}
+			case 2:
+				phone := phoneActionControl{lifecycle: &control, cancelled: control.Cancelled}
+				if !phone.requestCancelForFailure("phone action publication failed") {
+					t.Fatal("failure cancel refused")
+				}
+			case 3:
+				if !control.RequestCancel("person") {
+					t.Fatal("person cancel refused")
+				}
+				phone := phoneActionControl{lifecycle: &control, cancelled: control.Cancelled}
+				if phone.requestCancelForFailure("phone action publication failed") {
+					t.Fatal("late phone failure won")
+				}
+			}
+			close(release)
+			_, err = runtimeStateWaitLifecycleResult(t.Context(), result)
+			if err == nil || !strings.Contains(err.Error(), tc.workErr.Error()) {
+				t.Fatalf("caller error = %v, want %v", err, tc.workErr)
+			}
+			found := false
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if strings.Contains(line, "session_id="+id) && strings.Contains(line, "msg=\""+tc.wantMessage+"\"") && strings.Contains(line, "level="+tc.wantLevel) {
+					found = true
+				}
+				if tc.wantLevel == "DEBUG" && strings.Contains(line, "session_id="+id) && (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) {
+					t.Errorf("unexpected warning or error: %s", line)
+				}
+			}
+			if !found {
+				t.Fatalf("missing %s %s for %s in logs:\n%s", tc.wantLevel, tc.wantMessage, id, logs.String())
+			}
+		})
+	}
+}
+
+func TestFailureCancelAndPersonCancelKeepTheFirstCause(t *testing.T) {
+	for _, personFirst := range []bool{true, false} {
+		control := NewLifecycleControl()
+		if personFirst {
+			if !control.RequestCancel("person") || control.RequestCancelForFailure("publication") {
+				t.Fatal("person cancel did not win")
+			}
+		} else {
+			if !control.RequestCancelForFailure("publication") || control.RequestCancel("person") {
+				t.Fatal("failure cancel did not win")
+			}
+		}
+		if got := control.cancelledForFailure(); got == personFirst {
+			t.Fatalf("failure cancel = %v, personFirst = %v", got, personFirst)
+		}
+	}
+}
+
+// Hard-won: #1989: an unpublished create cancellation was logged as a lifecycle failure.
+func TestUnpublishedCreateCancellationLogsAtDebug(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	config.Bundles["project"] = store.LocalBundle(t.TempDir())
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Unpublished cancellation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("unpublished-cancel", workspace.ID, core.SessionStateProvisioning)
+	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	control := NewLifecycleControl()
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+	defer publisher.Drop()
+	if err := state.startCreateLifecycle(t.Context(), session.ID, control, createInputs{publication: publication}, nil); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, 10*time.Second, "create admission", func() bool { return len(state.sessionGate().ForegroundReservationLabels(session.ID)) > 0 })
+	if !control.RequestCancel("person") {
+		t.Fatal("cancel refused")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	outcome := state.waitCreateOutcome(ctx, session.ID)
+	if ctx.Err() != nil {
+		t.Fatal(ctx.Err())
+	}
+	if _, ok := outcome.(createWaitFailed); !ok {
+		t.Fatalf("outcome = %#v, want cancellation failure", outcome)
+	}
+	found := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, "msg=\"lifecycle operation cancelled\"") && strings.Contains(line, "level=DEBUG") {
+			found = true
+		}
+		if strings.Contains(line, "session_id="+session.ID) && (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) {
+			t.Errorf("unexpected warning or error: %s", line)
+		}
+	}
+	if !found {
+		t.Fatalf("missing cancellation log:\n%s", logs.String())
+	}
+}
+
+// Hard-won: #1989: publication failures were logged as ordinary cancellations.
+func TestUnpublishedCreatePublicationFailureLogsAtError(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	config.Bundles["project"] = store.LocalBundle(t.TempDir())
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Unpublished publication failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("unpublished-failure", workspace.ID, core.SessionStateProvisioning)
+	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	control := NewLifecycleControl()
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+	defer publisher.Drop()
+	if err := state.startCreateLifecycle(t.Context(), session.ID, control, createInputs{publication: publication}, nil); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, 10*time.Second, "create admission", func() bool { return len(state.sessionGate().ForegroundReservationLabels(session.ID)) > 0 })
+	if !publisher.Send(async.Result[struct{}]{Err: errors.New("fixture publication failure")}) {
+		t.Fatal("publication receiver dropped")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	outcome := state.waitCreateOutcome(ctx, session.ID)
+	if ctx.Err() != nil {
+		t.Fatal(ctx.Err())
+	}
+	if _, ok := outcome.(createWaitFailed); !ok {
+		t.Fatalf("outcome = %#v, want cancellation failure", outcome)
+	}
+	found := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, "level=ERROR msg=\"lifecycle operation failed\"") && strings.Contains(line, "fixture publication failure") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing publication failure log:\n%s", logs.String())
+	}
+}
+
+// Hard-won: #1989: a failed Move value with no Go error skipped the failure log.
+func TestFailedMoveValueLogsErrorAndReachesCaller(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	session := runtimeTestSession("failed-move", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	message := "move destination failed"
+	want := core.MoveOutcome{SessionID: session.ID, Outcome: "failed", PublicError: &message}
+	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		return daemonLifecycleResultMove{value: want}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := runtimeStateWaitLifecycleResult(t.Context(), result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, ok := got.(daemonLifecycleResultMove)
+	if !ok || moved.value.Outcome != want.Outcome || moved.value.PublicError == nil || *moved.value.PublicError != message {
+		t.Fatalf("move result = %#v", got)
+	}
+	found := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "msg=\"lifecycle operation failed\"") && strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, message) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing failed Move log:\n%s", logs.String())
+	}
+}
+
+// Hard-won: #1989: a reload failure after cancellation was only a warning.
+func TestCancelledLifecycleReportsReloadFailureSeparately(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	session := runtimeTestSession("reload-failure", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	state.controllerLoader = func() (controller.Controller, error) {
+		return controller.Controller{}, errors.New("fixture reload failure")
+	}
+	control := NewLifecycleControl()
+	started, release := make(chan struct{}), make(chan struct{})
+	result, err := state.startOrJoinLifecycleControlled(t.Context(), session.ID, lifecycleKindSuspend, nil, nil, &control, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		close(started)
+		<-release
+		return nil, context.Canceled
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if !control.RequestCancel("person") {
+		t.Fatal("cancel refused")
+	}
+	close(release)
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Fatalf("caller error = %v", err)
+	}
+	logText := logs.String()
+	if !strings.Contains(logText, "level=DEBUG msg=\"lifecycle operation cancelled\"") || !strings.Contains(logText, "level=ERROR msg=\"could not reload the controller after a lifecycle operation\"") || !strings.Contains(logText, "fixture reload failure") {
+		t.Fatalf("missing cancellation or reload failure:\n%s", logText)
+	}
+}
+
+// Hard-won: #1989: an unpublished create's rollback failure was hidden by cancellation.
+func TestUnpublishedCreateCancellationReportsRollbackPersistenceFailure(t *testing.T) {
+	const marker = "MJ_TEST_CREATE_CANCEL_ROLLBACK_FAILURE"
+	if _, child := os.LookupEnv(marker); !child {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	config.Bundles["project"] = store.LocalBundle(t.TempDir())
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Rollback failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("rollback-failure", workspace.ID, core.SessionStateProvisioning)
+	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	control := NewLifecycleControl()
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+	defer publisher.Drop()
+	if err := state.startCreateLifecycle(t.Context(), session.ID, control, createInputs{publication: publication}, nil); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, 10*time.Second, "create admission", func() bool { return len(state.sessionGate().ForegroundReservationLabels(session.ID)) > 0 })
+	result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch { return owner.lifecycle[session.ID].result.Clone() })
+	defer result.Close()
+	if err := writer.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if !control.RequestCancel("person") {
+		t.Fatal("cancel refused")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, err = runtimeStateWaitLifecycleResult(ctx, result)
+	if err == nil || !strings.Contains(err.Error(), "failure could not be recorded") {
+		t.Fatalf("caller error = %v", err)
+	}
+	found := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, "level=ERROR msg=\"lifecycle operation failed\"") && strings.Contains(line, "failure could not be recorded") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing rollback failure log:\n%s", logs.String())
+	}
+}
+
+// Hard-won: #1989: a restart intent release failure after cancellation was only a warning.
+func TestCancelledRestartIntentReleaseFailureLogsError(t *testing.T) {
+	const marker = "MJ_TEST_CANCELLED_RESTART_RELEASE_FAILURE"
+	if _, child := os.LookupEnv(marker); !child {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	session := runtimeTestSession("restart-release", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	control := NewLifecycleControl()
+	intent, err := store.BeginSessionRestart(session.ID, "release-test", control.Cancelled, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	result, err := state.startOrJoinLifecycleControlled(t.Context(), session.ID, lifecycleKindRestart, nil, nil, &control, func(_ context.Context, state *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		if err := state.bindRestartIntent(id, intent.OperationID); err != nil {
+			return nil, err
+		}
+		close(started)
+		<-release
+		return nil, context.Canceled
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("restart did not start")
+	}
+	restart, _, _, found, err := state.requestLifecycleCancel(session.ID, nil, nil)
+	if err != nil || !found || !restart {
+		t.Fatalf("cancel: restart=%v found=%v err=%v", restart, found, err)
+	}
+	if err := writer.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, err = runtimeStateWaitLifecycleResult(ctx, result)
+	if err == nil || !strings.Contains(err.Error(), "database writer") {
+		t.Fatalf("caller error = %v", err)
+	}
+	foundError := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, "level=ERROR msg=\"lifecycle operation failed\"") && strings.Contains(line, "database writer") {
+			foundError = true
+		}
+	}
+	if !foundError {
+		t.Fatalf("missing intent-release error log:\n%s", logs.String())
+	}
+}
+
+// Hard-won: #1989: phone publication failures lost their cause when cancellation reached the create first.
+func TestPhonePublicationFailureLogsCauseInBothOrderings(t *testing.T) {
+	isolateTestStore(t)
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, cancelFirst := range []bool{false, true} {
+		name := "publication-first"
+		if cancelFirst {
+			name = "cancellation-first"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				state := bubbleEmptyRuntimeState(t)
+				id := "phone-" + name
+				control := NewLifecycleControl()
+				phone := phoneActionControl{lifecycle: &control, cancelled: control.Cancelled}
+				publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+				defer publication.Drop()
+				ready, release := make(chan struct{}), make(chan struct{})
+				observed := make(chan error, 1)
+				result, err := state.startOrJoinLifecycleControlled(t.Context(), id, lifecycleKindCreate, nil, nil, &control,
+					func(ctx context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+						close(ready)
+						err := awaitCreatePublication(ctx, publication, &control)
+						observed <- err
+						<-release
+						return nil, err
+					})
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-ready
+				synctest.Wait()
+				const cause = "another operation is already running for the new session"
+				if cancelFirst {
+					if !phone.requestCancelForFailure(cause) {
+						t.Fatal("failure cancellation refused")
+					}
+					got := <-observed
+					if !errors.Is(got, core.ErrOperationCancelled) {
+						t.Fatalf("cancellation observation = %v", got)
+					}
+				}
+				active := map[string]struct{}{id: {}}
+				actions := map[uint64]string{}
+				cancellations := map[uint64]phoneActionControl{7: phone}
+				replies := pendingActionReplies{}
+				publishPhoneActionStart(phoneActionStarted{actionID: 7, sessionID: id, published: publisher}, active, actions, cancellations, &replies, state)
+				if !cancelFirst {
+					got := <-observed
+					if got == nil || errors.Is(got, core.ErrOperationCancelled) {
+						t.Fatalf("publication observation = %v", got)
+					}
+				}
+				close(release)
+				if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil {
+					t.Fatal("failed create reported success")
+				}
+				found := false
+				for _, line := range strings.Split(logs.String(), "\n") {
+					if strings.Contains(line, "session_id="+id) && strings.Contains(line, "level=ERROR msg=\"lifecycle operation failed\"") && strings.Contains(line, "cancel_cause=\""+cause+"\"") {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("missing phone publication cause:\n%s", logs.String())
+				}
+			})
+		})
+	}
+}

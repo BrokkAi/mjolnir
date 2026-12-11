@@ -293,12 +293,17 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 	ctx := context.Background()
 	cleanup := &durableStateAtCleanup{sessionID: sessionID}
 	requireNoError(t, store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
-		_, err := controller.rollbackFailedNewSessionWith(
+		failure, err := controller.rollbackFailedNewSessionWith(
 			ctx,
 			sessionID,
-			errors.New("operation cancelled while connecting to the worker relay"),
+			core.RefusalPrecondition("operation cancelled while connecting to the worker relay"),
 			cleanup,
 		)
+		if err == nil {
+			if _, exposed := core.RefusalOf(failure); exposed {
+				t.Fatal("rollback exposed a startup refusal that was previously text-only")
+			}
+		}
 		return err
 	}))
 
@@ -348,12 +353,18 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 	}
 	requireNoError(t, controller.persistSessionState(sessionID))
 	requireNoError(t, store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
-		_, err := controller.rollbackFailedNewSessionWith(
+		failure, err := controller.rollbackFailedNewSessionWith(
 			ctx,
 			sessionID,
-			errors.New("launch failed"),
+			context.Canceled,
 			refused,
 		)
+		if err == nil {
+			composed, ok := failure.(*core.CleanupError)
+			if !ok || !errors.Is(composed.Primary, context.Canceled) || composed.Cleanup == nil {
+				t.Fatalf("rollback failure lost cancellation or cleanup cause: %#v", failure)
+			}
+		}
 		return err
 	}))
 	if got := stops.Load(); got != 1 {

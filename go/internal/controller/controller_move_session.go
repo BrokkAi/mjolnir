@@ -81,7 +81,7 @@ func waitForCommittedInPlaceReload(ctx context.Context, conn *sessionruntime.Sta
 	waited := func() error {
 		for committed(&status) {
 			if executor.CancellationRequested() {
-				return errors.New("in-place Move cancelled while its committed reload starts")
+				return core.OperationCancelled("in-place Move cancelled while its committed reload starts")
 			}
 			if executor.ShutdownInterrupted() {
 				return errors.New("in-place Move interrupted by daemon shutdown while its committed reload starts")

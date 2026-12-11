@@ -715,7 +715,7 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 		"restore unsealed handoff",
 		store.SaveCheckpointRollback,
 	); rollback != nil {
-		return fmt.Errorf("restore retained session: %s: %w", alternateErrorText(rollback), errorArg)
+		return &core.CleanupError{Message: fmt.Sprintf("restore retained session: %s: %s", alternateErrorText(rollback), errorArg), Wrapped: errorArg, Primary: errorArg, Cleanup: rollback}
 	}
 	return errorArg
 }
@@ -2137,7 +2137,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		if !owningSuspend && originDelta.alreadyQuiescent() && userCancelled() {
 			return false, c.restartAfterRefusedOriginDelta(
 				ctx, admission, sessionID, executor, manager, originDelta, &previous,
-				errors.New("operation cancelled before parked capture"),
+				core.OperationCancelled("operation cancelled before parked capture"),
 			)
 		}
 		legacyClosingIntent := previous.State == core.SessionStateClosing && !originDelta.accepted()
@@ -3646,7 +3646,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 				persist,
 			)
 			if persisted != nil {
-				return struct{}{}, fmt.Errorf("also failed to persist deferred target cleanup failure: %s: %w", alternateErrorText(persisted), cleanupErr)
+				return struct{}{}, &core.CleanupError{Message: fmt.Sprintf("also failed to persist deferred target cleanup failure: %s: %s", alternateErrorText(persisted), cleanupErr), Wrapped: cleanupErr, Primary: cleanupErr, Cleanup: persisted}
 			}
 			return struct{}{}, cleanupErr
 		}

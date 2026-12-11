@@ -107,8 +107,18 @@ const lifecycleCommitted uint8 = 2
 // Cancelled because the daemon is stopping, not by a person or a close.
 const lifecycleCancelledForShutdown uint8 = 3
 
+const lifecycleCancelledForFailure uint8 = 4
+
 func (l *LifecycleControl) RequestCancel(cause string) bool {
 	return l.cancelAs(lifecycleCancelled, cause)
+}
+
+func (l *LifecycleControl) RequestCancelForFailure(cause string) bool {
+	return l.cancelAs(lifecycleCancelledForFailure, cause)
+}
+
+func (l *LifecycleControl) cancelledForFailure() bool {
+	return l.state.Load() == uint32(lifecycleCancelledForFailure)
 }
 
 func (l *LifecycleControl) cancelForShutdown() bool {
@@ -165,7 +175,7 @@ func (l *LifecycleControl) isCommitted() bool {
 
 func (l *LifecycleControl) cancelAccepted() bool {
 	state := l.state.Load()
-	return state == uint32(lifecycleCancelled) || state == uint32(lifecycleCancelledForShutdown)
+	return state == uint32(lifecycleCancelled) || state == uint32(lifecycleCancelledForShutdown) || state == uint32(lifecycleCancelledForFailure)
 }
 
 func (l *LifecycleControl) cancelCause() (string, bool) {
@@ -795,7 +805,11 @@ func (a *activeLifecycle) isVisible() bool {
 }
 
 func (a *activeLifecycle) requestCancel(sessionID string, cause string) bool {
-	accepted := a.cancelWith(func(control *LifecycleControl) bool { return control.RequestCancel(cause) })
+	return a.requestCancelWith(sessionID, cause, func(control *LifecycleControl) bool { return control.RequestCancel(cause) })
+}
+
+func (a *activeLifecycle) requestCancelWith(sessionID, cause string, cancel func(*LifecycleControl) bool) bool {
+	accepted := a.cancelWith(cancel)
 	if accepted {
 		slog.Info("lifecycle cancellation accepted", "session_id", sessionID, "kind", a.kind.label(), "reference", a.operationID, "cause", cause)
 	}
@@ -910,9 +924,10 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 // text is what lets a reason written for the caller survive the crossing; a
 // failure rebuilt from a string alone would arrive as an internal fault.
 type lifecycleFailure struct {
-	detail  string
-	refusal *core.Refusal
-	reason  *sessiontypes.LifecycleFailureReason
+	cancellationOnly bool
+	detail           string
+	refusal          *core.Refusal
+	reason           *sessiontypes.LifecycleFailureReason
 }
 
 // One lifecycle operation's outcome, and the channel every waiter reads it
@@ -930,6 +945,42 @@ type startedLifecycle struct {
 	// Cloned destroy hold for synchronous callers that must keep handoff
 	// admission through writing their final acknowledgement.
 	destroyAdmission *core.UpgradeWork
+}
+
+// A joined error is cancellation-only only if every constituent is cancellation.
+func lifecycleCancellationOnly(err error) bool {
+	if err == nil {
+		return false
+	}
+	if composed, ok := err.(interface{ ClassificationCauses() []error }); ok {
+		anyCause := false
+		for _, cause := range composed.ClassificationCauses() {
+			if cause != nil {
+				anyCause = true
+				if !lifecycleCancellationOnly(cause) {
+					return false
+				}
+			}
+		}
+		return anyCause
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) != 0 {
+			for _, child := range children {
+				if !lifecycleCancellationOnly(child) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		if child := wrapped.Unwrap(); child != nil {
+			return lifecycleCancellationOnly(child)
+		}
+	}
+	return errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)
 }
 
 // Rust: `LifecycleFailure::of`.
@@ -951,7 +1002,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		refusal := core.RefusalPrecondition(*message)
 		relayRefusal = &refusal
 	}
-	failure := lifecycleFailure{detail: strings.Join(core.ErrorChain(errorArg), ": ")}
+	failure := lifecycleFailure{detail: strings.Join(core.ErrorChain(errorArg), ": "), cancellationOnly: lifecycleCancellationOnly(errorArg)}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
 	} else {

@@ -867,3 +867,43 @@ func startupCleanupFixtureOn(t *testing.T, ownsEnvironment bool, target func(id 
 	requireNoError(t, err)
 	return &Controller{Config: config, State: state}, childID
 }
+
+// Hard-won: #1989: child cleanup persistence errors were hidden by a cancellation cause.
+func TestCancelledChildLaunchRetainsCleanupFailureForClassification(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !checkpointTestsInChild(t, "MJ_TEST_CANCELLED_CHILD_CLEANUP_FAILURE", func(test *targets.IsolatedTest, root string) {
+		test.Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).IsolatedStore(root)
+	}) {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	controller, childID := startupCleanupFixture(t, false)
+	record := controller.State.Sessions.GetMut(childID)
+	record.State = core.SessionStateProvisioning
+	requireNoError(t, store.SaveLifecycleSession(record))
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			_ = writer.Shutdown()
+		}
+	})
+	executor := &ctlTestExecutor{
+		execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			if !stopped {
+				if err := writer.Shutdown(); err != nil {
+					return core.CommandOutput{}, err
+				}
+				stopped = true
+			}
+			return core.CommandOutput{}, core.ErrOperationCancelled
+		},
+		cancelled: func() bool { return true },
+	}
+	err := store.WorkerTestScopeAsync(context.Background(), childID, func(ctx context.Context) error {
+		return controller.RunCreate(ctx, childID, executor, false, false, func() error { return nil }, func() bool { return false })
+	})
+	var composed *core.CleanupError
+	if !errors.As(err, &composed) || composed.Cleanup == nil || !errors.Is(composed.Primary, core.ErrOperationCancelled) {
+		t.Fatalf("child launch error lost cleanup failure: %#v", err)
+	}
+}

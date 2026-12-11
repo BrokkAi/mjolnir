@@ -349,7 +349,7 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 	waited := false
 	for {
 		if start.control != nil && start.control.Cancelled.Load() {
-			return startedLifecycle{}, errors.New("operation cancelled while waiting for lifecycle admission")
+			return startedLifecycle{}, core.OperationCancelled("operation cancelled while waiting for lifecycle admission")
 		}
 		if err := ctx.Err(); err != nil {
 			return startedLifecycle{}, err
@@ -1022,7 +1022,7 @@ func (t *lifecycleTask) run() {
 		if result.Err == nil {
 			result = failedLifecycleResult(lifecycleFailureInternal(reloadError))
 		} else {
-			slog.Warn("lifecycle failed and its durable state could not be reloaded", "session_id", sessionID, "error", reloadError)
+			slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "error", reloadError)
 		}
 	}
 	failure, failed := lifecycleFailureOfResult(result)
@@ -1069,6 +1069,20 @@ func (t *lifecycleTask) run() {
 		result = failedLifecycleResult(lifecycleFailureInternal(fmt.Sprintf("test lifecycle publication hook failed: %s", errorChainText(err))))
 		failure, failed = lifecycleFailureOfResult(result)
 	}
+	var cancelCause any
+	var cancelled, cancelledForFailure bool
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		if active, ok := owner.lifecycle[sessionID]; ok {
+			status := active.control.state.Load()
+			cancelled = status == uint32(lifecycleCancelled) || status == uint32(lifecycleCancelledForShutdown) || status == uint32(lifecycleCancelledForFailure)
+			cancelledForFailure = status == uint32(lifecycleCancelledForFailure)
+			if cause, found := active.control.cancelCause(); found {
+				cancelCause = cause
+			}
+		}
+		return struct{}{}
+	})
+	cancellationOnly := failed && !handedOff && kind != lifecycleKindArchiveStopped && (lifecycleWasAccepted || failure.refusal == nil) && cancelled && !cancelledForFailure && failure.cancellationOnly
 	if kind == lifecycleKindCreate {
 		elapsed := time.Since(t.startedAt).Milliseconds()
 		switch {
@@ -1081,6 +1095,8 @@ func (t *lifecycleTask) run() {
 				attrs = append(attrs, "error", failure.detail)
 			}
 			slog.Info("session launch finished", attrs...)
+		case cancellationOnly:
+			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "cancelled", "error", failure.detail)
 		case failed:
 			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "failed", "error", failure.detail)
 		default:
@@ -1092,15 +1108,6 @@ func (t *lifecycleTask) run() {
 	if handedOff {
 		slog.Info("lifecycle operation yielded to the replacement daemon", "session_id", sessionID, "kind", kind.label())
 	} else if failed {
-		var cancelCause *string
-		withOwner(state, func(owner *runtimeStateOwner) struct{} {
-			if active, ok := owner.lifecycle[sessionID]; ok {
-				if cause, found := active.control.cancelCause(); found {
-					cancelCause = &cause
-				}
-			}
-			return struct{}{}
-		})
 		switch {
 		case !lifecycleWasAccepted && failure.refusal != nil && kind == lifecycleKindSuspend:
 			// Every suspend refusal, whether the daemon's own checks or the
@@ -1113,9 +1120,18 @@ func (t *lifecycleTask) run() {
 			// The archive batch reports errors, including those
 			// raised before a lifecycle operation is started.
 			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
+		case cancellationOnly:
+			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		default:
-			slog.Warn("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
+			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		}
+	}
+	if moved, ok := result.Value.(daemonLifecycleResultMove); !handedOff && !failed && ok && moved.value.Outcome == "failed" {
+		var detail string
+		if moved.value.PublicError != nil {
+			detail = *moved.value.PublicError
+		}
+		slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", detail)
 	}
 	var failureNotice *string
 	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted {

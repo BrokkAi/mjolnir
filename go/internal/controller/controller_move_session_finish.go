@@ -190,8 +190,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 			return core.MoveOutcome{}, err
 		}
 		if cleaned != nil {
-			resultErr = fmt.Errorf("EC2 destination cleanup is pending and will retry automatically: %s: %w",
-				alternateErrorText(cleaned), resultErr)
+			resultErr = &core.CleanupError{Message: fmt.Sprintf("EC2 destination cleanup is pending and will retry automatically: %s: %s", alternateErrorText(cleaned), resultErr), Wrapped: resultErr, Primary: resultErr, Cleanup: cleaned}
 		}
 	}
 	sessionID := operation.Selection.SessionID

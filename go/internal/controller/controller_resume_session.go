@@ -1780,7 +1780,7 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 	original := workerstaging.FailureLine(errorArg)
 	detail := alternateErrorText(errorArg)
 	if detail != original {
-		slog.Warn("resume failed", "session_id", sessionID, "error", detail)
+		slog.Debug("resume failed", "session_id", sessionID, "error", detail)
 	}
 	checkout, err := c.State.Checkout(sessionID)
 	if err != nil {
@@ -1818,7 +1818,7 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 	record = c.State.Sessions.GetMut(sessionID)
 	record.ResourceAllocation = latest.ResourceAllocation
 	record.AdditionalMounts = latest.AdditionalMounts
-	return failure, nil
+	return &core.CleanupError{Message: failure.Error(), Primary: errorArg, Cleanup: errors.Join(cleanup, worktreeCleanup)}, nil
 }
 
 // A parked source may be restored only by the Move that retained its

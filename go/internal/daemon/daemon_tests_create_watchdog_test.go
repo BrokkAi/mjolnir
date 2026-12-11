@@ -11,6 +11,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -327,6 +328,10 @@ func TestACreatePreparingAHarnessLongerThanTheBoundIsNotStalled(t *testing.T) {
 // Hard-won: 9c928ddc2: a stalled Create only failed the reviewer start and kept running with its lifecycle admission held, which blocks daemon handoff.
 func TestAStalledCreateIsCancelledAndReleasesItsAdmission(t *testing.T) {
 	isolateTestStore(t)
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	synctest.Test(t, func(t *testing.T) {
 		reviewer := core.SubagentKindReviewer
 		state := createWatchdogTestRuntime(t, &reviewer)
@@ -382,6 +387,9 @@ func TestAStalledCreateIsCancelledAndReleasesItsAdmission(t *testing.T) {
 		if !cancelSeen.Load() {
 			t.Fatal("the stall did not reach the create's own cancel flag")
 		}
+		if !strings.Contains(logs.String(), "level=ERROR msg=\"lifecycle operation failed\"") {
+			t.Fatalf("stall did not log at ERROR: %s", logs.String())
+		}
 	})
 }
 
@@ -432,4 +440,29 @@ func TestAPrimaryOrWorkerCreateCanRunAStagePastTheStallBound(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Hard-won: #1989: a watchdog must not relabel an already accepted person cancel.
+func TestPersonCancellationWinsBeforeCreateWatchdog(t *testing.T) {
+	isolateTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		state := bubbleEmptyRuntimeState(t)
+		startIdleCreate(t, state)
+		synctest.Wait()
+		accepted := withOwner(state, func(owner *runtimeStateOwner) bool {
+			return owner.lifecycle["session-1"].requestCancel("session-1", "person")
+		})
+		if !accepted {
+			t.Fatal("person cancel refused")
+		}
+		time.Sleep(lifecycleStallBound + time.Second)
+		progress, ok := checkProgress(state, lifecycleStallBound).(lifecycleStallProgressStalled)
+		if !ok || progress.phase != stalledLifecycleAlreadyCancelling {
+			t.Fatalf("watchdog progress = %#v", progress)
+		}
+		failureCancel := withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle["session-1"].control.cancelledForFailure() })
+		if failureCancel {
+			t.Fatal("watchdog replaced the person's cancellation")
+		}
+	})
 }

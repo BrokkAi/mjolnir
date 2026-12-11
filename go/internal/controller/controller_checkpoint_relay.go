@@ -49,7 +49,7 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				return struct{}{}, nil
 			}
 			if executor.CancellationRequested() || operation.CancellationRequested {
-				return struct{}{}, errors.New("Move cancelled before source recovery")
+				return struct{}{}, core.OperationCancelled("Move cancelled before source recovery")
 			}
 			operation.SourceCheckpointOnly = true
 			if err := store.SaveMoveOperation(operation); err != nil {

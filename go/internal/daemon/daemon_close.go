@@ -529,7 +529,7 @@ func (r *RuntimeState) startSuspendSessionOrigin(ctx context.Context, sessionID 
 		origin = core.LifecycleOriginAutomatic
 	}
 	if control.Cancelled.Load() {
-		return startedLifecycle{}, errors.New("phone action cancelled")
+		return startedLifecycle{}, core.OperationCancelled("phone action cancelled")
 	}
 	var encoded []byte
 	var err error
@@ -853,7 +853,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 					return loaded.ClearOriginDeltaSuspendAcceptance(sessionID, core.NewShutdownOnly(&executor))
 				})
 				if cleared != nil {
-					return nil, fmt.Errorf("failed to clear target Suspend acceptance; session remains Closing: %s: %w", errorChainText(cleared), recorded)
+					return nil, &core.CleanupError{Message: fmt.Sprintf("failed to clear target Suspend acceptance; session remains Closing: %s: %s", errorChainText(cleared), recorded), Wrapped: recorded, Primary: recorded, Cleanup: cleared}
 				}
 				if executor.ShutdownInterrupted() {
 					return nil, recorded
@@ -862,7 +862,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 				if _, rollback := blocking(ctx, func() (struct{}, error) {
 					return struct{}{}, store.RollbackSuspensionAcceptance(&previous, invocation == suspendInvocationParent)
 				}); rollback != nil {
-					return nil, fmt.Errorf("failed to restore session after Suspend acceptance failed: %s: %w", errorChainText(rollback), recorded)
+					return nil, &core.CleanupError{Message: fmt.Sprintf("failed to restore session after Suspend acceptance failed: %s: %s", errorChainText(rollback), recorded), Wrapped: recorded, Primary: recorded, Cleanup: rollback}
 				}
 				if err := state.ReloadController(ctx); err != nil {
 					return nil, err
@@ -1136,7 +1136,7 @@ func (r *RuntimeState) stopSubagentsBeforeClose(parentSessionID string, commit *
 // Rust: `RuntimeState::commit_close`.
 func runtimeStateCommitClose(control *LifecycleControl) error {
 	if !(control.GrantCommit() || control.isCommitted()) {
-		return errors.New("operation cancelled before the session began to stop")
+		return core.OperationCancelled("operation cancelled before the session began to stop")
 	}
 	return nil
 }
@@ -1354,7 +1354,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 		true,
 		func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 			if control.Cancelled.Load() {
-				return nil, errors.New("operation cancelled before the session began to stop")
+				return nil, core.OperationCancelled("operation cancelled before the session began to stop")
 			}
 			runSuspendTestHook(ctx, &childCloseBeforeCommitTestHook)
 			id := sessionID

@@ -343,7 +343,7 @@ func (c *Controller) RunCreate(ctx context.Context, sessionID string, executor c
 				failure = fmt.Errorf("attempt 1: %s; attempt 2: %s", *previousFailure, alternateErrorText(failure))
 			}
 			if cleanup := c.recordChildStartupFailure(ctx, sessionID, failure, false); cleanup != nil {
-				return struct{}{}, fmt.Errorf("startup cleanup remains pending: %s: %w", alternateErrorText(cleanup), failure)
+				return struct{}{}, &core.CleanupError{Message: fmt.Sprintf("startup cleanup remains pending: %s: %s", alternateErrorText(cleanup), failure), Wrapped: failure, Primary: failure, Cleanup: cleanup}
 			}
 			return struct{}{}, failure
 		case child:
@@ -646,7 +646,9 @@ func (c *Controller) rollbackFailedNewSessionWith(ctx context.Context, sessionID
 		return nil, fmt.Errorf("%s; its target was left in place because the failure could not be recorded: %w", recorded, err)
 	}
 	var cleanupError *string
+	var cleanupCause error
 	if err := c.retireFailedCreateEnvironment(ctx, sessionID, targetCleanupExecutor); err != nil {
+		cleanupCause = err
 		text := alternateErrorText(err)
 		cleanupError = &text
 		slog.Warn("new-session rollback cleanup reported failures", "session_id", sessionID, "error", text)
@@ -655,7 +657,7 @@ func (c *Controller) rollbackFailedNewSessionWith(ctx context.Context, sessionID
 	if err := c.persistSessionState(sessionID); err != nil {
 		return nil, err
 	}
-	return failure, nil
+	return &core.CleanupError{Message: failure.Error(), Primary: errorArg, Cleanup: cleanupCause}, nil
 }
 
 func (c *Controller) reserveProvisioningTarget(sessionID string, target core.TargetLocator) error {
@@ -1393,7 +1395,7 @@ func noteNewSessionLaunchFailure(sessionID string, errorArg error) string {
 
 func noteNewSessionLaunchFailureIn(directory string, sessionID string, errorArg error) string {
 	original := alternateErrorText(errorArg)
-	slog.Warn("session launch failed", "session_id", sessionID, "error", original)
+	slog.Debug("session launch failed", "session_id", sessionID, "error", original)
 	path, err := persistLaunchFailureTo(directory, sessionID, original)
 	if err != nil {
 		return fmt.Sprintf("%s; saving the local diagnostic failed: %s", original, alternateErrorText(err))

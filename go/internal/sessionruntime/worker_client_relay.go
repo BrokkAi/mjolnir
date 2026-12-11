@@ -72,7 +72,7 @@ func (ProjectMemoryTurnManifestInSync) isProjectMemoryTurnManifestResult() {}
 func (ProjectMemoryTurnManifestTaken) isProjectMemoryTurnManifestResult()  {}
 
 // errMemoryCancelled is what a cancelled project-memory transfer reports.
-var errMemoryCancelled = errors.New("project-memory synchronization cancelled")
+var errMemoryCancelled = core.OperationCancelled("project-memory synchronization cancelled")
 
 // relayBlocking runs work as Rust runs `spawn_blocking`: off the caller's
 // goroutine, the caller waiting for it or for ctx. A panic in work is the
