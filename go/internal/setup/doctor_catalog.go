@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // A catalogue longer than this, without a `models` allow-list, floods model
@@ -57,8 +58,8 @@ func CatalogChecks(config *core.Config, catalogs Catalogs) []DoctorCheck {
 		for range config.EnabledProfiles() {
 			return []DoctorCheck{doctorCheckReady(
 				"harness.catalog",
-				"Profile model catalogues",
-				"Not checked: "+catalogs.Value,
+				l10n.T("Profile model catalogues"),
+				l10n.F("Not checked: %s", catalogs.Value),
 			)}
 		}
 		return []DoctorCheck{}
@@ -68,7 +69,7 @@ func CatalogChecks(config *core.Config, catalogs Catalogs) []DoctorCheck {
 			read, ok := catalogs.Value[id]
 			switch {
 			case !ok:
-				checks = append(checks, notChecked(id, "the daemon did not report it"))
+				checks = append(checks, notChecked(id, l10n.T("the daemon did not report it")))
 			case read.Err != nil:
 				checks = append(checks, notChecked(id, read.Err.Error()))
 			default:
@@ -83,14 +84,14 @@ func CatalogChecks(config *core.Config, catalogs Catalogs) []DoctorCheck {
 func notChecked(id string, reason string) DoctorCheck {
 	return doctorCheckReady(
 		"harness."+id+".catalog",
-		"Model catalogue of profile "+id,
-		"Not checked: "+reason+". Start Mjolnir and rerun `mj doctor` once its models are discovered.",
+		l10n.F("Model catalogue of profile %s", id),
+		l10n.F("Not checked: %s. Start Mjolnir and rerun `mj doctor` once its models are discovered.", reason),
 	)
 }
 
 func catalogCheck(id string, profile *core.HarnessProfile, advertised *core.ProfileConfig) DoctorCheck {
 	checkID := "harness." + id + ".catalog"
-	title := "Model catalogue of profile " + id
+	title := l10n.F("Model catalogue of profile %s", id)
 	count := len(advertised.Models)
 	advertises := func(value string) bool {
 		return slices.ContainsFunc(advertised.Models, func(choice core.SessionConfigChoice) bool { return choice.Value == value })
@@ -103,15 +104,14 @@ func catalogCheck(id string, profile *core.HarnessProfile, advertised *core.Prof
 		}
 	}
 	if len(unknown) > 0 {
-		verb := "they are not"
-		if len(unknown) == 1 {
-			verb = "it is not"
-		}
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("`models` lists %s that the profile does not advertise, so %s offered.", strings.Join(unknown, ", "), verb),
-			fmt.Sprintf("Correct or remove the entry in [profiles.%s] in config.toml. `mj models --profile %s --unrestricted` lists the exact values the profile advertises.", id, id),
+			l10n.Count(len(unknown),
+				"`models` lists %s that the profile does not advertise, so it is not offered.",
+				"`models` lists %s that the profile does not advertise, so they are not offered.",
+				strings.Join(unknown, ", ")),
+			l10n.F("Correct or remove the entry in [profiles.%s] in config.toml. `mj models --profile %s --unrestricted` lists the exact values the profile advertises.", id, id),
 		)
 	}
 
@@ -120,8 +120,8 @@ func catalogCheck(id string, profile *core.HarnessProfile, advertised *core.Prof
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("The profile's current model %s is not in `models`. It stays offered so sessions never run a model their picker hides.", current),
-			fmt.Sprintf("Add %s to `models` in [profiles.%s], or change the model the profile's harness starts with.", current, id),
+			l10n.F("The profile's current model %s is not in `models`. It stays offered so sessions never run a model their picker hides.", current),
+			l10n.F("Add %s to `models` in [profiles.%s], or change the model the profile's harness starts with.", current, id),
 		)
 	}
 
@@ -132,27 +132,29 @@ func catalogCheck(id string, profile *core.HarnessProfile, advertised *core.Prof
 				prefixed++
 			}
 		}
-		suffix := ""
-		if prefixed*2 >= count {
-			suffix = ", which looks like an OpenRouter catalogue"
-		}
 		example := "provider/model"
 		if advertised.Model != nil {
 			example = *advertised.Model
 		} else if len(advertised.Models) > 0 {
 			example = advertised.Models[0].Value
 		}
+		detail := l10n.F("The profile advertises %d models and has no `models` allow-list, so all of them fill model pickers, sub-agent choices, review slots and Autoconfigure.", count)
+		if prefixed*2 >= count {
+			detail = l10n.F("The profile advertises %d models, which looks like an OpenRouter catalogue and has no `models` allow-list, so all of them fill model pickers, sub-agent choices, review slots and Autoconfigure.", count)
+		}
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("The profile advertises %d models%s and has no `models` allow-list, so all of them fill model pickers, sub-agent choices, review slots and Autoconfigure.", count, suffix),
-			fmt.Sprintf("Add a line such as `models = [%s]` under [profiles.%s] in config.toml, listing the models you want. `mj models --profile %s --unrestricted` lists every value.", core.RustDebugString(example), id, id),
+			detail,
+			l10n.F("Add a line such as `models = [%s]` under [profiles.%s] in config.toml, listing the models you want. `mj models --profile %s --unrestricted` lists every value.", core.RustDebugString(example), id, id),
 		)
 	}
 
-	offered := "all offered"
 	if len(profile.Models) > 0 {
-		offered = fmt.Sprintf("%d offered through `models`", len(profile.Models))
+		return doctorCheckReady(checkID, title, l10n.Count(count,
+			"%d model advertised, %d offered through `models`.",
+			"%d models advertised, %d offered through `models`.",
+			count, len(profile.Models)))
 	}
-	return doctorCheckReady(checkID, title, fmt.Sprintf("%d models advertised, %s.", count, offered))
+	return doctorCheckReady(checkID, title, l10n.Count(count, "%d model advertised, all offered.", "%d models advertised, all offered.", count))
 }

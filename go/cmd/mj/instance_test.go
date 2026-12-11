@@ -110,6 +110,7 @@ func requireInstanceState(t *testing.T, root, instance string) {
 }
 
 func TestInstanceFlagIsolatesStateUnderInstancesSubdirectory(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	output, err := core.RunWithInput(isolatedCommand(t, root, "-i", "dev", "daemon", "status"), nil)
 	if err != nil {
@@ -134,6 +135,7 @@ func TestInstanceFlagIsolatesStateUnderInstancesSubdirectory(t *testing.T) {
 
 // Hard-won: #1669: SSH status printed a closed-port failure twice.
 func TestSshStatusReportsClosedPortOnce(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -167,6 +169,7 @@ func TestSshStatusReportsClosedPortOnce(t *testing.T) {
 }
 
 func TestInstanceEnvironmentVariableIsolatesWithoutTheFlag(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	command := isolatedCommand(t, root, "daemon", "status")
 	setEnv(command, "MJ_INSTANCE", "envdev")
@@ -183,6 +186,7 @@ func TestInstanceEnvironmentVariableIsolatesWithoutTheFlag(t *testing.T) {
 }
 
 func TestInvalidInstanceNameFailsBeforeTouchingAnyState(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	output, err := core.RunWithInput(isolatedCommand(t, root, "-i", "../evil", "daemon", "status"), nil)
 	if err != nil {

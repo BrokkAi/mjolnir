@@ -161,7 +161,8 @@ async function waitForUpgrade(signal?: AbortSignal): Promise<void> {
 /** Fetch with credentials and upgrade handling; the caller reads the body. */
 export async function rawFetch(path: string, request: ApiRequest = {}): Promise<Response> {
   const url = withQuery(path, request.query);
-  const headers: Record<string, string> = { ...request.headers };
+  // The daemon words its refusals in the language this page is shown in.
+  const headers: Record<string, string> = { 'accept-language': activeLanguage(), ...request.headers };
   let body = request.body;
   if (request.json !== undefined) {
     headers['content-type'] = 'application/json';

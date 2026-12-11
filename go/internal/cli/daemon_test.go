@@ -6,9 +6,9 @@
 // daemon_linux_test.go.
 //
 // Rust runs some of these on tokio's paused clock. The ones whose waits
-// involve no I/O run in a testing/synctest bubble, whose clock moves only
-// when every goroutine in it is blocked, as a paused tokio clock does. The
-// ones that talk to a fake daemon over loopback TCP cannot: a goroutine in a
+// use in-memory connections or no I/O run in a testing/synctest bubble,
+// whose clock moves only when every goroutine in it is blocked, as a paused
+// tokio clock does. Tests that use loopback TCP cannot: a goroutine in a
 // socket read keeps a bubble's clock still. They wait the same durations on
 // the real clock instead; none is shortened.
 
@@ -60,6 +60,46 @@ func fakeDaemon(t *testing.T, pid uint32) (net.Listener, client.DaemonMetadata) 
 		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
 	}
 	return listener, metadata
+}
+
+type pipeDaemon struct {
+	incoming chan net.Conn
+	closed   chan struct{}
+	once     sync.Once
+	dials    atomic.Int64
+}
+
+func fakePipeDaemon(pid uint32) (*pipeDaemon, client.DaemonMetadata) {
+	return &pipeDaemon{incoming: make(chan net.Conn), closed: make(chan struct{})}, client.DaemonMetadata{
+		ProtocolVersion: client.ProtocolVersion, Pid: pid, Address: netip.MustParseAddrPort("127.0.0.1:1"),
+		Token: "lifecycle-test", StartedAt: "test", BuildVersion: client.ThisBuild().Published(),
+		Placement: client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+	}
+}
+func (l *pipeDaemon) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.incoming:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+func (l *pipeDaemon) Close() error { l.once.Do(func() { close(l.closed) }); return nil }
+func (l *pipeDaemon) dial(ctx context.Context, metadata client.DaemonMetadata) (*client.DaemonClient, error) {
+	l.dials.Add(1)
+	c, server := net.Pipe()
+	select {
+	case l.incoming <- server:
+		return client.NewDaemonClient(metadata, c), nil
+	case <-l.closed:
+		c.Close()
+		server.Close()
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		c.Close()
+		server.Close()
+		return nil, ctx.Err()
+	}
 }
 
 // readRequest reads one request frame, reporting a failure with t.Errorf
@@ -180,49 +220,52 @@ func TestStoppingAnAbsentDaemonWaitsForALaunchInProgress(t *testing.T) {
 
 // Hard-won: #1568: readiness dropped a slow Ping before it could return Pong.
 func TestStartupAnnouncesWhileAPingIsStillPending(t *testing.T) {
-	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
-	defer listener.Close()
-	var announced atomic.Int64
-	announced.Store(-1)
-	wait := runBeside(t, func() {
-		stream, err := listener.Accept()
-		if err != nil {
-			t.Errorf("accept: %v", err)
-			return
-		}
-		defer stream.Close()
-		ping, ok := readRequest(t, stream)
-		if !ok {
-			return
-		}
-		if _, isPing := ping.Action.(client.DaemonActionPing); !isPing {
-			t.Errorf("expected Ping, got %#v", ping.Action)
-		}
-		time.Sleep(startNoticeDelay + time.Second)
-		announcedAt := time.Duration(announced.Load())
-		if announcedAt < 0 {
-			t.Errorf("no startup notice while Ping is pending")
-		} else if announcedAt < startNoticeDelay || announcedAt >= startNoticeDelay+client.RetryDelay {
-			t.Errorf("announced at %s", announcedAt)
-		}
-		answer(t, stream, ping, client.DaemonOk[client.DaemonReply](client.DaemonReplyPong{}))
-	})
-	outcome := waitForReadyDaemon(context.Background(),
-		func(context.Context) bool { return true },
-		func(ctx context.Context) (struct{}, error) {
-			daemon, err := client.DaemonClientConnect(ctx, metadata)
+
+	synctest.Test(t, func(t *testing.T) {
+		listener, metadata := fakePipeDaemon(uint32(os.Getpid()))
+		defer listener.Close()
+		var announced atomic.Int64
+		announced.Store(-1)
+		wait := runBeside(t, func() {
+			stream, err := listener.Accept()
 			if err != nil {
-				return struct{}{}, err
+				t.Errorf("accept: %v", err)
+				return
 			}
-			defer daemon.Close()
-			return struct{}{}, pingDaemon(ctx, daemon)
-		},
-		func(waited time.Duration) { announced.Store(int64(waited)) },
-	)
-	wait(time.Minute)
-	if outcome.kind != startupOutcomeReady {
-		t.Fatalf("outcome = %+v", outcome)
-	}
+			defer stream.Close()
+			ping, ok := readRequest(t, stream)
+			if !ok {
+				return
+			}
+			if _, isPing := ping.Action.(client.DaemonActionPing); !isPing {
+				t.Errorf("expected Ping, got %#v", ping.Action)
+			}
+			time.Sleep(startNoticeDelay + time.Second)
+			announcedAt := time.Duration(announced.Load())
+			if announcedAt < 0 {
+				t.Errorf("no startup notice while Ping is pending")
+			} else if announcedAt < startNoticeDelay || announcedAt >= startNoticeDelay+client.RetryDelay {
+				t.Errorf("announced at %s", announcedAt)
+			}
+			answer(t, stream, ping, client.DaemonOk[client.DaemonReply](client.DaemonReplyPong{}))
+		})
+		outcome := waitForReadyDaemon(context.Background(),
+			func(context.Context) bool { return true },
+			func(ctx context.Context) (struct{}, error) {
+				daemon, err := listener.dial(ctx, metadata)
+				if err != nil {
+					return struct{}{}, err
+				}
+				defer daemon.Close()
+				return struct{}{}, pingDaemon(ctx, daemon)
+			},
+			func(waited time.Duration) { announced.Store(int64(waited)) },
+		)
+		wait(time.Minute)
+		if outcome.kind != startupOutcomeReady {
+			t.Fatalf("outcome = %+v", outcome)
+		}
+	})
 }
 
 func TestTerminalNoticeRoutesFollowOwnershipAndSplashLifetime(t *testing.T) {
@@ -302,68 +345,98 @@ func TestStartupLockRetriesAndAbortsItsPendingBlockerQuery(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_PENDING_STARTUP_BLOCKERS") {
 		return
 	}
-	noticeTestLock.Lock()
-	defer noticeTestLock.Unlock()
-	ctx := context.Background()
-	path := core.CurrentDataLayout().DaemonStartLock()
-	held, err := acquireStartGuard(ctx, path)
-	check(t, err)
-	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
-	defer listener.Close()
-	writeMetadata(t, &metadata)
-	route, notices := openStartupNoticeRoute()
-	defer route.Close()
-	type acquired struct {
-		lock *core.FileLock
-		err  error
-	}
-	waiting := make(chan acquired, 1)
-	go func() {
-		lock, err := acquireStartLock(ctx, path, false)
-		waiting <- acquired{lock: lock, err: err}
-	}()
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		stream, err := listener.Accept()
-		if err != nil {
-			t.Errorf("accept: %v", err)
-			return
+	synctest.Test(t, func(t *testing.T) {
+		noticeTestLock.Lock()
+		defer noticeTestLock.Unlock()
+		ctx, cancelWait := context.WithCancel(context.Background())
+		defer cancelWait()
+		path := core.CurrentDataLayout().DaemonStartLock()
+		held, err := acquireStartGuard(ctx, path)
+		check(t, err)
+		defer held.release()
+		listener, metadata := fakePipeDaemon(uint32(os.Getpid()))
+		defer listener.Close()
+		writeMetadata(t, &metadata)
+		route, notices := openStartupNoticeRoute()
+		defer route.Close()
+		type acquired struct {
+			lock *core.FileLock
+			err  error
 		}
-		accepted <- stream
-	}()
-	var stream net.Conn
-	select {
-	case stream = <-accepted:
-	case <-time.After(startNoticeDelay + time.Second):
-		t.Fatal("the blocker query did not start")
-	}
-	defer stream.Close()
-	request, err := client.ReadFrame[client.RequestEnvelope](stream)
-	check(t, err)
-	if _, blockers := request.Action.(client.DaemonActionUpgradeBlockers); !blockers {
-		t.Fatalf("expected UpgradeBlockers, got %#v", request.Action)
-	}
-	noticeCtx, cancel := context.WithTimeout(ctx, blockerPrewarmLead+time.Second)
-	notice, ok := notices.Recv(noticeCtx)
-	cancel()
-	if !ok {
-		t.Fatal("no notice while the startup lock was held")
-	}
-	if !strings.Contains(notice, "another client") {
-		t.Fatalf("%s", notice)
-	}
-	held.release()
+		waiting := make(chan acquired, 1)
+		waiterDone := make(chan struct{})
+		go func() {
+			defer close(waiterDone)
+			lock, err := acquireStartLock(ctx, path, false, listener.dial)
+			waiting <- acquired{lock: lock, err: err}
+		}()
+		accepted := make(chan net.Conn, 1)
+		acceptDone := make(chan struct{})
+		defer func() {
+			cancelWait()
+			listener.Close()
+			<-waiterDone
+			select {
+			case result := <-waiting:
+				releaseStartLock(&result.lock)
+			default:
+			}
+			<-acceptDone
+			select {
+			case stream := <-accepted:
+				stream.Close()
+			default:
+			}
+		}()
+		go func() {
+			defer close(acceptDone)
+			stream, err := listener.Accept()
+			if err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					t.Errorf("accept: %v", err)
+				}
+				return
+			}
+			accepted <- stream
+		}()
+		var stream net.Conn
+		select {
+		case stream = <-accepted:
+		case <-time.After(startNoticeDelay + time.Second):
+			t.Fatal("the blocker query did not start")
+		}
+		defer stream.Close()
+		request, err := client.ReadFrame[client.RequestEnvelope](stream)
+		check(t, err)
+		if _, blockers := request.Action.(client.DaemonActionUpgradeBlockers); !blockers {
+			t.Fatalf("expected UpgradeBlockers, got %#v", request.Action)
+		}
+		noticeCtx, cancel := context.WithTimeout(ctx, blockerPrewarmLead+time.Second)
+		notice, ok := notices.Recv(noticeCtx)
+		cancel()
+		if !ok {
+			t.Fatal("no notice while the startup lock was held")
+		}
+		if !strings.Contains(notice, "another client") {
+			t.Fatalf("%s", notice)
+		}
+		check(t, stream.SetReadDeadline(time.Now().Add(time.Second)))
+		held.release()
 
-	// The peer never replies. Acquiring the lock must end the wait and
-	// close the blocker connection before the old two-second RPC cap.
-	select {
-	case result := <-waiting:
-		check(t, result.err)
-		releaseStartLock(&result.lock)
-	case <-time.After(time.Second):
-		t.Fatal("the waiter did not take the released lock")
-	}
-	expectClosed(t, stream, time.Second)
+		// The peer never replies. Acquiring the lock must end the wait and
+		// close the blocker connection before the old two-second RPC cap.
+		select {
+		case result := <-waiting:
+			check(t, result.err)
+			releaseStartLock(&result.lock)
+		case <-time.After(time.Second):
+			t.Fatal("the waiter did not take the released lock")
+		}
+		read, err := stream.Read(make([]byte, 1))
+		if read != 0 || !errors.Is(err, io.EOF) {
+			t.Errorf("the client left the connection open: %d, %v", read, err)
+		}
+	})
 }
 
 // Hard-won: #1568: a post-ack timeout sent the client back to PrepareUpgrade.
@@ -371,42 +444,52 @@ func TestHandoffReleaseTimeoutDoesNotAskForAdmissionAgain(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_HANDOFF_RELEASE_TIMEOUT") {
 		return
 	}
-	held, err := controller.ControllerStoreGuardAcquire()
-	check(t, err)
-	defer held.Drop()
-	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
-	defer listener.Close()
-	writeMetadata(t, &metadata)
-	wait := runBeside(t, func() {
-		stream, err := listener.Accept()
-		if err != nil {
-			t.Errorf("accept: %v", err)
-			return
+	synctest.Test(t, func(t *testing.T) {
+		held, err := controller.ControllerStoreGuardAcquire()
+		check(t, err)
+		defer held.Drop()
+		listener, metadata := fakePipeDaemon(uint32(os.Getpid()))
+		defer listener.Close()
+		writeMetadata(t, &metadata)
+		wait := runBeside(t, func() {
+			stream, err := listener.Accept()
+			if err != nil {
+				t.Errorf("accept: %v", err)
+				return
+			}
+			defer stream.Close()
+			request, ok := readRequest(t, stream)
+			if !ok {
+				return
+			}
+			if _, prepare := request.Action.(client.DaemonActionPrepareUpgrade); !prepare {
+				t.Errorf("expected PrepareUpgrade, got %#v", request.Action)
+			}
+			// A partially written replacement record does not authorize moving
+			// on while the daemon still holds the store.
+			if err := os.WriteFile(client.MetadataPath(), []byte("{"), 0o600); err != nil {
+				t.Errorf("write the partial record: %v", err)
+			}
+			time.Sleep(6 * time.Second)
+			answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyDone{}))
+		})
+		bounded, cancel := context.WithTimeout(context.Background(), client.StopTimeout+10*time.Second)
+		err = handOffDaemon(bounded, &metadata, listener.dial)
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "accepted the handoff") {
+			t.Fatalf("unexpected error: %v", err)
 		}
-		defer stream.Close()
-		request, ok := readRequest(t, stream)
-		if !ok {
-			return
+		wait(time.Second)
+		select {
+		case stream := <-listener.incoming:
+			stream.Close()
+			t.Fatal("a connection arrived")
+		case <-time.After(100 * time.Millisecond):
 		}
-		if _, prepare := request.Action.(client.DaemonActionPrepareUpgrade); !prepare {
-			t.Errorf("expected PrepareUpgrade, got %#v", request.Action)
+		if got := listener.dials.Load(); got != 1 {
+			t.Fatalf("expected 1 daemon dial, got %d", got)
 		}
-		// A partially written replacement record does not authorize moving
-		// on while the daemon still holds the store.
-		if err := os.WriteFile(client.MetadataPath(), []byte("{"), 0o600); err != nil {
-			t.Errorf("write the partial record: %v", err)
-		}
-		time.Sleep(6 * time.Second)
-		answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyDone{}))
 	})
-	bounded, cancel := context.WithTimeout(context.Background(), client.StopTimeout+10*time.Second)
-	err = handOffDaemon(bounded, &metadata)
-	cancel()
-	if err == nil || !strings.Contains(err.Error(), "accepted the handoff") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	wait(time.Second)
-	expectNoConnection(t, listener, 100*time.Millisecond)
 }
 
 func TestHandoffWaitsForStoreReleaseWhenPeerDropsDuringShutdown(t *testing.T) {
@@ -729,128 +812,125 @@ func TestSplashRefreshesBlockersEachSecondForReplacingAndQueuedClients(t *testin
 	if rerunInIsolatedChild(t, "MJ_TEST_LIVE_HANDOFF_NOTICES") {
 		return
 	}
-	noticeTestLock.Lock()
-	defer noticeTestLock.Unlock()
-	// A live daemon owns the store; the handoff treats a free store as a
-	// daemon that has gone.
-	store, err := controller.ControllerStoreGuardAcquire()
-	check(t, err)
-	defer store.Drop()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	check(t, err)
-	metadata := client.DaemonMetadata{
-		ProtocolVersion: client.ProtocolVersion,
-		Pid:             uint32(os.Getpid()),
-		Address:         listenerAddress(listener),
-		Token:           "isolated-notices",
-		StartedAt:       "test",
-		BuildVersion:    core.PackageVersion,
-		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
-	}
-	writeMetadata(t, &metadata)
-	// Cancelling a waiter can close either its admission exchange or its
-	// background blocker query while the fake daemon is replying.
-	disconnected := func(err error) bool {
-		return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-			errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
-	}
-	serving := make(chan struct{})
-	go func() {
-		defer close(serving)
-		age := 0
-		for {
-			stream, err := listener.Accept()
-			if err != nil {
-				// The listener closed: the test is over.
-				return
-			}
-			request, err := client.ReadFrame[client.RequestEnvelope](stream)
-			if err != nil {
-				stream.Close()
-				if !disconnected(err) {
-					t.Errorf("read fake daemon request: %v", err)
-				}
-				continue
-			}
-			var reply client.DaemonReply
-			switch request.Action.(type) {
-			case client.DaemonActionIdentity:
-				reply = client.DaemonReplyIdentity{Identity: client.DaemonIdentity{
-					InstanceID:   "isolated-notices",
-					BuildVersion: core.PackageVersion,
-					Placement:    client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
-				}}
-			case client.DaemonActionPrepareUpgrade:
-				reply = client.DaemonReplyUpgradePending{}
-			case client.DaemonActionUpgradeBlockers:
-				age++
-				reply = client.DaemonReplyUpgradeBlockers{Blockers: []string{fmt.Sprintf("session lifecycle (%ds)", age)}}
-			default:
-				t.Errorf("unexpected management action %#v", request.Action)
-				stream.Close()
-				continue
-			}
-			if err := client.WriteFrame(stream, client.ResponseEnvelope{
-				ProtocolVersion: request.ProtocolVersion,
-				RequestID:       request.RequestID,
-				Result:          client.DaemonOk(reply),
-			}); err != nil && !disconnected(err) {
-				t.Errorf("write fake daemon reply: %v", err)
-			}
-			stream.Close()
+	synctest.Test(t, func(t *testing.T) {
+		noticeTestLock.Lock()
+		defer noticeTestLock.Unlock()
+		// A live daemon owns the store; the handoff treats a free store as a
+		// daemon that has gone.
+		store, err := controller.ControllerStoreGuardAcquire()
+		check(t, err)
+		defer store.Drop()
+		listener, metadata := fakePipeDaemon(uint32(os.Getpid()))
+		metadata.Token = "isolated-notices"
+		defer listener.Close()
+		writeMetadata(t, &metadata)
+		// Cancelling a waiter can close either its admission exchange or its
+		// background blocker query while the fake daemon is replying.
+		disconnected := func(err error) bool {
+			return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrClosedPipe) ||
+				errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
 		}
-	}()
-	route, notices := openStartupNoticeRoute()
-	defer route.Close()
-	path := core.CurrentDataLayout().DaemonStartLock()
-	held, err := acquireStartGuard(context.Background(), path)
-	check(t, err)
-	for _, queued := range []bool{false, true} {
-		waitingCtx, abort := context.WithCancel(context.Background())
-		waiting := make(chan error, 1)
+		serving := make(chan struct{})
 		go func() {
-			if queued {
-				guard, err := acquireSharedStartGuard(waitingCtx, path)
-				if err == nil {
-					guard.release()
+			defer close(serving)
+			age := 0
+			for {
+				stream, err := listener.Accept()
+				if err != nil {
+					// The listener closed: the test is over.
+					return
 				}
-				waiting <- err
-				return
+				request, err := client.ReadFrame[client.RequestEnvelope](stream)
+				if err != nil {
+					stream.Close()
+					if !disconnected(err) {
+						t.Errorf("read fake daemon request: %v", err)
+					}
+					continue
+				}
+				var reply client.DaemonReply
+				switch request.Action.(type) {
+				case client.DaemonActionIdentity:
+					reply = client.DaemonReplyIdentity{Identity: client.DaemonIdentity{
+						InstanceID:   "isolated-notices",
+						BuildVersion: core.PackageVersion,
+						Placement:    client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+					}}
+				case client.DaemonActionPrepareUpgrade:
+					reply = client.DaemonReplyUpgradePending{}
+				case client.DaemonActionUpgradeBlockers:
+					age++
+					reply = client.DaemonReplyUpgradeBlockers{Blockers: []string{fmt.Sprintf("session lifecycle (%ds)", age)}}
+				default:
+					t.Errorf("unexpected management action %#v", request.Action)
+					stream.Close()
+					continue
+				}
+				if err := client.WriteFrame(stream, client.ResponseEnvelope{
+					ProtocolVersion: request.ProtocolVersion,
+					RequestID:       request.RequestID,
+					Result:          client.DaemonOk(reply),
+				}); err != nil && !disconnected(err) {
+					t.Errorf("write fake daemon reply: %v", err)
+				}
+				stream.Close()
 			}
-			waiting <- handOffDaemon(waitingCtx, &metadata)
 		}()
-		receive := func(limit time.Duration, missing string) string {
-			t.Helper()
-			ctx, cancel := context.WithTimeout(context.Background(), limit)
-			defer cancel()
-			notice, ok := notices.Recv(ctx)
-			if !ok {
-				t.Fatal(missing)
+		defer func() { listener.Close(); <-serving }()
+		route, notices := openStartupNoticeRoute()
+		defer route.Close()
+		path := core.CurrentDataLayout().DaemonStartLock()
+		held, err := acquireStartGuard(context.Background(), path)
+		check(t, err)
+		defer held.release()
+		for _, queued := range []bool{false, true} {
+			waitingCtx, abort := context.WithCancel(context.Background())
+			waiting := make(chan error, 1)
+			done := make(chan struct{})
+			defer func() { abort(); <-done }()
+			go func() {
+				defer close(done)
+				if queued {
+					guard, err := acquireSharedStartGuard(waitingCtx, path, listener.dial)
+					if err == nil {
+						guard.release()
+					}
+					waiting <- err
+					return
+				}
+				waiting <- handOffDaemon(waitingCtx, &metadata, listener.dial)
+			}()
+			receive := func(limit time.Duration, missing string) string {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(context.Background(), limit)
+				defer cancel()
+				notice, ok := notices.Recv(ctx)
+				if !ok {
+					t.Fatal(missing)
+				}
+				return notice
 			}
-			return notice
+			first := receive(15*time.Second, "no first notice")
+			second := receive(3*time.Second, "the splash age must refresh without waiting thirty seconds")
+			if !strings.Contains(first, "session lifecycle (") {
+				t.Fatalf("%s", first)
+			}
+			if !strings.Contains(second, "session lifecycle (") {
+				t.Fatalf("%s", second)
+			}
+			if first == second {
+				t.Fatalf("a fresh daemon age must reach the splash: %s", first)
+			}
+			if queued && !strings.Contains(first, "another client") {
+				t.Fatalf("%s", first)
+			}
+			abort()
+			if err := <-waiting; !errors.Is(err, context.Canceled) {
+				t.Fatalf("the aborted waiter ended with %v", err)
+			}
 		}
-		first := receive(15*time.Second, "no first notice")
-		second := receive(3*time.Second, "the splash age must refresh without waiting thirty seconds")
-		if !strings.Contains(first, "session lifecycle (") {
-			t.Fatalf("%s", first)
-		}
-		if !strings.Contains(second, "session lifecycle (") {
-			t.Fatalf("%s", second)
-		}
-		if first == second {
-			t.Fatalf("a fresh daemon age must reach the splash: %s", first)
-		}
-		if queued && !strings.Contains(first, "another client") {
-			t.Fatalf("%s", first)
-		}
-		abort()
-		if err := <-waiting; !errors.Is(err, context.Canceled) {
-			t.Fatalf("the aborted waiter ended with %v", err)
-		}
-	}
-	held.release()
-	listener.Close()
-	<-serving
+		held.release()
+	})
 }
 
 // viewerFixture is a daemon HTTP API that answers the web viewer access

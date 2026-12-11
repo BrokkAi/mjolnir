@@ -3380,9 +3380,20 @@ func loadChildTurns(childID string) (*uint64, bool, error) {
 		return nil, false, err
 	}
 	if committed != nil {
-		if turn := committed.Turns.GetShared(childID); turn != nil {
-			held := turn.State
-			state = &held
+		session := committed.State.Sessions.GetShared(childID)
+		if session == nil {
+			return nil, false, nil
+		}
+		if store.SessionRuntimeStateRetained(session) {
+			if turn := committed.Turns.GetShared(childID); turn != nil {
+				held := turn.State
+				state = &held
+			}
+		} else {
+			state, err = store.LoadMaterializedTurnOutcome(childID)
+			if err != nil {
+				return nil, false, err
+			}
 		}
 	} else {
 		state, err = store.LoadMaterializedTurnOutcome(childID)
@@ -5499,23 +5510,21 @@ func (a *ApiBackend) SubagentReport(ctx context.Context, sessionID string) (*ser
 		if record == nil {
 			return nil, nil
 		}
-		var report core.SubagentReport
-		if recorded := committed.SubagentReports.GetShared(sessionID); recorded != nil {
-			report = *recorded
+		if store.SessionRuntimeStateRetained(committed.State.Sessions.GetShared(sessionID)) {
+			var report core.SubagentReport
+			if recorded := committed.SubagentReports.GetShared(sessionID); recorded != nil {
+				report = *recorded
+			}
+			return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
 		}
-		return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
 	}
 	return apiBlocking(ctx, "load sub-agent report", func() (*server.SubagentReportRecord, error) {
-		record, err := store.LoadSubagent(sessionID)
+		record, report, err := store.LoadSubagentWithReport(sessionID)
 		if err != nil {
 			return nil, err
 		}
 		if record == nil {
 			return nil, nil
-		}
-		report, err := store.LoadSubagentReport(sessionID)
-		if err != nil {
-			return nil, err
 		}
 		return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
 	})
@@ -6075,17 +6084,23 @@ func (a *ApiBackend) TurnState(ctx context.Context, sessionID string) (*server.T
 		return nil, err
 	}
 	if committed != nil {
-		turn := committed.Turns.GetShared(sessionID)
-		if turn == nil {
+		session := committed.State.Sessions.GetShared(sessionID)
+		if session == nil {
 			return nil, nil
 		}
-		return &server.TurnState{
-			Execution:         turn.State.Execution,
-			ActiveTurn:        turn.State.ActiveTurn,
-			LastTurnOutcome:   turn.State.LastTurnOutcome,
-			QueuedCommandIDs:  slices.Clone(turn.QueuedCommandIDs),
-			LastCommandResult: turn.LastCommandResult,
-		}, nil
+		if store.SessionRuntimeStateRetained(session) {
+			turn := committed.Turns.GetShared(sessionID)
+			if turn == nil {
+				return nil, nil
+			}
+			return &server.TurnState{
+				Execution:         turn.State.Execution,
+				ActiveTurn:        turn.State.ActiveTurn,
+				LastTurnOutcome:   turn.State.LastTurnOutcome,
+				QueuedCommandIDs:  slices.Clone(turn.QueuedCommandIDs),
+				LastCommandResult: turn.LastCommandResult,
+			}, nil
+		}
 	}
 	loaded, err := apiBlocking(ctx, "load turn outcome", func() (*store.MaterializedTurnWithQueue, error) {
 		return store.LoadMaterializedTurnWithQueue(sessionID)

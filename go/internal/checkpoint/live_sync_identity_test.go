@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 // Port of the cfg(unix) tests in mj-checkpoint/src/live_sync.rs.
 

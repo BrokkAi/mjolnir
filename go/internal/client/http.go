@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -477,7 +478,17 @@ func (r *httpRequest) build(ctx context.Context, endpoint *endpointState) (*http
 	if value, ok := sshAuthSockHeader(); ok {
 		request.Header.Set(SSHAuthSockHeader, value)
 	}
+	setAcceptLanguage(request)
 	return request, nil
+}
+
+// setAcceptLanguage states the language this process shows its person, so the
+// daemon, which serves clients of several languages at once, words its
+// refusals and notices in it. English, the daemon's own, needs no header.
+func setAcceptLanguage(request *http.Request) {
+	if language := l10n.Active(); language != l10n.English {
+		request.Header.Set("Accept-Language", string(language))
+	}
 }
 
 // SSHAuthSockHeader carries the ssh-agent socket this client's login session

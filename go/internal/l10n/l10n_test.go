@@ -277,3 +277,35 @@ func TestContextsAndLocalizersTranslateIndependently(t *testing.T) {
 		t.Errorf("an untranslated count reads %q", got)
 	}
 }
+
+// The system's own languages (Windows, a macOS app started from the Dock)
+// count only when the environment names no locale at all: an explicit LANG,
+// even the C locale, is the person's answer.
+func TestSystemLanguagesCountOnlyWhenTheEnvironmentNamesNone(t *testing.T) {
+	was := detected
+	detected = []Language{"fr"}
+	t.Cleanup(func() {
+		detected = was
+		state.Lock()
+		state.choice, state.environment, state.environmentSet, state.system = "", nil, false, nil
+		apply()
+		state.Unlock()
+	})
+	system := func() []string { return []string{"fr-FR", "en-US"} }
+	for _, test := range []struct {
+		name string
+		env  map[string]string
+		want Language
+	}{
+		{"no locale at all", nil, "fr"},
+		{"an explicit English locale", map[string]string{"LANG": "en_US.UTF-8"}, English},
+		{"the C locale", map[string]string{"LANG": "C"}, English},
+		{"a LANGUAGE list alone", map[string]string{"LANGUAGE": "de:en"}, English},
+	} {
+		UseEnvironment(func(name string) string { return test.env[name] })
+		UseSystem(system)
+		if got := Active(); got != test.want {
+			t.Errorf("%s: language %q, want %q", test.name, got, test.want)
+		}
+	}
+}

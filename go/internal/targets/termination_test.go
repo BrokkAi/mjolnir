@@ -4,10 +4,8 @@ package targets
 
 import (
 	"context"
-	"runtime"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 )
 
@@ -29,15 +27,12 @@ func TestFirstThenRepeatedSignalTransitionsToForce(t *testing.T) {
 }
 
 func TestSuppressedInterruptDoesNotAdvanceShutdown(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only, as in Rust")
-	}
 	interruptSuppressionTestLock.Lock()
 	defer interruptSuppressionTestLock.Unlock()
 	coordinator := terminationTestCoordinator()
 
 	guard := SuppressInterrupts()
-	coordinator.receivedSignal(int(syscall.SIGINT))
+	coordinator.receivedSignal(signalInterrupt)
 	if coordinator.Token().Err() != nil {
 		t.Fatal("a suppressed interrupt cancelled the coordinator")
 	}
@@ -46,7 +41,7 @@ func TestSuppressedInterruptDoesNotAdvanceShutdown(t *testing.T) {
 	}
 
 	guard.End()
-	coordinator.receivedSignal(int(syscall.SIGINT))
+	coordinator.receivedSignal(signalInterrupt)
 	if coordinator.Token().Err() == nil {
 		t.Fatal("an unsuppressed interrupt did not cancel the coordinator")
 	}
@@ -60,7 +55,7 @@ func TestCoordinatorCancellationFansOutToLateSubscribers(t *testing.T) {
 	coordinator := terminationTestCoordinator()
 	early, cancelEarly := context.WithCancel(coordinator.Token())
 	defer cancelEarly()
-	coordinator.receivedSignal(0)
+	coordinator.receivedSignal(signalTerminate)
 	interruptSuppressionTestLock.Unlock()
 	late, cancelLate := context.WithCancel(coordinator.Token())
 	defer cancelLate()

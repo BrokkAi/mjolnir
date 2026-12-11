@@ -276,6 +276,44 @@ func replaceFakeFile(path, program string) {
 	}
 }
 
+// POSIXShellPath is a path on this machine as POSIXShell spells it, for a
+// script that plays a POSIX target here: the same on Unix, the shell's own
+// `cygpath -u` on Windows.
+func POSIXShellPath(path string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return path, nil
+	}
+	shell, err := POSIXShell()
+	if err != nil {
+		return "", err
+	}
+	output, err := Capture(context.Background(), exec.Command(shell, "-c", `cygpath -u -- "$1"`, "shell-path", path))
+	if err != nil {
+		return "", err
+	}
+	if !output.Status.Success() {
+		return "", fmt.Errorf("cygpath %q: %s", path, output.Stderr)
+	}
+	return strings.TrimSpace(string(output.Stdout)), nil
+}
+
+// POSIXShellKeepingPATH is a POSIX shell that runs with exactly the PATH it
+// is given, for a test of what a script does to PATH or without a tool. On
+// Unix that is POSIXShell. On Windows, Git's bin/sh.exe (POSIXShell) puts
+// Git's tools ahead of the PATH it is given; the shell it starts,
+// usr/bin/sh.exe, does not.
+func POSIXShellKeepingPATH() (string, error) {
+	shell, err := POSIXShell()
+	if err != nil || runtime.GOOS != "windows" {
+		return shell, err
+	}
+	keeping := filepath.Join(filepath.Dir(filepath.Dir(shell)), "usr", "bin", "sh.exe")
+	if _, err := os.Stat(keeping); err != nil {
+		return "", fmt.Errorf("Git for Windows has no usr/bin/sh.exe beside %s: %w", shell, err)
+	}
+	return keeping, nil
+}
+
 // POSIXShellPathOnHost is where a path POSIXShell printed lies on this
 // machine. On Unix the shell sees this machine's paths. On Windows it is Git's
 // MSYS shell, which spells paths its own way (`/c/Users/...`, and `%TEMP%` as

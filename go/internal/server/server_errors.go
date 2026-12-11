@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // errorBody is the JSON every phone-surface failure carries: `{"error": ..,
@@ -25,7 +27,10 @@ type errorBody struct {
 type apiError struct {
 	status  int
 	message string
-	code    *string
+	// words is message in pieces when it was made in pieces (the f
+	// constructors), for ErrorResponse to word in the request's language.
+	words l10n.Message
+	code  *string
 }
 
 func newApiError(status int, message string) *apiError {
@@ -35,6 +40,18 @@ func newApiError(status int, message string) *apiError {
 func (e *apiError) withCode(code *string) *apiError {
 	e.code = code
 	return e
+}
+
+// apiErrorBadRequestf and apiErrorNotFoundf are the errors below for a
+// message the reader's language words: format and args are what l10n.F takes.
+func apiErrorBadRequestf(format l10n.Text, args ...any) *apiError {
+	words := l10n.Msg(format, args...)
+	return &apiError{status: http.StatusBadRequest, message: words.English(), words: words}
+}
+
+func apiErrorNotFoundf(format l10n.Text, args ...any) *apiError {
+	words := l10n.Msg(format, args...)
+	return &apiError{status: http.StatusNotFound, message: words.English(), words: words}
 }
 
 func apiErrorUnauthorized() *apiError {
