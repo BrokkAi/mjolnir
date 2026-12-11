@@ -46,7 +46,7 @@ func LoadOrCreateAPIToken(path string) (string, error) {
 		slog.Warn("Mjolnir API token is too short; generating a new one revokes the old token", "path", path, "bytes", len(token))
 	case errors.Is(err, fs.ErrNotExist):
 	default:
-		slog.Warn(fmt.Sprintf("could not read the Mjolnir API token (%v); generating a new one revokes the old token", err), "path", path)
+		slog.Warn("could not read the Mjolnir API token; generating a new one revokes the old token", "path", path, "error", err)
 	}
 	var bytes [apiTokenBytes]byte
 	if _, err := rand.Read(bytes[:]); err != nil {

@@ -256,7 +256,7 @@ def interrupted_after_worker(lab, cli, record):
     wait_for(lambda: reached_by(replacement_pid), "the replacement worker to serve before Create commits")
 
     def first_target_publication():
-        for log in (lab.data / "logs").glob(f"mj-daemon-*-{replacement_pid}.log"):
+        for log in list((lab.data / "logs").glob(f"mj-daemon-*-{replacement_pid}.log")) + [p for p in (lab.data / "logs").glob(f"mj-daemon-*-{replacement_pid}.[0-9]*.log") if p.stem.rsplit(".", 1)[-1].isdigit()]:
             for line in log.read_text().splitlines():
                 if "daemon startup: session relay actors launched" in line:
                     return line

@@ -128,8 +128,8 @@ func adoptRestartedCheckpointRelay(ctx context.Context, admission *core.SessionA
 	}
 	lease, err := handle.LeaseConnection(ctx, admission)
 	if err != nil {
-		slog.Warn("session actor could not lease after worker restart; using the restarted proxy: "+alternateErrorText(err),
-			"session_id", sessionID)
+		slog.Warn("session actor could not lease after worker restart; using the restarted proxy",
+			"session_id", sessionID, "error", alternateErrorText(err))
 		return controllerRelayLeaseStandalone{value: &connection}, nil
 	}
 	lease.ReplaceConnection(&connection)

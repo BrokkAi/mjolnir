@@ -650,7 +650,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, workerRoot); err != nil {
 		return nil, fmt.Errorf("%s: %w", restartForUpgrade.Stop, err)
 	}
-	slog.Info("worker restart confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
+	slog.Debug("worker restart confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
 	// Old workers reject unknown launch fields and may reread on stop.
 	if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, &backend, sessionID, &launch); err != nil {
 		return nil, withWorkerRestartLeftNoWorker(fmt.Errorf("install the worker launch configuration under its idle reservation: %w", err))
@@ -704,7 +704,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 func (c *Controller) projectMemoryTargetAfterRestart(sessionID string, message string) *sessiontypes.ProjectMemorySyncTarget {
 	target, present, err := c.ProjectMemorySyncTarget(sessionID)
 	if err != nil {
-		slog.Warn(message, "session_id", sessionID, "error", err.Error())
+		slog.Warn("project memory target unavailable after restart", "detail", message, "session_id", sessionID, "error", err.Error())
 		return nil
 	}
 	if !present {

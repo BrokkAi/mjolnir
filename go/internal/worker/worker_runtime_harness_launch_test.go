@@ -19,6 +19,7 @@ import (
 )
 
 func TestDshNodeEntrypointIsFrozenOutsideProjectCwd(t *testing.T) {
+	skipOnWindows(t, windowsLacksNativeDsh)
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0o777); err != nil {
@@ -140,6 +141,7 @@ func TestAMissingMachinePolicyDoesNotRefuseTheHarness(t *testing.T) {
 
 // Hard-won: #1849: a sibling test seeded the shared login environment from the session's process, prepending its tool-cache bin to PATH
 func TestHarnessLaunchResolvesEmptyPathEntryInBridgeCwd(t *testing.T) {
+	skipOnWindows(t, "a POSIX search: an empty PATH entry is the current directory there, and Windows ignores one (resolveRelativePathEntries)")
 	workerCwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

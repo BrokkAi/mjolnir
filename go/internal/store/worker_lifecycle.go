@@ -146,8 +146,9 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 		return nil
 	}
 	if failed {
+		failure, _ := operational.HarnessPreparation.(core.HarnessPreparationFailed)
 		slog.Warn("replacement worker failed harness preparation; releasing failed intent",
-			"session_id", sessionID, "preparation", fmt.Sprintf("%#v", operational.HarnessPreparation))
+			"session_id", sessionID, "step", failure.Step, "error", failure.Error)
 	}
 	phase, err := WorkerRestartPhaseOf(sessionID)
 	if err != nil {

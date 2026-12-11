@@ -11,7 +11,9 @@
 package client
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,8 +21,10 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -83,13 +87,13 @@ func (k ProcessKind) label() string {
 // Close is Rust's Drop of its guard.
 type ControllerLog struct {
 	writerGuard *reliableWorkerGuard
-	path        string
+	file        *rotatingLogFile
 }
 
 // FileName is the base name of this process's log file, or false when it is
 // not UTF-8.
 func (l *ControllerLog) FileName() (string, bool) {
-	name := filepath.Base(l.path)
+	name := filepath.Base(l.file.currentPath())
 	return name, utf8.ValidString(name)
 }
 
@@ -203,16 +207,24 @@ func writeLogMessages(file core.ResilientWriter, receiver *async.Unbounded[logMe
 	_ = file.Flush()
 }
 
-// panicLogWriter (Rust `PANIC_LOG`) lets panic messages bypass the queue:
-// process exit cannot discard them while the asynchronous writer has not
-// yet run. This is diagnostic I/O, not UI work. Set once, as OnceLock::set.
-var panicLogWriter atomic.Pointer[core.ResilientWriter]
+// panicLogWriter publishes the path independently of the worker queue.
+var panicLogWriter atomic.Pointer[rotatingLogFile]
 
 // PanicLog reports reason on stderr and appends it to this process's log.
 func PanicLog(reason string) {
 	core.DiagnosticStderr("%s", reason)
 	if writer := panicLogWriter.Load(); writer != nil {
-		_, _ = writer.Write([]byte(core.FormatChronoRFC3339(time.Now()) + " " + reason + "\n"))
+		file, err := os.OpenFile(writer.currentPath(), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		if err != nil {
+			core.DiagnosticStderr("Mjolnir could not open panic log: %s", err)
+			return
+		}
+		if _, err := file.Write([]byte(core.FormatChronoRFC3339(time.Now()) + " " + reason + "\n")); err != nil {
+			core.DiagnosticStderr("Mjolnir could not write panic log: %s", err)
+		}
+		if err := file.Close(); err != nil {
+			core.DiagnosticStderr("Mjolnir could not close panic log: %s", err)
+		}
 	}
 }
 
@@ -233,7 +245,7 @@ func (f *deferredLogFile) Write(bytes []byte) (int, error) {
 				return 0, err
 			}
 		}
-		file, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		file, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 		if err != nil {
 			return 0, err
 		}
@@ -247,6 +259,57 @@ func (f *deferredLogFile) Write(bytes []byte) (int, error) {
 func (f *deferredLogFile) Flush() error {
 	return nil
 }
+
+// rotatingLogFile is touched only by the log worker. The mutex protects its
+// published path, never the descriptor.
+type rotatingLogFile struct {
+	directory  string
+	kind       ProcessKind
+	now        func() time.Time
+	file       *deferredLogFile
+	opened     time.Time
+	launchPath string
+	segment    uint64
+	mu         sync.Mutex
+	path       string
+}
+
+func (f *rotatingLogFile) currentPath() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.path
+}
+
+func (f *rotatingLogFile) Write(b []byte) (int, error) {
+	now := f.now().UTC()
+	if now.Format("2006-01-02") != f.opened.Format("2006-01-02") {
+		if f.file.file != nil {
+			if err := f.file.file.Close(); err != nil {
+				core.DiagnosticStderr("Mjolnir could not close diagnostic log: %s", err)
+			}
+		}
+		if f.launchPath == "" {
+			f.launchPath = f.file.path
+		}
+		f.segment++
+		path := fmt.Sprintf("%s.%d.log", strings.TrimSuffix(f.launchPath, ".log"), f.segment)
+		f.file = &deferredLogFile{path: path}
+		f.opened = now
+	}
+	n, err := f.file.Write(b)
+	if f.file.file != nil && f.currentPath() != f.file.path {
+		path := f.file.path
+		f.mu.Lock()
+		f.path = path
+		f.mu.Unlock()
+		if pruneErr := pruneLogsForRotation(f.directory, retainedLogs-1, path); pruneErr != nil {
+			core.DiagnosticStderr("Mjolnir could not prune diagnostic logs: %s", pruneErr)
+		}
+	}
+	return n, err
+}
+
+func (f *rotatingLogFile) Flush() error { return f.file.Flush() }
 
 // StartControllerLog starts this process's diagnostic log in
 // `<data>/logs`, pruning old logs first, and installs it as the slog
@@ -264,20 +327,21 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 			protected = &pid
 		}
 		if err := pruneLogs(directory, retainedLogs-1, protected); err != nil {
-			// anyhow's `{}` shows the context alone.
-			prepared = fmt.Errorf("prune diagnostic logs in %s", directory)
+			prepared = fmt.Errorf("prune diagnostic logs in %s: %w", directory, err)
 		}
 	}
 	if prepared != nil {
 		core.DiagnosticStderr("Mjolnir could not prepare diagnostic logs: %s", prepared)
 	}
-	path := filepath.Join(directory, logFilename(kind))
-	file := core.NewResilientWriter(&deferredLogFile{path: path})
-	panicLogWriter.CompareAndSwap(nil, &file)
+	now := time.Now().UTC()
+	path := filepath.Join(directory, logFilenameAt(kind, now))
+	rotating := &rotatingLogFile{directory: directory, kind: kind, now: time.Now, opened: now, path: path, file: &deferredLogFile{path: path}}
+	file := core.NewResilientWriter(rotating)
 	writer, writerGuard, err := reliableNonBlocking(file)
 	if err != nil {
 		return nil, err
 	}
+	panicLogWriter.CompareAndSwap(nil, rotating)
 	filter, filterError := envFilter("info")
 	handler, err := logfmt.NewTracingHandler(filter, writer)
 	if err != nil {
@@ -298,7 +362,7 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 	if filterError != nil {
 		slog.Warn("ignored invalid RUST_LOG filter", "target", "mj::logging", "error", *filterError)
 	}
-	return &ControllerLog{writerGuard: writerGuard, path: path}, nil
+	return &ControllerLog{writerGuard: writerGuard, file: rotating}, nil
 }
 
 // controllerLogInstalled is whether StartControllerLog has set the
@@ -323,8 +387,8 @@ func envFilter(defaultFilter string) (filter string, filterError *string) {
 	return value, nil
 }
 
-func logFilename(kind ProcessKind) string {
-	return fmt.Sprintf("mj-%s-%s-%d.log", kind.label(), time.Now().UTC().Format(core.LogTimestampFormat), os.Getpid())
+func logFilenameAt(kind ProcessKind, now time.Time) string {
+	return fmt.Sprintf("mj-%s-%s-%d.log", kind.label(), now.UTC().Format(core.LogTimestampFormat), os.Getpid())
 }
 
 // currentDaemonPID reads the PID of the daemon currently recorded in
@@ -346,7 +410,7 @@ func currentDaemonPID(dataDir string) (uint32, bool) {
 
 // parseLogFilename parses a managed Mjolnir log filename (already known to
 // start with `mj-` and end with `.log`) into its process kind and PID. The
-// current format is `mj-<kind>-<timestamp>-<pid>.log`; the pre-existing
+// current format is `mj-<kind>-<timestamp>-<pid>[.<segment>].log`; the pre-existing
 // format `mj-<timestamp>-<pid>.log` (no kind, three `-`-separated parts) is
 // treated as kind `cli` so its retention matches today's short CLI
 // invocations. The PID is nil when it cannot be parsed, which keeps the file
@@ -373,37 +437,56 @@ func parseLogFilename(name string) (kind ProcessKind, pid *uint32, ok bool) {
 	return kind, parsed.Pid, true
 }
 
-// logTimestamp is the start timestamp in a managed log filename, in either
-// format.
-func logTimestamp(name string) (string, bool) {
-	parsed := core.ParseLogName(name)
-	if parsed == nil {
-		return "", false
-	}
-	return parsed.Started, true
-}
-
 // DaemonLogPath is the newest diagnostic log of the daemon with pid under
 // dataDir, or false when there is none.
 func DaemonLogPath(dataDir string, pid uint32) (string, bool, error) {
 	return DaemonLogPathSince(dataDir, pid, nil, map[string]struct{}{})
 }
 
-// NamedDaemonLog resolves a recorded log basename without permitting paths or
-// crash markers.
-func NamedDaemonLog(dataDir string, name string) (string, bool) {
-	parsed := core.ParseDaemonLogName(name)
-	if parsed == nil {
-		return "", false
+// DaemonLaunchLogs finds every existing segment of the named launch.
+func DaemonLaunchLogs(dataDir, name string) []string {
+	anchor := core.ParseDaemonLogName(name)
+	if filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || anchor == nil || anchor.Crashed || anchor.Pid == nil {
+		return nil
 	}
-	if filepath.Base(name) != name || strings.ContainsAny(name, "/\\") || parsed.Crashed || parsed.Pid == nil {
-		return "", false
+	directory := core.DataLayoutAt(dataDir).LogsDir()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return nil
 	}
-	path := filepath.Join(core.DataLayoutAt(dataDir).LogsDir(), name)
-	if !isRegularFile(path) {
-		return "", false
+	var paths []string
+	for _, entry := range entries {
+		parsed := core.ParseDaemonLogName(entry.Name())
+		if parsed == nil || parsed.Crashed || parsed.Pid == nil || *parsed.Pid != *anchor.Pid || parsed.Started != anchor.Started {
+			continue
+		}
+		path := filepath.Join(directory, entry.Name())
+		if isRegularFile(path) {
+			paths = append(paths, path)
+		}
 	}
-	return path, true
+	return paths
+}
+
+// LatestDaemonLog selects the highest segment within a launch. Legacy
+// PID-only recovery may contain multiple launches, ordered by name.
+func LatestDaemonLog(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	return slices.MaxFunc(paths, func(a, b string) int {
+		left, right := core.ParseDaemonLogName(filepath.Base(a)), core.ParseDaemonLogName(filepath.Base(b))
+		if left != nil && right != nil && left.Started == right.Started && left.Pid != nil && right.Pid != nil && *left.Pid == *right.Pid {
+			return cmp.Compare(left.Segment, right.Segment)
+		}
+		return strings.Compare(a, b)
+	})
+}
+
+// NamedDaemonLog resolves the latest segment of a recorded launch.
+func NamedDaemonLog(dataDir, name string) (string, bool) {
+	path := LatestDaemonLog(DaemonLaunchLogs(dataDir, name))
+	return path, path != ""
 }
 
 // isRegularFile is Path::is_file: the path names a regular file, following
@@ -551,6 +634,7 @@ func DaemonLogPathSince(dataDir string, pid uint32, startedAt *time.Time, exclud
 	}
 	var latestTime *time.Time
 	latestPath := ""
+	var latestName *core.DaemonLogName
 	found := false
 	for _, entry := range entries {
 		name := entry.Name()
@@ -569,8 +653,12 @@ func DaemonLogPathSince(dataDir string, pid uint32, startedAt *time.Time, exclud
 			continue
 		}
 		path := filepath.Join(directory, name)
-		if !found || daemonLogCandidateAfter(timestamp, path, latestTime, latestPath) {
-			latestTime, latestPath, found = timestamp, path, true
+		newer := !found || daemonLogCandidateAfter(timestamp, path, latestTime, latestPath)
+		if found && parsed.Started == latestName.Started {
+			newer = parsed.Segment > latestName.Segment
+		}
+		if newer {
+			latestTime, latestPath, latestName, found = timestamp, path, parsed, true
 		}
 	}
 	return latestPath, found, nil
@@ -591,62 +679,129 @@ func daemonLogCandidateAfter(candidate *time.Time, path string, previousTime *ti
 }
 
 func pruneLogs(directory string, retain int, protectedPID *uint32) error {
-	recent := time.Now().Add(-recentLogWindow).UTC().Format(core.LogTimestampFormat)
-	return pruneLogsSince(directory, retain, protectedPID, recent)
+	return pruneLogsSince(directory, retain, protectedPID, time.Now().Add(-recentLogWindow))
 }
 
-// pruneLogsSince prunes each kind to its newest retain logs, keeping as well
-// those whose filename timestamp is at or after recent (up to
-// recentLogLimit) and those of processes still running, which may still be
-// writing.
-func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent string) error {
+func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent time.Time) error {
+	return pruneLogsSinceExcept(directory, retain, protectedPID, recent, "")
+}
+
+func pruneLogsForRotation(directory string, retain int, current string) error {
+	var protected *uint32
+	if pid, ok := currentDaemonPID(filepath.Dir(directory)); ok {
+		protected = &pid
+	}
+	return pruneLogsSinceExcept(directory, retain, protected, time.Now().Add(-recentLogWindow), current)
+}
+
+// sidecarLog returns the named launch only after validating the complete name.
+func sidecarLog(dataDir string) (*core.DaemonLogName, error) {
+	path := core.DataLayoutAt(dataDir).DaemonLaunchSidecar()
+	body, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read daemon launch identity %s: %w", path, err)
+	}
+	var launch core.DaemonLaunch
+	if err := json.Unmarshal(body, &launch); err != nil {
+		return nil, fmt.Errorf("decode daemon launch identity %s: %w", path, err)
+	}
+	if launch.LogFile == nil {
+		return nil, nil
+	}
+	name := *launch.LogFile
+	parsed := core.ParseDaemonLogName(name)
+	if filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || parsed == nil || parsed.Crashed || parsed.Pid == nil || *parsed.Pid != launch.Pid {
+		return nil, fmt.Errorf("invalid daemon launch log name %q in %s", name, path)
+	}
+	return parsed, nil
+}
+
+func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, recent time.Time, current string) error {
+	sidecar, err := sidecarLog(filepath.Dir(directory))
+	if err != nil {
+		core.DiagnosticStderr("Mjolnir could not prepare diagnostic logs: %s", err)
+	}
+	if sidecar != nil {
+		protectedPID = nil
+	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return fmt.Errorf("read Mjolnir log directory %s: %w", directory, err)
 	}
-	logsByKind := map[ProcessKind][]string{}
+	type launchKey struct {
+		kind    ProcessKind
+		started string
+		pid     uint32
+	}
+	type logFile struct {
+		path     string
+		modified time.Time
+		segment  uint64
+		key      *launchKey
+	}
+	logsByKind := map[ProcessKind][]logFile{}
+	latestProtected := map[launchKey]logFile{}
+	alive := map[uint32]bool{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !utf8.ValidString(name) {
+		path := filepath.Join(directory, name)
+		if !utf8.ValidString(name) || !strings.HasPrefix(name, "mj-") || !strings.HasSuffix(name, ".log") {
 			continue
 		}
-		if !strings.HasPrefix(name, "mj-") || !strings.HasSuffix(name, ".log") {
-			continue
-		}
-		// A file whose kind cannot be parsed falls back to `cli`, the same
-		// group a malformed-but-managed name would have landed in before
-		// filenames carried a kind.
 		kind, pid, ok := parseLogFilename(name)
 		if !ok {
 			kind, pid = ProcessKindCli, nil
 		}
-		// An archived log belongs to a process that has already exited. A live
-		// process with the same PID is a different launch, so it must not keep
-		// the archived log alive through either check below.
-		archived := kind == ProcessKindCrashedDaemon
-		if !archived && pid != nil && protectedPID != nil && *pid == *protectedPID {
-			// Never prune the current daemon's own log, regardless of kind
-			// or age; it may still be writing to it.
+		parsed := core.ParseLogName(name)
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if !archived && pid != nil && ProcessIsAlive(*pid) {
-			// A process that is still running may still be writing its log.
-			continue
+		if err != nil {
+			return fmt.Errorf("inspect Mjolnir log %s: %w", path, err)
 		}
-		logsByKind[kind] = append(logsByKind[kind], filepath.Join(directory, name))
-	}
-	for _, logs := range logsByKind {
-		sort.Strings(logs)
-		startedRecently := 0
-		for _, path := range logs {
-			if started, ok := logTimestamp(filepath.Base(path)); ok && started >= recent {
-				startedRecently++
+		log := logFile{path: path, modified: info.ModTime()}
+		if kind != ProcessKindCrashedDaemon && pid != nil {
+			log.segment = parsed.Segment
+			key := launchKey{kind, parsed.Started, *pid}
+			log.key = &key
+			live, seen := alive[*pid]
+			if !seen {
+				live = (protectedPID != nil && *pid == *protectedPID) || ProcessIsAlive(*pid)
+				alive[*pid] = live
+			}
+			inSidecar := sidecar != nil && kind == ProcessKindDaemon && parsed.Started == sidecar.Started && *pid == *sidecar.Pid
+			if live || inSidecar {
+				last, found := latestProtected[key]
+				if !found || parsed.Segment > last.segment || (parsed.Segment == last.segment && path > last.path) {
+					latestProtected[key] = log
+				}
 			}
 		}
-		keep := max(retain, min(startedRecently, recentLogLimit))
-		remove := max(len(logs)-keep, 0)
-		for _, path := range logs[:remove] {
-			if err := removeExpiredLog(path); err != nil {
+		logsByKind[kind] = append(logsByKind[kind], log)
+	}
+	for _, logs := range logsByKind {
+		logs = slices.DeleteFunc(logs, func(log logFile) bool {
+			return log.path == current || (log.key != nil && latestProtected[*log.key].path == log.path)
+		})
+		sort.Slice(logs, func(i, j int) bool {
+			if logs[i].modified.Equal(logs[j].modified) {
+				return logs[i].path < logs[j].path
+			}
+			return logs[i].modified.Before(logs[j].modified)
+		})
+		recentCount := 0
+		for _, log := range logs {
+			if !log.modified.Before(recent) {
+				recentCount++
+			}
+		}
+		keep := max(retain, min(recentCount, recentLogLimit))
+		for _, log := range logs[:max(len(logs)-keep, 0)] {
+			if err := removeExpiredLog(log.path); err != nil {
 				return err
 			}
 		}

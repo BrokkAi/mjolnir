@@ -1,4 +1,7 @@
 // Port of the tests in mj-worker/src/worker_stop/suspension/darwin_environment.rs.
+//
+// Linux and macOS only: the suspend marker belongs to suspension, which a
+// Windows worker does not do (#1795).
 
 //go:build linux || darwin
 
