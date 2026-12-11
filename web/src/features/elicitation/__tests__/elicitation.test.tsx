@@ -136,87 +136,29 @@ describe('elicitation rendering', () => {
     expect(card).toContainElement(screen.getByTestId('elicitation-sheet-body'));
   });
 
-  it('opens the full-height sheet once on a phone and collapses to the dock without losing the draft', async () => {
+  it('retains a phone draft after remounting', () => {
     setViewport(false);
-    const elicitation = request([
-      { id: 'name', title: 'Name', kind: 'text', required: true },
-    ]);
+    const elicitation = request([{ id: 'name', title: 'Name', kind: 'text', required: true }]);
     mockFetch({});
     const view = render(<ElicitationHost session={sessionFor(elicitation)} />);
-
-    expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Grace' } });
-
-    fireEvent.click(screen.getByRole('button', { name: 'Peek transcript' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByLabelText(/Name/)).toHaveValue('Grace');
-    expect(sessionStorage.getItem('mj-elicit:s1:e1')).toBeTruthy();
-
     view.unmount();
     render(<ElicitationHost session={sessionFor(elicitation)} />);
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
     expect(screen.getByLabelText(/Name/)).toHaveValue('Grace');
-    expect(document.body.className).toBe('');
   });
 
-  it('does not auto-open on a phone when autoOpenPhone is false, until Answer is tapped', async () => {
-    setViewport(false);
-    const elicitation = request([
-      { id: 'name', title: 'Name', kind: 'text', required: true },
-    ]);
+  it('shows the published request when requestId changes', () => {
+    const first = request([], { id: 'perm-1', message: 'First request' });
+    const second = request([], { id: 'perm-2', message: 'Second request' });
     mockFetch({});
-    render(<ElicitationHost session={sessionFor(elicitation)} autoOpenPhone={false} />);
-
-    expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByLabelText(/Name/)).toBeInTheDocument();
+    const session = liveRow('s1', { pending_elicitations: [first, second] });
+    const view = render(<ElicitationHost session={session} requestId="perm-1" />);
+    expect(screen.getByTestId('elicitation-inline-card')).toHaveTextContent('First request');
+    view.rerender(<ElicitationHost session={session} requestId="perm-2" />);
+    expect(screen.getByTestId('elicitation-inline-card')).toHaveTextContent('Second request');
   });
 
-  it('closes an open modal sheet when the published requestId changes to a newer request', async () => {
-    setViewport(false);
-    const first = request(
-      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: true, options: [{ value: 'yes', title: 'Allow' }] }],
-      { id: 'perm-1', message: 'Run git status?' },
-    );
-    const second = request(
-      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: true, options: [{ value: 'yes', title: 'Allow' }] }],
-      { id: 'perm-2', message: 'Run rm -rf /tmp/demo?' },
-    );
-    mockFetch({});
-    const view = render(
-      <ElicitationHost
-        session={liveRow('s1', { pending_elicitations: [first] })}
-        autoOpenPhone={false}
-        requestId="perm-1"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    expect(await screen.findByRole('dialog')).toHaveTextContent('Run git status?');
-
-    // A second request arrives and becomes the published request while perm-1 is still pending.
-    view.rerender(
-      <ElicitationHost
-        session={liveRow('s1', { pending_elicitations: [first, second] })}
-        autoOpenPhone={false}
-        requestId="perm-2"
-      />,
-    );
-
-    // The sheet closes instead of swapping perm-2 under the operator's open modal.
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByTestId('elicitation-dock')).toHaveTextContent('Run rm -rf /tmp/demo?');
-  });
-
-  it('auto-opens the second already-queued request on a phone after submitting the first', async () => {
+  it('shows the second already-queued request on a phone after submitting the first', async () => {
     setViewport(false);
     const first = request(
       [{ id: 'choice', title: 'Approve', kind: 'single_select', required: false, options: [{ value: 'yes', title: 'Allow' }] }],
@@ -231,11 +173,11 @@ describe('elicitation rendering', () => {
     });
     render(<ElicitationHost session={liveRow('s1', { pending_elicitations: [first, second] })} />);
 
-    expect(await screen.findByRole('dialog')).toHaveTextContent('First question?');
+    expect(await screen.findByTestId('elicitation-inline-card')).toHaveTextContent('First question?');
     fireEvent.click(screen.getByRole('radio', { name: /Allow/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
 
-    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Second question?'));
+    await waitFor(() => expect(screen.getByTestId('elicitation-inline-card')).toHaveTextContent('Second question?'));
   });
 });
 
@@ -564,9 +506,8 @@ describe('request queue', () => {
     expect(screen.getByText('1 of 2')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Next request' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Previous request' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
-    expect(screen.getByRole('dialog')).toHaveTextContent('First request');
-    expect(screen.getByRole('dialog')).toHaveTextContent('1 of 2');
+    expect(screen.getByTestId('elicitation-inline-card')).toHaveTextContent('First request');
+    expect(screen.getByTestId('elicitation-inline-card')).toHaveTextContent('1 of 2');
     fireEvent.keyDown(screen.getByRole('radio', { name: /Alpha/ }), { key: '1', metaKey: true });
     expect(screen.getByRole('radio', { name: /Alpha/ })).toBeChecked();
     fireEvent.keyDown(screen.getByRole('radio', { name: /Alpha/ }), { key: 'Enter', ctrlKey: true });
@@ -575,7 +516,7 @@ describe('request queue', () => {
   });
 });
 
-describe('permission draft safety and modal focus', () => {
+describe('permission draft safety and shortcuts', () => {
   const field: ElicitationField = { id: 'choice', title: 'Permission', kind: 'single_select', required: true, default: 'allow_once', options: [{ value: 'allow_once', title: 'Allow once' }, { value: 'deny', title: 'Deny' }] };
   const permission = request([field], { id: 'perm', tool_permission: { skip: true } });
   const reloadDraft = () => {
@@ -593,9 +534,7 @@ describe('permission draft safety and modal focus', () => {
     expect(screen.getByRole('button', { name: 'Confirm selection' })).toBeDisabled();
     fireEvent.click(screen.getByRole('radio', { name: /Allow once/ }));
     expect(JSON.parse(sessionStorage.getItem(elicitationDraftKey('s1', 'perm')) as string)).toMatchObject({ explicit: true, values: { choice: 'allow_once' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
     expect(screen.getByRole('radio', { name: /Allow once/ })).toBeChecked();
-    fireEvent.click(screen.getByRole('button', { name: 'Peek transcript' }));
     expect(screen.getByRole('radio', { name: /Allow once/ })).toBeChecked();
     view.unmount();
     reloadDraft();
@@ -610,12 +549,10 @@ describe('permission draft safety and modal focus', () => {
     expect(screen.getByRole('radio', { name: /Deny/ })).toBeChecked();
   });
 
-  it('focuses the selected radio in a modal and immediately accepts keyboard input', async () => {
+  it('accepts keyboard shortcuts on a selected radio', async () => {
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     render(<ElicitationHost session={sessionFor(request([field]))} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
     const first = screen.getByRole('radio', { name: /Allow once/ });
-    expect(first).toHaveFocus();
     fireEvent.keyDown(first, { key: '2', metaKey: true });
     expect(screen.getByRole('radio', { name: /Deny/ })).toBeChecked();
     fireEvent.keyDown(first, { key: 'Enter', ctrlKey: true });
@@ -623,12 +560,10 @@ describe('permission draft safety and modal focus', () => {
     expect(actionCalls(fetchMock.calls)[0]).toMatchObject({ response: { action: 'accept', content: { choice: 'deny' } } });
   });
 
-  it('focuses an unchecked permission option and accepts keyboard selection and confirmation', async () => {
+  it('accepts keyboard selection and confirmation for permission', async () => {
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     render(<ElicitationHost session={sessionFor(permission)} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
     const first = screen.getByRole('radio', { name: /Allow once/ });
-    expect(first).toHaveFocus();
     expect(first).not.toBeChecked();
     fireEvent.keyDown(first, { key: '1', ctrlKey: true });
     expect(first).toBeChecked();
@@ -636,10 +571,5 @@ describe('permission draft safety and modal focus', () => {
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
   });
 
-  it('focuses the dialog when there are no fields', () => {
-    mockFetch({});
-    render(<ElicitationHost session={sessionFor(request([]))} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
-    expect(screen.getByRole('dialog')).toHaveFocus();
-  });
+
 });

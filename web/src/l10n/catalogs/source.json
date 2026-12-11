@@ -555,8 +555,7 @@
     },
     "%d of %d": {
       "in": [
-        "web/src/features/elicitation/ElicitationCard.tsx",
-        "web/src/features/elicitation/ElicitationDock.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "%d of %d bundle": {
@@ -1285,11 +1284,6 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
-    "Answer": {
-      "in": [
-        "web/src/features/elicitation/ElicitationDock.tsx"
-      ]
-    },
     "Answer sent.": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
@@ -1871,11 +1865,6 @@
     "Close dialog": {
       "in": [
         "web/src/features/lifecycle/ModalFrame.tsx"
-      ]
-    },
-    "Close elicitation": {
-      "in": [
-        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Close panel": {
@@ -2807,11 +2796,6 @@
         "desktop/electron/main.ts"
       ]
     },
-    "Expand": {
-      "in": [
-        "web/src/features/elicitation/ElicitationCard.tsx"
-      ]
-    },
     "Expand %s": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
@@ -3238,8 +3222,7 @@
     },
     "Input needed": {
       "in": [
-        "web/src/features/elicitation/ElicitationCard.tsx",
-        "web/src/features/elicitation/ElicitationDock.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Install Mjolnir": {
@@ -4413,11 +4396,6 @@
         "desktop/electron/main.ts"
       ]
     },
-    "Peek transcript": {
-      "in": [
-        "web/src/features/elicitation/ElicitationCard.tsx"
-      ]
-    },
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"
@@ -4658,7 +4636,6 @@
     "Question waiting": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/elicitation/ElicitationDock.tsx",
         "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
@@ -6638,8 +6615,7 @@
     },
     "Tool permission": {
       "in": [
-        "web/src/features/elicitation/ElicitationCard.tsx",
-        "web/src/features/elicitation/ElicitationDock.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Tool running": {

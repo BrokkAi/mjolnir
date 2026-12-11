@@ -22,6 +22,7 @@ Concretely, a user sees:
 - [x] (2026-12-10 20:25 CST) Authored this ExecPlan at `.agents/plans/unify-elicitation-permission-card-ui.md`.
 - [x] (2026-12-10 20:41 CST) Milestone 1 implementation & Web validation complete (`web l10n`, `typecheck`, `build`, 33/33 files / 350/350 Web tests passing); ready for review and push.
 - [x] (2026-12-10) Milestone 1 Round 4 fix: the Go elicitation parser no longer synthesizes select defaults (see Decision Log).
+- [x] (2026-12-11) Milestone 1 Round 9: removed the full-screen elicitation view (phone dock, auto-open sheet, `Expand`, `Peek transcript`); every viewport shows the inline card. Go chat never starts a permission with an option picked (see Decision Log).
 - [ ] Milestone 2: Implement, validate, review, and push the **Go TUI & `go/internal/chat` Unified Card UI** slice (`go/internal/chat`, `go/internal/tui`, Go l10n catalogs, and goldens).
 - [ ] Milestone 3: Install all 7 optimized local binaries into `/home/jonathan/.local/bin/` and verify `go version -m` across all 7 binaries.
 
@@ -51,7 +52,7 @@ Concretely, a user sees:
 - Decision: Keep `tool_permission` single-select fields initially unselected (unless restored from a saved draft) in both Web and TUI, while preserving explicit `field.default` on non-permission `single_select` forms (and leaving `alongside` / no-default single-selects unselected). Also preserve native radio-group semantics and `aria-describedby` consequence/description associations in Web `ActionCardOption`.
   Rationale: Prevents accidental permission approvals on `Enter` or stray clicks (even though `core/elicitation.go` synthesizes `Default = options[0]` on ACP permission schemas) without discarding explicit defaults requested on ordinary optional/required single-select forms. Clicking or navigating an option still never auto-submits; explicit Confirm/Enter is always required.
   Date/Author: 2026-12-10 / Parent orchestrator (refined after Milestone 1 Round 1 review).
-- Decision: Keep `ElicitationDock` only for collapsed phone (`<640px`) Conversation view; remove the redundant desktop `ElicitationDock` banner above the inline card in Conversation and never render `ElicitationDock` or nested card borders inside Priority → Decisions.
+- Decision (superseded 2026-12-11 by "Use the inline card on every viewport" below): Keep `ElicitationDock` only for collapsed phone (`<640px`) Conversation view; remove the redundant desktop `ElicitationDock` banner above the inline card in Conversation and never render `ElicitationDock` or nested card borders inside Priority → Decisions.
   Rationale: Eliminates the double-framed card-inside-dock-inside-card layout in Priority → Decisions and the redundant stacked banner above the inline card on desktop Conversation, while preserving phone Conversation's auto-open full-height sheet + `Peek transcript` workflow so mobile transcripts stay usable.
   Date/Author: 2026-12-10 / Parent orchestrator.
 - Decision: Use `Decline` for `{ action: "decline" }` (enabled when `OffersSkip()` is true) and `Cancel` for `{ action: "cancel" }`, and add `Decline` support to the Go `chat` elicitation card controls as well.
@@ -67,6 +68,12 @@ Concretely, a user sees:
 - Decision: Stop synthesizing select defaults in `core.ElicitationRequestFromACPParams`: a `single_select` without a schema `default` now has `Default == nil` (not the "(Recommended)" or first option), a `multi_select` without one has an empty default (not its "(Recommended)" options), and Go chat no longer preselects the first option.
   Rationale: Milestone 1 Round 4 review found the Web card treated the parser's fallback as an explicit default, enabling Confirm (and Ctrl+Enter) for a choice the operator never made. Removing the fallback at its one owner lets every surface trust `default` as the agent's own and follow select-then-Confirm; "(Recommended)" still shows in the option title. Supersedes the Surprises entry about synthesized defaults.
   Date/Author: 2026-12-10 / Parent orchestrator.
+- Decision: Use the inline card on every viewport. Delete the full-screen `variant="modal"`, the phone `ElicitationDock` and auto-open, the desktop `Expand` button and `Peek transcript`; Conversation renders `variant="conversation"` above the composer on phones and desktops alike.
+  Rationale: Rounds 8 and 9 both found focus and scroll defects that existed only in the full-screen view (autofocus scrolling a long command out of sight versus a scroll reset leaving focus mid-card). The user chose to drop the view rather than keep patching it. Cost: a waiting question no longer takes over a phone screen.
+  Date/Author: 2026-12-11 / User decision (`dec_37b172b7aa57829b7bf16d1ecdce318a`, "Just use the inline view everywhere").
+- Decision: Go chat ignores a `single_select` default on a tool permission form, as the Web card's `initialValues` does.
+  Rationale: A permission is always picked on purpose. Workers before 6fefea316 still send every permission form a synthesized default, which would otherwise start the terminal prompt on "Allow".
+  Date/Author: 2026-12-11 / Parent orchestrator (Round 9 finding).
 
 ## Outcomes & Retrospective
 
@@ -119,13 +126,12 @@ To be updated at the completion of each milestone and at task completion.
    - Keep `buildQuestions`, companion roles (`alternative`, `alongside`, `detail`), `validateQuestion`, `validateRequest`, `buildContent`, `acceptResponse`, and `splitRecommended` intact.
 
 4. **Replace `ElicitationSheet.tsx` with unified `web/src/features/elicitation/ElicitationCard.tsx`:**
-   - Render inside `ActionCardShell` (for `variant="inline"` inside Priority → Decisions without bounded inner height; for `variant="conversation"` inside Conversation with bounded flex scroll `max-h-[min(70dvh,calc(100dvh-13rem))] flex flex-col overflow-hidden`; and for `variant="modal"` inside the existing portal dialog with backdrop + `Peek transcript`).
+   - Render inside `ActionCardShell` (for `variant="inline"` inside Priority → Decisions without bounded inner height; and for `variant="conversation"` inside Conversation with bounded flex scroll `max-h-[min(70dvh,calc(100dvh-13rem))] flex flex-col overflow-hidden`). The full-screen `variant="modal"` was removed on 2026-12-11 (see Decision Log).
    - **Header strip:**
      - `ActionCardBadge` with `Permission` (`warn`) when `request.tool_permission != null`, or `Question` (`accent`) when `request.tool_permission == null`.
      - Optional `headerMeta` (supplied by `InlineElicitationCard` in Priority → Decisions: workspace name, session title, relative age, live working/idle/suspended status) so Priority → Decisions has **one** header strip on **one** card shell.
      - Queue badge `1 of N` when `pendingTotal > 1` (sequential queue, keeping `activeId` stable across incoming reorders).
      - Step badge (`Step X of Y` + `N unanswered`) when `questions.length > 1`.
-     - Right-aligned `Expand` button in `variant="conversation"`, or `Peek transcript` button in `variant="modal"` (omitted in Priority → Decisions `variant="inline"`).
    - **Headline & body:**
      - `h2` (`text-lg font-semibold text-fg`): `request.title || (request.tool_permission ? t('Tool permission') : t('Input needed'))`.
      - `MarkdownContent` for `request.message` (compact) and optional muted `request.description`.
@@ -149,9 +155,8 @@ To be updated at the completion of each milestone and at task completion.
 
 5. **Simplify `ElicitationHost.tsx` and `InlineElicitationCard.tsx`:**
    - `ElicitationHost.tsx` (used in `ConversationView.tsx`):
-     - Keeps `visible` queue, stable `activeId` across incoming queue reorders, canonical `requestKey = elicitationSubmissionKey(session.id, active.id)`, `pruneElicitationSubmissionsForSessions`, phone auto-open once per unseen `requestKey`, and Back/Escape layer registration.
-     - On **desktop (`!isPhone`)**: renders `<ElicitationCard variant="conversation" ... />` directly above the composer (no stacked `ElicitationDock` banner!) with `onExpand={() => setExpandedKey(requestKey)}`, or `<ElicitationCard variant="modal" ... />` when expanded.
-     - On **phone (`isPhone`)**: renders `<ElicitationDock>` as the collapsed trigger and `<ElicitationCard variant="modal" ... />` when expanded (auto-opened once per unseen request when `autoOpenPhone` is true).
+     - Keeps `visible` queue, stable `activeId` across incoming queue reorders, canonical `requestKey = elicitationSubmissionKey(session.id, active.id)`, and `pruneElicitationSubmissionsForSessions` (phone auto-open and its Back/Escape layer were removed 2026-12-11).
+     - On every viewport: renders `<ElicitationCard variant="conversation" ... />` directly above the composer (no dock, no expanded view; see the 2026-12-11 Decision Log entry).
    - `InlineElicitationCard.tsx` (used in `NotificationsView.tsx` **Decisions tab only**):
      - Keeps all holder/reviewed-parent resolution, nested reviewer parent lookup (`holderRow.subagent_parent_id`), `staleDetailIds` refresh, keeping the live card mounted during background refresh, and `pruneElicitationSubmissionsForSessions` effect when detail is present.
      - When `activeDetail && activeRequest && canAnswer`: renders `<ElicitationCard key={elicitationSubmissionKey(activeDetail.id, activeRequest.id)} variant="inline" ... />` directly with `active={active}`, `autoFocus={false}`, `headerMeta` (workspace, session title, relative time, live status), and `footerExtra` (`Open Session ↗` or `Resume`) — **zero outer double-card wrapper, zero `ElicitationHost`, zero `ElicitationDock`**.
@@ -166,7 +171,7 @@ To be updated at the completion of each milestone and at task completion.
      - Single-select Question card uses numbered options, `Recommended` badge, `Ctrl/Cmd+1–9`, companion `alternative`/`alongside`/`detail`, and Confirm selection.
      - Sequential multi-request queue (`1 of 2` badge) in Conversation `ElicitationHost`.
      - Priority → Decisions `InlineElicitationCard` renders a single unified card shell (no nested `elicitation-dock` / double card), retains reviewer parent fallback, stale refresh preservation, and shared submission guard across Priority and Conversation.
-     - `ConversationView` renders the unified `ElicitationCard` above the composer on desktop and dock+modal on phone.
+     - `ConversationView` renders the unified `ElicitationCard` above the composer on every viewport.
      - Activity tab contrast test in `notifications.test.tsx` continues passing untouched.
    - Run `npm --prefix web run build` to update `go/internal/server/data/web/dist/`.
    - Validate, commit, run `request_review` (fixing any findings), merge upstream if needed (re-checking compilation), and push Milestone 1 to `origin/master`.
@@ -294,7 +299,7 @@ All commands run from `/home/jonathan/Projects/mjolnir/.mj/clones/2b8b86079aba42
 - **Web acceptance:**
   - `npm --prefix web run l10n`, `npm --prefix web run typecheck`, `npm --prefix web run build`, and `npm --prefix web test` all exit 0 with zero failing tests.
   - `./go/scripts/go-dev test -count=1 ./internal/server/...` exits 0.
-  - Visual/DOM contract verified by automated tests: Permission and Question cards render with `ActionCardShell`, `Permission`/`Question` badge, numbered `ActionCardOption` buttons with `⌘1 / Ctrl+1`, unselected initial state, explicit `Confirm selection` button, `Decline` (disabled when `skip: false`), and `Cancel`; no `permissionBanner` and no `elicitation-dock` inside Priority → Decisions or desktop Conversation; phone Conversation preserves dock + auto-open modal + `Peek transcript`; `NotificationItem` and Activity tab remain unchanged.
+  - Visual/DOM contract verified by automated tests: Permission and Question cards render with `ActionCardShell`, `Permission`/`Question` badge, numbered `ActionCardOption` buttons with `⌘1 / Ctrl+1`, unselected initial state, explicit `Confirm selection` button, `Decline` (disabled when `skip: false`), and `Cancel`; no `permissionBanner` and no `elicitation-dock` inside Priority → Decisions or desktop Conversation; phone Conversation shows the same inline card as desktop (no dock, modal or `Peek transcript`); `NotificationItem` and Activity tab remain unchanged.
 - **Go TUI/chat acceptance:**
   - `(cd go/scripts/l10ncheck && go run . ../..)` exits 0.
   - `TZ=UTC ./go/scripts/go-dev test -count=1 ./internal/chat/... ./internal/tui/...` exits 0 with all updated goldens and new Card UI regressions passing.
@@ -326,7 +331,7 @@ All commands run from `/home/jonathan/Projects/mjolnir/.mj/clones/2b8b86079aba42
   - `ActionCardOption({ index, label, recommended?, description?, preview?, selected, multiple?, disabled?, showShortcut?, onSelect })`
 - **Web unified elicitation card (`web/src/features/elicitation/ElicitationCard.tsx`):**
   - Replaces `ElicitationSheet.tsx`.
-  - `ElicitationCardProps`: `{ session, request, pendingIndex, pendingTotal, variant: 'inline' | 'conversation' | 'modal', active?, autoFocus?, headerMeta?, footerExtra?, onPeek?, onExpand?, onSubmitted }`
+  - `ElicitationCardProps`: `{ session, request, pendingIndex, pendingTotal, variant: 'inline' | 'conversation', active?, autoFocus?, headerMeta?, footerExtra?, onSubmitted }`
 - **Go `chat` exported surface (`go/internal/chat/chat_active_surfaces.go`):**
   - Existing `ActiveChat.DrawIn`, `ActiveChat.DrawElicitationIn`, `ActiveChat.ElicitationHeight`, `ActiveChat.SelectElicitationRequest`, `ActiveChat.HandleElicitationEvent` remain intact.
   - Add `ActiveChat.DrawElicitationCardIn(frame *Frame, area uv.Rectangle, focused bool) FrameSurfaces` and `ActiveChat.ElicitationCardHeight(width int) (int, bool)` for borderless Card rendering inside TUI Priority → Decisions, plus `ActiveChat.ElicitationIsToolPermission() bool` (or expose the active request's permission flag) so `addElicitationCard` displays the exact `PERMISSION` vs `QUESTION` badge.

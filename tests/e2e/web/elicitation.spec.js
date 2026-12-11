@@ -1,5 +1,5 @@
-// Elicitation sheet on a phone viewport: one scroll container, rendered
-// Markdown and previews, full-width options, peek/reopen draft preservation,
+// Elicitation card on a phone viewport: one scroll container, rendered
+// Markdown and previews, full-width options,
 // and exact respond-elicitation payloads for the three companion roles.
 
 const { test, expect } = require('@playwright/test');
@@ -62,8 +62,8 @@ function snapshotWith(request) {
 async function openAskingConversation(page) {
   await signIn(page, server);
   await page.getByTestId('session-card-s1').getByRole('button', { name: 'Asking session', exact: true }).click();
-  // Phones auto-open the sheet for a new pending request.
-  await expect(page.getByRole('dialog')).toBeVisible();
+  // The pending request appears above the composer.
+  await expect(page.getByTestId('elicitation-inline-card')).toBeVisible();
 }
 
 function elicitationResponses() {
@@ -83,7 +83,7 @@ test.beforeEach(() => {
   server.log.length = 0;
 });
 
-test('the sheet is one scroll container with rendered Markdown, previews and wide options', async ({ browser }) => {
+test('the card is one scroll container with rendered Markdown, previews and wide options', async ({ browser }) => {
   server.setSnapshot(snapshotWith(markdownSelectRequest()));
   const { context, page, guards } = await guardedPage(browser, {
     viewport: PHONE,
@@ -91,7 +91,7 @@ test('the sheet is one scroll container with rendered Markdown, previews and wid
   });
   try {
     await openAskingConversation(page);
-    const dialog = page.getByRole('dialog');
+    const dialog = page.getByTestId('elicitation-inline-card');
 
     await expect(dialog.getByRole('heading', { name: 'Choose an approach' })).toBeVisible();
     // The prompt renders as Markdown: bold, a list and inline code.
@@ -103,10 +103,10 @@ test('the sheet is one scroll container with rendered Markdown, previews and wid
     await expect(dialog.locator('pre code', { hasText: 'diff --git' })).toBeVisible();
     await expect(dialog.getByText('Recommended')).toBeVisible();
 
-    // Exactly one vertical scrollport inside the dialog: the sheet body.
+    // The body is the card scrollport; code previews may scroll horizontally.
     const scrollables = await dialog.evaluate(root =>
       [...root.querySelectorAll('*')]
-        .filter(element => /(auto|scroll)/.test(getComputedStyle(element).overflowY))
+        .filter(element => element.tagName !== 'PRE' && /(auto|scroll)/.test(getComputedStyle(element).overflowY))
         .map(element => element.getAttribute('data-testid') || element.tagName),
     );
     expect(scrollables).toEqual(['elicitation-sheet-body']);
@@ -124,42 +124,6 @@ test('the sheet is one scroll container with rendered Markdown, previews and wid
   }
 });
 
-test('peek transcript collapses to the dock and Answer restores the draft', async ({ browser }) => {
-  server.setSnapshot(snapshotWith(markdownSelectRequest()));
-  const { context, page, guards } = await guardedPage(browser, {
-    viewport: PHONE,
-    allowSignedOut401: true,
-  });
-  try {
-    await openAskingConversation(page);
-    const dialog = page.getByRole('dialog');
-
-    // A custom answer draft: pick the free-text alternative and type.
-    await dialog.getByText('Custom approach', { exact: true }).click();
-    const textarea = dialog.locator('textarea');
-    await expect(textarea).toBeVisible();
-    await textarea.fill('my draft answer');
-
-    await dialog.getByRole('button', { name: 'Peek transcript' }).click();
-    await expect(dialog).toBeHidden();
-    await expect(page.getByTestId('elicitation-dock')).toBeVisible();
-    // The transcript was never hidden and still scrolls behind the dock.
-    await expect(page.getByTestId('conversation-scroll')).toBeVisible();
-
-    await page.getByTestId('elicitation-dock').getByRole('button', { name: 'Answer' }).click();
-    await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByRole('dialog').locator('textarea')).toHaveValue('my draft answer');
-
-    // Focusing the textarea keeps the layout intact.
-    await page.getByRole('dialog').locator('textarea').focus();
-    await expect(page.getByTestId('conversation-scroll')).toBeVisible();
-    await expect(page.getByRole('dialog')).toBeVisible();
-    await guards.assertClean();
-  } finally {
-    await context.close();
-  }
-});
-
 test('submitting an Alternative answer sends only the companion text', async ({ browser }) => {
   server.setSnapshot(snapshotWith(markdownSelectRequest()));
   const { context, page, guards } = await guardedPage(browser, {
@@ -168,10 +132,10 @@ test('submitting an Alternative answer sends only the companion text', async ({ 
   });
   try {
     await openAskingConversation(page);
-    const dialog = page.getByRole('dialog');
-    await dialog.getByText('Custom approach', { exact: true }).click();
+    const dialog = page.getByTestId('elicitation-inline-card');
+    await dialog.locator('label', { hasText: 'Custom approach' }).click();
     await dialog.locator('textarea').fill('a third way');
-    await dialog.getByRole('button', { name: 'Submit' }).click();
+    await dialog.getByRole('button', { name: 'Confirm selection' }).click();
 
     await expect.poll(() => elicitationResponses().length).toBe(1);
     expect(elicitationResponses()[0]).toEqual({
@@ -180,9 +144,8 @@ test('submitting an Alternative answer sends only the companion text', async ({ 
       elicitation_id: 'el-1',
       response: { action: 'accept', content: { custom: 'a third way' } },
     });
-    // The answered request leaves the sheet and the dock.
-    await expect(page.getByRole('dialog')).toBeHidden();
-    await expect(page.getByTestId('elicitation-dock')).toBeHidden();
+    // The answered request leaves the conversation.
+    await expect(page.getByTestId('elicitation-inline-card')).toBeHidden();
     await guards.assertClean();
   } finally {
     await context.close();
@@ -223,11 +186,11 @@ test('submitting an Alongside answer sends the pick and the companion text', asy
   });
   try {
     await openAskingConversation(page);
-    const dialog = page.getByRole('dialog');
+    const dialog = page.getByTestId('elicitation-inline-card');
     // The Alongside textarea rides beside the pick without choosing "Other".
     await dialog.locator('textarea').fill('ride along note');
-    await dialog.getByText('Mode Y', { exact: true }).click();
-    await dialog.getByRole('button', { name: 'Submit' }).click();
+    await dialog.locator('label', { hasText: 'Mode Y' }).click();
+    await dialog.getByRole('button', { name: 'Confirm selection' }).click();
 
     await expect.poll(() => elicitationResponses().length).toBe(1);
     expect(elicitationResponses()[0]).toEqual({
@@ -276,12 +239,12 @@ test('submitting a Detail companion answer sends the option and its detail', asy
   });
   try {
     await openAskingConversation(page);
-    const dialog = page.getByRole('dialog');
+    const dialog = page.getByTestId('elicitation-inline-card');
     // The detail textarea only appears once its option is picked.
     await expect(dialog.locator('textarea')).toHaveCount(0);
-    await dialog.getByText('Option B', { exact: true }).click();
+    await dialog.locator('label', { hasText: 'Option B' }).click();
     await dialog.locator('textarea').fill('why option b');
-    await dialog.getByRole('button', { name: 'Submit' }).click();
+    await dialog.getByRole('button', { name: 'Confirm selection' }).click();
 
     await expect.poll(() => elicitationResponses().length).toBe(1);
     expect(elicitationResponses()[0]).toEqual({

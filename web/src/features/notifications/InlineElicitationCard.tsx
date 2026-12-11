@@ -138,7 +138,7 @@ export function InlineElicitationCard({
   const targetSessionId = parentMatch ? reviewedParentId : (holderRow ? holderId : row.id);
   const resume = openRouteFor(targetRow) === 'resume';
   // Keep ElicitationHost mounted for the same published request even while a
-  // background detail refresh runs, so typing focus and open mobile sheets are
+  // background detail refresh runs, so typing focus and drafts are
   // preserved. Only show the loading/retry state when the published request is
   // not yet present in detail.
   const canAnswer = Boolean(activeDetail?.capabilities.open && activeRequest);

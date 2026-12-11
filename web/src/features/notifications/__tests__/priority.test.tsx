@@ -1665,8 +1665,7 @@ describe('Decisions tab', () => {
     // Direction 1: answered via parent; parent detail clears before reviewer child updates.
     hydrate([parentWithPerm, reviewerWithPerm], []);
     mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
-    const { rerender, unmount } = render(<ElicitationHost session={parentWithPerm} autoOpenPhone={false} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    const { rerender, unmount } = render(<ElicitationHost session={parentWithPerm} />);
     fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() =>
@@ -1678,19 +1677,19 @@ describe('Decisions tab', () => {
       useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'parent-1': parentCleared } }));
       pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
     });
-    rerender(<ElicitationHost session={parentCleared} autoOpenPhone={false} />);
+    rerender(<ElicitationHost session={parentCleared} />);
     expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-1']?.status).toBe('answered');
 
     // Opening the reviewer child before its detail updates must NOT re-offer `perm-1`.
-    rerender(<ElicitationHost session={reviewerWithPerm} autoOpenPhone={false} />);
-    expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
+    rerender(<ElicitationHost session={reviewerWithPerm} />);
+    expect(screen.queryByTestId('elicitation-inline-card')).not.toBeInTheDocument();
 
     // Once the reviewer child clears too, the shared marker is retired cleanly.
     act(() => {
       useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'reviewer-1': reviewerCleared } }));
       pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
     });
-    rerender(<ElicitationHost session={reviewerCleared} autoOpenPhone={false} />);
+    rerender(<ElicitationHost session={reviewerCleared} />);
     expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-1']).toBeUndefined();
     unmount();
 
@@ -1712,8 +1711,7 @@ describe('Decisions tab', () => {
       ],
     });
     hydrate([parentWithPerm2, reviewerWithPerm2], []);
-    const second = render(<ElicitationHost session={reviewerWithPerm2} autoOpenPhone={false} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    const second = render(<ElicitationHost session={reviewerWithPerm2} />);
     fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() =>
@@ -1724,18 +1722,18 @@ describe('Decisions tab', () => {
       useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'reviewer-1': reviewerCleared } }));
       pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
     });
-    second.rerender(<ElicitationHost session={reviewerCleared} autoOpenPhone={false} />);
+    second.rerender(<ElicitationHost session={reviewerCleared} />);
     expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-2']?.status).toBe('answered');
 
     // Viewing parent before its detail updates must NOT re-offer `review.reviewer-1.perm-2`.
-    second.rerender(<ElicitationHost session={parentWithPerm2} autoOpenPhone={false} />);
-    expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
+    second.rerender(<ElicitationHost session={parentWithPerm2} />);
+    expect(screen.queryByTestId('elicitation-inline-card')).not.toBeInTheDocument();
 
     act(() => {
       useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'parent-1': parentCleared } }));
       pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
     });
-    second.rerender(<ElicitationHost session={parentCleared} autoOpenPhone={false} />);
+    second.rerender(<ElicitationHost session={parentCleared} />);
     expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-2']).toBeUndefined();
     second.unmount();
 

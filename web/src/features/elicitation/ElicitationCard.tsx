@@ -1,15 +1,7 @@
 import { ActionCardBadge, ActionCardShell } from '../../components/ActionCard';
-// The spacious elicitation surface.
-//
-// One scrollport owns the whole question body (`flex-1 min-h-0 overflow-y-auto
-// overscroll-contain [overflow-anchor:none]`) and a flex-pinned footer owns the
-// actions. Nothing here resizes the page, hides the transcript or mutates
-// `body`: "Peek transcript" only unmounts this sheet and drafts are already
-// saved for the next mount.
-
-import { Check, ChevronLeft, ChevronRight, ChevronUp, Eye } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+// The conversation card keeps its question body scrollable and actions visible.
+import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import type { ElicitationRequest, ElicitationResponse, ViewerSession } from '../../api/types';
 import { t, tf, tn } from '../../l10n';
 import { MarkdownContent } from '../../components/MarkdownContent';
@@ -40,17 +32,13 @@ export interface ElicitationCardProps {
   /** Zero-based position in the pending queue. */
   pendingIndex: number;
   pendingTotal: number;
-  variant: 'modal' | 'inline' | 'conversation';
+  variant: 'inline' | 'conversation';
   active?: boolean;
   headerMeta?: ReactNode;
   footerExtra?: ReactNode;
   'data-testid'?: string;
   /** Whether a mounted alternative free-text companion autofocuses. Defaults to true. */
   autoFocus?: boolean;
-  /** Collapse back to the dock (phone) or inline card (desktop). */
-  onPeek?: () => void;
-  /** Desktop inline card to the expanded modal. */
-  onExpand?: () => void;
   /** The response was accepted by the daemon; hide this request optimistically. */
   onSubmitted: () => void;
 }
@@ -74,16 +62,12 @@ export function ElicitationCard({
   pendingTotal,
   variant,
   autoFocus = true,
-  onPeek,
-  onExpand,
   onSubmitted, active, headerMeta, footerExtra, 'data-testid': testId,
 }: ElicitationCardProps) {
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const submissionKey = elicitationSubmissionKey(session.id, request.id);
   const submission = useUiStore(state => state.elicitationSubmissions[submissionKey]);
   const titleId = useId();
-  const dialogRef = useRef<HTMLElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState(() => initialDraft(session.id, request));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [actionError, setActionError] = useState<string | null>(null);
@@ -100,26 +84,13 @@ export function ElicitationCard({
   const unanswered = questions.filter(question => !isAnswered(question, draft.values)).length;
   const offersSkip = request.tool_permission == null || request.tool_permission.skip;
 
-  // Persist every keystroke: a peek, a route change or a reconnect remounts
+  // Persist every keystroke: a route change or a reconnect remounts
   // this component and must find the same answer.
   useEffect(() => {
     if (sent) return;
     const secretFieldIds = new Set(request.fields.filter(field => field.secret).map(field => field.id));
     saveElicitationDraft(session.id, request.id, { ...draft, explicit: true }, secretFieldIds);
   }, [draft, request.fields, request.id, session.id, sent]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (variant === 'modal' && dialog && !dialog.contains(document.activeElement)) dialog.focus();
-  }, [variant]);
-
-  // The modal opens each question at the top of the request. Focusing its
-  // first control scrolls that control into view, which can hide a long
-  // command above it; layout effects run after child autofocus, so this
-  // restores the start before paint.
-  useLayoutEffect(() => {
-    if (variant === 'modal' && bodyRef.current) bodyRef.current.scrollTop = 0;
-  }, [variant, request.id, currentStep]);
 
   const setValue = (fieldId: string, value: string | boolean | string[] | undefined) => {
     setDraft(state => ({
@@ -229,7 +200,7 @@ export function ElicitationCard({
   };
 
   const header = (
-    <header className={`flex shrink-0 items-start gap-3 ${variant === 'inline' ? '' : 'border-b border-line bg-surface px-4 pt-3 pb-3 pt-safe'}`}>
+    <header className={`flex shrink-0 items-start gap-3 ${variant === 'inline' ? '' : 'border-b border-line bg-surface px-4 pt-3 pb-3'}`}>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
           <ActionCardBadge tone={request.tool_permission ? 'warn' : 'accent'}>{request.tool_permission ? t('Permission') : t('Question')}</ActionCardBadge>
@@ -241,25 +212,6 @@ export function ElicitationCard({
           {request.title || (request.tool_permission ? t('Tool permission') : t('Input needed'))}
         </h2>
       </div>
-      {variant === 'modal' ? (
-        <button
-          type="button"
-          onClick={onPeek}
-          className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg hover:bg-surface"
-        >
-          <Eye className="size-4" aria-hidden />
-          {t('Peek transcript')}
-        </button>
-      ) : variant === 'conversation' ? (
-        <button
-          type="button"
-          onClick={onExpand}
-          className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg hover:bg-surface"
-        >
-          <ChevronUp className="size-4" aria-hidden />
-          {t('Expand')}
-        </button>
-      ) : null}
     </header>
   );
 
@@ -267,7 +219,6 @@ export function ElicitationCard({
     <div className="min-w-0 space-y-3" data-testid="elicitation-question">
       <ElicitationFieldControl
         field={current.field}
-        autoFocus={variant === 'modal'}
         value={draft.values[current.field.id]}
         onChange={value => setValue(current.field.id, value)}
         error={errors[current.field.id]}
@@ -298,7 +249,6 @@ export function ElicitationCard({
 
   const body = (
     <div
-      ref={bodyRef}
       data-testid="elicitation-sheet-body"
       className={variant === 'inline' ? 'mt-2' : 'flex-1 min-h-0 overflow-y-auto overscroll-contain [overflow-anchor:none] px-4 py-4'}
     >
@@ -336,7 +286,7 @@ export function ElicitationCard({
   ) : null;
 
   const footer = (
-    <footer className={variant === 'inline' ? 'mt-3' : 'shrink-0 border-t border-line bg-surface px-4 pt-3 pb-3 pb-safe pb-keyboard'}>
+    <footer className={variant === 'inline' ? 'mt-3' : 'shrink-0 border-t border-line bg-surface px-4 pt-3 pb-3'}>
       <div className={variant === 'inline' ? 'w-full' : 'mx-auto w-full max-w-2xl'}>
         {message}
         <div className="flex flex-wrap items-center gap-2">
@@ -397,34 +347,9 @@ export function ElicitationCard({
     </footer>
   );
 
-  if (variant !== 'modal') {
-    return (
-      <ActionCardShell active={active} bounded={variant === 'conversation'} className={variant === 'conversation' ? '!p-0' : ''} aria-labelledby={titleId} data-testid={testId ?? 'elicitation-inline-card'} onKeyDown={handleKeyDown}>
-        {header}{body}{footer}
-      </ActionCardShell>
-    );
-  }
-
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
-      <button
-        type="button"
-        aria-label={t('Close elicitation')}
-        onClick={onPeek}
-        className="absolute inset-0 bg-black/60"
-      />
-      <section
-        ref={dialogRef}
-        tabIndex={-1}
-        onKeyDown={handleKeyDown}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="relative flex h-[92dvh] max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-line bg-surface shadow-2xl sm:h-auto sm:max-h-[90dvh] sm:w-[min(720px,94vw)] sm:rounded-2xl"
-      >
-        <div className="flex min-h-0 flex-1 flex-col">{header}{body}{footer}</div>
-      </section>
-    </div>,
-    document.body,
+  return (
+    <ActionCardShell active={active} bounded={variant === 'conversation'} className={variant === 'conversation' ? '!p-0' : ''} aria-labelledby={titleId} data-testid={testId ?? 'elicitation-inline-card'} onKeyDown={handleKeyDown}>
+      {header}{body}{footer}
+    </ActionCardShell>
   );
 }

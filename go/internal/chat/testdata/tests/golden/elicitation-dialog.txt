@@ -308,6 +308,7 @@ skip: Ok(Decline)
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter with nothing picked: response=None, error="Permission is required"
 Space then Enter: Some(Accept { content: {"choice": String("allow-once")} })
+Enter on a form that carries a default: response=None, error="Permission is required"
 
 === persistent permission form uses the same three actions (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮

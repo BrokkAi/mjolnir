@@ -684,6 +684,11 @@ func newElicitationDialog(request core.ElicitationRequest) *elicitationDialog {
 	values := make([]fieldValue, len(request.Fields))
 	for i := range request.Fields {
 		values[i] = defaultValue(&request.Fields[i])
+		// A permission is always picked on purpose, as on the web card.
+		// Workers before 6fefea316 sent every permission form a default.
+		if single, ok := values[i].(*fieldValueSingle); ok && request.ToolPermission != nil {
+			single.Selected = nil
+		}
 	}
 	optionCursors := make([]int, len(values))
 	for i, value := range values {

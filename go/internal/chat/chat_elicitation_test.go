@@ -822,9 +822,25 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			picked := newElicitationDialog(request)
 			elKey(picked, ' ', 0)
 			pickedSubmit := elKey(picked, tea.KeyEnter, 0)
+			// Workers before 6fefea316 sent every permission form a default.
+			defaulted := elFromParams(t, c.id, map[string]any{
+				"mode": "form", "sessionId": "session-1",
+				"message": c.message,
+				"requestedSchema": map[string]any{"type": "object", "required": []any{"choice"}, "properties": map[string]any{
+					"choice": map[string]any{"type": "string", "title": "Permission", "oneOf": c.options, "default": c.options[0].(map[string]any)["const"]},
+				}},
+			})
+			defaulted.ToolPermission = &core.ToolPermissionForm{Skip: c.skip}
+			defaultedDialog := newElicitationDialog(defaulted)
+			defaultedSubmit := elKey(defaultedDialog, tea.KeyEnter, 0)
+			defaultedError := "none"
+			if defaultedDialog.error != nil {
+				defaultedError = *defaultedDialog.error
+			}
 			steps := []string{
 				"Enter with nothing picked: response=" + elOptionResponseDebug(unpickedSubmit) + ", error=" + core.RustDebugString(errorText),
 				"Space then Enter: " + elOptionResponseDebug(pickedSubmit),
+				"Enter on a form that carries a default: response=" + elOptionResponseDebug(defaultedSubmit) + ", error=" + core.RustDebugString(defaultedError),
 			}
 			elAppendGoldenState(&output, "Claude permission requires a deliberate pick", elRenderedInPane(unpicked, 100, 14), steps)
 		}

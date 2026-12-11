@@ -46,17 +46,9 @@ describe('ConversationView', () => {
     useSessionStore.getState().applySnapshot(snapshot([row]));
     mockFetch({ '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }) });
     render(<ConversationView sessionId="s1" />);
-    if (desktop) {
-      const card = screen.getByTestId('elicitation-inline-card');
-      expect(card.compareDocumentPosition(screen.getByTestId('composer')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
-    } else {
-      expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
-    }
-    expect(await screen.findByRole('dialog')).toHaveTextContent('Choose now');
-    fireEvent.click(screen.getByRole('button', { name: 'Peek transcript' }));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const card = screen.getByTestId('elicitation-inline-card');
+    expect(card.compareDocumentPosition(screen.getByTestId('composer')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card).toHaveTextContent('Choose now');
   });
 
   it('keeps historical sub-agents accessible and badges only working children', () => {
