@@ -27,6 +27,7 @@ This plan is the critical path for three other plans running in parallel: their 
 - [x] (2026-12-11) Round 15: one toolchain decision carries exact absolute executable paths and any cache lease through selection, installation, launch, login, quota and discovery. Relative PATH, inaccessible baked content, source ordering and image-only behavior pass on Linux; Windows repair, deletion and concurrent lease tests pass natively on minastirith.
 - [x] (2026-12-11) Round 16: Node shims resolve once to the real interpreter for installation and bridge launch, native JavaScript entrypoints acquire an interpreter during preparation, and cached hits collect obsolete installs once their lease is released. Focused Linux and native Windows regressions pass.
 - [x] (2026-12-11) Round 17: npm and npx probes use the same real-interpreter-first installation PATH as npm itself, including shell launchers that invoke `node` by name. Project tools are restored for the final harness launch.
+- [x] (2026-12-11) Round 18: login and container fixtures answer the combined Node probe, image toolchain selection rejects symlinks into managed caches, and cache hits sweep abandoned staging under the install lock.
 - [ ] Milestone 2 (including Windows session-creation preparation; Windows storage tracking is #1967): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
 - [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
 - [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
@@ -34,6 +35,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Surprises & Discoveries
+
+- Round 18 selection audit: a healthy cache hit retains the old install path's abandoned-staging sweep and obsolete-directory collection while holding its install lock. Fake Node scripts used by login and container preparation now answer the combined probe; the remaining version-only fakes are used by shell preflight, a deliberately blocked cancellation probe, cache health, or a freeze test with an already-selected runtime. Image selection excludes symlinked managed binaries before executing them.
 
 - The baked-Node preflight used to execute the writable cache without its lock, even when no baked runtime existed. Cached health is now decided in the locked installer; only immutable baked metadata is checked before it. The other executable probes are for ambient/image programs, a managed Node held through its runtime lease, or a private staged install while its install lock is held. POSIX ambient Node probing also skips a selected path inside the managed cache (including symlinks to it).
 - Interrupted collection can leave valid entrypoints in a partial tree. On Windows only staged publication creates a lease, and resolution, repair, collection and supervisors open an existing lease without recreating it. Under the install lock, a missing lease permits removal and retry. Baked installs and POSIX leases retain their existing rules. Native Node coverage removes a non-entrypoint file and the lease, then checks that resolution restores the file from the archive and publishes a fresh lease.
@@ -59,6 +62,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: retain the existing project-tool PATH restoration before harness launch; #1985 tracks the unchanged `env -S` shebang limitation. Round 17 review override, parent, 2026-12-11.
 
 - Decision: retain one Node selection while resolving version-manager shims to `process.execPath`, choosing npm and npx beside that interpreter, and acquiring any interpreter needed by a resolved JavaScript entrypoint during preparation. The prepared launch owns late leases; cache hits collect obsolete siblings under the installer lock. Repository owner via review check-in, 2026-12-10.
 

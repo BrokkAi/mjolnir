@@ -2149,13 +2149,7 @@ func selectNodeRuntime(ctx context.Context, environment map[string]string, minim
 	}
 	root, cacheErr := core.ManagedNodeCacheRoot(environment)
 	insideCache := func(path string) bool {
-		if cacheErr != nil {
-			return false
-		}
-		if image {
-			return core.IsWithin(path, root)
-		}
-		return nodePathIsInCache(path, root)
+		return cacheErr == nil && nodePathIsInCache(path, root)
 	}
 	if !image && cacheErr == nil {
 		cached, err := tryCachedNode(ctx, root, environment, metadata, minimumVersion)
@@ -2247,6 +2241,9 @@ func tryCachedNode(ctx context.Context, root string, environment map[string]stri
 		return nil, nil
 	}
 	defer lock.Drop()
+	if err := removeAbandonedStaging(root); err != nil {
+		return nil, err
+	}
 	health, err := managedNodePublishedHealth(ctx, install, environment, minimumVersion)
 	if err != nil || health.Kind != ManagedNodeHealthUsable {
 		if core.IsPreparationCancelled(err) {

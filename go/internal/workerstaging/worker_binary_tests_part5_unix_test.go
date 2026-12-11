@@ -205,7 +205,7 @@ func containerLaunch(t *testing.T, root string, harness core.HarnessKind) core.W
 	}
 	launch.Cwd = root
 	bin := filepath.Join(root, "node_modules/.bin")
-	containerExecutable(t, filepath.Join(bin, "node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.22.1; fi\n")
+	containerExecutable(t, filepath.Join(bin, "node"), "#!/bin/sh\nprintf '%s\\n' "+core.PosixQuote(fmt.Sprintf(`{"version":"v24.22.1","execPath":%q}`, filepath.Join(bin, "node")))+"\n")
 	for _, command := range []string{"npm", "npx"} {
 		containerExecutable(t, filepath.Join(bin, command), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.6.2; fi\n")
 	}

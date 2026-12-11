@@ -1536,7 +1536,7 @@ func TestUnsupportedSystemNodeIsReplacedWithTheManagedRuntime(t *testing.T) {
 	temp := t.TempDir()
 	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
 	tools, environment := harnessTestFakeNodeServer(t, archive, temp)
-	harnessTestExecutable(t, filepath.Join(tools, "node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v20.19.0; fi\n")
+	harnessTestExecutable(t, filepath.Join(tools, "node"), harnessTestNodeProbeScript("20.19.0", filepath.Join(tools, "node")))
 	for _, command := range []string{"npm", "npx"} {
 		harnessTestExecutable(t, filepath.Join(tools, command), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.6.2; fi\n")
 	}
@@ -3608,11 +3608,18 @@ func TestCachedNodeHitCollectsObsoleteOnlyAfterLeaseReleased(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lease.Drop()
+	abandoned := filepath.Join(root, ".install-abandoned-fixture")
+	if err := os.Mkdir(abandoned, 0755); err != nil {
+		t.Fatal(err)
+	}
 	first, err := EnsureNodeRuntime(context.Background(), maps.Clone(env))
 	if err != nil {
 		t.Fatal(err)
 	}
 	first.Release()
+	if _, err := os.Stat(abandoned); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("abandoned staging remains: %v", err)
+	}
 	if _, err := os.Stat(old); err != nil {
 		t.Fatalf("leased install was collected: %v", err)
 	}
@@ -3771,5 +3778,64 @@ func TestImageShimRejectsInterpreterInManagedCache(t *testing.T) {
 	}
 	if _, err := os.Stat(cache); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("image touched cache: %v", err)
+	}
+}
+
+func TestImageRejectsSymlinkedManagedNodeAndCompanions(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	env := map[string]string{"XDG_CACHE_HOME": root, "PATH": filepath.Join(root, "tools")}
+	cache, err := core.ManagedNodeCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(cache, "old", "bin")
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "ran")
+	cached := filepath.Join(bin, "node")
+	if err := os.WriteFile(cached, []byte("#!/bin/sh\nprintf ran > "+core.PosixQuote(marker)+"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	tools := env["PATH"]
+	if err := os.MkdirAll(tools, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(cached, filepath.Join(tools, "node")); err != nil {
+		t.Fatal(err)
+	}
+	selected, err := SelectNodeRuntimeFor(context.Background(), core.HarnessKindCodex, env, core.HarnessRuntimePolicyImage, NodeInterpreter)
+	if selected != nil {
+		selected.Release()
+		t.Fatal("image accepted a symlink into the managed cache")
+	}
+	if err == nil {
+		t.Fatal("expected managed-cache node rejection")
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("cached node executed: %v", err)
+	}
+	if err := os.Remove(filepath.Join(tools, "node")); err != nil {
+		t.Fatal(err)
+	}
+	harnessTestExecutable(t, filepath.Join(tools, "node"), harnessTestNodeProbeScript(core.NodeVersion, filepath.Join(tools, "node")))
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\nprintf ran > "+core.PosixQuote(marker)+"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(bin, "npm"), filepath.Join(tools, "npm")); err != nil {
+		t.Fatal(err)
+	}
+	harnessTestExecutable(t, filepath.Join(tools, "npx"), "#!/bin/sh\nexit 0\n")
+	selected, err = SelectNodeRuntimeFor(context.Background(), core.HarnessKindCodex, env, core.HarnessRuntimePolicyImage, NodeToolchain)
+	if selected != nil {
+		selected.Release()
+		t.Fatal("image accepted a symlinked managed-cache npm")
+	}
+	if err == nil {
+		t.Fatal("expected managed-cache npm rejection")
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("cached npm executed: %v", err)
 	}
 }
