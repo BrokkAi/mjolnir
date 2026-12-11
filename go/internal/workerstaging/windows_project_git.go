@@ -3,6 +3,7 @@ package workerstaging
 import (
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -12,38 +13,67 @@ func windowsProjectLocator(ssh *core.SshTarget) *core.TargetsTargetLocator {
 	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
 }
 
-// ProjectGitExecutor uses the pinned, already-published helper on Windows.
+// ProjectGit keeps one pinned runner for a project inspection.
+type ProjectGit struct {
+	executor  core.CommandExecutor
+	ssh       *core.SshTarget
+	once      sync.Once
+	runner    *WindowsStoreRunner
+	runnerErr error
+}
+
+func NewProjectGit(executor core.CommandExecutor, ssh *core.SshTarget) *ProjectGit {
+	return &ProjectGit{executor: executor, ssh: ssh}
+}
+
+// ProjectGitExecutor uses one pinned, already-published helper per inspection.
 func ProjectGitExecutor(executor core.CommandExecutor, ssh *core.SshTarget) *targets.RemoteGitExecutor {
-	return &targets.RemoteGitExecutor{Executor: executor, SSH: *ssh, WindowsGit: func(executor core.CommandExecutor, ssh *core.SshTarget, command *core.CommandSpec) (core.CommandOutput, error) {
+	return NewProjectGit(executor, ssh).Executor()
+}
+
+func (p *ProjectGit) Executor() *targets.RemoteGitExecutor {
+	return &targets.RemoteGitExecutor{Executor: p.executor, SSH: *p.ssh, WindowsGit: func(executor core.CommandExecutor, _ *core.SshTarget, command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Program != "git" && command.Program != "git.exe" {
 			return core.CommandOutput{}, fmt.Errorf("expected Git command, got %q", command.Program)
 		}
-		return runWindowsProjectGit(executor, ssh, core.WindowsGitRequest{Args: command.Args, Env: command.Env})
+		return p.run(executor, core.WindowsGitRequest{Args: command.Args, Env: command.Env})
 	}}
 }
 
-func runWindowsProjectGit(executor core.CommandExecutor, ssh *core.SshTarget, request core.WindowsGitRequest) (core.CommandOutput, error) {
+func (p *ProjectGit) run(executor core.CommandExecutor, request core.WindowsGitRequest) (core.CommandOutput, error) {
 	encoded, err := core.EncodeWindowsGitRequest(request)
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
-	return RunWindowsWorkerOperationForRecovery(executor, windowsProjectLocator(ssh), []string{"windows-git", "--request", encoded})
+	p.once.Do(func() {
+		p.runner, p.runnerErr = NewPinnedWindowsStoreRunnerReadOnly(executor, windowsProjectLocator(p.ssh))
+	})
+	if p.runnerErr != nil {
+		return core.CommandOutput{}, p.runnerErr
+	}
+	copy := *p.runner
+	copy.executor = executor
+	return copy.run([]string{"windows-git", "--request", encoded}, false, true)
+}
+
+// Validate performs project validation using the same runner as Git discovery.
+func (p *ProjectGit) Validate(path string) error {
+	if windows, ok := targets.WindowsTargetOf(windowsProjectLocator(p.ssh)); ok && !windows.Local() {
+		if err := core.ValidateBareProjectPath(p.ssh.Os, path); err != nil {
+			return err
+		}
+		result, err := p.run(p.executor, core.WindowsGitRequest{ValidateProject: path})
+		if err != nil {
+			return err
+		}
+		return core.ValidateBareProjectOutput(p.ssh, path, result)
+	}
+	return core.ValidateBareProjectDirectory(p.ssh, path, p.executor)
 }
 
 // ValidateBareProjectDirectory performs the same validation on either SSH host.
 func ValidateBareProjectDirectory(ssh *core.SshTarget, path string, executor core.CommandExecutor) error {
-	locator := windowsProjectLocator(ssh)
-	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
-		if err := core.ValidateBareProjectPath(ssh.Os, path); err != nil {
-			return err
-		}
-		result, err := runWindowsProjectGit(executor, ssh, core.WindowsGitRequest{ValidateProject: path})
-		if err != nil {
-			return err
-		}
-		return core.ValidateBareProjectOutput(ssh, path, result)
-	}
-	return core.ValidateBareProjectDirectory(ssh, path, executor)
+	return NewProjectGit(executor, ssh).Validate(path)
 }
 
 // PrepareProjectHost makes the host helper available before admission.

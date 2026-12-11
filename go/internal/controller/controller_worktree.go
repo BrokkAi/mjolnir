@@ -237,10 +237,11 @@ func (c *Controller) classifyProjectDirectory(targetID string, directory string,
 		return resolved.PlainDirectory, nil
 	case core.TargetTemplateSshBare:
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
-		if err := workerstaging.ValidateBareProjectDirectory(&ssh, directory, executor); err != nil {
+		projectGit := workerstaging.NewProjectGit(executor, &ssh)
+		if err := projectGit.Validate(directory); err != nil {
 			return false, err
 		}
-		if _, err := core.ResolveLocalRepository(directory, workerstaging.ProjectGitExecutor(executor, &ssh)); err != nil {
+		if _, err := core.ResolveLocalRepository(directory, projectGit.Executor()); err != nil {
 			return false, err
 		}
 		return false, nil

@@ -475,17 +475,22 @@ if [ "$host" = new ] && [ -e "$MJ_TEST_CREATE_HOSTS/observe-provision" ] && [ ! 
   while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; do sleep 0.01; done
 fi
 case "$*" in
- *powershell.exe*)
+ *windows-git*)
+   [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || exit 1
    for last do :; done
-   encoded=${last##* }
-   decoded=$(printf '%s' "$encoded" | base64 -d | iconv -f UTF-16LE -t UTF-8)
+   encoded=$(printf '%s' "${last##* }" | tr -d '"' | tr '_-' '/+')
+   case $((${#encoded} % 4)) in 2) encoded="$encoded==";; 3) encoded="$encoded=";; esac
+   decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null || printf '%s' "$encoded" | base64 -D)
+   status=0
    case "$decoded" in
      *--show-toplevel*) printf 'C:\\checkout\nC:\\checkout\\.git\n';;
+     *--show-current*) printf 'main\n';;
      *get-url*) printf 'https://example.test/project.git\n';;
      *'"remote"'*) printf 'origin\n';;
-     *'"config"'*) exit 1;;
+     *'"config"'*) status=1;;
    esac
-   exit 0;;
+   printf 'hel-run-start\n\nhel-run-exit: %d\n' "$status" >&2
+   exit "$status";;
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *get-url*) printf 'https://example.test/project.git\n'; exit 0;;
  *'"remote"'*) printf 'origin\n'; exit 0;;

@@ -29,6 +29,9 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 ## Decision Log
 
+- Windows Move is currently refused; when it is enabled, destination validation must prepare the pinned helper outside admission before using the read-only Git runner.
+  Date/Author: 2026-12-11, parent.
+
 - Decision: all project preflight and catalog discovery use the same prepare-then-validate wrapper, which pauses the validation deadline during helper preparation; fresh create reuses its existing pre-admission helper preparation and retries the entire admission once after a confirmed missing helper. Local Windows project handling remains direct and unchanged. Git execution and validation select Windows in shared target/staging code, not at each caller.
   Date/Author: 2026-12-11, parent and implementer.
 

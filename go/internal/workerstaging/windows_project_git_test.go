@@ -25,9 +25,11 @@ func TestWindowsProjectGitUsesPinnedHelperAndDoesNotPublish(t *testing.T) {
 	}
 	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityRemote{SHA256: strings.Repeat("a", 64)}}}})
 	var requests []core.WindowsGitRequest
+	platformProbes := 0
 	host := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		line := command.Args[len(command.Args)-1]
 		if line == "echo %PROCESSOR_ARCHITECTURE%" {
+			platformProbes++
 			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
 		}
 		if !strings.Contains(line, `"windows-git"`) {
@@ -48,11 +50,21 @@ func TestWindowsProjectGitUsesPinnedHelperAndDoesNotPublish(t *testing.T) {
 	ssh := core.SshTarget{Destination: "win", Os: core.SshHostOsWindows}
 	git := core.NewCommandSpec("git", []string{`--format=%H`, `a"b`})
 	git.Env = map[string]string{"GIT_CONFIG_NOSYSTEM": "1"}
-	out, err := ProjectGitExecutor(host, &ssh).Execute(&git)
+	project := NewProjectGit(host, &ssh)
+	out, err := project.Executor().Execute(&git)
 	if err != nil || string(out.Stdout) != "result" || len(requests) != 1 || requests[0].Args[0] != `--format=%H` || requests[0].Args[1] != `a"b` || requests[0].Env["GIT_CONFIG_NOSYSTEM"] != "1" {
 		t.Fatalf("%+v %v %v", out, requests, err)
 	}
-	err = ValidateBareProjectDirectory(&ssh, `C:\missing`, host)
+	for _, args := range [][]string{{"branch", "--show-current"}, {"remote"}, {"config", "--get", "branch.main.remote"}, {"remote", "get-url", "origin"}} {
+		command := core.NewCommandSpec("git", args)
+		if _, err := project.Executor().Execute(&command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = project.Validate(`C:\missing`)
+	if platformProbes != 1 {
+		t.Fatalf("project inspection probed platform %d times", platformProbes)
+	}
 	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindUnusable {
 		t.Fatalf("missing: %v", err)
 	}
