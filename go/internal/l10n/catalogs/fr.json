@@ -368,7 +368,6 @@
       "one": " (%d tour démarré sans rapport d'achèvement)",
       "other": " (%d tours démarrés sans rapport d'achèvement)"
     },
-    " A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.": " Une machine Windows n'exécute pas de sessions elle-même, elle n'a donc pas de cible localhost ; exécutez-les dans un conteneur ou sur un hôte SSH.",
     " AFK ": " Absent ",
     " Access ": " Accès ",
     " Apply container settings and restart? ": " Appliquer les paramètres du conteneur et redémarrer ? ",
@@ -4325,8 +4324,8 @@
     "mj go needs an interactive terminal": "mj go a besoin d'un terminal interactif",
     "mj go selects its workspace from the folder; omit --workspace": "mj go choisit son espace de travail d'après le dossier ; omettez --workspace",
     "mj new needs more than it was given. Pass:\n  %s": "mj new a besoin de plus que ce qui lui a été donné. Indiquez :\n  %s",
-    "mj new: there is no target named %q.%s Pass --target with one of: %s": "mj new : il n'existe aucune cible nommée %q.%s Passez --target avec l'une de : %s",
-    "mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).": "mj new : il n'existe aucune cible nommée %q.%s Cette instance n'a aucune cible (voir `mj hosts`).",
+    "mj new: there is no target named %q. Pass --target with one of: %s": "mj new : il n'existe aucune cible nommée %q. Passez --target avec l'une de : %s",
+    "mj new: there is no target named %q. This instance has no targets (see `mj hosts`).": "mj new : il n'existe aucune cible nommée %q. Cette instance n'a aucune cible (voir `mj hosts`).",
     "mj simple needs an enabled agent profile; add one in Settings → Agent Profiles and enable it first": "mj simple a besoin d'un profil d'agent activé ; ajoutez-en un dans Paramètres → Profils d'agent et activez-le d'abord",
     "mj simple needs an interactive terminal": "mj simple a besoin d'un terminal interactif",
     "mj simple requires `%s` to be a local bare target": "mj simple exige que `%s` soit une cible bare locale",

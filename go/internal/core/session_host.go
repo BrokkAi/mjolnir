@@ -9,14 +9,6 @@ import (
 	"runtime"
 )
 
-// LocalSessionsAvailable is whether this controller offers sessions on its
-// own machine: the `localhost` target. A Windows controller does not yet:
-// it stages, launches, probes, stops and removes a local Windows worker, but
-// .agents/plans/windows-local-sessions.md turns this on only with the
-// end-to-end proof that such a session also survives a daemon restart. A
-// local bare target configured by hand runs there meanwhile.
-const LocalSessionsAvailable = runtime.GOOS != "windows"
-
 // LocalProfileProbes is whether the daemon may describe a profile by running
 // a worker on this machine (`discover-config`). A Windows controller may not:
 // there a session's own worker is the only source of what a profile offers.
@@ -26,11 +18,6 @@ const LocalProfileProbes = runtime.GOOS != "windows"
 // link to the profile's own login file rather than a copy. Windows copies: a
 // symbolic link there needs Developer Mode or an elevated token.
 const StagedLoginMayLink = runtime.GOOS != "windows"
-
-// NativeWorkerRunsHere is whether this controller runs a worker of its own
-// platform on its own machine, for a local session or a profile probe, and
-// so whether `mj doctor` checks that worker.
-const NativeWorkerRunsHere = LocalSessionsAvailable || LocalProfileProbes
 
 // sessionHost is where a session's worker runs, as far as its host's
 // operating system goes.

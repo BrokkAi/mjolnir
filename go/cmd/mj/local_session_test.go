@@ -70,9 +70,6 @@ enabled = false
 kind = "kimi"
 home = `+quoted(harnessHome)+`
 environment = { PATH = `+quoted(path)+` }
-
-[targets.localhost]
-kind = "bare"
 `), 0o666)
 	if _, err := store.CreateWorkspaceAt(filepath.Join(data, "mj.sqlite3"), "Local"); err != nil {
 		t.Fatal(err)

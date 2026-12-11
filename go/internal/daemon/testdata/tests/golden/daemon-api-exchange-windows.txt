@@ -94,6 +94,11 @@
           "version": 25,
           "review": {
             "reviewers": []
+          },
+          "targets": {
+            "localhost": {
+              "kind": "bare"
+            }
           }
         },
         "profile_readiness": {},
@@ -115,6 +120,11 @@
           "version": 25,
           "review": {
             "reviewers": []
+          },
+          "targets": {
+            "localhost": {
+              "kind": "bare"
+            }
           }
         },
         "profile_readiness": {},
