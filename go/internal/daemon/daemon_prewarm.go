@@ -259,9 +259,9 @@ func prewarmHost(ctx context.Context, plan hostPlan, session core.SessionRecord,
 			outcome, err := workerstaging.PrewarmProfileContent(&config, &session, profile, executor)
 			switch {
 			case err == nil:
-				slog.Info("reviewer profile prewarm finished", "host", host, "profile", profile, "outcome", fmt.Sprintf("%+v", outcome))
+				slog.Info("reviewer profile prewarm finished", "host", host, "profile_id", profile, "outcome", fmt.Sprintf("%+v", outcome))
 			case executor.CancellationRequested():
-				slog.Debug("reviewer profile prewarm cancelled", "host", host, "profile", profile, "error", errorChainText(err))
+				slog.Debug("reviewer profile prewarm cancelled", "host", host, "profile_id", profile, "error", errorChainText(err))
 				return failures
 			default:
 				failures = append(failures, profileFailure{profile, errorChainText(err)})
@@ -312,7 +312,7 @@ func prewarmSpawn(state *RuntimeState, cancellation context.Context) *core.JoinH
 			}
 			for _, failure := range failures {
 				profile, failureText := failure.V0, failure.V1
-				slog.Warn("could not prewarm a reviewer profile", "host", plan.label, "profile", profile, "error", failureText)
+				slog.Warn("could not prewarm a reviewer profile", "host", plan.label, "profile_id", profile, "error", failureText)
 				key := failureKey{host: plan.key, profile: profile}
 				if previous, ok := lastFailures[key]; !ok || previous != failureText {
 					state.pushNoticef(plan.representative, "Could not prepare reviewer profile %s on %s: %s", profile, plan.label, failureText)

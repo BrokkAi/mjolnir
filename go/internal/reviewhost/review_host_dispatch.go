@@ -1074,6 +1074,6 @@ func logPushReviewCompleted(sessionID, reviewID string, slot *ReviewSlot, verdic
 				effort = *r.Main.Effort
 			}
 		}
-		slog.Info("push review reviewer", "session_id", sessionID, "review_id", reviewID, "role", string(role.Role), "profile", profile, "model", model, "effort", effort, "outcome", reviewVerdictLabel(role.Outcome))
+		slog.Info("push review reviewer", "session_id", sessionID, "review_id", reviewID, "role", string(role.Role), "profile_id", profile, "model", model, "effort", effort, "outcome", reviewVerdictLabel(role.Outcome))
 	}
 }
