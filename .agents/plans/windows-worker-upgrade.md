@@ -47,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: Windows recovery does not use the POSIX managed-worktree existence check. The worker checks its working directory at startup and records a typed, visible missing-directory failure; POSIX recovery retains its existing precheck.
+  Date/Author: 2026-12-11, parent after Milestone 3 live proof.
+
 - Decision: move the Windows store filesystem implementation and its white-box tests into `internal/workerstore`, shared by worker dispatch and daemon staging without importing daemon-side `workerstaging` into the worker. The worker identity input list and the log package mapping include the new package; staging integration tests stay in place. This fixes the native CI import-closure regression.
   Date/Author: 2026-12-11, parent after Windows CI comparison.
 
