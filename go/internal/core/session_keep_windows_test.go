@@ -14,7 +14,7 @@ func TestWindowsSessionKeepReplacesMixedCaseEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(environment) != 1 || environment[key] != path {
-		t.Fatalf("keep environment = %v, want %s=%s", environment, key, path)
+	if len(environment) != 1 || environment[SessionKeepDirEnv] != path {
+		t.Fatalf("keep environment = %v, want %s=%s", environment, SessionKeepDirEnv, path)
 	}
 }

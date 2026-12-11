@@ -63,7 +63,7 @@ func TestEnvironmentLayersChooseLookupWinner(t *testing.T) {
 	}{
 		{"windows same layer", core.SshHostOsWindows, nil, map[string]string{"PATH": "upper", "Path": "mixed"}, map[string]string{"Path": "mixed"}},
 		{"windows both layers", core.SshHostOsWindows, map[string]string{"PATH": "base-upper", "Path": "base-mixed"}, map[string]string{"PATH": "profile-upper", "Path": "profile-mixed"}, map[string]string{"Path": "profile-mixed"}},
-		{"windows existing spelling", core.SshHostOsWindows, map[string]string{"PATH": "base"}, map[string]string{"PATH": "profile-upper", "Path": "profile-mixed"}, map[string]string{"PATH": "profile-mixed"}},
+		{"windows overriding spelling", core.SshHostOsWindows, map[string]string{"PATH": "base"}, map[string]string{"PATH": "profile-upper", "Path": "profile-mixed"}, map[string]string{"Path": "profile-mixed"}},
 		{"posix distinct", core.SshHostOsPosix, map[string]string{"PATH": "base"}, map[string]string{"PATH": "upper", "Path": "mixed"}, map[string]string{"PATH": "upper", "Path": "mixed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,17 +145,18 @@ func TestMusePolicyUsesTargetKeyRules(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		target core.SshHostOs
+		key    string
 		want   string
 	}{
-		{"Windows", core.SshHostOsWindows, "--keep"},
-		{"POSIX", core.SshHostOsPosix, "--disable-sandbox --keep"},
+		{"Windows", core.SshHostOsWindows, "MUSE_SERVE_ARGS", "--keep"},
+		{"POSIX", core.SshHostOsPosix, "Muse_Serve_Args", "--disable-sandbox --keep"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			environment := map[string]string{"Muse_Serve_Args": "--disable-sandbox --keep"}
 			if err := core.HarnessKindMuse.ConfigureExecutionEnvironmentForTarget(core.ExecutionPolicyConfiguredApprovals, environment, tc.target); err != nil {
 				t.Fatal(err)
 			}
-			if got := environment["Muse_Serve_Args"]; got != tc.want {
+			if got := environment[tc.key]; got != tc.want {
 				t.Fatalf("Muse args = %q, want %q", got, tc.want)
 			}
 		})

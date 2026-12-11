@@ -29,8 +29,7 @@ func removeEnvKey(environment map[string]string, name string) {
 	}
 }
 
-// applyEnvOverrides sets every override on environment, replacing a
-// variable whose name matches under envKeyMatches and keeping its spelling.
+// applyEnvOverrides applies the winning spelling in each override group.
 func applyEnvOverrides(environment map[string]string, overrides map[string]string) {
 	target := core.SshHostOsPosix
 	if runtime.GOOS == "windows" {

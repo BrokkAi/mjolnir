@@ -23,7 +23,7 @@ func TestTargetEnvironmentReferencesUseTargetKeyRules(t *testing.T) {
 		os   SshHostOs
 		want map[string]string
 	}{
-		{"Windows", SshHostOsWindows, map[string]string{"Path": "referenced"}},
+		{"Windows", SshHostOsWindows, map[string]string{"PATH": "referenced"}},
 		{"POSIX", SshHostOsPosix, map[string]string{"Path": "literal", "PATH": "referenced"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

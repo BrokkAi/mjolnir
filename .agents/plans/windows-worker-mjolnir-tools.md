@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) The target-aware setter writes the overriding spelling, so the Windows launch environment has canonical BASH_ENV names. Native coverage checks those values; Git Bash sourcing with inherited SSH variables remains a separate issue, and live integration acceptance is pending.
+
 - [ ] (2026-12-11) Audited environment-map writes after review: reviewer configuration, worker directives, Git setup and target references use the same OS-aware winner. Focused Linux tests, native Windows regressions, Linux and Windows vet and lint pass; live integration gates remain pending.
 
 - [ ] (2026-12-11) Speculative review fix uses one environment-key winner for staging and worker merges, and sorts the direct and supervised child environments. Native PATH security retest of the reviewed checkpoint passes; the check-in decision and live acceptance remain pending.
@@ -93,6 +95,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): the target-aware setter removes matching Windows spellings and writes the caller's spelling. Native Windows APIs compare names case-insensitively, while Git Bash and other exact-name readers need the canonical name Mjolnir writes.
 
 - Decision (parent, 2026-12-11): preserve user-supplied MCP server environment maps as raw harness configuration; Mjolnir does not inject or remove variables in those maps. Apply the target-aware winner wherever Mjolnir does change a launch or worker environment.
 

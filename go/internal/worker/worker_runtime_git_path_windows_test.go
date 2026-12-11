@@ -70,6 +70,27 @@ func TestWindowsManagedSubagentDirectiveUsesKeyCase(t *testing.T) {
 	}
 }
 
+func TestWindowsShellHookUsesCanonicalEnvironmentKeys(t *testing.T) {
+	dir := t.TempDir()
+	original := filepath.Join(dir, "user-bash-env")
+	profile := map[string]string{"bash_env": original, "mj_session_bash_env": "stale"}
+	environment := map[string]string{}
+	applyEnvOverrides(environment, profile)
+	hook := filepath.Join(dir, "mj-bash-env")
+	if err := shellEnvironmentConfigure(hook, environment); err != nil {
+		t.Fatal(err)
+	}
+	launched := supervisorEnvironment(&AcpSupervisorSpec{Environment: environment}, nil)
+	if launched["BASH_ENV"] != shellEnvironmentReference || launched[shellEnvironmentOwned] != hook || launched["MJ_ORIGINAL_BASH_ENV"] != original {
+		t.Fatalf("BASH_ENV=%q, %s=%q, original=%q", launched["BASH_ENV"], shellEnvironmentOwned, launched[shellEnvironmentOwned], launched["MJ_ORIGINAL_BASH_ENV"])
+	}
+	for name := range launched {
+		if (strings.EqualFold(name, "BASH_ENV") && name != "BASH_ENV") || (strings.EqualFold(name, shellEnvironmentOwned) && name != shellEnvironmentOwned) {
+			t.Fatalf("noncanonical hook variable %q", name)
+		}
+	}
+}
+
 func TestWindowsCommandLookupUsesMixedCasePath(t *testing.T) {
 	dir := t.TempDir()
 	executable, err := os.Executable()

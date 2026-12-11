@@ -132,14 +132,10 @@ func LookupEnvironmentKeyForTarget(environment map[string]string, name string, t
 	return selected, value, found
 }
 
-// SetEnvironmentForTarget replaces every matching key, preserving its spelling.
+// SetEnvironmentForTarget replaces every matching key with the caller's spelling.
 func SetEnvironmentForTarget(environment map[string]string, name, value string, target SshHostOs) {
-	key, _, found := LookupEnvironmentKeyForTarget(environment, name, target)
-	if !found {
-		key = name
-	}
 	RemoveEnvironmentForTarget(environment, name, target)
-	environment[key] = value
+	environment[name] = value
 }
 
 // RemoveEnvironmentForTarget removes every matching key under target OS rules.
@@ -155,7 +151,7 @@ func RemoveEnvironmentForTarget(environment map[string]string, name string, targ
 	}
 }
 
-// ApplyEnvironmentForTarget replaces target keys while preserving their spelling.
+// ApplyEnvironmentForTarget applies each overriding layer's winning spelling.
 func ApplyEnvironmentForTarget(environment, overrides map[string]string, target SshHostOs) {
 	for name := range overrides {
 		winner, value, _ := LookupEnvironmentKeyForTarget(overrides, name, target)
