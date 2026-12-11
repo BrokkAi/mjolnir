@@ -363,12 +363,16 @@ func (e *shellSSHExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.
 	}
 	local.Program = shell
 	const login = `export PATH="$HOME/bin:/usr/bin:/bin" XDG_DATA_HOME="$HOME/data" SHELL=/bin/sh; `
+	// The script reaches the shell in the environment, not on its command
+	// line: Git's MSYS shell parses a Windows command line itself and
+	// mangles POSIX quoting such as '\'' (the home holds a quote).
 	remote := command.Args[len(command.Args)-1]
-	local.Args = []string{"-c", login + remote}
+	local.Args = []string{"-c", `eval "$MJ_REMOTE_SCRIPT"`}
 	if local.Env == nil {
 		local.Env = map[string]string{}
 	}
 	local.Env["HOME"] = e.home
+	local.Env["MJ_REMOTE_SCRIPT"] = login + remote
 	if command.SSHGzipStdin {
 		var compressed bytes.Buffer
 		writer := gzip.NewWriter(&compressed)
@@ -379,7 +383,7 @@ func (e *shellSSHExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.
 			return core.CommandOutput{}, err
 		}
 		local.SSHGzipStdin = false
-		local.Args[1] = login + "gzip -dc | " + remote
+		local.Env["MJ_REMOTE_SCRIPT"] = login + "gzip -dc | " + remote
 		return core.ProcessExecutor{}.ExecuteWithStdin(&local, &compressed)
 	}
 	return core.ProcessExecutor{}.ExecuteWithStdin(&local, input)
