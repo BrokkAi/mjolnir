@@ -93,6 +93,11 @@ func ApiFailureUnavailable(message string) *ApiFailure {
 // ApiFailureBadRequestf, ApiFailureConflictf, ApiFailureNotFoundf and
 // ApiFailureUnavailablef are the failures above for a message the reader's
 // language words: format and args are what l10n.F takes.
+// NewApiFailuref is NewApiFailure for a message the reader's language words.
+func NewApiFailuref(status int, format l10n.Text, args ...any) *ApiFailure {
+	return NewApiFailureMsg(status, l10n.Msg(format, args...))
+}
+
 func ApiFailureBadRequestf(format l10n.Text, args ...any) *ApiFailure {
 	return NewApiFailureMsg(http.StatusBadRequest, l10n.Msg(format, args...))
 }

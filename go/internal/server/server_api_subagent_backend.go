@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -82,6 +83,8 @@ type SubagentBackend interface {
 	PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error)
 	StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error)
 	PushNotice(sessionID, message string)
+	// PushNoticef is PushNotice for a notice each client's language words.
+	PushNoticef(sessionID string, format l10n.Text, args ...any)
 	// ProfileLoginErrors are the current login failures from the daemon's
 	// publication; memory only.
 	ProfileLoginErrors() (map[string]string, error)
@@ -382,6 +385,8 @@ func (SubagentBackendDefaults) StopBackgroundTask(ctx context.Context, sessionID
 }
 
 func (SubagentBackendDefaults) PushNotice(sessionID, message string) {}
+
+func (SubagentBackendDefaults) PushNoticef(sessionID string, format l10n.Text, args ...any) {}
 
 func (SubagentBackendDefaults) ProfileLoginErrors() (map[string]string, error) {
 	return map[string]string{}, nil
