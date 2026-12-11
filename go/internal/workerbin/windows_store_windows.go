@@ -7,12 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strconv"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -82,39 +78,6 @@ func windowsWorkerStore(c workerCommandWindowsStore) error {
 		}
 		return workerstaging.PromoteWindowsWorker(c.upload, c.root)
 
-	case "probe", "exit-record":
-		if c.root == "" {
-			return errors.New("record read requires root")
-		}
-		record := func(name string) ([]byte, error) {
-			body, err := workerstaging.WindowsReadFile(filepath.Join(c.root, name))
-			if errors.Is(err, os.ErrNotExist) || (err == nil && len(body) == 0) {
-				return []byte("null"), nil
-			}
-			return body, err
-		}
-		exit, err := record(core.WorkerExitFile)
-		if err != nil {
-			return err
-		}
-		if c.operation == "exit-record" {
-			_, err = os.Stdout.Write(exit)
-			return err
-		}
-		startup, err := record(core.WorkerStartupFile)
-		if err != nil {
-			return err
-		}
-		pid, present, err := worker.Holder(c.root)
-		if err != nil {
-			return err
-		}
-		holder := ""
-		if present {
-			holder = strconv.FormatUint(uint64(pid), 10)
-		}
-		_, err = fmt.Fprintf(os.Stdout, `{"startup":%s,"exit":%s,"pids":[%s]}`, startup, exit, holder)
-		return err
 	case "digest":
 		if c.root == "" {
 			return errors.New("digest requires root")

@@ -430,16 +430,6 @@ func sweepWindowsWorkerStagingsLocked(root string, live []string) error {
 	return nil
 }
 
-// WindowsReadFile reads a record without preventing a concurrent rename.
-func WindowsReadFile(path string) (body []byte, result error) {
-	f, err := openWindowsShared(path, windows.GENERIC_READ)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { result = errors.Join(result, f.Close()) }()
-	return io.ReadAll(f)
-}
-
 // WindowsFileDigest returns a SHA-256 without blocking renames.
 func WindowsFileDigest(path string) (string, error) { return windowsFileDigest(path) }
 

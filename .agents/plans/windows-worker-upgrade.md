@@ -44,6 +44,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: read Windows startup and exit records with cmd's `type` even when the root worker is missing or cannot load; a missing or empty record becomes JSON null. Holder is attempted only when the executable exists. Run `%SystemRoot%\System32\tar.exe` directly so a different tar on PATH cannot change archive behavior; the Windows installation directory is not hard-coded.
+  Date/Author: 2026-12-10, parent after review.
+
 - Decision: the direct Windows control path checks the fixed worker executable with cmd's built-in `if exist`. A missing root answers dead for liveness and success with no output for holder or stop; an existing root runs the requested control command. This keeps failed-create cleanup from requiring a staged binary.
   Date/Author: 2026-12-10, parent after review.
 

@@ -181,23 +181,18 @@ func TestClosingAWindowsSessionStopsItsWorkerThenRemovesOnlyItsOwnDirectories(t 
 
 func TestAWindowsHostReportsTheWorkerProbeDocumentTheReadinessWaitParses(t *testing.T) {
 	ssh := windowsLocator().SSH
-	for _, item := range []struct {
-		command   core.CommandSpec
-		operation string
-	}{
-		{WindowsWorkerProbeCommand(ssh, `.local\share\hel\workers\it's`), "probe"},
-		{WindowsWorkerExitRecordCommand(ssh, `.local\share\hel\workers\x`), "exit-record"},
-	} {
-		if err := item.command.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
+	probe := WindowsWorkerProbeCommand(ssh, `.local\share\hel\workers\it's`)
+	exit := WindowsWorkerExitRecordCommand(ssh, `.local\share\hel\workers\x`)
+	for _, command := range []core.CommandSpec{probe, exit} {
+		if err := command.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
 			t.Fatal(err)
 		}
-		line := remoteLine(&item.command)
-		if !strings.Contains(line, `"hel.exe"`) && !strings.Contains(line, `\hel.exe"`) {
-			t.Fatal(line)
+		if !strings.Contains(remoteLine(&command), "type ") {
+			t.Fatal(remoteLine(&command))
 		}
-		if !strings.Contains(line, `"`+item.operation+`"`) {
-			t.Fatal(line)
-		}
+	}
+	if !strings.Contains(remoteLine(&probe), `"holder" "--root"`) {
+		t.Fatal(remoteLine(&probe))
 	}
 
 }

@@ -3,9 +3,7 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -41,33 +39,15 @@ func TestWindowsStoreCandidateVerifiesBeforeMutation(t *testing.T) {
 	}
 }
 
-func TestWindowsStoreReadsRecordsAndDigest(t *testing.T) {
+func TestWindowsStoreReadsDigest(t *testing.T) {
 	root := t.TempDir()
-	startup := []byte(`{"cwd":"C:\\Users\\café"}`)
-	if err := os.WriteFile(filepath.Join(root, core.WorkerStartupFile), startup, 0600); err != nil {
-		t.Fatal(err)
-	}
-	output, err := exec.Command(workerExecutable, "worker", "windows-store", "--operation", "probe", "--root", root).CombinedOutput()
-	if err != nil {
-		t.Fatalf("probe: %s %v", output, err)
-	}
-	var document struct {
-		Startup json.RawMessage `json:"startup"`
-		Exit    json.RawMessage `json:"exit"`
-		Pids    []uint32        `json:"pids"`
-	}
-	if err := json.Unmarshal(output, &document); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(document.Startup, startup) || string(document.Exit) != "null" || len(document.Pids) != 0 {
-		t.Fatalf("probe: %s", output)
-	}
+
 	file := filepath.Join(root, "launch.json")
 	data := []byte("config")
 	if err := os.WriteFile(file, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	output, err = exec.Command(workerExecutable, "worker", "windows-store", "--operation", "digest", "--root", file).CombinedOutput()
+	output, err := exec.Command(workerExecutable, "worker", "windows-store", "--operation", "digest", "--root", file).CombinedOutput()
 	if err != nil {
 		t.Fatalf("digest: %s %v", output, err)
 	}

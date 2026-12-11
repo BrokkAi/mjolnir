@@ -149,7 +149,7 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	}
 	upload := windowsJoin(store, ".upload-"+id)
 	uploadExe := windowsJoin(upload, "hel.exe")
-	command := core.SSHWindowsDirectCommandInHome(core.SshTrafficClassBulk, ssh, []string{"tar.exe", "-xzf", "-"}).WithPurpose("stage replacement Mjolnir worker")
+	command := core.SSHWindowsSystemTarCommandInHome(core.SshTrafficClassBulk, ssh, []string{"-xzf", "-"}).WithPurpose("stage replacement Mjolnir worker")
 
 	input, err := windowsFilesArchive([]windowsArchiveFile{{source, strings.ReplaceAll(uploadExe, `\`, "/")}}, true)
 	if err != nil {
@@ -234,7 +234,7 @@ func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTar
 		return err
 	}
 	defer archive.Close()
-	command := core.SSHWindowsDirectCommandInHome(core.SshTrafficClassBulk, ssh, []string{"tar.exe", "-xzf", "-", "-C", windowsText(profileHome)}).WithPurpose("install SSH harness profile allowlist").
+	command := core.SSHWindowsSystemTarCommandInHome(core.SshTrafficClassBulk, ssh, []string{"-xzf", "-", "-C", windowsText(profileHome)}).WithPurpose("install SSH harness profile allowlist").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	// The byte stream takes as long as the link needs; an operation deadline
 	// would cut a progressing transfer off (#1571). A cancellation still stops

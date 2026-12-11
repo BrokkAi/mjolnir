@@ -87,7 +87,7 @@ func WindowsWorkerProxyCommand(class core.SshTrafficClass, ssh *core.SshTarget, 
 // `WorkerProbeScript`): the records are inserted as the worker wrote them, and
 // `pids` holds the lock holder `hel.exe worker holder` reports, or nothing.
 func WindowsWorkerProbeCommand(ssh *core.SshTarget, workerRoot string) core.CommandSpec {
-	return WindowsWorkerCommand(core.SshTrafficClassControl, ssh, workerRoot, []string{"windows-store", "--operation", "probe", "--root", workerRoot}).WithPurpose("probe worker state")
+	return core.SSHWindowsWorkerProbeCommandInHome(core.SshTrafficClassControl, ssh, core.TextForSSH(core.SshHostOsWindows, workerRoot), WindowsWorkerFile(workerRoot, core.WorkerStartupFile), WindowsWorkerFile(workerRoot, core.WorkerExitFile)).WithPurpose("probe worker state")
 }
 
 // WindowsCleanupCommand stops the worker and removes the directories a
@@ -138,5 +138,5 @@ func WindowsCleanupCommand(ssh *core.SshTarget, workerRoot string, directories [
 // WindowsWorkerExitRecordCommand reads the worker's exit record, or JSON
 // `null` when it left none. Reads only.
 func WindowsWorkerExitRecordCommand(ssh *core.SshTarget, workerRoot string) core.CommandSpec {
-	return WindowsWorkerCommand(core.SshTrafficClassControl, ssh, workerRoot, []string{"windows-store", "--operation", "exit-record", "--root", workerRoot}).WithPurpose("read the Mjolnir worker's exit record")
+	return core.SSHWindowsRecordCommandInHome(core.SshTrafficClassControl, ssh, WindowsWorkerFile(workerRoot, core.WorkerExitFile)).WithPurpose("read the Mjolnir worker's exit record")
 }

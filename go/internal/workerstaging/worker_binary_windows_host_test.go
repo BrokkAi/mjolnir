@@ -128,7 +128,7 @@ func TestABuildMissingFromTheWindowsStoreIsUploadedOnceVerifiedAndLinked(t *test
 		t.Fatal(seen[0].script)
 	}
 	upload := seen[1]
-	if !strings.Contains(upload.script, `"tar.exe" "-xzf" "-"`) {
+	if !strings.Contains(upload.script, `\System32\tar.exe" "-xzf" "-"`) {
 		t.Fatal(upload.script)
 	}
 
@@ -211,7 +211,7 @@ func TestAWindowsSessionGetsItsPrivateFilesAndProfileWithoutAPosixCommand(t *tes
 		}
 	}
 	unpack, archive := seen[5].script, seen[5].input
-	if !strings.Contains(unpack, `"tar.exe" "-xzf" "-" "-C"`) || !strings.Contains(unpack, home) {
+	if !strings.Contains(unpack, `\System32\tar.exe" "-xzf" "-" "-C"`) || !strings.Contains(unpack, home) {
 		t.Fatal(unpack)
 	}
 

@@ -724,7 +724,7 @@ func (h *windowsLaunchHost) ExecuteWithStdin(command *core.CommandSpec, input io
 	switch {
 	case strings.Contains(script, "write-private-file") && strings.Contains(script, "launch.json"):
 		h.launch = bytes
-	case strings.Contains(script, `"tar.exe" "-xzf" "-" "-C"`):
+	case strings.Contains(script, `\System32\tar.exe" "-xzf" "-" "-C"`):
 		// The profile, as a gzipped tar (a worker upload is `-C $up`).
 		h.archive = bytes
 	}
