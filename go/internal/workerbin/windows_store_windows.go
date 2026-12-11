@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 func windowsWorkerStore(c workerCommandWindowsStore) error {
@@ -28,12 +28,12 @@ func windowsWorkerStore(c workerCommandWindowsStore) error {
 		if c.digest == "" {
 			return errors.New("verify requires expected digest")
 		}
-		matches, err := workerstaging.WindowsWorkerSelfMatches(c.digest)
+		matches, err := workerstore.WindowsWorkerSelfMatches(c.digest)
 		if err != nil {
 			return err
 		}
 		if !matches {
-			return workerstaging.ErrWindowsStoreDigestMismatch
+			return workerstore.ErrWindowsStoreDigestMismatch
 		}
 		if c.operation == "verify" {
 			return nil
@@ -42,7 +42,7 @@ func windowsWorkerStore(c workerCommandWindowsStore) error {
 			if c.store == "" {
 				return errors.New("ensure requires store")
 			}
-			return workerstaging.EnsureWindowsStoreEntry(c.store, c.digest)
+			return workerstore.EnsureWindowsStoreEntry(c.store, c.digest)
 		}
 		if c.store == "" || c.upload == "" || c.digest == "" {
 			return errors.New("publish requires store, upload and digest")
@@ -51,7 +51,7 @@ func windowsWorkerStore(c workerCommandWindowsStore) error {
 		if err != nil {
 			return err
 		}
-		return workerstaging.PublishAndLinkWindowsWorkerForRoot(c.store, c.upload, c.digest, c.root, c.sweepRoot, live, c.requireRoot)
+		return workerstore.PublishAndLinkWindowsWorkerForRoot(c.store, c.upload, c.digest, c.root, c.sweepRoot, live, c.requireRoot)
 	case "link":
 		if c.store == "" || c.digest == "" || c.root == "" {
 			return errors.New("link requires store, digest and root")
@@ -60,28 +60,28 @@ func windowsWorkerStore(c workerCommandWindowsStore) error {
 		if err != nil {
 			return err
 		}
-		return workerstaging.LinkWindowsWorkerForRoot(c.store, c.digest, c.root, c.sweepRoot, live, c.requireRoot)
+		return workerstore.LinkWindowsWorkerForRoot(c.store, c.digest, c.root, c.sweepRoot, live, c.requireRoot)
 	case "cleanup":
 		if c.store == "" || c.upload == "" {
 			return errors.New("cleanup requires store and upload")
 		}
-		return workerstaging.RemoveWindowsUpload(c.store, c.upload)
+		return workerstore.RemoveWindowsUpload(c.store, c.upload)
 	case "remove-pin":
 		if c.store == "" || c.root == "" {
 			return errors.New("remove-pin requires store and root")
 		}
-		return workerstaging.RemoveWindowsWorkerPin(c.store, c.root)
+		return workerstore.RemoveWindowsWorkerPin(c.store, c.root)
 	case "promote":
 		if c.upload == "" || c.root == "" {
 			return errors.New("promote requires upload and root")
 		}
-		return workerstaging.PromoteWindowsWorker(c.upload, c.root)
+		return workerstore.PromoteWindowsWorker(c.upload, c.root)
 
 	case "digest":
 		if c.root == "" {
 			return errors.New("digest requires root")
 		}
-		digest, err := workerstaging.WindowsFileDigest(c.root)
+		digest, err := workerstore.WindowsFileDigest(c.root)
 		if err != nil {
 			return err
 		}

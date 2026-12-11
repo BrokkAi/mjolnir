@@ -1,6 +1,6 @@
 //go:build windows
 
-package workerstaging
+package workerstore
 
 import (
 	"crypto/sha256"
@@ -111,8 +111,8 @@ func TestWindowsSharedReaderAllowsConcurrentRepair(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		_ = repair.Process.Kill()
-		<-finished
-		t.Fatal("repair blocked while reader held file")
+		err := <-finished
+		t.Fatalf("repair blocked while reader held file: %v", err)
 	}
 	if err := os.WriteFile(release, []byte("done"), 0600); err != nil {
 		t.Fatal(err)
