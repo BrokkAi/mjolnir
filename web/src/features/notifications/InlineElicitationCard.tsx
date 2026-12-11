@@ -6,18 +6,14 @@
 // A summary holder cannot answer yet — it shows the published card message
 // while its detail loads, then goes live.
 
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { isSummaryRow, type ElicitationRequest, type SessionRow, type ViewerSession } from '../../api/types';
 import { t, tf } from '../../l10n';
-import { pruneElicitationSubmissionsForSessions, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { pruneElicitationSubmissionsForSessions, selectDetailError, selectDetailStale, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { elicitationSubmissionKey, parseReviewerQuestionId, useUiStore } from '../../stores/useUiStore';
 import { ElicitationCard } from '../elicitation/ElicitationCard';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
 import { elicitationTimestamp, openRouteFor, relativeTime } from './notificationsLogic';
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function findMatchingRequest(
   detail: ViewerSession | undefined,
@@ -52,7 +48,7 @@ export function InlineElicitationCard({
   // For a reviewer permission (`review.<role>.<inner>`), the reviewer child's
   // own detail holds the raw `<inner>` id while the reviewed parent's detail
   // carries the prefixed `review.<role>.<inner>` projection. Refresh whenever
-  // the needed detail is missing or marked stale in `staleDetailIds`.
+  // the needed detail is missing or marked stale.
   const publishedRequestId = row.notification_card?.form?.request_id;
   const parsedReviewer = parseReviewerQuestionId(publishedRequestId);
   const holderId = row.notification_card?.holder ?? row.form_holder ?? row.id;
@@ -69,8 +65,8 @@ export function InlineElicitationCard({
   const reviewedParentRow =
     useSessionStore(state => selectSessionRow(state, reviewedParentId)) ??
     (reviewedParentId === row.id ? row : undefined);
-  const holderStale = useSessionStore(state => state.staleDetailIds[holderId] === true);
-  const parentStale = useSessionStore(state => state.staleDetailIds[reviewedParentId] === true);
+  const holderStale = useSessionStore(state => selectDetailStale(state, holderId));
+  const parentStale = useSessionStore(state => selectDetailStale(state, reviewedParentId));
   const holderDetail = holderRow && !isSummaryRow(holderRow) ? holderRow : undefined;
   const reviewedParentDetail =
     reviewedParentRow && !isSummaryRow(reviewedParentRow) ? reviewedParentRow : undefined;
@@ -99,34 +95,13 @@ export function InlineElicitationCard({
     (!reviewedParentRow || isSummaryRow(reviewedParentRow) || parentStale);
   const fetchSessionId = holderNeedsDetail ? holderId : parentNeedsDetail ? reviewedParentId : null;
   const needsDetail = fetchSessionId !== null;
-  const [attempt, setAttempt] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(needsDetail);
-
-  useEffect(() => {
-    if (!fetchSessionId) {
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    useSessionStore
-      .getState()
-      .ensureSessionDetail(fetchSessionId)
-      .then(() => {
-        if (!cancelled) setLoading(false);
-      })
-      .catch((failure: unknown) => {
-        if (!cancelled) {
-          setLoading(false);
-          setError(messageOf(failure));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [attempt, fetchSessionId]);
+  // The store owns this lookup: it loads the session the card needs, and retaining it keeps an
+  // error (including a confirmed-missing one) for as long as the card is mounted, across remounts.
+  useRetainedSessionDetail(fetchSessionId);
+  const error = useSessionStore(state => (fetchSessionId ? selectDetailError(state, fetchSessionId) : undefined));
+  const retry = () => {
+    if (fetchSessionId) void useSessionStore.getState().ensureSessionDetail(fetchSessionId, { force: true }).catch(() => {});
+  };
 
   const pendingSignature = (activeDetail?.pending_elicitations ?? []).map(request => request.id).join('\u001f');
   useEffect(() => {
@@ -181,18 +156,16 @@ export function InlineElicitationCard({
           </p>
           <button
             type="button"
-            onClick={() => setAttempt(value => value + 1)}
+            onClick={retry}
             className="mt-1 min-h-9 rounded border border-line bg-surface px-2 text-xs font-semibold text-fg"
           >
             {t('Retry')}
           </button>
         </div>
       ) : (
-        loading && (
-          <p role="status" className="mt-1 text-[13px] text-muted">
-            {t('Loading question…')}
-          </p>
-        )
+        <p role="status" className="mt-1 text-[13px] text-muted">
+          {t('Loading question…')}
+        </p>
       )}
     </div>
   ) : (

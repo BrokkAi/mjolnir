@@ -100,8 +100,7 @@ beforeEach(() => {
       workspaces: [{ id: 'w1', name: 'Main', last_opened_at: '2026-01-01T00:00:00Z' }],
       targets: [target],
     }),
-    detailLoadingIds: {},
-    detailErrors: {},
+    details: {},
   });
   useUiStore.setState({ route: { name: 'conversation', sessionId: 's1' }, layers: [] });
   location.hash = '#conversation/s1';
@@ -110,7 +109,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => useLifecycleModal.getState().closeModal());
   cleanup();
-  useSessionStore.setState({ sessionsById: {}, meta: null, detailLoadingIds: {}, detailErrors: {} });
+  useSessionStore.setState({ sessionsById: {}, meta: null, details: {} });
   useUiStore.setState({ route: { name: 'workspace' }, layers: [], toasts: [] });
   vi.unstubAllGlobals();
 });

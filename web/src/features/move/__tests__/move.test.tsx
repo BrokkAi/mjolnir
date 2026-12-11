@@ -103,6 +103,7 @@ function preparation(skip: string[]): MovePreparation {
 }
 
 beforeEach(() => {
+  useSessionStore.setState({ auth: 'signed_in' });
   location.hash = '';
   useUiStore.setState({
     toasts: [],
@@ -165,6 +166,21 @@ describe('move session', () => {
       await useSessionStore.getState().ensureSessionDetail('s2', { force: true });
     });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('retries a session whose detail answered 404 from its own Retry button', async () => {
+    let calls = 0;
+    mockFetch({
+      '/api/v1/sessions/s2/row': () =>
+        ++calls === 1
+          ? jsonResponse({ error: 'session not found' }, { status: 404 })
+          : jsonResponse({ row: liveRow('s2', { ...SESSION, id: 's2' }) }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s2" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('This session no longer exists.');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(calls).toBe(2);
   });
 
   it('shows the recovery command without confirming a Move', async () => {
