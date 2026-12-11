@@ -1089,6 +1089,8 @@ func (t *lifecycleTask) run() {
 			slog.Info("suspend refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", failure.detail)
 		case !lifecycleWasAccepted && failure.refusal != nil:
 			slog.Debug("lifecycle operation refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", failure.detail)
+		case errors.Is(failure.cause, context.Canceled):
+			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		case kind == lifecycleKindArchiveStopped:
 			// The archive batch reports errors, including those
 			// raised before a lifecycle operation is started.

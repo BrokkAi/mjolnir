@@ -1049,7 +1049,9 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	state := r
 	outcome := "completed"
 	defer func() {
-		if resultErr != nil {
+		if errors.Is(resultErr, context.Canceled) {
+			outcome = "cancelled"
+		} else if resultErr != nil {
 			outcome = "failed"
 		}
 		slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds(), "outcome", outcome)
