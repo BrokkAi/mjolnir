@@ -55,6 +55,9 @@ func TestLocalWindowsOwnerHelper(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, core.WorkerStartupFile), data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("MJ_TEST_RELEASE_LOCK") == "1" {
+		owner.Release()
+	}
 	if err := os.WriteFile(filepath.Join(root, "ready"), []byte("ready"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -62,8 +65,14 @@ func TestLocalWindowsOwnerHelper(t *testing.T) {
 }
 
 func TestLocalWindowsMissingExecutableDestroy(t *testing.T) {
-	for _, held := range []bool{false, true} {
-		t.Run(map[bool]string{false: "failed-create", true: "held-owner"}[held], func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		held, live bool
+	}{
+		{"failed-create", false, false}, {"held-owner", true, true}, {"unlocked-live-job", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := tc.held
 			data := t.TempDir()
 			t.Setenv("MJ_DATA_DIR", data)
 			const id = "018f9dd2-a3b4-7c8d-9000-123456789abc"
@@ -73,13 +82,16 @@ func TestLocalWindowsMissingExecutableDestroy(t *testing.T) {
 			}
 			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 			var child *exec.Cmd
-			if held {
+			if tc.live {
 				exe, err := os.Executable()
 				if err != nil {
 					t.Fatal(err)
 				}
 				child = exec.Command(exe, "-test.run=^TestLocalWindowsOwnerHelper$")
 				child.Env = append(os.Environ(), "MJ_TEST_LOCAL_OWNER_ROOT="+root)
+				if !held {
+					child.Env = append(child.Env, "MJ_TEST_RELEASE_LOCK=1")
+				}
 				if err := child.Start(); err != nil {
 					t.Fatal(err)
 				}
@@ -98,6 +110,17 @@ func TestLocalWindowsMissingExecutableDestroy(t *testing.T) {
 						t.Fatal("owner did not start")
 					}
 					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			if tc.live {
+				handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(child.Process.Pid))
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, err := windows.WaitForSingleObject(handle, 0)
+				_ = windows.CloseHandle(handle)
+				if err != nil || status != uint32(windows.WAIT_TIMEOUT) {
+					t.Fatalf("job was not live before destroy: status=%d err=%v", status, err)
 				}
 			}
 			if held {
@@ -124,7 +147,16 @@ func TestLocalWindowsMissingExecutableDestroy(t *testing.T) {
 			if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("root remains: %v", err)
 			}
-			if held {
+			if tc.live {
+				handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(child.Process.Pid))
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, err := windows.WaitForSingleObject(handle, 1000)
+				_ = windows.CloseHandle(handle)
+				if err != nil || status != windows.WAIT_OBJECT_0 {
+					t.Fatalf("recorded job remains live: status=%d err=%v", status, err)
+				}
 				if err := child.Wait(); err == nil {
 					t.Fatal("owner was not terminated")
 				}

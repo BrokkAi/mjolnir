@@ -421,3 +421,41 @@ func TestLocalWindowsDestroyUnexpectedStopFailureKeepsFiles(t *testing.T) {
 		})
 	}
 }
+
+type localDrainFixture struct {
+	windowsFallbackFixture
+	stops   int
+	stopErr error
+}
+
+func (*localDrainFixture) CheckLocalWindowsOwner(string) error  { return nil }
+func (s *localDrainFixture) StopLocalWindowsOwner(string) error { s.stops++; return s.stopErr }
+
+func TestLocalWindowsDestroyDrainsRecordedJobBeforeRemoval(t *testing.T) {
+	for _, state := range []string{"missing", "running-control", "non-regular"} {
+		t.Run(state, func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "hel.exe")
+			switch state {
+			case "running-control":
+				if err := os.WriteFile(binary, []byte("worker"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "non-regular":
+				if err := os.Mkdir(binary, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fixture := &localDrainFixture{stopErr: errors.New("drain failed")}
+			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }}
+			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
+			_, err := cleanup.run(executor, fixture)
+			if fixture.stops != 1 || !errors.Is(err, fixture.stopErr) {
+				t.Fatalf("stops=%d error=%v", fixture.stops, err)
+			}
+			if _, err := os.Stat(root); err != nil {
+				t.Fatalf("destroy removed root after failed drain: %v", err)
+			}
+		})
+	}
+}

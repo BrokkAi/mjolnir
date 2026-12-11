@@ -393,15 +393,22 @@ func TestCancelledCallerDoesNotWaitForAnotherWorkerDownload(t *testing.T) {
 	case err := <-second:
 		if err == nil || !strings.Contains(err.Error(), "503") {
 			close(release)
+			if firstErr := <-first; firstErr == nil {
+				t.Error("first download unexpectedly succeeded")
+			}
 			t.Fatalf("second download: %v", err)
 		}
 	case <-time.After(time.Second):
 		close(release)
-		<-first
+		if firstErr := <-first; firstErr == nil {
+			t.Error("first download unexpectedly succeeded")
+		}
 		t.Fatal("cancelled caller waited on first download")
 	}
 	close(release)
-	<-first
+	if firstErr := <-first; firstErr == nil || !strings.Contains(firstErr.Error(), "503") {
+		t.Fatalf("first download: %v", firstErr)
+	}
 }
 
 func TestWarmURLPinRejectsCorruptionWithValidStamp(t *testing.T) {

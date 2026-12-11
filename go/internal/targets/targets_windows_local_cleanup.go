@@ -77,13 +77,21 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 			if !fallback || c.stop != localStopKill || stager == nil {
 				return nil, err
 			}
-			if stopErr := stager.StopLocalWindowsOwner(c.root); stopErr != nil {
-				return nil, fmt.Errorf("%s: %w", c.purpose, stopErr)
-			}
 			output = core.CommandOutput{}
 		}
 		if executor.CancellationRequested() {
 			return nil, core.ErrOperationCancelled
+		}
+		if c.stop == localStopKill {
+			if stager == nil {
+				return nil, errors.New("cannot stop the local Windows worker without a control stager")
+			}
+			if stopErr := stager.StopLocalWindowsOwner(c.root); stopErr != nil {
+				return nil, fmt.Errorf("%s: %w", c.purpose, stopErr)
+			}
+			if executor.CancellationRequested() {
+				return nil, core.ErrOperationCancelled
+			}
 		}
 
 		outputs = append(outputs, output)
