@@ -1,7 +1,7 @@
 ---
 title: Referência da CLI
 description: Comandos públicos do mj para o dashboard, a configuração, o diagnóstico, o login, a importação, os pontos de controle, o controle do daemon e a recuperação.
-sourceHash: "43d1ee3e725d"
+sourceHash: "214e3198af5f"
 ---
 
 Executar `mj` sem um subcomando inicia o daemon do usuário quando necessário e abre o dashboard no terminal. Se não existir nenhum espaço de trabalho, ele cria um com o nome do diretório atual e o deixa pronto para uma nova sessão explícita. Caso contrário, ele abre o espaço de trabalho pedido ou o espaço de trabalho aberto mais recentemente. A interface do terminal precisa de pelo menos 60 colunas, e de 80 para que a barra lateral Sessões fique ao lado da conversa.
