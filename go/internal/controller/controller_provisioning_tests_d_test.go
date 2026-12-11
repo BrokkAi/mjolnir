@@ -204,7 +204,7 @@ func TestManagedCheckoutOverlapsPayloadAndFinishesBeforeFailedLaunchCleanup(t *t
 	}
 	installIsolatedWriter(t)
 	source := CommittedRepository(t)
-	root, err := filepath.EvalSymlinks(source)
+	root, err := core.EvalSymlinks(source)
 	requireNoError(t, err)
 	home := filepath.Join(core.CurrentDataLayout().Root(), "codex-home")
 	requireNoError(t, os.MkdirAll(home, 0o777))

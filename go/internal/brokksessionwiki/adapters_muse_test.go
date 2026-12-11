@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 const museTestTime int64 = 1_788_872_000_000_000
@@ -400,7 +402,7 @@ func TestConfiguredScopesPreserveAliasesWhileScanningExcludesSymlinkEscapes(t *t
 		{filepath.Dir(escaped), filepath.Join(root, "2026/09/08/linked-session")},
 	}
 	for _, link := range symlinks {
-		if err := os.Symlink(link[0], link[1]); err != nil {
+		if err := core.InstallDirectoryLink(link[0], link[1]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -408,10 +410,10 @@ func TestConfiguredScopesPreserveAliasesWhileScanningExcludesSymlinkEscapes(t *t
 	if err := os.MkdirAll(linkedFile, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(escaped, filepath.Join(linkedFile, "session.jsonl")); err != nil {
+	if _, err := core.InstallObstructingLink(escaped, filepath.Join(linkedFile, "session.jsonl")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(root, filepath.Join(directory, "alias")); err != nil {
+	if err := core.InstallDirectoryLink(root, filepath.Join(directory, "alias")); err != nil {
 		t.Fatal(err)
 	}
 	original := MuseInSessionsRoot(root)
@@ -438,11 +440,11 @@ func TestConfiguredScopesPreserveAliasesWhileScanningExcludesSymlinkEscapes(t *t
 	if scope, ok := alias.ReconcileScope(); !ok || !strings.HasPrefix(aliasPath, scope) {
 		t.Fatalf("%q does not start with %q", aliasPath, scope)
 	}
-	aliasCanonical, err := filepath.EvalSymlinks(aliasPath)
+	aliasCanonical, err := core.EvalSymlinks(aliasPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	nativeCanonical, err := filepath.EvalSymlinks(native)
+	nativeCanonical, err := core.EvalSymlinks(native)
 	if err != nil {
 		t.Fatal(err)
 	}

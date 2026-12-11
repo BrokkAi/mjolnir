@@ -529,9 +529,9 @@ func TestLegacyCloneRestoreRepairsNestedLinkedWorktreeAfterPublishAndPreservesUn
 	// not the deleted `.provisioning` staging directory.
 	restoredNested := filepath.Join(restoredRoot, ".nested/lane")
 	toplevel := store.TestGit(restoredNested, []string{"rev-parse", "--show-toplevel"})
-	canonicalTop, err := filepath.EvalSymlinks(toplevel)
+	canonicalTop, err := core.EvalSymlinks(toplevel)
 	requireNoError(t, err)
-	canonicalNested, err := filepath.EvalSymlinks(restoredNested)
+	canonicalNested, err := core.EvalSymlinks(restoredNested)
 	requireNoError(t, err)
 	if canonicalTop != canonicalNested {
 		t.Fatalf("nested toplevel = %q, want %q", canonicalTop, canonicalNested)

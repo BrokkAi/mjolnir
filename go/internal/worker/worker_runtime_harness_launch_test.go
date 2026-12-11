@@ -166,7 +166,7 @@ func TestAMissingMachinePolicyDoesNotRefuseTheHarness(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "mbx"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(missing, "config.toml"), filepath.Join(home, "mbx/config.toml")); err != nil {
+	if _, err := core.InstallObstructingLink(filepath.Join(missing, "config.toml"), filepath.Join(home, "mbx/config.toml")); err != nil {
 		t.Fatal(err)
 	}
 	environment := map[string]string{
@@ -200,7 +200,7 @@ func TestHarnessLaunchResolvesEmptyPathEntryInBridgeCwd(t *testing.T) {
 	}
 	// The launch resolves the command through the filesystem, so compare
 	// canonical paths: on macOS a tempdir's `/var` is `/private/var`.
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := core.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestNativeHarnessJavaScriptEntrypointNeedsOnlyImageInterpreter(t *testing.T
 		t.Run(test.name, func(t *testing.T) {
 			skipOnWindows(t, windowsLacksHarnessResolution+"; image policy runs in Linux containers")
 			// The launch resolves symbolic links, as macOS's /var -> /private/var is.
-			root, err := filepath.EvalSymlinks(t.TempDir())
+			root, err := core.EvalSymlinks(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -322,7 +322,7 @@ func TestShimInterpreterIsFrozenForBridgeInWorkspace(t *testing.T) {
 func TestImageNativeCustomCodexDoesNotNeedNode(t *testing.T) {
 	skipOnWindows(t, windowsLacksHarnessResolution+"; image policy runs in Linux containers")
 	// The launch resolves symbolic links, as macOS's /var -> /private/var is.
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := core.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

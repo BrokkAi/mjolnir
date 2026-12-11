@@ -22,7 +22,7 @@ func DetachCodexAuthSymlink(workerRoot string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if metadata.Mode()&fs.ModeSymlink != 0 || !metadata.IsDir() {
+	if core.ModeIsLink(metadata.Mode()) || !metadata.IsDir() {
 		return false, nil
 	}
 	auth := filepath.Join(profile, "auth.json")

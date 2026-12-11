@@ -28,8 +28,7 @@ const localSessionWait = 3 * time.Minute
 
 func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDestroyed(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("on Linux and macOS a local session runs a Mjolnir-managed harness install, which this stand-in is not; " +
-			"a local Windows session runs its harness from PATH (core.WindowsAmbientLaunch)")
+		t.Skip("this fixture exercises a local Windows worker and its managed cache")
 	}
 	root := newTempRoot(t, "mj-local-session-")
 	data := filepath.Join(root, "data")
@@ -40,7 +39,21 @@ func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDe
 	mustMkdirAll(t, data, config, project, tools, harnessHome)
 	storage := newDaemonStorage(t, root, config, data)
 	worker := workerExecutable(t)
-	installStandInHarness(t, tools)
+	localAppData := filepath.Join(root, "local-app-data")
+	cache, err := core.ManagedHarnessCacheRoot(map[string]string{"LocalAppData": localAppData})
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := core.ManagedHarnessInstallDir(cache, core.HarnessKindKimi)
+	bin := filepath.Join(install, "bin")
+	mustMkdirAll(t, bin)
+	installStandInHarness(t, bin)
+	receipt, err := json.Marshal(core.ManagedHarnessManifestForHarness(core.HarnessKindKimi))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(install, core.ManifestFile), receipt, 0o644)
+	mustWrite(t, filepath.Join(install, core.LeaseFile), nil, 0o644)
 
 	for _, args := range [][]string{
 		{"init", "-q"},
@@ -52,7 +65,7 @@ func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDe
 			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
 		}
 	}
-	// The harness sees only the stand-in and the system's own programs.
+	// The managed cache supplies the stand-in; PATH contains system programs.
 	path := strings.Join([]string{tools, filepath.Join(os.Getenv("SystemRoot"), "System32")}, string(os.PathListSeparator))
 	quoted := func(text string) string {
 		encoded, err := json.Marshal(text)
@@ -69,7 +82,7 @@ enabled = false
 [profiles.stand-in]
 kind = "kimi"
 home = `+quoted(harnessHome)+`
-environment = { PATH = `+quoted(path)+` }
+environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+` }
 `), 0o666)
 	if _, err := store.CreateWorkspaceAt(filepath.Join(data, "mj.sqlite3"), "Local"); err != nil {
 		t.Fatal(err)
@@ -80,6 +93,7 @@ environment = { PATH = `+quoted(path)+` }
 		command := mjCommand(t, append([]string{"--instance", "local-session"}, args...)...)
 		ownTestDaemons(command)
 		agentIsolationUnder(t, root).apply(command)
+		setEnv(command, "LocalAppData", localAppData)
 		setEnv(command, "MJ_DATA_DIR", data)
 		setEnv(command, "MJ_CONFIG_DIR", config)
 		setEnv(command, "MJOLNIR_NO_UPDATE_CHECK", "1")

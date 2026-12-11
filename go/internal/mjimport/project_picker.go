@@ -235,7 +235,7 @@ func discoverDirectory(path, filter string, executor core.CommandExecutor) (core
 			}
 			childPath := filepath.Join(directory, name)
 			isDir := child.IsDir()
-			if child.Type()&fs.ModeSymlink != 0 {
+			if core.ModeIsLink(child.Type()) {
 				info, err := os.Stat(childPath)
 				switch {
 				case err == nil:

@@ -3553,7 +3553,7 @@ func TestStoredTurnReviewReadsAsPushAndIsNeverWritten(t *testing.T) {
 // Hard-won: 060306642: startup discovery duplicated a home containing `..`.
 func TestSetupAdditionsRecognizesEquivalentProfileHomes(t *testing.T) {
 	directory := t.TempDir()
-	root, err := filepath.EvalSymlinks(directory)
+	root, err := EvalSymlinks(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3962,5 +3962,20 @@ func TestOpenCodeQuotaProviderUnreadableConfiguration(t *testing.T) {
 				t.Fatalf("LaunchPreferenceKey ok = %t", ok)
 			}
 		})
+	}
+}
+
+func TestWindowsTargetNestedHarnessEnvironmentUsesTargetPaths(t *testing.T) {
+	for _, kind := range []HarnessKind{HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode} {
+		for _, tc := range []struct{ home, config, data string }{
+			{`.local\share\hel\profiles\s1\muse`, `.local\share\hel\profiles\s1`, `.local\share\hel\profiles\s1\muse\.data`},
+			{`C:\Users\dev\profile\muse`, `C:\Users\dev\profile`, `C:\Users\dev\profile\muse\.data`},
+		} {
+			environment := map[string]string{}
+			kind.ConfigureStagedHomeEnvironmentForTarget(tc.home, SshHostOsWindows, environment)
+			if environment["XDG_CONFIG_HOME"] != tc.config || environment["XDG_DATA_HOME"] != tc.data {
+				t.Fatalf("%s %q: got %#v, want config %q and data %q", kind, tc.home, environment, tc.config, tc.data)
+			}
+		}
 	}
 }

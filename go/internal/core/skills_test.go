@@ -607,7 +607,7 @@ func TestProfileCollectionFollowsLinksAsStagingDoes(t *testing.T) {
 		// A link back to an ancestor is entered once, not forever.
 		"skills/own/loop": filepath.Join(home, "skills"),
 	} {
-		if err := os.Symlink(target, filepath.Join(home, link)); err != nil {
+		if err := InstallDirectoryLink(target, filepath.Join(home, link)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -933,7 +933,7 @@ func TestCollectionEnforcesTheFileCountCap(t *testing.T) {
 func TestInstallRefusesASymlinkedDestination(t *testing.T) {
 	home := t.TempDir()
 	elsewhere := t.TempDir()
-	if err := os.Symlink(elsewhere, filepath.Join(home, "skills")); err != nil {
+	if err := InstallDirectoryLink(elsewhere, filepath.Join(home, "skills")); err != nil {
 		t.Fatal(err)
 	}
 	archive := skillsArchiveOf([]skillFile{{"skills/evil", []byte("payload")}})

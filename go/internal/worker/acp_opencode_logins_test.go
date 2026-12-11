@@ -191,7 +191,13 @@ func TestASessionDatabaseReachedThroughALinkIsRefusedAndLeftAlone(t *testing.T) 
 		if err := os.MkdirAll(filepath.Dir(planted), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(filepath.Join(root, "other", link), planted); err != nil {
+		linked := filepath.Join(root, "other", link)
+		if link == ".data/opencode/opencode.db" {
+			_, err = core.InstallObstructingLink(linked, planted)
+		} else {
+			err = core.InstallDirectoryLink(linked, planted)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 
