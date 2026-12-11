@@ -481,17 +481,16 @@ func (i TurnControlIntent) escapeHint() string {
 	panic(fmt.Sprintf("unclassified TurnControlIntent %d", i))
 }
 
-// failureNotice says the turn control failed, in the language of l: the
-// steering dialog shows it in the reader's, the conversation notice that the
-// transcript stores in English.
-func (i TurnControlIntent) failureNotice(l l10n.Localizer, err string) string {
+// failureMessage says the turn control failed: the steering dialog words it
+// for this reader, and the conversation notice stores it for every reader.
+func (i TurnControlIntent) failureMessage(err string) l10n.Message {
 	switch i {
 	case TurnControlIntentCancel:
-		return l.F("Cancellation failed: %s", err)
+		return noticeMessage("Cancellation failed: %s", err)
 	case TurnControlIntentSteer:
-		return l.F("Steering request failed: %s", err)
+		return noticeMessage("Steering request failed: %s", err)
 	case TurnControlIntentApplyQueued:
-		return l.F("Applying queued input failed: %s", err)
+		return noticeMessage("Applying queued input failed: %s", err)
 	}
 	panic(fmt.Sprintf("unclassified TurnControlIntent %d", i))
 }
@@ -572,15 +571,6 @@ func (k *SubmissionKind) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	return fmt.Errorf("unknown variant `%s`, expected `Prompt` or `Shell`", name)
-}
-
-// notSentHeadline is the start of the conversation notice for a submit the
-// relay refused.
-func (k SubmissionKind) notSentHeadline() string {
-	if k == SubmissionKindShell {
-		return "Shell command was not sent"
-	}
-	return "Prompt was not sent"
 }
 
 // PlanReviewFollowup is what a plan-review answer still has to do once the

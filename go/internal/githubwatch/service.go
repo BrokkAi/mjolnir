@@ -680,7 +680,7 @@ func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot Gi
 				if isGithubEventsDisabled(err) {
 					return err
 				}
-				slog.Warn("GitHub tool scan failed", "session", actor.ID, "error", err.Error())
+				slog.Warn("GitHub tool scan failed", "session_id", actor.ID, "error", err.Error())
 			}
 		}
 		for id := range scannedAboveCursor {

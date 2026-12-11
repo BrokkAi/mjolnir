@@ -49,15 +49,15 @@ func (r *RuntimeState) sessionTerminalRelay(ctx context.Context, sessionID strin
 		return controller.Controller{Config: held.Config, State: held.State}
 	})
 	if !current.State.Sessions.ContainsKey(sessionID) {
-		return nil, server.ApiFailureNotFound("no session " + sessionID)
+		return nil, server.ApiFailureNotFoundf("no session %s", sessionID)
 	}
 	spec, err := current.ReconnectCommand(sessionID)
 	if err != nil {
-		return nil, server.ApiFailureConflict("this session has no running worker to open a terminal in: " + errorChainText(err))
+		return nil, server.ApiFailureConflictf("this session has no running worker to open a terminal in: %s", errorChainText(err))
 	}
 	relay, err := sessionruntime.ConnectRelayClient(ctx, &spec, sessionID)
 	if err != nil {
-		return nil, server.ApiFailureUnavailable("could not reach the session's worker: " + errorChainText(err))
+		return nil, server.ApiFailureUnavailablef("could not reach the session's worker: %s", errorChainText(err))
 	}
 	if !core.RelayRequestSupportedAt(core.RelayRequestSessionTerminal{}, relay.ProtocolVersion()) {
 		relay.Close()
@@ -72,13 +72,13 @@ func sessionTerminalFailure(err error) error {
 	var rejected *sessionruntime.RelayRejected
 	switch {
 	case errors.Is(err, sessionruntime.ErrSessionTerminalUnsupported):
-		return server.ApiFailureConflict("This session's worker was started by an older Mjolnir, which has no terminal. " +
+		return server.ApiFailureConflictf("This session's worker was started by an older Mjolnir, which has no terminal. " +
 			"It is replaced with the current build by itself the next time the session is idle; open the terminal again then.")
 	case errors.As(err, &rejected):
 		// The worker answered: the shell has ended, or none may start now.
 		return server.NewApiFailure(http.StatusGone, rejected.Err.Message)
 	}
-	return server.ApiFailureUnavailable("the session's worker did not answer: " + errorChainText(err))
+	return server.ApiFailureUnavailablef("the session's worker did not answer: %s", errorChainText(err))
 }
 
 // sessionTerminalLinkAcquire is the input link of a terminal, registered for

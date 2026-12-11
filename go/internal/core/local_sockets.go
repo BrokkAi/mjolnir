@@ -178,6 +178,11 @@ func (l *LocalListener) AcceptPending() (*LocalPendingConn, error) {
 // Close stops listening. It does not remove the socket file; the guard does.
 func (l *LocalListener) Close() error { return l.inner.Close() }
 
+// SetDeadline bounds the next accept on the underlying local listener.
+func (l *LocalListener) SetDeadline(deadline time.Time) error {
+	return l.inner.(interface{ SetDeadline(time.Time) error }).SetDeadline(deadline)
+}
+
 // Addr is the address the listener accepts on.
 func (l *LocalListener) Addr() net.Addr { return l.inner.Addr() }
 

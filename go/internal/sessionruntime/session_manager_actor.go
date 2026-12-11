@@ -1828,7 +1828,7 @@ func (a *sessionActor) handleSyncCommand(command ActorCommandSync) {
 
 func (a *sessionActor) handleReviewer(command ActorCommandReviewer) {
 	id := a.target.SessionID
-	slog.Info("review actor queue completed", "session_id", id, "elapsed_ms", time.Since(command.QueuedAt).Milliseconds())
+	slog.Debug("review actor queue completed", "session_id", id, "elapsed_ms", time.Since(command.QueuedAt).Milliseconds())
 	if a.lifecycle.IsLeased() || MoveOwnsSession(id) {
 		// A lifecycle operation owns the connection, and a reviewer action
 		// is not worth deferring: the user is waiting on its answer now.
@@ -1864,7 +1864,7 @@ func (a *sessionActor) handleReviewer(command ActorCommandReviewer) {
 			// The previous operation of this role ends by dropping its sender.
 			_, _ = previous.Recv(operation)
 		}
-		slog.Info("review role queue completed", "session_id", target.SessionID, "elapsed_ms", time.Since(queuedAt).Milliseconds())
+		slog.Debug("review role queue completed", "session_id", target.SessionID, "elapsed_ms", time.Since(queuedAt).Milliseconds())
 		RunReviewerOperation(operation, target, command.Role, command.Action, command.Reply, cached)
 		return struct{}{}
 	})
@@ -1900,7 +1900,7 @@ func (a *sessionActor) relayOperation(operation string, failed string, receiverC
 	if a.lifecycle.IsLeased() {
 		slog.Debug("rejecting a relay operation while session is leased", "session_id", id, "operation", operation)
 		if !reply.Send(errors.New(reservedForLifecycle)) {
-			slog.Debug(operation+" rejection receiver was already closed", "session_id", id, "operation", operation)
+			slog.Debug("relay operation rejection receiver was already closed", "session_id", id, "operation", operation)
 		}
 		return
 	}
@@ -1920,11 +1920,11 @@ func (a *sessionActor) relayOperation(operation string, failed string, receiverC
 		a.dropConnection()
 	}
 	if err != nil {
-		slog.Warn(failed, "session_id", id, "operation", operation, "error", err)
+		slog.Warn("relay operation failed", "detail", failed, "session_id", id, "operation", operation, "error", err)
 		err = errors.New(err.Error())
 	}
 	if !reply.Send(err) {
-		slog.Debug(receiverClosed, "session_id", id, "operation", operation)
+		slog.Debug("relay operation result receiver was already closed", "detail", receiverClosed, "session_id", id, "operation", operation)
 	}
 }
 
@@ -2001,7 +2001,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	if !normal && !a.lifecycle.IsLeased() && !a.reviewerTasks.IsEmpty() {
 		var refusal error = SessionNotIdle{}
 		if idleSuspend {
-			refusal = core.RefusalPrecondition("cannot suspend: session has a review in progress; retry later or pass --interrupt")
+			refusal = core.RefusalPreconditionf("cannot suspend: session has a review in progress; retry later or pass --interrupt")
 		}
 		if !reply.Send(async.Result[*ManagedSessionLease]{Err: refusal}) {
 			slog.Debug("idle lease requester disconnected", "session_id", id)
@@ -2048,7 +2048,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	}
 	if idleSuspend {
 		if a.connection.ProtocolVersion() < core.RelayAtomicSuspendProtocol {
-			reply.Send(async.Result[*ManagedSessionLease]{Err: core.RefusalPrecondition("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt")})
+			reply.Send(async.Result[*ManagedSessionLease]{Err: core.RefusalPreconditionf("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt")})
 			return
 		}
 		_, busy, err := a.connection.ReserveSuspendIdle(a.ctx, suspend.CommandID)
@@ -2058,7 +2058,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 			reply.Send(async.Result[*ManagedSessionLease]{Err: err})
 			return
 		case busy != nil:
-			reply.Send(async.Result[*ManagedSessionLease]{Err: core.RefusalPrecondition(fmt.Sprintf("cannot suspend: %s; retry later or pass --interrupt", busy))})
+			reply.Send(async.Result[*ManagedSessionLease]{Err: core.RefusalPreconditionf("cannot suspend: %s; retry later or pass --interrupt", busy)})
 			return
 		}
 		held, failure := a.holdIdleSuspend(reply, suspend.CommandID)
@@ -2403,7 +2403,7 @@ func (a *sessionActor) holdIdleSuspend(reply *async.OneshotSender[async.Result[*
 		case err != nil:
 			return false, err
 		case busy != nil:
-			return false, core.RefusalPrecondition(fmt.Sprintf("cannot suspend: %s; retry later or pass --interrupt", busy))
+			return false, core.RefusalPreconditionf("cannot suspend: %s; retry later or pass --interrupt", busy)
 		case ready:
 			return true, nil
 		}
@@ -2924,10 +2924,10 @@ func RunReviewerOperation(ctx context.Context, target sessiontypes.RelaySessionT
 			}
 			relay = connected
 		}
-		slog.Info("review connection ready", "session_id", target.SessionID, "elapsed_ms", time.Since(started).Milliseconds())
+		slog.Debug("review connection ready", "session_id", target.SessionID, "elapsed_ms", time.Since(started).Milliseconds())
 		started = time.Now()
 		outcome, err := DriveReviewer(runContext, relay, role, action)
-		slog.Info("review worker request completed", "session_id", target.SessionID, "operation", operation,
+		slog.Debug("review worker request completed", "session_id", target.SessionID, "operation", operation,
 			"elapsed_ms", time.Since(started).Milliseconds(), "success", err == nil)
 		if err == nil || IsFinalRejection(err) {
 			cached.client = relay

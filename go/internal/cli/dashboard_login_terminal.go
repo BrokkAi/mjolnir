@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -72,7 +73,7 @@ func loginTerminalConnection(ctx context.Context, profile string, cols uint16, r
 		case updates <- update:
 			return nil
 		case <-runCtx.Done():
-			return fmt.Errorf("login pane closed: %w", runCtx.Err())
+			return fmt.Errorf("login pane closed: %w", runCtx.Err()) //l10n:ignore the pane is closed, so nobody reads it
 		}
 	}
 	if err := send(loginTerminalUpdateReady{}); err != nil {
@@ -160,7 +161,7 @@ const (
 func startActiveLogin(profile string, generation uint64) (*activeLogin, error) {
 	width, height, err := loginPaneScreenSize()
 	if err != nil {
-		return nil, fmt.Errorf("read login pane size: %w", err)
+		return nil, l10n.Errorf("read login pane size: %w", err)
 	}
 	cols, rows := tui.LoginPaneTerminalSize(width, height)
 	input := async.NewUnbounded[client.TerminalInput]()
@@ -189,13 +190,13 @@ func startActiveLogin(profile string, generation uint64) (*activeLogin, error) {
 		var failure string
 		switch {
 		case joinErr != nil:
-			failure = fmt.Sprintf("login connection task failed: %v", joinErr)
+			failure = l10n.F("login connection task failed: %v", joinErr)
 		case connectionErr != nil:
 			failure = connectionErr.Error()
 		default:
 			return struct{}{}
 		}
-		message := "The daemon connection ended during login or harness preparation; retry Login. " + failure
+		message := l10n.F("The daemon connection ended during login or harness preparation; retry Login. %s", failure)
 		select {
 		case updates <- loginTerminalUpdateFailed{message: message}:
 		case <-ctx.Done():
@@ -232,7 +233,7 @@ func (l *activeLogin) send(input client.TerminalInput) {
 	if err := l.input.Send(input); err != nil {
 		// Completion belongs to the connection owner. Its terminal result
 		// may already be queued; input cannot invent a competing result.
-		slog.Debug("login input closed; awaiting connection result", "profile", l.profile)
+		slog.Debug("login input closed; awaiting connection result", "profile_id", l.profile)
 	}
 }
 
@@ -242,7 +243,7 @@ func (l *activeLogin) accept(update loginTerminalUpdate) *loginResult {
 	var result loginResult
 	switch update := update.(type) {
 	case loginTerminalUpdateReady:
-		l.pane.Status("Sign in on the daemon. Browser localhost callbacks may need that computer.")
+		l.pane.Status(l10n.T("Sign in on the daemon. Browser localhost callbacks may need that computer."))
 		return nil
 	case loginTerminalUpdateFrame:
 		switch output := update.output.(type) {
@@ -253,7 +254,7 @@ func (l *activeLogin) accept(update loginTerminalUpdate) *loginResult {
 			return nil
 		case client.TerminalOutputExited:
 			if output.Code != 0 {
-				result.err = fmt.Errorf("Login exited with code %d.", output.Code)
+				result.err = l10n.Errorf("Login exited with code %d.", output.Code)
 			}
 		case client.TerminalOutputFailed:
 			result.err = errors.New(output.Message)
@@ -261,12 +262,12 @@ func (l *activeLogin) accept(update loginTerminalUpdate) *loginResult {
 	case loginTerminalUpdateFailed:
 		result.err = errors.New(update.message)
 	case nil:
-		result.err = errors.New("The daemon connection ended during login or harness preparation; retry Login.")
+		result.err = l10n.Errorf("The daemon connection ended during login or harness preparation; retry Login.")
 	}
 	if result.err == nil {
-		l.pane.Status("Signed in. Enter returns to Settings.")
+		l.pane.Status(l10n.T("Signed in. Enter returns to Settings."))
 	} else {
-		l.pane.Status(result.err.Error() + " Enter returns to Settings.")
+		l.pane.Status(l10n.F("%s Enter returns to Settings.", result.err.Error()))
 	}
 	completed := result
 	l.completed = &completed

@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"time"
 
@@ -182,12 +181,10 @@ func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
 	owner := newWorkerRootOwner(root, core.NewFileLock(file))
 	// Legacy workers do not hold worker.lock. Never take their files away
 	// during the first upgrade to a worker that enforces root ownership.
-	if runtime.GOOS != "windows" {
-		if conn, err := core.ConnectUnixStream(filepath.Join(root, "control.sock")); err == nil {
-			conn.Close()
-			owner.Release()
-			return nil, fmt.Errorf("a worker is already running at %s", root)
-		}
+	if conn, err := core.ConnectLocalStream(filepath.Join(root, "control.sock")); err == nil {
+		conn.Close()
+		owner.Release()
+		return nil, fmt.Errorf("a worker is already running at %s", root)
 	}
 	return owner, nil
 }

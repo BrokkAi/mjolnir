@@ -536,8 +536,8 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 		return nil, err
 	}
 	if !core.SameIdentity(existingTarget, &original, existingWake, targetSessionID, &event, wake) {
-		return nil, core.RefusalPrecondition(fmt.Sprintf(
-			"mailbox event key %s already names a different session, body, or wake value", core.RustDebugString(eventKey)))
+		return nil, core.RefusalPreconditionf(
+			"mailbox event key %s already names a different session, body, or wake value", core.RustDebugString(eventKey))
 	}
 	existingFail := existingFailure
 	if peerRequestID != nil || core.IsSubagentFinishedKey(eventKey) {

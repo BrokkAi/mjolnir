@@ -840,7 +840,7 @@ func renderWebDialog(frame *chat.Frame, area uv.Rectangle, dialog *WebDialog, su
 		innerWidth = 60
 		lines = append(lines,
 			chat.StyledLine(l10n.T("Stop this Mjolnir server?"), dialogsWarningStyle()),
-			chat.RawLine(fmt.Sprintf("%s · PID %d", process.Name, process.Pid)),
+			chat.RawLine(fmt.Sprintf("%s · PID %d", process.Name, process.Pid)), //l10n:ignore a process name and its PID: PID is written the same everywhere
 			chat.RawLine(process.Executable),
 			chat.RawLine(""),
 			chat.RawLine(l10n.T("Other viewers and dashboards using that server will be disconnected. Mjolnir will request a graceful stop, then retry this port.")),

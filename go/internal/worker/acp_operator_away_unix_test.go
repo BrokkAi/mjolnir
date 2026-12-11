@@ -1,6 +1,6 @@
 // Port of mj-worker/src/acp/operator_away.rs: its #[cfg(unix)] test.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

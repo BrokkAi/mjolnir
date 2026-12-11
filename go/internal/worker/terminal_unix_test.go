@@ -1,6 +1,6 @@
 // Port of the `cfg(unix)` tests of mj-worker/src/terminal.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

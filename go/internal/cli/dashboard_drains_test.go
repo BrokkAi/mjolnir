@@ -3,10 +3,13 @@
 package cli
 
 import (
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
@@ -142,5 +145,73 @@ func TestDelayedLifecycleCallbackCannotRemoveANewerOperation(t *testing.T) {
 	}
 	if len(operations) != 0 {
 		t.Fatalf("operations %v, want none", operations)
+	}
+}
+
+func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, noticeSession string
+		wantExplanation     bool
+	}{
+		{"same session", "created", true},
+		{"different session", "other", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := core.NewStateState()
+			config := core.DefaultConfig()
+			dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+			watch := async.NewWatchCell([]wiretypes.RuntimeNotice{})
+			feed := daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))
+			c := dashboardContext{
+				dashboard:      dashboard,
+				controller:     controller.Controller{Config: config, State: state},
+				runtimeNotices: feed,
+			}
+			explanation := "Profile unavailable; selected another profile"
+			watch.SendReplace([]wiretypes.RuntimeNotice{{ID: 1, SessionID: tc.noticeSession, Text: explanation}})
+			c.drainRuntimeNotices()
+			if got := drainsTestNotice(dashboard); got == nil || !strings.Contains(*got, explanation) {
+				t.Fatalf("drained notice %v does not contain explanation", drainsTestDescribe(got))
+			}
+			retry := tui.DashboardActionCreateSession{ProviderOfProfile: "source-profile"}
+			c.applyCreateSessionUpdate(dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
+				retryLaunch: retry,
+				session:     lifecycleSession("created", "workspace", core.SessionStateProvisioning),
+				cancelled:   new(atomic.Bool),
+			}})
+			got := drainsTestNotice(dashboard)
+			if got == nil || !strings.Contains(*got, "Launching") || strings.Contains(*got, "Choosing a profile from") || strings.Contains(*got, explanation) != tc.wantExplanation {
+				t.Fatalf("registered notice %v, want Launching without pre-registration copy suffix and explanation=%t", drainsTestDescribe(got), tc.wantExplanation)
+			}
+			if tc.wantExplanation && !strings.HasPrefix(*got, explanation) {
+				t.Fatalf("registered notice %q should lead with explanation", *got)
+			}
+			c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{update: dashboardLifecycleUpdate{
+				sessionID: "created", success: daemonfeed.LifecycleSuccessCreated{},
+			}}})
+			got = drainsTestNotice(dashboard)
+			if got == nil || !strings.Contains(*got, "is ready") || strings.Contains(*got, explanation) != tc.wantExplanation {
+				t.Fatalf("ready notice %v, want explanation=%t", drainsTestDescribe(got), tc.wantExplanation)
+			}
+			if tc.wantExplanation && !strings.HasPrefix(*got, explanation) {
+				t.Fatalf("ready notice %q should lead with explanation", *got)
+			}
+		})
+	}
+}
+
+func TestDashboardCreateRequestRemembersOnlyOrdinaryLaunches(t *testing.T) {
+	for _, source := range []string{"", "source"} {
+		action := tui.DashboardActionCreateSession{ProviderOfProfile: source, OracleChoice: &core.SubagentChoice{Model: "oracle-model"}}
+		req := dashboardCreateRequest(action)
+		if req.RememberLaunchChoices != (source == "") {
+			t.Fatalf("source %q: remember=%t", source, req.RememberLaunchChoices)
+		}
+		if source != "" && (req.ProviderOfProfile == nil || *req.ProviderOfProfile != source) {
+			t.Fatalf("source: %+v", req.ProviderOfProfile)
+		}
+		if req.OracleChoice == nil || req.OracleChoice.Model != "oracle-model" {
+			t.Fatalf("oracle choice: %+v", req.OracleChoice)
+		}
 	}
 }

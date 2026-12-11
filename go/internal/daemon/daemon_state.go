@@ -1791,7 +1791,7 @@ func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, grou
 		}
 	}
 	slog.Warn("session startup failed", "session_id", sessionID, "reason", reason)
-	r.pushNotice(sessionID, fmt.Sprintf("Session startup failed: %s", reason))
+	r.pushNoticef(sessionID, "Session startup failed: %s", reason)
 	return true, nil
 }
 
@@ -1815,7 +1815,7 @@ func (r *RuntimeState) returnStartupPromptToDraft(ctx context.Context, sessionID
 		return err
 	}
 	r.publishRevision()
-	r.pushNotice(sessionID, fmt.Sprintf("A queued prompt was refused and returned to your draft: %s", reason))
+	r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", reason)
 	return nil
 }
 
@@ -1839,7 +1839,7 @@ func (r *RuntimeState) failStartupQueue(ctx context.Context, sessionID string, r
 	if !changed {
 		return
 	}
-	r.pushNotice(sessionID, fmt.Sprintf("Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason))
+	r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason)
 	slog.Warn("durable startup delivery paused", "session_id", sessionID, "reason", reason)
 }
 

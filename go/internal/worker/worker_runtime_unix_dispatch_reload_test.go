@@ -1,7 +1,7 @@
 // Port of the staged_reload_tests and reload_boot_tests modules of
 // mj-worker/src/worker_runtime/unix/dispatch.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

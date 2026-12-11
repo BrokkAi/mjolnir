@@ -1,6 +1,6 @@
 // Port of the tests of mj-worker/src/worker_runtime/unix/requests.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

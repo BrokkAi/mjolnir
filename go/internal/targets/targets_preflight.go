@@ -213,7 +213,7 @@ func EnsureAppleContainerRuntime(ssh *core.SshTarget, executor core.CommandExecu
 	backoff := time.Millisecond
 	for {
 		if executor.CancellationRequested() {
-			return 0, errors.New("operation cancelled while waiting to check Apple container runtime")
+			return 0, fmt.Errorf("%w while waiting to check Apple container runtime", core.ErrOperationCancelled)
 		}
 		if gate.TryLock() {
 			break
@@ -223,7 +223,7 @@ func EnsureAppleContainerRuntime(ssh *core.SshTarget, executor core.CommandExecu
 	}
 	defer gate.Unlock()
 	if executor.CancellationRequested() {
-		return 0, errors.New("operation cancelled while checking Apple container runtime")
+		return 0, fmt.Errorf("%w while checking Apple container runtime", core.ErrOperationCancelled)
 	}
 
 	status, err := AppleContainerRuntimeStatus(ssh, executor)

@@ -73,7 +73,7 @@ func imagesFollow(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, ApiFailureBadRequest(err.Error())
 	}
 	if result == nil {
-		return nil, ApiFailureNotFound("unknown image operation; its daemon may have been replaced")
+		return nil, ApiFailureNotFoundf("unknown image operation; its daemon may have been replaced")
 	}
 	return JSONResponse(http.StatusOK, result), nil
 }
@@ -83,5 +83,5 @@ func imagesCancel(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if state.imageBuilds.Cancel(r.PathValue("id")) {
 		return StatusResponse(http.StatusNoContent), nil
 	}
-	return nil, newApiError(http.StatusNotFound, "unknown image operation")
+	return nil, newApiErrorf(http.StatusNotFound, "unknown image operation")
 }

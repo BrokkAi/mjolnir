@@ -1,7 +1,7 @@
 // Port of the tests in mj-worker/src/worker_runtime/reload_commit.rs
 // (`#[cfg(all(test, unix))]`).
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

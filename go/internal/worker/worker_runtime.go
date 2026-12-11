@@ -23,14 +23,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// supportsWorkerIntegrations is whether the worker serves its utility,
-// sub-agent and project-history integrations: Unix workers only.
-func supportsWorkerIntegrations() bool {
+// workerIntegrationRegistrationsReady gates worker endpoints and registrations.
+// Milestone 2 removes it once staging uses <worker-root>\hel.exe and Windows paths.
+func workerIntegrationRegistrationsReady() bool {
 	return runtime.GOOS != "windows"
 }
 
@@ -596,66 +597,133 @@ func workerRuntimeDecodeStrict(data []byte, v any, required ...string) error {
 	return nil
 }
 
-// workerRuntimePathComponents is Rust's `Path::components` on Unix, as
-// text: the root, then each component, with repeated separators and interior
-// `.` dropped and a leading `.` kept.
+// workerRuntimePathComponents follows native path component rules without resolving parents.
 func workerRuntimePathComponents(path string) []string {
-	var components []string
-	if strings.HasPrefix(path, "/") {
-		components = append(components, "/")
+	if path == "" {
+		return nil
 	}
-	for index, part := range strings.Split(path, "/") {
-		if part == "" || (part == "." && index > 0) {
+	volume := path[:len(filepath.VolumeName(path))]
+	rest := path[len(volume):]
+	var components []string
+	if volume != "" {
+		components = append(components, volume)
+	}
+	rooted := len(rest) > 0 && os.IsPathSeparator(rest[0])
+	// Non-disk Windows prefixes (UNC, verbatim and device) imply a root.
+	if runtime.GOOS == "windows" && volume != "" && !(len(volume) == 2 && volume[1] == ':') {
+		rooted = true
+	}
+	if rooted {
+		components = append(components, string(filepath.Separator))
+	}
+	start := 0
+	for i := 0; i <= len(rest); i++ {
+		if i < len(rest) && !os.IsPathSeparator(rest[i]) {
 			continue
 		}
-		components = append(components, part)
+		part := rest[start:i]
+		if part != "" && (part != "." || (start == 0 && !rooted)) {
+			components = append(components, part)
+		}
+		start = i + 1
 	}
 	return components
 }
 
-// workerRuntimePathParent is Rust's `Path::parent`: the path without its
-// last component, absent for a root or an empty path.
-func workerRuntimePathParent(path string) (string, bool) {
-	components := workerRuntimePathComponents(path)
-	if len(components) == 0 || (len(components) == 1 && components[0] == "/") {
-		return "", false
+// workerRuntimePathText joins native components without introducing a separator
+// between a drive-relative volume and its first component.
+func workerRuntimePathText(parts []string) string {
+	if len(parts) == 0 {
+		return ""
 	}
-	components = components[:len(components)-1]
-	if len(components) > 0 && components[0] == "/" {
-		return "/" + strings.Join(components[1:], "/"), true
+	var result string
+	for _, part := range parts {
+		if result == "" {
+			result = part
+			continue
+		}
+		if part == string(filepath.Separator) {
+			result += part
+			continue
+		}
+		if !os.IsPathSeparator(result[len(result)-1]) && !(runtime.GOOS == "windows" && len(filepath.VolumeName(result)) == len(result)) {
+			result += string(filepath.Separator)
+		}
+		result += part
 	}
-	return strings.Join(components, "/"), true
+	return result
 }
 
-// workerRuntimeFileName is Rust's `Path::file_name`: the last component
-// when it is a name, absent for a root, `.` or `..`.
-func workerRuntimeFileName(path string) (string, bool) {
-	components := workerRuntimePathComponents(path)
-	if len(components) == 0 {
+func workerRuntimePathParent(path string) (string, bool) {
+	parts := workerRuntimePathComponents(path)
+	if len(parts) == 0 {
 		return "", false
 	}
-	last := components[len(components)-1]
-	if last == "/" || last == "." || last == ".." {
+	if len(parts) == 1 && (parts[0] == string(filepath.Separator) || (runtime.GOOS == "windows" && len(filepath.VolumeName(parts[0])) == len(parts[0]))) {
+		return "", false
+	}
+	if len(parts) == 2 && runtime.GOOS == "windows" && len(filepath.VolumeName(parts[0])) == len(parts[0]) && parts[1] == string(filepath.Separator) {
+		return "", false
+	}
+	return workerRuntimePathText(parts[:len(parts)-1]), true
+}
+
+func workerRuntimeFileName(path string) (string, bool) {
+	parts := workerRuntimePathComponents(path)
+	if len(parts) == 0 {
+		return "", false
+	}
+	last := parts[len(parts)-1]
+	if last == "." || last == ".." || last == string(filepath.Separator) || (runtime.GOOS == "windows" && len(parts) == 1 && len(filepath.VolumeName(last)) == len(last)) {
 		return "", false
 	}
 	return last, true
 }
 
-// workerRuntimeStripPrefix is Rust's `Path::strip_prefix`: path relative to
-// base when base's components lead path's, compared by component.
-func workerRuntimeStripPrefix(path, base string) (string, bool) {
-	components := workerRuntimePathComponents(path)
-	prefix := workerRuntimePathComponents(base)
-	if len(prefix) > len(components) || !slices.Equal(components[:len(prefix)], prefix) {
-		return "", false
+// workerRuntimeComponentCompare folds only a Windows volume; ordinary
+// components are exact so authorization cannot cross case-sensitive siblings.
+func workerRuntimeComponentCompare(a, b string, index int) int {
+	if runtime.GOOS == "windows" && index == 0 && len(a) > 0 && len(b) > 0 && len(filepath.VolumeName(a)) == len(a) && len(filepath.VolumeName(b)) == len(b) {
+		fold := func(value string) string {
+			return strings.Map(func(r rune) rune {
+				minimum := r
+				for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+					if next < minimum {
+						minimum = next
+					}
+				}
+				return minimum
+			}, filepath.FromSlash(value))
+		}
+		a, b = fold(a), fold(b)
 	}
-	return strings.Join(components[len(prefix):], "/"), true
+	return strings.Compare(a, b)
 }
 
-// workerRuntimePathEqual is Rust's `Path` equality, which compares
-// components: `/a/b/` equals `/a//b`, and `a/./b` equals `a/b`.
+func workerRuntimeStripPrefix(path, base string) (string, bool) {
+	parts, prefix := workerRuntimePathComponents(path), workerRuntimePathComponents(base)
+	if len(prefix) > len(parts) {
+		return "", false
+	}
+	for i := range prefix {
+		if workerRuntimeComponentCompare(parts[i], prefix[i], i) != 0 {
+			return "", false
+		}
+	}
+	return workerRuntimePathText(parts[len(prefix):]), true
+}
+
 func workerRuntimePathEqual(a, b string) bool {
-	return slices.Equal(workerRuntimePathComponents(a), workerRuntimePathComponents(b))
+	parts, other := workerRuntimePathComponents(a), workerRuntimePathComponents(b)
+	if len(parts) != len(other) {
+		return false
+	}
+	for i := range parts {
+		if workerRuntimeComponentCompare(parts[i], other[i], i) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // preparationGate admits one harness preparation at a time and names the

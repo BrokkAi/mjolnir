@@ -6,7 +6,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -686,7 +685,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 			return notice
 		}()
 		if notice != nil {
-			p.state.pushNotice("", fmt.Sprintf("Profile %s: %s", request.ProfileID, *notice))
+			p.state.pushNoticef("", "Profile %s: %s", request.ProfileID, *notice)
 		}
 		if update.LoginChanged {
 			p.state.mailboxWake.wakeUnchecked()

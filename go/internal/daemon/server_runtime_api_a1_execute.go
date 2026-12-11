@@ -176,7 +176,7 @@ func resolveFetchTarget(ctx context.Context, requestedID string) (string, error)
 			return "", err
 		}
 		if relation != nil && relation.Kind.IsHiddenFromAgents() {
-			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+			return "", core.RefusalUnusablef("target session %s does not exist or was destroyed", requestedID)
 		}
 		return targetID, nil
 	})

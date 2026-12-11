@@ -447,11 +447,11 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if template.SSHHostOS().IsWindows() {
 		// The only checkout a Windows session has is the selected one.
 		if session.CreateManagedWorktree != nil && *session.CreateManagedWorktree {
-			return preparedManagedCheckout{}, false, core.RefusalUnusable(
+			return preparedManagedCheckout{}, false, core.RefusalUnusablef(
 				"a managed clone is not yet supported on Windows targets (#1791)")
 		}
 		if session.LaunchBranch != nil || session.LaunchBase != nil {
-			return preparedManagedCheckout{}, false, core.RefusalUnusable(
+			return preparedManagedCheckout{}, false, core.RefusalUnusablef(
 				"`branch` and `base` need a managed clone, which a Windows target does not yet support (#1791)")
 		}
 		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {

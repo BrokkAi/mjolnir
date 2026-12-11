@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
@@ -159,7 +160,7 @@ func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, scree
 	if goStart == nil {
 		launch, err := core.SpawnBlocking(launchRepositoryTopLevel).Join(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("find the repository mj was started in: %w", err)
+			return nil, l10n.Errorf("find the repository mj was started in: %w", err)
 		}
 		c.dashboard.SetLaunchProjectDirectory(launch)
 	}
@@ -173,7 +174,7 @@ func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, scree
 			return savedModes{modes: modes, err: err}
 		}).Join(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("load project workspace settings task failed: %w", err)
+			return nil, l10n.Errorf("load project workspace settings task failed: %w", err)
 		}
 		if saved.err != nil {
 			return nil, saved.err
@@ -210,10 +211,10 @@ func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, scree
 	hints := newPendingHints(seenHintsLoad())
 	prefix := c.dashboard.Keybinds().PrefixLabel()
 	if multiplexer, ok := multiplexerName(); ok && prefix == core.DefaultPrefix {
-		hints.queue(hintPrefixCollision, fmt.Sprintf(
+		hints.queue(hintPrefixCollision, l10n.F(
 			"%s is %s's prefix too: press it twice, or set [keys] prefix.", prefix, multiplexer))
 	}
-	hints.queue(hintPrefixKeys, fmt.Sprintf("Press %s ? for every key and %s : for every command.", prefix, prefix))
+	hints.queue(hintPrefixKeys, l10n.F("Press %s ? for every key and %s : for every command.", prefix, prefix))
 	// The first clock tick is a period away rather than immediate, and a
 	// tick that was gated off does not fire a burst to catch up when it
 	// comes back: a Ticker keeps at most one.
@@ -334,7 +335,7 @@ loop:
 				if ctx.Err() != nil {
 					return nil
 				}
-				return func() { armFailure = fmt.Errorf("pump the conversation terminals: %w", pumpErr) }
+				return func() { armFailure = l10n.Errorf("pump the conversation terminals: %w", pumpErr) }
 			}
 			return func() {
 				pacer.mark()
@@ -529,7 +530,7 @@ loop:
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			return nil, errors.New("a dashboard wait ended without a message while its context was live")
+			return nil, errors.New("a dashboard wait ended without a message while its context was live") //l10n:ignore internal invariant that never reaches a person
 		}
 		switch woke {
 		case wokeTermination:
@@ -656,7 +657,7 @@ loop:
 			case DaemonPresenceAttached:
 				showDaemonReattached(c.dashboard)
 				c.daemonRunningAgainSince = nil
-				if notice, ok := c.dashboard.Notice(); ok && notice == daemonRunningAgainNotice {
+				if notice, ok := c.dashboard.Notice(); ok && readsAs(notice, daemonRunningAgainNotice) {
 					since := time.Now()
 					c.daemonRunningAgainSince = &since
 				}
@@ -664,7 +665,7 @@ loop:
 				// The reason is already in the log. The notice bar is one
 				// line, so it carries the action instead.
 				slog.Warn("the Mjolnir daemon is not running", "reason", presence.Reason)
-				c.dashboard.SetFailureNotice(daemonUnavailableNotice)
+				c.dashboard.SetFailureNotice(l10n.T(daemonUnavailableNotice))
 			}
 		case wokeAutoAfk:
 			c.loopStalls.woke("auto_afk")
@@ -831,7 +832,7 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 		if openingCancelEvent(event, c.focusedPaneIsOpening(), c.dashboard.ModalOpen(), c.dashboard.NotificationFormOwnsKeyboard()) {
 			c.cancelChatOpen()
 			c.dashboard.FocusSessions()
-			c.dashboard.SetNotice("Session opening cancelled. Press Enter in Sessions to retry.")
+			c.dashboard.SetNotice(l10n.T("Session opening cancelled. Press Enter in Sessions to retry."))
 			return true, nil
 		}
 		// The prefix router runs here and nowhere else: this loop forwards
@@ -1030,7 +1031,7 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 		fmt.Fprintln(os.Stderr, c.draftSaveFailures[id])
 	}
 	for _, id := range sortedKeys(c.readReceipts.failures) {
-		fmt.Fprintf(os.Stderr, "Could not save read status for %s: %s\n", sessionNoticeName(&c.controller.State, id), c.readReceipts.failures[id])
+		fmt.Fprintln(os.Stderr, l10n.F("Could not save read status for %s: %s", sessionNoticeName(&c.controller.State, id), c.readReceipts.failures[id]))
 	}
 	// All final persistence shares one budget; independent saves run
 	// together.
@@ -1056,15 +1057,15 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 		var group sync.WaitGroup
 		for index, save := range []func() error{
 			func() error {
-				return finishShutdownSave("sidebar size", deadline, func(context.Context) error { return c.sidebarSizePersistence.finish() })
+				return finishShutdownSave(l10n.T("sidebar size"), deadline, func(context.Context) error { return c.sidebarSizePersistence.finish() })
 			},
 			func() error {
-				return finishShutdownSave("workspace pane sizes", deadline, func(context.Context) error { return c.paneSizePersistence.finish() })
+				return finishShutdownSave(l10n.T("workspace pane sizes"), deadline, func(context.Context) error { return c.paneSizePersistence.finish() })
 			},
 			func() error {
-				return finishShutdownSave("workspace layout", deadline, func(context.Context) error { return c.layoutPersistence.finish() })
+				return finishShutdownSave(l10n.T("workspace layout"), deadline, func(context.Context) error { return c.layoutPersistence.finish() })
 			},
-			func() error { return finishShutdownSave("last workspace", deadline, lastWorkspace) },
+			func() error { return finishShutdownSave(l10n.T("last workspace"), deadline, lastWorkspace) },
 		} {
 			group.Add(1)
 			go func() {
@@ -1082,7 +1083,7 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 			return nil
 		}
 		if err := shutdown.Shutdown(context.Background()); err != nil {
-			return fmt.Errorf("shut down dashboard session manager: %w", err)
+			return l10n.Errorf("shut down dashboard session manager: %w", err)
 		}
 		return nil
 	}

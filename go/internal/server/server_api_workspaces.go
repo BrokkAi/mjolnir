@@ -66,7 +66,9 @@ func createWorkspace(ctx context.Context, state *serverState, r *http.Request) (
 			}
 		}
 		if !listed {
-			return nil, ApiFailureBadRequest(reservedWorkspaceName)
+			// The store keeps the name `default` for the workspace that holds
+			// sessions from before workspaces.
+			return nil, ApiFailureBadRequestf("the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name")
 		}
 	}
 	return runAdmittedMutation(ctx, state, "workspace creation", func(ctx context.Context) (*Response, error) {
@@ -77,11 +79,6 @@ func createWorkspace(ctx context.Context, state *serverState, r *http.Request) (
 		return JSONResponse(http.StatusOK, CreateWorkspaceResponse{Workspace: workspace}), nil
 	})
 }
-
-// reservedWorkspaceName is why the name `default` cannot be used for a new
-// workspace: the store keeps it for the workspace that holds sessions from
-// before workspaces.
-const reservedWorkspaceName = "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name"
 
 // workspaceForNewSession is the workspace a new session belongs to.
 //
@@ -100,10 +97,9 @@ func workspaceForNewSession(ctx context.Context, backend SubagentBackend, reques
 	case 1:
 		return workspaces[0].ID, nil
 	case 0:
-		return "", ApiFailureConflict("this instance has no workspace yet. Create one with POST /api/v1/workspaces " +
-			"or `mj workspaces create NAME`, then name it in workspace_id")
+		return "", ApiFailureConflictf("this instance has no workspace yet. Create one with POST /api/v1/workspaces or `mj workspaces create NAME`, then name it in workspace_id")
 	}
-	return "", ApiFailureConflict("this instance holds more than one workspace. Supply workspace_id")
+	return "", ApiFailureConflictf("this instance holds more than one workspace. Supply workspace_id")
 }
 
 // renameWorkspace is `PATCH /api/v1/workspaces/{workspace_id}`. Extractors:
@@ -232,7 +228,7 @@ func recoverDraft(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, err
 	}
 	if draft == nil {
-		return nil, ApiFailureNotFound("no recoverable draft with that id")
+		return nil, ApiFailureNotFoundf("no recoverable draft with that id")
 	}
 	return JSONResponse(http.StatusOK, client.RecoveredDraft{
 		SessionID: draft.SessionID,

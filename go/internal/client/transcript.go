@@ -26,6 +26,7 @@ import (
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -617,6 +618,17 @@ func toolRawOnly(call *acp.ToolCall, outputs []core.TerminalOutputRecord) bool {
 	return true
 }
 
+// SystemLineText is a system line as this process's reader reads it: the
+// words it was recorded with, in the process's language, or the English text
+// it was stored with when it has none (a line recorded before the words were
+// kept, or by a worker that does not keep them).
+func SystemLineText(body *core.TranscriptBodySystem) string {
+	if body.Words == nil || body.Words.IsZero() {
+		return body.Text
+	}
+	return body.Words.In(l10n.Current())
+}
+
 func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord], frontier uint64, exactDiffstats *[]string) core.ChatEntry {
 	var entry core.ChatEntry
 	switch body := item.Body.(type) {
@@ -722,7 +734,7 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 	case core.TranscriptBodyPlanProposal:
 		entry = core.ChatEntryPlain(item.Position, core.ChatRolePlanProposal, body.Plan)
 	case core.TranscriptBodySystem:
-		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, body.Text)
+		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, SystemLineText(&body))
 	}
 	entry.Seq = ItemUpdateOrdinal(item, frontier)
 	recordedAt := item.CreatedAtMs
@@ -893,7 +905,14 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 			diffstats = append(diffstats, stat)
 		}
 	}
+	var words *l10n.Message
+	if item := entry.Source.Item; item != nil && entry.Role == core.ChatRoleSystem {
+		if system, ok := item.Body.(core.TranscriptBodySystem); ok && system.Words != nil && !system.Words.IsZero() {
+			words = system.Words
+		}
+	}
 	return BrowserTranscriptEntry{
+		Words:             words,
 		Disclosures:       disclosures,
 		CommandID:         commandID,
 		StableID:          stableID,

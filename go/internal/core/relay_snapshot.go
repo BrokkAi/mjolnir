@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"iter"
 	"maps"
 	"reflect"
@@ -168,6 +169,11 @@ func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 		return 26
 	case RelayCommandSeedAssessmentContext:
 		return Protocol
+	case RelayCommandRecordNotice:
+		if command.Words != nil {
+			return RelayNoticeWordsProtocol
+		}
+		return RelayMinProtocolVersion
 	case RelayCommandSetQuotaRecovery, RelayCommandResumeAfterQuota:
 		return 20
 	case RelayCommandContinueAuthorizedWork:
@@ -3082,6 +3088,18 @@ func (v RelayCommandAdvanceRecoveryFloor) MarshalJSON() ([]byte, error) {
 // its checkout, to the person reading the transcript.
 type RelayCommandRecordNotice struct {
 	Text string `json:"text"`
+	// Words is Text in pieces, for a reader to word in its own language. Only
+	// a worker of RelayNoticeWordsProtocol or later is sent it.
+	Words *l10n.Message `json:"words,omitempty"`
+}
+
+// RecordNoticeOf is the command that records words in a conversation: the
+// English text for an older worker and the log, and the words, which a worker
+// of RelayNoticeWordsProtocol or later keeps beside it so each reader words the
+// line in its own language. The relay client sends an older worker the text
+// alone.
+func RecordNoticeOf(words l10n.Message) RelayCommandRecordNotice {
+	return RelayCommandRecordNotice{Text: words.English(), Words: &words}
 }
 
 func (RelayCommandRecordNotice) isRelayCommand() {}
@@ -3754,6 +3772,10 @@ func (v RelayObservationTerminalOutput) MarshalJSON() ([]byte, error) {
 // something Hel did on purpose, so it reaches the transcript unadorned.
 type RelayObservationNotice struct {
 	Message string `json:"message"`
+	// Words is Message in pieces, when the command that recorded it carried
+	// them: a reader words the line in its own language. A reader that does
+	// not know the field shows Message.
+	Words *l10n.Message `json:"words,omitempty"`
 }
 
 func (RelayObservationNotice) isRelayObservation() {}

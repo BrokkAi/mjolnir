@@ -27,6 +27,24 @@ type TargetPlatform struct {
 
 // TargetPlatformParse reads `uname -sm` output (Rust: TargetPlatform::parse).
 func TargetPlatformParse(uname string) (TargetPlatform, error) {
+	// Windows SSH reports only the architecture, unlike uname.
+	windowsArch := ""
+	for _, line := range strings.Split(uname, "\n") {
+		if strings.TrimSpace(line) != "" {
+			windowsArch = strings.TrimSpace(line)
+		}
+	}
+	if windowsArch == "%PROCESSOR_ARCHITECTURE%" {
+		return TargetPlatform{}, errors.New(`The host is not Windows (set os = "posix"), or its OpenSSH default shell is not cmd.exe; remove DefaultShell under HKLM\SOFTWARE\OpenSSH with: reg delete HKLM\SOFTWARE\OpenSSH /v DefaultShell /f`)
+	}
+	switch strings.ToUpper(windowsArch) {
+	case "AMD64", "ARM64", "X86":
+		arch, err := NormalizeArchitecture(windowsArch)
+		if err != nil {
+			return TargetPlatform{}, fmt.Errorf("unsupported Windows platform response %s: %w", core.RustDebugString(uname), err)
+		}
+		return TargetPlatform{Os: TargetOsWindows, Architecture: arch}, nil
+	}
 	fields := strings.Fields(uname)
 	field := func(index int) (string, bool) {
 		if index < len(fields) {
@@ -76,20 +94,12 @@ func NormalizeArchitecture(architecture string) (string, error) {
 	}
 }
 
-// windowsPlatformScript reports `Windows <architecture>` for a host whose
-// OpenSSH default shell is `cmd.exe` (an unset `DefaultShell` is `cmd.exe`),
-// and fails for any other shell: every command line Mjolnir sends a Windows
-// host is `cmd.exe` syntax.
-const windowsPlatformScript = "try { $s = (Get-ItemProperty -LiteralPath 'HKLM:\\SOFTWARE\\OpenSSH' -Name DefaultShell).DefaultShell } catch { $s = '' }; " +
-	"if ($s -and -not $s.Trim().ToLowerInvariant().EndsWith('cmd.exe')) { [Console]::Error.WriteLine('the OpenSSH DefaultShell is ' + $s + ', but Mjolnir needs cmd.exe (the default); remove HKLM:\\SOFTWARE\\OpenSSH\\DefaultShell'); exit 1 }; " +
-	"[Console]::Out.Write('Windows ' + $env:PROCESSOR_ARCHITECTURE)"
-
 // SSHPlatformProbe is the platform probe for a host configured as ssh.Os.
 func SSHPlatformProbe(ssh *core.SshTarget) core.CommandSpec {
 	var command core.CommandSpec
 	switch ssh.Os {
 	case core.SshHostOsWindows:
-		command = core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, windowsPlatformScript, nil)
+		command = core.SSHWindowsEnvironmentProbe(core.SshTrafficClassControl, ssh, false)
 	case core.SshHostOsPosix:
 		command = core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"uname", "-sm"})
 	default:
@@ -120,7 +130,11 @@ func ProbeSSHPlatform(executor core.CommandExecutor, ssh *core.SshTarget) (Targe
 		if err != nil {
 			return TargetPlatform{}, err
 		}
-		return TargetPlatformParse(text)
+		platform, parseErr := TargetPlatformParse(text)
+		if parseErr != nil && ssh.Os == core.SshHostOsWindows {
+			return TargetPlatform{}, fmt.Errorf("Windows platform probe returned %s: %w", core.RustDebugString(text), parseErr)
+		}
+		return platform, parseErr
 	}
 	platform, err := probe(ssh)
 	if err != nil && ssh.Os == core.SshHostOsPosix {

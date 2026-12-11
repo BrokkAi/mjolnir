@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 // Port of mj-worker/src/acp/muse_tests.rs.
 

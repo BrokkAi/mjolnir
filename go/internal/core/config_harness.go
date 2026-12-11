@@ -2289,19 +2289,29 @@ func (h HarnessProfile) QuotaProvider() QuotaProvider {
 // provider in its own configuration.
 func (h HarnessProfile) openCodeQuotaProvider() QuotaProvider {
 	configuration := map[string]any{}
+	unavailable := func(err error) QuotaProvider {
+		slog.Warn("read quota provider", "home", h.Home, "error", err.Error())
+		return QuotaProviderOther{Value: "OpenCode", Placeholder: QuotaProviderUnavailable}
+	}
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-		text, err := os.ReadFile(filepath.Join(h.Home, name))
-		if err != nil {
+		path := filepath.Join(h.Home, name)
+		text, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			return unavailable(fmt.Errorf("read %s: %w", path, err))
 		}
 		value, ok := opencodeConfiguration(string(text))
 		if !ok {
-			continue
+			return unavailable(fmt.Errorf("parse OpenCode configuration %s", path))
 		}
-		if object, ok := value.(map[string]any); ok {
-			for key, member := range object {
-				configuration[key] = member
-			}
+		object, ok := value.(map[string]any)
+		if !ok {
+			return unavailable(fmt.Errorf("OpenCode configuration %s is not an object", path))
+		}
+		for key, member := range object {
+			configuration[key] = member
 		}
 	}
 	model, _ := configuration["model"].(string)
@@ -2753,7 +2763,7 @@ func (h *HarnessProfile) resolveDshKey() {
 		key = usable(dshDotenv(home, envKey))
 	}
 	if len(problems) > 0 {
-		slog.Warn("DSH credentials: "+strings.Join(problems, "; "), "home", home)
+		slog.Warn("DSH credentials have problems", "problems", strings.Join(problems, "; "), "home", home)
 	}
 	if key != nil {
 		h.Environment.supply(envKey, *key)
@@ -2963,7 +2973,7 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 // profileRefusal is a profile that cannot start, as the reason its client is
 // given.
 func profileRefusal(id string, err error) error {
-	return RefusalPrecondition(fmt.Sprintf("profile %s: %s", debugString(id), err.Error()))
+	return RefusalPreconditionf("profile %s: %s", debugString(id), err.Error())
 }
 
 // ModelService is the service a profile's harness sends model requests to,

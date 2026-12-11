@@ -326,7 +326,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			(request.ResourceAllocation != nil && !reflect.DeepEqual(request.ResourceAllocation, record.ResourceAllocation)) ||
 			request.RepositoryPreflight != nil ||
 			request.DiscardQueue {
-			return startedLifecycle{}, core.RefusalPrecondition("Retry launch uses the session's stored launch request. Retry without changing its settings.")
+			return startedLifecycle{}, core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without changing its settings.")
 		}
 		encoded, err := core.SerdeJSON(request)
 		if err != nil {
@@ -637,7 +637,7 @@ func (r *RuntimeState) resumeOwnedChildren(ctx context.Context, parentID string,
 		return err
 	}
 	if len(failures) > 0 {
-		r.pushPublicNotice(parentID, fmt.Sprintf("Some child sessions could not resume. %s", strings.Join(failures, "; ")))
+		r.pushPublicNoticef(parentID, "Some child sessions could not resume. %s", strings.Join(failures, "; "))
 	}
 	return nil
 }
@@ -719,23 +719,23 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		return
 	}
 	if owned.found {
-		r.pushNotice(sessionID, fmt.Sprintf(
+		r.pushNoticef(sessionID,
 			"Session %s lost its target, but its owned clone remains at %s; keeping the record for inspection",
 			short, owned.path,
-		))
+		)
 		return
 	}
 	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil)
 	if err != nil {
 		slog.Warn("could not discard the record of a lost session", "session_id", sessionID, "error", errorChainText(err))
-		r.pushNotice(sessionID, fmt.Sprintf("Session %s was lost, but its record could not be removed: %s", short, errorChainText(err)))
+		r.pushNoticef(sessionID, "Session %s was lost, but its record could not be removed: %s", short, errorChainText(err))
 		return
 	}
-	text := fmt.Sprintf("Session %s was lost because its managed target no longer exists; its record was removed.", short)
 	if kept {
-		text += fmt.Sprintf(" Its checkout has uncommitted changes, so it was kept at %s.", retained)
+		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.", short, retained)
+	} else {
+		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed.", short)
 	}
-	r.pushNotice(sessionID, text)
 }
 
 // Archive every stopped session older than `older_than_days` whose

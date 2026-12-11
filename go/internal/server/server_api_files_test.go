@@ -139,7 +139,10 @@ func (l *lockedLog) String() string {
 func TestTerminalSuspendInternalFailureIsLoggedWithRequestContext(t *testing.T) {
 	log := &lockedLog{}
 	logText := log.String
-	handler := slog.NewTextHandler(log, nil)
+	// An internal failure is logged at Warn. The request log line of any
+	// request that takes over 250 ms (a cold first request on a loaded
+	// machine) is Info, and says nothing about a refusal.
+	handler := slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelWarn})
 	if !globalLogInIsolatedChild(t, "server::api::tests", "TestTerminalSuspendInternalFailureIsLoggedWithRequestContext", handler) {
 		return
 	}
@@ -216,7 +219,7 @@ func TestTerminalSuspendInternalFailureIsLoggedWithRequestContext(t *testing.T) 
 // the request span, so it logs its own failure.
 func TestAdmittedMutationFailureAfterDisconnectIsLoggedWithRequestContext(t *testing.T) {
 	log := &lockedLog{}
-	if !globalLogInIsolatedChild(t, "server::api::tests", "TestAdmittedMutationFailureAfterDisconnectIsLoggedWithRequestContext", slog.NewTextHandler(log, nil)) {
+	if !globalLogInIsolatedChild(t, "server::api::tests", "TestAdmittedMutationFailureAfterDisconnectIsLoggedWithRequestContext", slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelWarn})) {
 		return
 	}
 	started := make(chan struct{})
@@ -325,7 +328,7 @@ func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit
 // message; a real backend failure is still logged with the request's context.
 func TestSessionWikiDisconnectIsNotAnInternalFailureButABackendErrorIs(t *testing.T) {
 	log := &lockedLog{}
-	if !globalLogInIsolatedChild(t, "server::api::tests", "TestSessionWikiDisconnectIsNotAnInternalFailureButABackendErrorIs", slog.NewTextHandler(log, nil)) {
+	if !globalLogInIsolatedChild(t, "server::api::tests", "TestSessionWikiDisconnectIsNotAnInternalFailureButABackendErrorIs", slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelWarn})) {
 		return
 	}
 	backend := &wikiFailureBackend{FakeBackend: &FakeBackend{}, started: make(chan struct{}, 1)}
@@ -392,7 +395,7 @@ func TestSessionWikiDisconnectIsNotAnInternalFailureButABackendErrorIs(t *testin
 // response keeps its message.
 func TestAutomaticPrimarySelectionFailureIsLoggedAndKeepsItsResponse(t *testing.T) {
 	log := &lockedLog{}
-	if !globalLogInIsolatedChild(t, "server::api::tests", "TestAutomaticPrimarySelectionFailureIsLoggedAndKeepsItsResponse", slog.NewTextHandler(log, nil)) {
+	if !globalLogInIsolatedChild(t, "server::api::tests", "TestAutomaticPrimarySelectionFailureIsLoggedAndKeepsItsResponse", slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelWarn})) {
 		return
 	}
 	// The fake reports no session profile candidates, an untyped failure.

@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -139,6 +140,9 @@ type ExportRuntime interface {
 	CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error)
 	// (Rust provides a default body.)
 	PushNotice(sessionID string, message string)
+	// PushNoticef is PushNotice for a notice each client's language words:
+	// format and args are what l10n.F takes.
+	PushNoticef(sessionID string, format l10n.Text, args ...any)
 	// (Rust provides a default body.)
 	WorkspaceAdmission(ctx context.Context, sessionID string, cancelled *atomic.Bool) (core.SessionAdmission, error)
 	// (Rust provides a default body.)
@@ -405,6 +409,11 @@ func (r *RuntimeState) CreateViewerBundle(ctx context.Context, source string, ex
 // Rust: `ExportRuntime::push_notice`.
 func (r *RuntimeState) PushNotice(sessionID string, message string) {
 	r.pushNotice(sessionID, message)
+}
+
+// PushNoticef is PushNotice for a notice each client's language words.
+func (r *RuntimeState) PushNoticef(sessionID string, format l10n.Text, args ...any) {
+	r.pushNoticef(sessionID, format, args...)
 }
 
 // Rust: `ExportRuntime::workspace_admission`.
@@ -1023,7 +1032,10 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 				V1 string
 			}{entry[0], entry[1]})
 		}
-		return accounts.SubagentCandidates{}, fmt.Errorf("no %s profile is available: %s", candidateKind, formatUnavailableReasons(reasons))
+		return accounts.SubagentCandidates{}, &server.NoAvailableProfilesError{
+			Unavailable: candidates.Unavailable,
+			Message:     fmt.Sprintf("no %s profile is available: %s", candidateKind, formatUnavailableReasons(reasons)),
+		}
 	}
 	return candidates, nil
 }
@@ -2880,7 +2892,7 @@ func (a *ApiBackend) resolveOwnedChild(ctx context.Context, parentID string, req
 			return "", err
 		}
 		if relation != nil && relation.Kind.IsHiddenFromAgents() {
-			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+			return "", core.RefusalUnusablef("target session %s does not exist or was destroyed", requestedID)
 		}
 		if owned, found := loaded.State.Subagents.Get(childID); !found || owned.ParentSessionID != parentID || owned.Kind != core.SubagentKindWorker {
 			return "", fmt.Errorf("session %s does not belong to parent %s", requestedID, parentID)
@@ -4749,7 +4761,7 @@ func (a *ApiBackend) preflightSlot(ctx context.Context) (*async.SemaphorePermit,
 }
 
 func viewerUnavailable() *server.ApiFailure {
-	return server.ApiFailureUnavailable("controller unavailable")
+	return server.ApiFailureUnavailablef("controller unavailable")
 }
 
 func viewerActivity(label string) (*core.UpgradeWork, error) {
@@ -5374,6 +5386,10 @@ func (a *ApiBackend) StopBackgroundTask(ctx context.Context, sessionID string, b
 }
 
 // Rust: `SubagentBackend::push_notice`.
+func (a *ApiBackend) PushNoticef(sessionID string, format l10n.Text, args ...any) {
+	a.exports.PushNoticef(sessionID, format, args...)
+}
+
 func (a *ApiBackend) PushNotice(sessionID string, message string) {
 	a.exports.PushNotice(sessionID, message)
 }

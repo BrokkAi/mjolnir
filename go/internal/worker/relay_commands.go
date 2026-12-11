@@ -22,6 +22,7 @@ import (
 	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // retireSelectorValues removes the accepted model and/or effort from durable
@@ -1710,9 +1711,10 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 	// retry that repeats this append is harmless because the projection keys
 	// the transcript line on this command, not on the event ordinal.
 	var notice *string
+	var noticeWords *l10n.Message
 	switch command := command.(type) {
 	case core.RelayCommandRecordNotice:
-		notice = &command.Text
+		notice, noticeWords = &command.Text, command.Words
 	case core.RelayCommandSetQuotaRecovery:
 		if command.Recovery != nil {
 			notice = &command.Recovery.Notice
@@ -1720,7 +1722,7 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 	default:
 	}
 	if notice != nil {
-		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationNotice{Message: *notice}); err != nil {
+		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationNotice{Message: *notice, Words: noticeWords}); err != nil {
 			return err
 		}
 	}

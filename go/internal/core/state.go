@@ -3192,14 +3192,20 @@ func (c *HostContainerCapacity) Refuses(allocation SessionResourceAllocation, me
 
 // RefusalMessage is why Refuses refused, for the person.
 func (c *HostContainerCapacity) RefusalMessage(allocation SessionResourceAllocation, reason string) string {
+	return c.RefusalWords(allocation, reason).English()
+}
+
+// RefusalWords is RefusalMessage in pieces, for each client's language to
+// word; reason stays the clause the target gave.
+func (c *HostContainerCapacity) RefusalWords(allocation SessionResourceAllocation, reason string) l10n.Message {
 	if !c.Complete {
-		return "a live container on this host has no recorded RAM size, so Mjolnir cannot work out the RAM left safely"
+		return l10n.Msg("a live container on this host has no recorded RAM size, so Mjolnir cannot work out the RAM left safely")
 	}
 	var requested uint64
 	if container, ok := allocation.(SessionResourceAllocationContainer); ok {
 		requested = container.MemoryBytes
 	}
-	return fmt.Sprintf("this session asks for %s GiB of RAM, but this host has %s GiB left after its reserve and live containers. Mjolnir enforces this host's RAM budget because %s. Suspend or stop a session on this host, or choose less RAM. Mjolnir does not stop sessions automatically",
+	return l10n.Msg("this session asks for %s GiB of RAM, but this host has %s GiB left after its reserve and live containers. Mjolnir enforces this host's RAM budget because %s. Suspend or stop a session on this host, or choose less RAM. Mjolnir does not stop sessions automatically",
 		FloorGibTenths(requested), FloorGibTenths(c.Remaining.MemoryBytes), reason)
 }
 
@@ -3210,25 +3216,29 @@ func (c *HostContainerCapacity) RefusalMessage(allocation SessionResourceAllocat
 // surface that already says so itself skips it. It is in English: the daemon
 // logs it and returns it with an admission.
 func (c *HostContainerCapacity) OvercommitWarning(allocation SessionResourceAllocation) (string, bool) {
-	return c.overcommitWarning(allocation, l10n.For(l10n.English))
+	words, ok := c.OvercommitWords(allocation)
+	return words.English(), ok
 }
 
 // DisplayOvercommitWarning is OvercommitWarning in the interface's language,
 // for the terminal's launch wizard.
 func (c *HostContainerCapacity) DisplayOvercommitWarning(allocation SessionResourceAllocation) (string, bool) {
-	return c.overcommitWarning(allocation, l10n.Current())
+	words, ok := c.OvercommitWords(allocation)
+	return words.In(l10n.Current()), ok
 }
 
-func (c *HostContainerCapacity) overcommitWarning(allocation SessionResourceAllocation, l l10n.Localizer) (string, bool) {
+// OvercommitWords is OvercommitWarning in pieces, for each client's language
+// to word.
+func (c *HostContainerCapacity) OvercommitWords(allocation SessionResourceAllocation) (l10n.Message, bool) {
 	container, ok := allocation.(SessionResourceAllocationContainer)
 	if !ok || c.Remaining.MemoryBytes >= container.MemoryBytes {
-		return "", false
+		return l10n.Message{}, false
 	}
 	if c.Complete {
-		return l.F("Asks for more RAM than the %s GiB left on this host; it will still start.",
+		return l10n.Msg("Asks for more RAM than the %s GiB left on this host; it will still start.",
 			FloorGibTenths(c.Remaining.MemoryBytes)), true
 	}
-	return l.T("A live container on this host has no recorded size, so the RAM left is unknown; it will still start."), true
+	return l10n.Msg("A live container on this host has no recorded size, so the RAM left is unknown; it will still start."), true
 }
 
 // ClampContainerSize clamps a container size to a host reading, preserving
@@ -4675,7 +4685,11 @@ func (s *StateState) Validate() error {
 			return errors.New("mount history contains an empty host key")
 		}
 		for _, source := range *sources {
-			if !IsAbsoluteOnHostOrTarget(source) {
+			absolute := IsAbsoluteOnHostOrTarget(source)
+			if strings.HasPrefix(host, "project:") {
+				absolute = projectHistoryAbsolute(source)
+			}
+			if !absolute {
 				return fmt.Errorf("mount history for %s contains a non-absolute source path", debugString(host))
 			}
 		}
@@ -4692,6 +4706,21 @@ func (s *StateState) Validate() error {
 		}
 	}
 	return nil
+}
+
+// projectHistoryAbsolute accepts project paths from hosts whose OS is not stored.
+func projectHistoryAbsolute(path string) bool {
+	if IsProjectAbsolute(path) {
+		return true
+	}
+	separator := func(c byte) bool { return c == '/' || c == '\\' }
+	if len(path) < 2 || !separator(path[0]) || !separator(path[1]) {
+		return false
+	}
+	if len(path) >= 4 && (path[2] == '?' || path[2] == '.') && separator(path[3]) {
+		return true
+	}
+	return len(strings.FieldsFunc(path[2:], func(r rune) bool { return r == '/' || r == '\\' })) >= 2
 }
 
 // ValidateSubagent validates one relationship after an incremental
@@ -5281,16 +5310,16 @@ func TargetRuntimeSettingsFor(sessionID, targetTemplateID string, machineID *Mac
 	}
 	template, ok := config.Targets[targetTemplateID]
 	if !ok {
-		return nil, RefusalPrecondition(fmt.Sprintf(
+		return nil, RefusalPreconditionf(
 			"Session %s has no recorded target access settings. Restore target %s in config.toml once, then retry.",
-			debugString(sessionID), debugString(targetTemplateID)))
+			debugString(sessionID), debugString(targetTemplateID))
 	}
 	settings := TargetRuntimeSettingsFromTemplateWithGuardian(template, config.Guardian)
 	if target != nil {
 		if _, err := TargetsTargetLocatorFromRecordedTarget(RecordedTarget{Locator: target, Runtime: &settings, SessionID: sessionID}); err != nil {
-			return nil, RefusalPrecondition(fmt.Sprintf(
+			return nil, RefusalPreconditionf(
 				"Session %s cannot recover target %s: %s. Restore its original target settings, then retry.",
-				debugString(sessionID), debugString(targetTemplateID), err))
+				debugString(sessionID), debugString(targetTemplateID), err)
 		}
 	}
 	return &settings, nil

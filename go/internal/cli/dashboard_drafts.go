@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -112,7 +113,7 @@ func chatDaemonRequests(bridges map[string]chat.ChatDaemonSender, sessionID stri
 			}
 			if err != nil {
 				slog.Warn("could not persist chat state through the daemon", "error", err.Error())
-				notices.SetFailure(fmt.Sprintf("Could not persist Prompt state: %v", err))
+				notices.SetFailure(l10n.F("Could not persist Prompt state: %v", err))
 			}
 		}
 	})
@@ -138,7 +139,7 @@ func sendChatDaemonRequest(ctx context.Context, request chat.ChatDaemonRequest) 
 		}
 		return api.StartTurnReview(ctx, request.SessionID)
 	}
-	return fmt.Errorf("unknown chat daemon request %T", request)
+	return fmt.Errorf("unknown chat daemon request %T", request) //l10n:ignore internal invariant that never reaches a person
 }
 
 // pendingDraftRecovery is a recovered draft waiting for the composer save
@@ -154,10 +155,10 @@ type pendingDraftRecovery struct {
 // reload, if any.
 func (r pendingDraftRecovery) finish(dashboard *tui.DashboardState, err error) *uint64 {
 	if err != nil {
-		reportRecoveryError(dashboard, r.generation, fmt.Sprintf("Could not save recovered draft for %s: %s", r.name, err))
+		reportRecoveryError(dashboard, r.generation, l10n.F("Could not save recovered draft for %s: %s", r.name, err))
 		return nil
 	}
-	dashboard.WorkspaceDraftNotice(r.generation, fmt.Sprintf("Recovered draft into %s.", r.name))
+	dashboard.WorkspaceDraftNotice(r.generation, l10n.F("Recovered draft into %s.", r.name))
 	if dashboard.WorkspaceManagementIsCurrent(r.generation) {
 		generation := r.generation
 		return &generation
@@ -182,7 +183,7 @@ func (c *dashboardContext) workspaceDraftRecoveryError(sessionID string) *string
 	if current == "" {
 		return nil
 	}
-	message := fmt.Sprintf(
+	message := l10n.F(
 		"Session %s already has unsent text in its composer. Send or clear it first.",
 		c.sessionNoticeName(sessionID),
 	)
@@ -199,7 +200,7 @@ func (c *dashboardContext) applyWorkspaceDraftRecovery(generation uint64, source
 	}
 	name := c.sessionNoticeName(sessionID)
 	if err := installWorkspaceDraft(&c.composerDrafts, c.dashboard, c.chats, sessionID, inherited, text); err != nil {
-		reportRecoveryError(c.dashboard, generation, fmt.Sprintf(
+		reportRecoveryError(c.dashboard, generation, l10n.F(
 			"Could not merge recovered draft into %s: %v. Your composer and the detached draft were both kept.",
 			name, err))
 		return
@@ -436,16 +437,18 @@ func (c *dashboardContext) openChatSessionInto(pane tui.PaneId, sessionID string
 // openingNotice is the notice for a pending attach. It offers Escape only
 // when Escape cancels it (focusedPaneIsOpening): behind Priority it does not.
 func (c *dashboardContext) openingNotice(cancellable bool) string {
-	cancel := ""
-	if cancellable {
-		cancel = " Esc cancels;"
+	ellipsis := chat.ThemeGlyphs().Ellipsis
+	key, quits := c.dashboard.FirstKeyLabel(tui.CommandIdQuitDetach)
+	switch {
+	case cancellable && quits:
+		return l10n.F("Opening session%s Esc cancels; select another session to switch; %s quits.", ellipsis, key)
+	case cancellable:
+		return l10n.F("Opening session%s Esc cancels; select another session to switch.", ellipsis)
+	case quits:
+		return l10n.F("Opening session%s select another session to switch; %s quits.", ellipsis, key)
+	default:
+		return l10n.F("Opening session%s select another session to switch.", ellipsis)
 	}
-	detach := ""
-	if key, ok := c.dashboard.FirstKeyLabel(tui.CommandIdQuitDetach); ok {
-		detach = fmt.Sprintf("; %s quits", key)
-	}
-	return fmt.Sprintf("Opening session%s%s select another session to switch%s.",
-		chat.ThemeGlyphs().Ellipsis, cancel, detach)
 }
 
 // syncOpeningNotice keeps a shown opening notice's Escape offer in step
@@ -476,7 +479,7 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 	}
 	sessionRecord, ok := c.controller.State.Sessions.Get(sessionID)
 	if !ok {
-		message := fmt.Sprintf("Unknown session %s", sessionID)
+		message := l10n.F("Unknown session %s", sessionID)
 		c.dashboard.SetNotificationFormError(sessionID, &message)
 		c.dashboard.ReportOpenFailure(sessionID, message)
 		return
@@ -551,7 +554,7 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 				if ctx.Err() != nil {
 					return nil, err
 				}
-				return nil, fmt.Errorf("chat preparation task failed: %w", err)
+				return nil, l10n.Errorf("chat preparation task failed: %w", err)
 			}
 			return &prepared, nil
 		},
