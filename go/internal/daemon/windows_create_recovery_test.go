@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -737,11 +738,17 @@ esac
 }
 
 func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
-	for _, windows := range []bool{false, true} {
-		name := "posix-to-posix"
-		if windows {
-			name = "posix-to-windows"
-		}
+	for _, scenario := range []struct {
+		name    string
+		windows bool
+		missing int
+	}{
+		{"posix-to-posix", false, 0},
+		{"posix-to-windows", true, 0},
+		{"windows-helper-evicted", true, 1},
+		{"windows-helper-evicted-twice", true, 2},
+	} {
+		name, windows := scenario.name, scenario.windows
 		t.Run(name, func(t *testing.T) {
 			if !isolatedTestStore(t, daemonTestsModule) {
 				return
@@ -753,6 +760,7 @@ func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("MJ_TEST_CREATE_HOSTS", root)
+			t.Setenv("MJ_TEST_CREATE_MISSING_GIT", fmt.Sprint(scenario.missing))
 			core.EnableTestHooks()
 			t.Setenv("MJ_CHAOS_ISOLATED", "1")
 			t.Setenv("MJ_TEST_HOOK", "fresh_create_after_capacity")
@@ -765,17 +773,29 @@ if [ -e "$MJ_TEST_CREATE_HOSTS/observe-provision" ] && [ ! -e "$MJ_TEST_CREATE_H
   while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; do sleep 0.01; done
 fi
 case "$*" in
- *powershell.exe*)
+ *windows-git*)
+   missed=0
+   [ ! -e "$MJ_TEST_CREATE_HOSTS/git-missed" ] || missed=$(cat "$MJ_TEST_CREATE_HOSTS/git-missed")
+   if [ "$missed" -lt "$MJ_TEST_CREATE_MISSING_GIT" ]; then
+      echo $((missed+1)) > "$MJ_TEST_CREATE_HOSTS/git-missed"
+      rm -f "$MJ_TEST_CREATE_HOSTS/published-new"
+      exit 1
+   fi
+   [ -e "$MJ_TEST_CREATE_HOSTS/published-new" ] || exit 1
    for last do :; done
-   encoded=${last##* }
-   decoded=$(printf '%s' "$encoded" | base64 -d | iconv -f UTF-16LE -t UTF-8)
+   encoded=$(printf '%s' "${last##* }" | tr -d '"' | tr '_-' '/+')
+   case $((${#encoded} % 4)) in 2) encoded="$encoded==";; 3) encoded="$encoded=";; esac
+   decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null || printf '%s' "$encoded" | base64 -D)
+   status=0
    case "$decoded" in
      *--show-toplevel*) printf 'C:\\checkout\nC:\\checkout\\.git\n';;
+     *--show-current*) printf 'main\n';;
      *get-url*) printf 'https://example.test/project.git\n';;
      *'"remote"'*) printf 'origin\n';;
-     *'"config"'*) exit 1;;
+     *'"config"'*) status=1;;
    esac
-   exit 0;;
+   printf 'hel-run-start\n\nhel-run-exit: %d\n' "$status" >&2
+   exit "$status";;
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-new"; exit 0;;
@@ -851,6 +871,16 @@ esac
 			}
 			select {
 			case got := <-result:
+				if scenario.missing == 2 {
+					if !errors.Is(got.err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+						t.Fatalf("second miss should return retryable error: %v", got.err)
+					}
+					commands, err := os.ReadFile(filepath.Join(root, "commands"))
+					if err != nil || strings.Count(string(commands), `"publish"`) != 2 {
+						t.Fatalf("unexpected retry after second miss: %v, %s", err, commands)
+					}
+					return
+				}
 				if got.err != nil {
 					commands, _ := os.ReadFile(filepath.Join(root, "commands"))
 					t.Fatalf("registration: %v; commands: %s", got.err, commands)
@@ -858,6 +888,12 @@ esac
 				if windows {
 					if _, err := os.Stat(filepath.Join(root, "published-new")); err != nil {
 						t.Fatalf("Windows target not prepared before registration: %v", err)
+					}
+				}
+				if scenario.missing == 1 {
+					commands, err := os.ReadFile(filepath.Join(root, "commands"))
+					if err != nil || strings.Count(string(commands), `"publish"`) != 2 {
+						t.Fatalf("helper should be published twice after eviction: %v, %s", err, commands)
 					}
 				}
 				if got.registered.Session.TargetRuntime == nil {

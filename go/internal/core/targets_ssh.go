@@ -750,19 +750,19 @@ func ValidateBareProjectDirectory(ssh *SshTarget, path string, executor CommandE
 	// One round trip. The script reports a missing directory with its own
 	// status and a sentinel, so neither Git's failures nor ssh's (255) can be
 	// mistaken for it. The path is a positional argument, never script text.
-	var command CommandSpec
-	switch ssh.Os {
-	case SshHostOsPosix:
-		command = SSHValidationCommand(ssh, []string{"sh", "-c", bareProjectValidationScript, "mj-validate-bare-project", path},
-			"validate bare SSH Git project")
-	case SshHostOsWindows:
-		script, scriptErr := windowsProjectValidationScript(path)
-		command = SSHWindowsValidationCommand(ssh, script, scriptErr, "validate bare SSH Git project")
+	if ssh.Os.IsWindows() {
+		return errors.New("Windows project validation requires the target Git runner")
 	}
+	command := SSHValidationCommand(ssh, []string{"sh", "-c", bareProjectValidationScript, "mj-validate-bare-project", path}, "validate bare SSH Git project")
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return err
 	}
+	return ValidateBareProjectOutput(ssh, path, output)
+}
+
+// ValidateBareProjectOutput interprets the host's project validation result.
+func ValidateBareProjectOutput(ssh *SshTarget, path string, output CommandOutput) error {
 	if output.Status == missingDirectoryStatus && strings.Contains(sshLossy(output.Stderr), missingDirectorySentinel) {
 		return RefusalUnusablef("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination)
 	}
@@ -777,24 +777,6 @@ func ValidateBareProjectDirectory(ssh *SshTarget, path string, executor CommandE
 		return fmt.Errorf("remote project directory %s has no valid Git HEAD: %s", path, detail)
 	}
 	return nil
-}
-
-// windowsProjectValidationScript is the same check as
-// bareProjectValidationScript for a Windows host. A path PowerShell would
-// mangle on its way to Git is an error the command reports when it would run.
-func windowsProjectValidationScript(path string) (string, error) {
-	path = TextForSSH(SshHostOsWindows, path)
-	literal, err := PowershellLiteral(path)
-	if err != nil {
-		return "", err
-	}
-	call, err := PowershellNativeCall("git", []string{"-C", path, "rev-parse", "--verify", "HEAD"})
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("if (-not (Test-Path -LiteralPath %s -PathType Container)) { "+
-		"[Console]::Error.WriteLine('%s'); exit %d }; %s",
-		literal, missingDirectorySentinel, missingDirectoryStatus, call), nil
 }
 
 // ValidateBareProjectPath requires an absolute path without `..`, as the

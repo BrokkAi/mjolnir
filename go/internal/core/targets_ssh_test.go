@@ -2091,7 +2091,8 @@ func TestWindowsBareProjectValidationKeepsGitDiagnostic(t *testing.T) {
 	executor := &sshExecuteOnly{execute: func(*CommandSpec) (CommandOutput, error) {
 		return CommandOutput{Status: 128, Stderr: []byte("fatal: dubious ownership; configure safe.directory\n")}, nil
 	}}
-	err := ValidateBareProjectDirectory(&ssh, `C:\repo`, executor)
+	output, _ := executor.Execute(nil)
+	err := ValidateBareProjectOutput(&ssh, `C:\repo`, output)
 	if err == nil || !strings.Contains(err.Error(), "fatal: dubious ownership; configure safe.directory") {
 		t.Fatalf("%v", err)
 	}

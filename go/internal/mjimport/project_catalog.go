@@ -21,7 +21,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Snapshot resolves a configured bundle's repository identities, and with
@@ -92,10 +92,8 @@ func ResolveDirectory(target core.TargetTemplate, path string, executor core.Com
 		if !ok {
 			return "", core.ResolvedDirectory{}, errors.New("project host is missing")
 		}
-		resolved, err := core.ResolveDirectory(path, &host, &targets.RemoteGitExecutor{
-			Executor: executor,
-			SSH:      core.SshTargetFromSshConnection(&template.SSH),
-		})
+		ssh := core.SshTargetFromSshConnection(&template.SSH)
+		resolved, err := core.ResolveDirectory(path, &host, workerstaging.ProjectGitExecutor(executor, &ssh))
 		if err != nil {
 			return "", core.ResolvedDirectory{}, err
 		}

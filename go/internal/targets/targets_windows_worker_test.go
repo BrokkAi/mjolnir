@@ -129,9 +129,6 @@ func TestDirectCommandsWithProfileRelativePathsChangeIntoTheProfileDirectory(t *
 			t.Fatal(remoteLine(&command))
 		}
 	}
-	if !strings.Contains(PowershellHomePath, "$env:USERPROFILE") {
-		t.Fatal(PowershellHomePath)
-	}
 	// The `cd` counts against `cmd.exe`'s limit like the rest of the line.
 	long := strings.Repeat("x", 8190-len(home))
 	if line, err := core.WindowsDirectCommandLineInHome([]string{long}); err == nil {

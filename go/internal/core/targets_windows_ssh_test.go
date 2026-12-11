@@ -58,65 +58,6 @@ func TestADirectWindowsCommandQuotesEveryArgumentAndRefusesWhatCmdWouldReinterpr
 	}
 }
 
-func TestAPowershellCommandIsEncodedBoundedAndStopsOnAFailedNativeProgram(t *testing.T) {
-	line, err := PowershellEncodedCommand("Write-Output 'é'")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(line, "powershell.exe -NoProfile -NonInteractive -InputFormat None -OutputFormat Text -EncodedCommand ") {
-		t.Fatal(line)
-	}
-	script, err := DecodePowershellCommand(line)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; Write-Output 'é'"; script != want {
-		t.Fatalf("script = %q", script)
-	}
-	if _, err := PowershellEncodedCommand(strings.Repeat("x", 4000)); err == nil {
-		t.Fatal("a script over the limit was accepted")
-	}
-
-	// Started with `ProcessStartInfo`, every argument quoted as the runtime
-	// reads it (`'` doubled in the PowerShell literal), the exit status kept.
-	call, err := PowershellNativeCall("git", []string{"-C", `C:\it's here\`, "", `a"b`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(call, "$__psi.FileName = 'git'") {
-		t.Fatal(call)
-	}
-	if !strings.Contains(call, `$__psi.Arguments = '"-C" "C:\it''s here\\" "" "a\"b"'`) {
-		t.Fatal(call)
-	}
-	if !strings.Contains(call, "$__psi.UseShellExecute = $false") {
-		t.Fatal(call)
-	}
-	if strings.Contains(call, "RedirectStandardOutput") || strings.Contains(call, "& '") {
-		t.Fatal(call)
-	}
-	if !strings.HasSuffix(call, "if ($__ec -ne 0) { exit $__ec }") {
-		t.Fatal(call)
-	}
-	// An empty argument, `"`, a trailing `\`, `%` and `C:\` all arrive as written.
-	quoted := WindowsProcessArguments([]string{"", "a\"b", "x\\", "C:\\", "%TEMP%", "a\\\"b", "d\\\\"})
-	if want := "\"\" \"a\\\"b\" \"x\\\\\" \"C:\\\\\" \"%TEMP%\" \"a\\\\\\\"b\" \"d\\\\\\\\\""; quoted != want {
-		t.Fatalf("quoted = %q", quoted)
-	}
-	// Only a program that cannot be named, or a line break, is refused.
-	for _, row := range []struct{ rejected, program, argument string }{
-		{"empty program", "", "x"},
-		{"trailing backslash on the program", `C:\tools\`, "x"},
-		{"carriage return", "git", "a\rb"},
-		{"line feed", "git", "a\nb"},
-		{"NUL", "git", "a\x00b"},
-	} {
-		if _, err := PowershellNativeCall(row.program, []string{row.argument}); err == nil {
-			t.Errorf("%s: want an error", row.rejected)
-		}
-	}
-}
-
 // windowsRefusalExecutor is the executor entry points a refused command must
 // not get past.
 type windowsRefusalExecutor interface {
@@ -243,7 +184,7 @@ func TestAMachineFileNamesAWindowsHostWithOs(t *testing.T) {
 
 // Real PowerShell 5.1 ends a single-quoted string at any of these five
 // characters, so a typographic quote in a path could otherwise run a command.
-func TestAPowershellLiteralDoublesEveryCharacterThatEndsASingleQuotedString(t *testing.T) {
+func TestApowershellLiteralDoublesEveryCharacterThatEndsASingleQuotedString(t *testing.T) {
 	for _, row := range [][2]string{
 		{"C:\\Users\\O\u2019Brien\\repo", "'C:\\Users\\O\u2019\u2019Brien\\repo'"},
 		{"a'\u2018\u2019\u201A\u201Bb", "'a''\u2018\u2018\u2019\u2019\u201A\u201A\u201B\u201Bb'"},
@@ -252,15 +193,12 @@ func TestAPowershellLiteralDoublesEveryCharacterThatEndsASingleQuotedString(t *t
 		// Typographic double quotes need no escape inside single quotes.
 		{"p \u201Cq\u201D \u201Er\u201F", "'p \u201Cq\u201D \u201Er\u201F'"},
 	} {
-		got, err := PowershellLiteral(row[0])
+		got, err := powershellLiteral(row[0])
 		if err != nil || got != row[1] {
-			t.Errorf("PowershellLiteral(%q) = %q, %v; want %q", row[0], got, err, row[1])
+			t.Errorf("powershellLiteral(%q) = %q, %v; want %q", row[0], got, err, row[1])
 		}
 	}
-	call, err := PowershellNativeCall("C:\\p.exe", []string{"O\u2019Brien"})
-	if err != nil || !strings.Contains(call, "\"O\u2019\u2019Brien\"") {
-		t.Fatalf("%q, %v", call, err)
-	}
+
 }
 
 // The start marker is what lets a stream's writer wait for the session before
@@ -300,31 +238,6 @@ func TestAWindowsCommandPrintsTheStartMarkerFirstInTheWayItsShellCan(t *testing.
 		t.Fatalf("%v", err)
 	}
 
-	// PowerShell: the script writes the marker to stdout itself, as ASCII.
-	script := SSHWindowsPowershellCommand(SshTrafficClassControl, &ssh, "[Console]::Out.Write('x')", nil)
-	line, err = script.windowsLineWithStartMarker(script.Args[len(script.Args)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(line, "powershell.exe ") {
-		t.Fatal(line)
-	}
-	decoded, err := DecodePowershellCommand(line)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(decoded, "GetBytes('"+name+"' + [char]10)") || !strings.Contains(decoded, "OpenStandardOutput()") ||
-		!strings.HasSuffix(decoded, "[Console]::Out.Write('x')") {
-		t.Fatal(decoded)
-	}
-	// A script that fits only without the marker is refused, not truncated.
-	big := SSHWindowsPowershellCommand(SshTrafficClassControl, &ssh, strings.Repeat("x", 3000), nil)
-	if got := len(big.Args[len(big.Args)-1]); got > WindowsCmdMaxChars {
-		t.Fatalf("line is %d characters", got)
-	}
-	if _, err := big.windowsLineWithStartMarker(big.Args[len(big.Args)-1]); err == nil {
-		t.Fatal("a script over the limit with the marker was accepted")
-	}
 }
 
 // `cmd.exe` starts the profile-relative command in the profile directory, and a

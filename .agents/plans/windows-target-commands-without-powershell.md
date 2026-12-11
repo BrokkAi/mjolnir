@@ -14,8 +14,8 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 - [x] (2026-12-11 00:30Z) Mapped every PowerShell use (report `.mj/agents/027f610d13f55814d32473816df6f2ec/powershell-map.md`, not checked in); plan written.
 - [x] Milestone 1: platform probe and home lookup without PowerShell.
-- [ ] Milestone 2: Git and validation subcommand plus native tests written; store-runner integration is next.
-- [ ] Milestone 3: after the other tracks have removed their uses, delete the PowerShell target builders and helpers; prove no target use remains.
+- [x] Milestone 2: Git and validation use the pinned read-only store runner; create preparation and one retry run outside admission.
+- [x] Milestone 3: deleted unused target PowerShell builders and verified no production callers remain.
 
 
 ## Surprises & Discoveries
@@ -28,6 +28,9 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 
 ## Decision Log
+
+- Decision: project preflight prepares the pinned helper before its read-only validation; fresh create reuses its existing pre-admission helper preparation and retries the entire admission once after a confirmed missing helper. Local Windows project handling remains direct and unchanged. Git execution and validation select Windows in shared target/staging code, not at each caller.
+  Date/Author: 2026-12-11, parent and implementer.
 
 - Use `cmd /d /u /c "set USERPROFILE"` and parse the exact variable name, case-insensitively. It does not interpolate the value into a command line. Windows architecture parsing is shared by both platform-probe callers.
 
@@ -53,7 +56,7 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 ## Outcomes & Retrospective
 
-None yet.
+Git discovery and validation run the daemon-pinned helper without publication under admission. The create regression covers one eviction and a second miss; the old target PowerShell builders have no remaining production callers. Interactive Windows shells and local clipboard/toast operations remain as scoped.
 
 
 ## Context and Orientation

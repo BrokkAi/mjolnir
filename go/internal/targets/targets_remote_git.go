@@ -3,11 +3,11 @@
 package targets
 
 import (
+	"fmt"
 	"io"
 	"maps"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -17,53 +17,18 @@ import (
 // bare host.
 type RemoteGitExecutor struct {
 	core.CommandExecutorDefaults
-	Executor core.CommandExecutor
-	SSH      core.SshTarget
+	Executor   core.CommandExecutor
+	SSH        core.SshTarget
+	WindowsGit func(core.CommandExecutor, *core.SshTarget, *core.CommandSpec) (core.CommandOutput, error)
 }
 
-// windowsGitCommand is a Git command on a Windows host. `cmd.exe` expands `%`
-// even inside double quotes (Git formats such as `--format=%(objectname)`
-// contain it) and cannot carry a `"`, so a command with either, or an
-// environment override, runs through PowerShell, which starts Git with the
-// arguments as written; every other command runs directly. Both leave Git's
-// stdout bytes unchanged.
-func windowsGitCommand(ssh *core.SshTarget, command *core.CommandSpec) core.CommandSpec {
-	argv := append([]string{command.Program}, command.Args...)
-	if len(command.Env) == 0 && !slices.ContainsFunc(argv, func(argument string) bool {
-		return strings.ContainsAny(argument, `%"`)
-	}) {
-		return core.SSHWindowsDirectCommand(core.SshTrafficClassControl, ssh, argv)
-	}
-	script, err := func() (string, error) {
-		var script strings.Builder
-		for _, name := range slices.Sorted(maps.Keys(command.Env)) {
-			if err := core.ValidateInheritedEnvironmentName(name); err != nil {
-				return "", err
-			}
-			literal, err := core.PowershellLiteral(command.Env[name])
-			if err != nil {
-				return "", err
-			}
-			script.WriteString("$env:" + name + " = " + literal + "; ")
-		}
-		call, err := core.PowershellNativeCall(command.Program, command.Args)
-		if err != nil {
-			return "", err
-		}
-		script.WriteString(call)
-		return script.String(), nil
-	}()
-	return core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, err)
+func (e *RemoteGitExecutor) windowsHost() bool {
+	_, ok := WindowsTargetOf(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &e.SSH})
+	return ok
 }
 
 func (e *RemoteGitExecutor) remote(command *core.CommandSpec) core.CommandSpec {
-	if e.SSH.Os.IsWindows() {
-		remote := windowsGitCommand(&e.SSH, command).WithPurpose(command.Purpose)
-		if command.IsShutdownOnly() {
-			return remote.ShutdownOnly()
-		}
-		return remote
-	}
+
 	arguments := []string{"env"}
 	for _, key := range slices.Sorted(maps.Keys(command.Env)) {
 		arguments = append(arguments, key+"="+command.Env[key])
@@ -78,6 +43,23 @@ func (e *RemoteGitExecutor) remote(command *core.CommandSpec) core.CommandSpec {
 }
 
 func (e *RemoteGitExecutor) ExecuteToFile(command *core.CommandSpec, output *os.File) (core.CommandOutput, error) {
+	if e.windowsHost() {
+		result, err := e.Execute(command)
+		if err != nil {
+			return result, err
+		}
+		if err := output.Truncate(0); err != nil {
+			return result, err
+		}
+		if _, err := output.Seek(0, io.SeekStart); err != nil {
+			return result, err
+		}
+		if _, err := output.Write(result.Stdout); err != nil {
+			return result, err
+		}
+		result.Stdout = nil
+		return result, nil
+	}
 	remote := e.remote(command)
 	return core.ExecuteCommandToFile(e.Executor, &remote, output)
 }
@@ -91,8 +73,21 @@ func (e *RemoteGitExecutor) CancellationRequestedWithoutDeadline() bool {
 }
 
 func (e *RemoteGitExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if e.windowsHost() {
+		return e.executeWindows(e.Executor, command)
+	}
 	remote := e.remote(command)
 	return e.Executor.Execute(&remote)
+}
+
+func (e *RemoteGitExecutor) executeWindows(executor core.CommandExecutor, command *core.CommandSpec) (core.CommandOutput, error) {
+	if e.WindowsGit == nil {
+		return core.CommandOutput{}, fmt.Errorf("Windows Git runner is unavailable")
+	}
+	if command.IsShutdownOnly() {
+		executor = core.NewShutdownOnly(executor)
+	}
+	return e.WindowsGit(executor, &e.SSH, command)
 }
 
 // ExecuteCleanup is the Rust trait default: Execute.
@@ -106,6 +101,11 @@ func (e *RemoteGitExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec,
 }
 
 func (e *RemoteGitExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	if e.windowsHost() {
+		executor := core.NewWithoutDeadline(e.Executor)
+		defer executor.End()
+		return e.executeWindows(executor, command)
+	}
 	remote := e.remote(command)
 	return e.Executor.ExecuteWithoutDeadline(&remote)
 }

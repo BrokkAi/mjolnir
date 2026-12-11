@@ -52,10 +52,7 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 		if len(command.Args) > 0 {
 			line = command.Args[len(command.Args)-1]
 		}
-		script, err := core.DecodePowershellCommand(line)
-		if err != nil {
-			script = line
-		}
+		script := line
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		status := 0

@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type createDefaults int
@@ -795,6 +796,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	// A Windows destination is published before admission and its checked
 	// configuration is carried through registration and provisioning.
 	unpreparedWindows := errors.New("Windows destination requires preparation")
+	missingProjectHelperRetries := 0
 prepareDestination:
 	var preparedTarget *preparedCreateTarget
 	for {
@@ -937,6 +939,11 @@ prepareDestination:
 			config = retryConfig
 			goto prepareDestination
 		}
+		if errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) && missingProjectHelperRetries == 0 {
+			missingProjectHelperRetries++
+			goto prepareDestination
+		}
+
 		return client.RegisteredSession{}, nil, nil, err
 	}
 	defer containerAdmission.Drop()
