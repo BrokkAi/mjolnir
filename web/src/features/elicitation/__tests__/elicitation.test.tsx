@@ -603,12 +603,11 @@ describe('permission draft safety and modal focus', () => {
     expect(screen.getByRole('radio', { name: /Allow once/ })).toBeChecked();
   });
 
-  it('ignores a legacy question draft and keeps the schema default', () => {
+  it('retains a legacy non-permission question draft', () => {
     mockFetch({});
     sessionStorage.setItem(elicitationDraftKey('s1', 'question'), JSON.stringify({ values: { choice: 'deny' }, step: 0 }));
     render(<ElicitationHost session={sessionFor(request([field], { id: 'question' }))} />);
-    expect(screen.getByRole('radio', { name: /Deny/ })).not.toBeChecked();
-    expect(screen.getByRole('radio', { name: /Allow once/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /Deny/ })).toBeChecked();
   });
 
   it('focuses the selected radio in a modal and immediately accepts keyboard input', async () => {

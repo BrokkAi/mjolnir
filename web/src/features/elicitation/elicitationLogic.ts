@@ -109,21 +109,17 @@ export function initialValues(request: ElicitationRequest): DraftValues {
   return values;
 }
 
-/**
- * Keep only values the request still has, then fill missing defaults. A draft
- * without `explicit` was saved by an older viewer that filled selects from
- * defaults the user never chose, so it is ignored.
- */
+/** Keep only values the request still has, then fill missing defaults. */
 export function mergeDraftValues(
   request: ElicitationRequest,
   stored: DraftValues | undefined,
   options?: { explicit?: boolean },
 ): DraftValues {
   const values = initialValues(request);
-  if (!stored || !options?.explicit) return values;
+  if (!stored) return values;
   const known = new Set<string>();
   for (const question of buildQuestions(request)) {
-    known.add(question.field.id);
+    if (!(request.tool_permission != null && !options?.explicit && question.field.kind === 'single_select')) known.add(question.field.id);
     if (question.companion) known.add(question.companion.id);
   }
   for (const [id, value] of Object.entries(stored)) {
