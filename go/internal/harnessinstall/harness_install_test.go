@@ -2678,6 +2678,48 @@ func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(baked, core.BakedNodeManifestFile), receipt, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	readOnlyEnv := maps.Clone(environment)
+	readOnlyEnv["XDG_CACHE_HOME"] = filepath.Join(root, "read-only")
+	readOnlyEnv["PATH"] = filepath.Join(root, "missing")
+	readOnlyCache, err := core.ManagedNodeCacheRoot(readOnlyEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(readOnlyCache, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(readOnlyCache, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(readOnlyCache, 0755) })
+	readOnlyNode, err := ensureNodeRuntimeWithMinimum(context.Background(), readOnlyEnv, core.NodeMinimumVersion)
+	if err != nil || readOnlyNode == nil || readOnlyNode.Path() != baked || readOnlyNode.LeasePath() != nil {
+		t.Fatalf("read-only cache did not use baked Node: %v %v", readOnlyNode, err)
+	}
+	readOnlyNode.Release()
+	if _, err := os.Stat(filepath.Join(readOnlyCache, installLockFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("read-only cache lock was touched: %v", err)
+	}
+	if err := os.Chmod(readOnlyCache, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(readOnlyCache, filepath.Base(baked)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(readOnlyCache, 0555); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		readOnlyEnv["PATH"] = filepath.Join(root, "missing")
+		readOnlyNode, err = ensureNodeRuntimeWithMinimum(context.Background(), readOnlyEnv, core.NodeMinimumVersion)
+		if err != nil || readOnlyNode == nil || readOnlyNode.Path() != baked || readOnlyNode.LeasePath() != nil {
+			t.Fatalf("lockless read-only cache did not use baked Node: %v %v", readOnlyNode, err)
+		}
+		readOnlyNode.Release()
+		if _, err := os.Stat(filepath.Join(readOnlyCache, installLockFile)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("lockless read-only cache acquired a lock: %v", err)
+		}
+	}
 	environment["PATH"] = filepath.Join(root, "missing")
 	ctx := context.Background()
 	selected, err := ensureNodeRuntimeWithMinimum(ctx, environment, core.NodeMinimumVersion)
