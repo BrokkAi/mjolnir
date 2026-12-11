@@ -1942,10 +1942,14 @@ func TestRoleScopedMintsForOneProfileRunTogether(t *testing.T) {
 	started := filepath.Join(scratch, "started")
 	// Each stand-in call announces itself and answers only once every
 	// session's call has started. Run one after another, the first call waits
-	// out its own bound and fails; run together, all four succeed.
-	StandInProgram(bin, "aws", fmt.Sprintf("note(%+[1]q, \"x\")\n"+
+	// out its own bound and fails; run together, all four succeed. A call
+	// announces itself by creating a file of its own: processes that append to
+	// one file at the same moment overwrite each other's line on Windows, and
+	// the count then never reaches four.
+	StandInProgram(bin, "aws", fmt.Sprintf("directory, prefix = os.path.split(%+[1]q)\n"+
+		"open(%+[1]q + \".\" + str(os.getpid()), \"w\").close()\n"+
 		"tries = 0\n"+
-		"while len(open(%+[1]q).read().splitlines()) < %[2]d:\n"+
+		"while len([name for name in os.listdir(directory) if name.startswith(prefix + \".\")]) < %[2]d:\n"+
 		"    tries += 1\n"+
 		"    if tries > 200:\n"+
 		"        sys.exit(3)\n"+
