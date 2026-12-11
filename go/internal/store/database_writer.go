@@ -93,7 +93,7 @@ type DatabaseWriter struct {
 }
 
 // String is the Debug form: DatabaseWriter { id: .., .. }.
-func (w *DatabaseWriter) String() string {
+func (w *DatabaseWriter) String() string { //l10n:ignore debug form for logs and test failures
 	return fmt.Sprintf("DatabaseWriter { id: %d, .. }", w.id)
 }
 
@@ -277,7 +277,7 @@ type DatabaseWriterOwner struct {
 }
 
 // String is the Debug form.
-func (o *DatabaseWriterOwner) String() string {
+func (o *DatabaseWriterOwner) String() string { //l10n:ignore debug form for logs and test failures
 	return fmt.Sprintf("DatabaseWriterOwner { writer: %s, .. }", o.writer)
 }
 

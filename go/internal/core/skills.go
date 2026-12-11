@@ -87,7 +87,7 @@ func SkillSourcesLayered(sharedDir, harnessHome string) SkillSources {
 
 // Describe names the sources for a diagnostic, as Rust's `{:?}` of the two
 // options shows them.
-func (s SkillSources) Describe(kind HarnessKind) string {
+func (s SkillSources) Describe(kind HarnessKind) string { //l10n:ignore names skill directories in errors and logs
 	optional := func(path *string) string {
 		if path == nil {
 			return "None"

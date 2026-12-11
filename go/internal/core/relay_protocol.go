@@ -5490,7 +5490,7 @@ func UnmarshalSuspendBusyReasonJSON(data []byte) (SuspendBusyReason, error) {
 		"active_checkpoint_barrier")
 }
 
-func (v SuspendBusyReasonLiveMonitor) String() string {
+func (v SuspendBusyReasonLiveMonitor) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	description := ""
 	if v.Description != nil {
 		description = ": " + *v.Description
@@ -5498,46 +5498,46 @@ func (v SuspendBusyReasonLiveMonitor) String() string {
 	return fmt.Sprintf("%d live monitor(s)%s", v.Count, description)
 }
 
-func (v SuspendBusyReasonBackgroundTask) String() string {
+func (v SuspendBusyReasonBackgroundTask) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	return "background work: " + v.Detail
 }
 
-func (v SuspendBusyReasonUnknownBackgroundWork) String() string {
+func (v SuspendBusyReasonUnknownBackgroundWork) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}
 	return "background work inventory is unknown"
 }
 
-func (v SuspendBusyReasonRunningOrStartingTurn) String() string {
+func (v SuspendBusyReasonRunningOrStartingTurn) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}
 	return "a turn is running or starting"
 }
 
-func (v SuspendBusyReasonQueuedPrompts) String() string {
+func (v SuspendBusyReasonQueuedPrompts) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}
 	return fmt.Sprintf("%d queued prompt(s)", v.Count)
 }
 
-func (v SuspendBusyReasonUndeliveredMailbox) String() string {
+func (v SuspendBusyReasonUndeliveredMailbox) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}
 	return fmt.Sprintf("%d undelivered mailbox event(s)", v.Count)
 }
 
-func (v SuspendBusyReasonReviewInProgress) String() string {
+func (v SuspendBusyReasonReviewInProgress) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}
 	return "a review is in progress"
 }
 
-func (v SuspendBusyReasonActiveCheckpointBarrier) String() string {
+func (v SuspendBusyReasonActiveCheckpointBarrier) String() string { //l10n:ignore the worker's English reason, carried by the relay
 	if v.Detail != nil {
 		return *v.Detail
 	}

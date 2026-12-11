@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -204,7 +205,7 @@ func ApiFailureFromError(ctx context.Context, err error) *ApiFailure {
 	if ctx != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return NewApiFailure(http.StatusInternalServerError, err.Error())
 	}
-	return ApiFailureInternal(ctx, err.Error())
+	return ApiFailureInternal(ctx, err.Error()).WithCode(client.FailureCodeOf(err))
 }
 
 // IntoResponse is `{"error": message[, "code": code]}` with the status. A

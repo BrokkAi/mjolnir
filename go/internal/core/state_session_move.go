@@ -71,13 +71,13 @@ func (r TransferRoute) IsPulled() bool { return r == TransferRouteDirectPull }
 func (r TransferRoute) Label() string {
 	switch r {
 	case TransferRouteSameHost:
-		return "same-host pipe"
+		return l10n.Tc("transfer route", "same-host pipe")
 	case TransferRouteDirectPush:
-		return "direct push"
+		return l10n.Tc("transfer route", "direct push")
 	case TransferRouteDirectPull:
-		return "direct pull"
+		return l10n.Tc("transfer route", "direct pull")
 	case TransferRouteDaemonStream:
-		return "daemon stream"
+		return l10n.Tc("transfer route", "daemon stream")
 	}
 	panic(fmt.Sprintf("unclassified transfer route %v", r))
 }

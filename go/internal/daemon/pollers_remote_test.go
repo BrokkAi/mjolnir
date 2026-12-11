@@ -1018,7 +1018,7 @@ func TestADaemonRefusalIsARejectionAndALostExchangeIsUnconfirmed(t *testing.T) {
 		t.Fatalf("message = %q", refused.Message)
 	}
 
-	unconfirmed := remoteSubmitFailure(client.DaemonRefusal{Message: "delivery unconfirmed: channel closed"})
+	unconfirmed := remoteSubmitFailure(client.DaemonRefusal{Message: "the daemon lost track of the delivery: channel closed", Code: client.DeliveryUnconfirmedCode})
 	if !unconfirmed.Unconfirmed {
 		t.Fatal("a refusal that says delivery is unconfirmed was reported as rejected")
 	}

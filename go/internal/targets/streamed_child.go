@@ -55,7 +55,7 @@ func (e ProxyExit) Success() bool {
 	return e.code != nil && *e.code == 0
 }
 
-func (e ProxyExit) String() string {
+func (e ProxyExit) String() string { //l10n:ignore a process exit in errors and logs
 	if e.code == nil {
 		return "terminated without an exit status"
 	}

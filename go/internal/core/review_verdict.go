@@ -189,9 +189,9 @@ func (LaneOutcomeCompleted) isLaneOutcome() {}
 func (LaneOutcomeCancelled) isLaneOutcome() {}
 func (LaneOutcomeFailed) isLaneOutcome()    {}
 
-func (LaneOutcomeCompleted) Describe() string { return "completed" }
-func (LaneOutcomeCancelled) Describe() string { return "cancelled" }
-func (o LaneOutcomeFailed) Describe() string  { return "failed: " + o.Reason }
+func (LaneOutcomeCompleted) Describe() string { return "completed" }           //l10n:ignore review record text for the agent and the log
+func (LaneOutcomeCancelled) Describe() string { return "cancelled" }           //l10n:ignore review record text for the agent and the log
+func (o LaneOutcomeFailed) Describe() string  { return "failed: " + o.Reason } //l10n:ignore review record text for the agent and the log
 
 func (LaneOutcomeCompleted) MarshalJSON() ([]byte, error) {
 	return agentTaggedJSON("outcome", "completed", nil)
