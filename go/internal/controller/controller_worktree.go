@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // The notice a new session on template gets about the checkout it runs in:
@@ -236,13 +237,11 @@ func (c *Controller) classifyProjectDirectory(targetID string, directory string,
 		return resolved.PlainDirectory, nil
 	case core.TargetTemplateSshBare:
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
-		if err := core.ValidateBareProjectDirectory(&ssh, directory, executor); err != nil {
+		projectGit := workerstaging.NewProjectGit(executor, &ssh)
+		if err := projectGit.Validate(directory); err != nil {
 			return false, err
 		}
-		if _, err := core.ResolveLocalRepository(directory, &targets.RemoteGitExecutor{
-			Executor: executor,
-			SSH:      core.SshTargetFromSshConnection(&template.SSH),
-		}); err != nil {
+		if _, err := core.ResolveLocalRepository(directory, projectGit.Executor()); err != nil {
 			return false, err
 		}
 		return false, nil

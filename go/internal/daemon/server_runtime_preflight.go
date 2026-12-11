@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Cancel the shared subprocess executor when its request owner goes away.
@@ -95,10 +96,20 @@ func runResumePreflight(config core.Config, state core.StateState, sessionID str
 
 func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID string, projectDirectory *string, executor core.CommandExecutor) (client.PreflightNew, error) {
 	configOnly := controller.ConfigOnlyController(config)
-	result, err := configOnly.PreflightNewSession(bundleID, targetID, projectDirectory, executor)
+	resolve := func() (controller.NewSessionPreflight, error) {
+		return configOnly.PreflightNewSession(bundleID, targetID, projectDirectory, executor)
+	}
+	var result controller.NewSessionPreflight
+	var err error
+	if template, ok := config.Targets[targetID]; ok && projectDirectory != nil {
+		result, err = workerstaging.WithPreparedProject(executor, template, resolve)
+	} else {
+		result, err = resolve()
+	}
 	if err != nil {
 		return client.PreflightNew{}, err
 	}
+
 	repositories := make([]client.PreflightRepository, 0, len(result.RemoteRepositories))
 	for _, repository := range result.RemoteRepositories {
 		repositories = append(repositories, client.PreflightRepository{

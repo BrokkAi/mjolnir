@@ -716,10 +716,7 @@ func (h *windowsLaunchHost) ExecuteWithStdin(command *core.CommandSpec, input io
 		line = command.Args[len(command.Args)-1]
 	}
 	// The profile is a tar; private configuration arrives through the worker.
-	script, err := core.DecodePowershellCommand(line)
-	if err != nil {
-		script = line
-	}
+	script := line
 	h.mu.Lock()
 	switch {
 	case strings.Contains(script, "write-private-file") && strings.Contains(script, "launch.json"):

@@ -14,8 +14,8 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 - [x] (2026-12-11 00:30Z) Mapped every PowerShell use (report `.mj/agents/027f610d13f55814d32473816df6f2ec/powershell-map.md`, not checked in); plan written.
 - [x] Milestone 1: platform probe and home lookup without PowerShell.
-- [ ] Milestone 2: Git and validation subcommand plus native tests written; store-runner integration is next.
-- [ ] Milestone 3: after the other tracks have removed their uses, delete the PowerShell target builders and helpers; prove no target use remains.
+- [x] Milestone 2: Git and validation use the pinned read-only store runner; create preparation and one retry run outside admission.
+- [x] Milestone 3: deleted unused target PowerShell builders and verified no production callers remain.
 
 
 ## Surprises & Discoveries
@@ -28,6 +28,16 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 
 ## Decision Log
+
+- Decision: inspect the project read-only first, then prepare the pinned helper outside the validation deadline only on a confirmed unpublished helper, and retry once. A missing startup pin or transport failure is not a publication miss. Fresh create retains pre-admission preparation for rollback, after the existing pure input check.
+  Rationale: owner selected `inspect_first_then_land` after the round 3 check-in; a warm preflight must not take the store lock.
+  Date/Author: 2026-12-11, owner and parent.
+
+- Windows Move is currently refused; when it is enabled, destination validation must prepare the pinned helper outside admission before using the read-only Git runner.
+  Date/Author: 2026-12-11, parent.
+
+- Decision: project preflight and catalog discovery share the same inspect-then-prepare wrapper, which pauses the validation deadline only during required helper preparation; fresh create reuses its existing pre-admission helper preparation and retries the entire admission once after a confirmed missing helper. Local Windows project handling remains direct and unchanged. Git execution and validation select Windows in shared target/staging code, not at each caller.
+  Date/Author: 2026-12-11, parent and implementer.
 
 - Use `cmd /d /u /c "set USERPROFILE"` and parse the exact variable name, case-insensitively. It does not interpolate the value into a command line. Windows architecture parsing is shared by both platform-probe callers.
 
@@ -53,7 +63,7 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 ## Outcomes & Retrospective
 
-None yet.
+Git discovery and validation run the daemon-pinned helper without publication under admission. The create regression covers one eviction and a second miss; preflight and historical discovery prepare a missing helper, and a slow upload is excluded from the validation deadline; the old target PowerShell builders have no remaining production callers. Interactive Windows shells and local clipboard/toast operations remain as scoped.
 
 
 ## Context and Orientation

@@ -1438,14 +1438,11 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		return row
 	}
 	if !(locate("$0 ") < locate("Total ")) || !(locate("Total ") < locate("Weekly Pace")) ||
-		!(locate("Weekly Pace") < locate("Write release notes")) {
+		!(locate("Weekly Pace") < locate("Usage by Role")) {
 		t.Fatalf("layout order:\n%s", strings.Join(screen, "\n"))
 	}
 	hasLine := func(screen []string, text string) bool {
 		return slices.ContainsFunc(screen, func(line string) bool { return strings.Contains(line, text) })
-	}
-	if !hasLine(screen, "▸ Write release notes") {
-		t.Fatalf("no collapsed session:\n%s", strings.Join(screen, "\n"))
 	}
 	pressAt := func(position uv.Position) {
 		for _, kind := range []tea.MouseMsg{dialogsLeftDown, dialogsLeftUp} {
@@ -1464,9 +1461,44 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	}
 	usage.HandleKey(key(tea.KeyHome))
 	drawn(usage, 120, 36)
+	// Disclosure keys on a role row, with the list focused, must not expand
+	// a session.
 	usage.HandleKey(key(tea.KeyRight))
-	if !hasLine(drawn(usage, 120, 36), "▾ Write release notes") {
-		t.Fatal("Right did not expand the session")
+	usage.HandleKey(key(tea.KeyEnter))
+	if mode := usage.mode.(ModeSessionUsageReport); len(mode.expandedSessions) != 0 || mode.selectedRow != 0 || !mode.form.IsFocused(UsageControlRows) {
+		t.Fatal("disclosure keys on the first role changed the selection or the focus")
+	}
+	// The heading is not selectable: Up from the first role leaves the list.
+	usage.HandleKey(key(tea.KeyUp))
+	if mode := usage.mode.(ModeSessionUsageReport); len(mode.expandedSessions) != 0 || mode.selectedRow != 0 {
+		t.Fatal("Up changed the first role selection")
+	}
+	// Up focused Weekly Pace; collapse it again, as the scenarios below expect.
+	usage.HandleKey(key(tea.KeyLeft))
+	if mode, ok := usage.mode.(ModeSessionUsageReport); ok {
+		mode.form.Focus(UsageControlRows)
+	}
+	usage.HandleKey(key(tea.KeyEnd))
+	drawn(usage, 120, 36)
+	usage.HandleKey(key(tea.KeyHome))
+	drawn(usage, 120, 36)
+	roleRows := 0
+	for _, role := range report.AgentUsage {
+		roleRows += 1 + len(role.Models)
+	}
+	for range roleRows {
+		usage.HandleKey(key(tea.KeyDown))
+		drawn(usage, 120, 36)
+	}
+	if !hasLine(drawn(usage, 120, 36), "▸ Write release notes") {
+		t.Fatal("Down did not reach the first collapsed session")
+	}
+	if mode := usage.mode.(ModeSessionUsageReport); mode.selectedRow != roleRows {
+		t.Fatalf("selected row %d, want first session %d; key %#v", mode.selectedRow, roleRows, mode.selectedKey)
+	}
+	usage.HandleKey(key(tea.KeyRight))
+	if expanded := drawn(usage, 120, 36); !hasLine(expanded, "▾ Write release notes") {
+		t.Fatalf("Right did not expand the session:\n%s", strings.Join(expanded, "\n"))
 	}
 	usage.HandleKey(key(tea.KeyLeft))
 	if !hasLine(drawn(usage, 120, 36), "▸ Write release notes") {
@@ -1490,13 +1522,18 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		mode.form.Focus(UsageControlRows)
 	}
 	usage.HandleKey(key(tea.KeyHome))
-	// Move into the role rows using the existing list navigation.
-	for range 5 {
+	// Scroll past the role rows to the sessions.
+	for range roleRows {
 		usage.HandleKey(key(tea.KeyDown))
+		drawn(usage, 120, 36)
 	}
 	appendDialogRender(&output, "Usage Dashboard All with sessions", 120, 36, drawn(usage, 120, 36))
 	appendDialogRender(&output, "Usage narrow session list", 70, 22, drawn(usage, 70, 22))
-	usage.HandleKey(key(tea.KeyEnd))
+	usage.HandleKey(key(tea.KeyHome))
+	for range roleRows {
+		usage.HandleKey(key(tea.KeyDown))
+		drawn(usage, 70, 22)
+	}
 	appendDialogRender(&output, "Usage narrow last role", 70, 22, drawn(usage, 70, 22))
 	usage.HandleKey(key(tea.KeyHome))
 	for range 3 {

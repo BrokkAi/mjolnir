@@ -348,8 +348,14 @@ func TestNestedHomeForSSHFollowsSymlinkBeforeParent(t *testing.T) {
 	home := work + "/link/../muse"
 	environment := map[string]string{}
 	HarnessKindMuseNative.ConfigureHomeEnvironmentForTarget(home, SshHostOsPosix, environment)
+	// The temporary directory can itself lie behind a link, as /var does on
+	// macOS, so the expected parent is resolved the same way.
+	want, err := filepath.EvalSymlinks(filepath.Join(root, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	resolved, err := filepath.EvalSymlinks(environment["XDG_CONFIG_HOME"])
-	if err != nil || resolved != filepath.Join(root, "data") {
-		t.Fatalf("config parent %q resolved to %q: %v", environment["XDG_CONFIG_HOME"], resolved, err)
+	if err != nil || resolved != want {
+		t.Fatalf("config parent %q resolved to %q, want %q: %v", environment["XDG_CONFIG_HOME"], resolved, want, err)
 	}
 }

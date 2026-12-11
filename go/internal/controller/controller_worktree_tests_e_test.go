@@ -5,6 +5,7 @@ package controller
 
 import (
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // worktreeOriginHeadSymbolicRef is the `symbolic-ref --quiet
@@ -103,6 +105,7 @@ type windowsGitHost struct {
 }
 
 func newWindowsGitHost() *windowsGitHost {
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{SHA256: strings.Repeat("a", 64)}}}})
 	host := &windowsGitHost{}
 	host.notice = func(notice string) {
 		host.mu.Lock()
@@ -118,16 +121,28 @@ func newWindowsGitHost() *windowsGitHost {
 		if len(command.Args) != 0 {
 			line = command.Args[len(command.Args)-1]
 		}
-		script, err := core.DecodePowershellCommand(line)
-		if err != nil {
-			script = line
+		script := line
+		var request core.WindowsGitRequest
+		isGit := strings.Contains(line, `"windows-git"`)
+		if isGit {
+			fields := strings.Fields(line)
+			encoded := strings.Trim(fields[len(fields)-1], `"`)
+			var err error
+			request, err = core.DecodeWindowsGitRequest(encoded)
+			if err != nil {
+				return core.CommandOutput{}, err
+			}
+			script = fmt.Sprintf("validate=%s args=%q env=%v", request.ValidateProject, request.Args, request.Env)
 		}
+
 		host.mu.Lock()
 		host.scripts = append(host.scripts, script)
 		host.mu.Unlock()
 		status := 0
 		stdout := ""
 		switch {
+		case line == "echo %PROCESSOR_ARCHITECTURE%":
+			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
 		case line == `cmd /d /u /c "set USERPROFILE"`:
 			var data []byte
 			for _, unit := range utf16.Encode([]rune("USERPROFILE=C:\\Users\\Jörg\r\n")) {
@@ -145,7 +160,11 @@ func newWindowsGitHost() *windowsGitHost {
 		case strings.Contains(script, `"remote"`):
 			stdout = "origin\n"
 		}
-		return core.CommandOutput{Status: status, Stdout: []byte(stdout), Stderr: nil}, nil
+		var stderr []byte
+		if isGit {
+			stderr = []byte(fmt.Sprintf("hel-run-start\n\nhel-run-exit: %d\n", status))
+		}
+		return core.CommandOutput{Status: status, Stdout: []byte(stdout), Stderr: stderr}, nil
 	}
 	return host
 }
@@ -204,12 +223,12 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 		t.Fatalf("a local target on %s has a direct checkout notice: %v", runtime.GOOS, ok)
 	}
 	// The project is checked on the host, with Git run
-	// through PowerShell because its environment is set.
+	// through the pinned helper with its environment set.
 	scripts := host.scriptsSnapshot()
-	if len(scripts) == 0 || !strings.Contains(scripts[0], `Test-Path -LiteralPath 'C:\Users\dev\repo'`) {
+	if !slices.ContainsFunc(scripts, func(script string) bool { return strings.Contains(script, `validate=C:\Users\dev\repo`) }) {
 		t.Fatalf("scripts = %q", scripts)
 	}
-	if !slices.ContainsFunc(scripts, func(script string) bool { return strings.Contains(script, "$env:GIT_TERMINAL_PROMPT = '0'") }) {
+	if !slices.ContainsFunc(scripts, func(script string) bool { return strings.Contains(script, "GIT_TERMINAL_PROMPT:0") }) {
 		t.Fatalf("scripts = %q", scripts)
 	}
 
@@ -283,7 +302,7 @@ func TestAWindowsProjectPreflightOffersOnlyTheDirectCheckout(t *testing.T) {
 	// The project was checked on the host, and nothing else ran there.
 	scripts := host.scriptsSnapshot()
 	if !slices.ContainsFunc(scripts, func(script string) bool {
-		return strings.Contains(script, `Test-Path -LiteralPath 'C:\Users\dev\repo'`)
+		return strings.Contains(script, `validate=C:\Users\dev\repo`)
 	}) {
 		t.Fatalf("scripts = %q", scripts)
 	}

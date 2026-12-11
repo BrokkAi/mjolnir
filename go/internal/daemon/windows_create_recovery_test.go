@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -474,17 +475,22 @@ if [ "$host" = new ] && [ -e "$MJ_TEST_CREATE_HOSTS/observe-provision" ] && [ ! 
   while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; do sleep 0.01; done
 fi
 case "$*" in
- *powershell.exe*)
+ *windows-git*)
+   [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || exit 1
    for last do :; done
-   encoded=${last##* }
-   decoded=$(printf '%s' "$encoded" | base64 -d | iconv -f UTF-16LE -t UTF-8)
+   encoded=$(printf '%s' "${last##* }" | tr -d '"' | tr '_-' '/+')
+   case $((${#encoded} % 4)) in 2) encoded="$encoded==";; 3) encoded="$encoded=";; esac
+   decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null || printf '%s' "$encoded" | base64 -D)
+   status=0
    case "$decoded" in
      *--show-toplevel*) printf 'C:\\checkout\nC:\\checkout\\.git\n';;
+     *--show-current*) printf 'main\n';;
      *get-url*) printf 'https://example.test/project.git\n';;
      *'"remote"'*) printf 'origin\n';;
-     *'"config"'*) exit 1;;
+     *'"config"'*) status=1;;
    esac
-   exit 0;;
+   printf 'hel-run-start\n\nhel-run-exit: %d\n' "$status" >&2
+   exit "$status";;
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *get-url*) printf 'https://example.test/project.git\n'; exit 0;;
  *'"remote"'*) printf 'origin\n'; exit 0;;
@@ -737,11 +743,17 @@ esac
 }
 
 func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
-	for _, windows := range []bool{false, true} {
-		name := "posix-to-posix"
-		if windows {
-			name = "posix-to-windows"
-		}
+	for _, scenario := range []struct {
+		name    string
+		windows bool
+		missing int
+	}{
+		{"posix-to-posix", false, 0},
+		{"posix-to-windows", true, 0},
+		{"windows-helper-evicted", true, 1},
+		{"windows-helper-evicted-twice", true, 2},
+	} {
+		name, windows := scenario.name, scenario.windows
 		t.Run(name, func(t *testing.T) {
 			if !isolatedTestStore(t, daemonTestsModule) {
 				return
@@ -753,6 +765,7 @@ func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("MJ_TEST_CREATE_HOSTS", root)
+			t.Setenv("MJ_TEST_CREATE_MISSING_GIT", fmt.Sprint(scenario.missing))
 			core.EnableTestHooks()
 			t.Setenv("MJ_CHAOS_ISOLATED", "1")
 			t.Setenv("MJ_TEST_HOOK", "fresh_create_after_capacity")
@@ -765,17 +778,29 @@ if [ -e "$MJ_TEST_CREATE_HOSTS/observe-provision" ] && [ ! -e "$MJ_TEST_CREATE_H
   while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; do sleep 0.01; done
 fi
 case "$*" in
- *powershell.exe*)
+ *windows-git*)
+   missed=0
+   [ ! -e "$MJ_TEST_CREATE_HOSTS/git-missed" ] || missed=$(cat "$MJ_TEST_CREATE_HOSTS/git-missed")
+   if [ "$missed" -lt "$MJ_TEST_CREATE_MISSING_GIT" ]; then
+      echo $((missed+1)) > "$MJ_TEST_CREATE_HOSTS/git-missed"
+      rm -f "$MJ_TEST_CREATE_HOSTS/published-new"
+      exit 1
+   fi
+   [ -e "$MJ_TEST_CREATE_HOSTS/published-new" ] || exit 1
    for last do :; done
-   encoded=${last##* }
-   decoded=$(printf '%s' "$encoded" | base64 -d | iconv -f UTF-16LE -t UTF-8)
+   encoded=$(printf '%s' "${last##* }" | tr -d '"' | tr '_-' '/+')
+   case $((${#encoded} % 4)) in 2) encoded="$encoded==";; 3) encoded="$encoded=";; esac
+   decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null || printf '%s' "$encoded" | base64 -D)
+   status=0
    case "$decoded" in
      *--show-toplevel*) printf 'C:\\checkout\nC:\\checkout\\.git\n';;
+     *--show-current*) printf 'main\n';;
      *get-url*) printf 'https://example.test/project.git\n';;
      *'"remote"'*) printf 'origin\n';;
-     *'"config"'*) exit 1;;
+     *'"config"'*) status=1;;
    esac
-   exit 0;;
+   printf 'hel-run-start\n\nhel-run-exit: %d\n' "$status" >&2
+   exit "$status";;
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-new"; exit 0;;
@@ -851,6 +876,16 @@ esac
 			}
 			select {
 			case got := <-result:
+				if scenario.missing == 2 {
+					if !errors.Is(got.err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+						t.Fatalf("second miss should return retryable error: %v", got.err)
+					}
+					commands, err := os.ReadFile(filepath.Join(root, "commands"))
+					if err != nil || strings.Count(string(commands), `"publish"`) != 2 {
+						t.Fatalf("unexpected retry after second miss: %v, %s", err, commands)
+					}
+					return
+				}
 				if got.err != nil {
 					commands, _ := os.ReadFile(filepath.Join(root, "commands"))
 					t.Fatalf("registration: %v; commands: %s", got.err, commands)
@@ -858,6 +893,12 @@ esac
 				if windows {
 					if _, err := os.Stat(filepath.Join(root, "published-new")); err != nil {
 						t.Fatalf("Windows target not prepared before registration: %v", err)
+					}
+				}
+				if scenario.missing == 1 {
+					commands, err := os.ReadFile(filepath.Join(root, "commands"))
+					if err != nil || strings.Count(string(commands), `"publish"`) != 2 {
+						t.Fatalf("helper should be published twice after eviction: %v, %s", err, commands)
 					}
 				}
 				if got.registered.Session.TargetRuntime == nil {
@@ -1004,4 +1045,51 @@ func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
 		record, err := store.ReadDurableSessionRecord(session.ID)
 		return err == nil && record != nil && record.State == core.SessionStateError && record.LastError != nil && strings.Contains(*record.LastError, want)
 	})
+}
+
+func TestFreshWindowsCreateRejectsMalformedProjectBeforeHostContact(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n: > \"$MJ_TEST_INVALID_PROJECT_CONTACT\"\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "contact")
+	t.Setenv("MJ_TEST_INVALID_PROJECT_CONTACT", marker)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("invalid project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	if !state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context())) {
+		t.Fatal("catalog already set")
+	}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	path := "relative/project"
+	request := client.CreateSessionRequest{WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(path), ProjectDirectory: &path, TargetTemplateID: "winbox", Subagents: &policy, AdditionalMounts: []core.AdditionalMount{}, Title: "invalid"}
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+	defer publisher.Drop()
+	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication)
+	if err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Fatalf("invalid project: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("target contacted: %v", err)
+	}
 }

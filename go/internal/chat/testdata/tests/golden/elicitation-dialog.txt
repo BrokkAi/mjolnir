@@ -1,11 +1,12 @@
 === Codex async question with a suggested answer (100x20) ===
 ╭ × Question 1/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Which AWS billing account? (required)                                                             │
 │                                                                                                  │
 │Codex has questions for you. Work can continue while you answer.                                  │
-│● Use the main-account role                                                                       │
-│○ Keep Bedrock billing in the CI account                                                          │
-│○ Additional answer or note                                                                       │
+│›  1  Use the main-account role                                                                   │
+│  2  Keep Bedrock billing in the CI account                                                       │
+│○ 3  Additional answer or note                                                                    │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
@@ -15,19 +16,19 @@
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│  Next     Previous     Decline     Cancel                                                        │
+│Option 1 chosen — Enter or Next continues. · Alt+←/→ steps                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === Codex async question with a custom answer (100x20) ===
 ╭ × Question 1/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Which AWS billing account? (required)                                                             │
 │                                                                                                  │
 │Codex has questions for you. Work can continue while you answer.                                  │
-│○ Use the main-account role                                                                       │
-│○ Keep Bedrock billing in the CI account                                                          │
-│● Additional answer or note                                                                       │
+│  1  Use the main-account role                                                                    │
+│  2  Keep Bedrock billing in the CI account                                                       │
+│● 3  Additional answer or note                                                                    │
 │> Use a third AWS billing account                                                                 │
 │                                                                                                  │
 │                                                                                                  │
@@ -37,13 +38,13 @@
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│  Next     Previous     Decline     Cancel                                                        │
+│Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === Codex answers as submitted and as the harness receives them (100x20) ===
 ╭ × Question 3/3 · 0 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Which role name? (required)                                                                       │
 │                                                                                                  │
 │Codex has questions for you. Work can continue while you answer.                                  │
@@ -59,8 +60,7 @@
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 submitted: Accept { content: {"question_01_note": String("Use a third AWS billing account"), "question_02": String("CI"), "question_03": String("BedrockCI")} }
@@ -68,14 +68,15 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 
 === Claude question starts with no option picked (100x20) ===
 ╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Cache                                                                                             │
 │Which cache should the service use?                                                               │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│○ Redis                                                                                           │
+│  1  Redis                                                                                        │
 │    In-memory store with persistence                                                              │
 │    maxmemory-policy allkeys-lru                                                                  │
-│○ Memcached                                                                                       │
+│  2  Memcached                                                                                    │
 │✎ Other                                                                                           │
 │                                                                                                  │
 │                                                                                                  │
@@ -83,19 +84,19 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
+│  Next     Previous     Decline     Cancel                                                        │
+│Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === Claude pick kept while writing Other (100x20) ===
 ╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Cache                                                                                             │
 │Which cache should the service use?                                                               │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│○ Redis                                                                                           │
-│○ Memcached                                                                                       │
+│  1  Redis                                                                                        │
+│  2  Memcached                                                                                    │
 │✎ Other                                                                                           │
 │    Type your own answer, or add a note to the option you chose above (optional).                 │
 │> Keep TTLs short                                                                                 │
@@ -105,20 +106,20 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
+│  Next     Previous     Decline     Cancel                                                        │
+│Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === Claude multi-select picks with Other text (100x20) ===
 ╭ × Question 2/2 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Targets                                                                                           │
 │Which platforms should CI cover?                                                                  │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│☒ linux                                                                                           │
-│☒ macos                                                                                           │
-│☐ windows                                                                                         │
+│☒ 1  linux                                                                                        │
+│☒ 2  macos                                                                                        │
+│☐ 3  windows                                                                                      │
 │✎ Other                                                                                           │
 │    Type your own answer to add to your selection above (optional).                               │
 │> freebsd                                                                                         │
@@ -127,20 +128,20 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === Claude answers as submitted and as the harness receives them (100x20) ===
 ╭ × Question 2/2 · 0 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Targets                                                                                           │
 │Which platforms should CI cover?                                                                  │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│☒ linux                                                                                           │
-│☒ macos                                                                                           │
-│☐ windows                                                                                         │
+│☒ 1  linux                                                                                        │
+│☒ 2  macos                                                                                        │
+│☐ 3  windows                                                                                      │
 │✎ Other                                                                                           │
 │    Type your own answer to add to your selection above (optional).                               │
 │> freebsd                                                                                         │
@@ -149,8 +150,7 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 submitted: Accept { content: {"question_0_custom": String("Keep TTLs short"), "question_1": StringArray(["linux", "macos"]), "question_1_custom": String("freebsd")} }
@@ -158,12 +158,13 @@ harness: Ok(Accept { content: {"question_0_custom": String("Keep TTLs short"), "
 
 === Claude explicit pick stays while arrows go to Other (100x20) ===
 ╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Cache                                                                                             │
 │Which cache should the service use?                                                               │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│● Redis                                                                                           │
-│○ Memcached                                                                                       │
+│›  1  Redis                                                                                       │
+│  2  Memcached                                                                                    │
 │✎ Other                                                                                           │
 │    Type your own answer, or add a note to the option you chose above (optional).                 │
 │> Valkey                                                                                          │
@@ -173,20 +174,20 @@ harness: Ok(Accept { content: {"question_0_custom": String("Keep TTLs short"), "
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
+│  Next     Previous     Decline     Cancel                                                        │
+│Option 1 chosen — Enter or Next continues. · Alt+←/→ steps                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-submitted: Cancel
+submitted: Accept { content: {"question_0": String("Redis"), "question_0_custom": String("Valkey")} }
 
 === Claude clicks and Space toggle the pick (100x20) ===
 ╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Cache                                                                                             │
 │Which cache should the service use?                                                               │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│○ Redis                                                                                           │
-│○ Memcached                                                                                       │
+│  1  Redis                                                                                        │
+│  2  Memcached                                                                                    │
 │✎ Other                                                                                           │
 │    Type your own answer, or add a note to the option you chose above (optional).                 │
 │> Valkey                                                                                          │
@@ -196,9 +197,8 @@ submitted: Cancel
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
+│  Next     Previous     Decline     Cancel                                                        │
+│Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Space picks Redis: Ok({"question_0": String("Redis")})
 click Redis: Ok({})
@@ -208,15 +208,17 @@ Space on Redis: Ok({"question_0": String("Redis")})
 Space on Redis again: Ok({})
 click Other, write Valkey: Ok({"question_0_custom": String("Valkey")})
 
-=== Claude double-click picks the option and answers (100x20) ===
-╭ × Question 2/2 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
-│Targets                                                                                           │
-│Which platforms should CI cover?                                                                  │
+=== Claude second click after reflow picks its current target (100x20) ===
+╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Cache                                                                                             │
+│Which cache should the service use?                                                               │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│☐ linux                                                                                           │
-│☐ macos                                                                                           │
-│☐ windows                                                                                         │
+│  1  Redis                                                                                        │
+│  2  Memcached                                                                                    │
+│›  3  Dragonfly                                                                                   │
+│    Redis-compatible, multi-threaded                                                              │
 │✎ Other                                                                                           │
 │                                                                                                  │
 │                                                                                                  │
@@ -224,22 +226,98 @@ click Other, write Valkey: Ok({"question_0_custom": String("Valkey")})
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
+│Option 3 chosen — Enter or Next continues. · Alt+←/→ steps                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+recorded form: second click lands on "✎ Other"; Ok({"question_0": String("Memcached")}), answered=false, now on question 1, response=None
+with Dragonfly after Memcached: second click lands on "3  Dragonfly"; Ok({"question_0": String("Dragonfly")}), answered=false, now on question 1, response=None
+
+=== bottom anchored reflow does not close the question (40x30) ===
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+╭ × Question 1/1 · 1 unanswered ───────╮
+│ QUESTION  Question                   │
+│Question 1                            │
+│Prompt 1                              │
+│                                      │
+│Input requested                       │
+│›  1  Alpha                           │
+│    Choose alpha                      │
+│  2  Beta                             │
+│○ 3  Other                            │
+│  Confirm option 1     Decline        │
+│  Cancel                              │
+│Option 1 chosen — Enter or Confirm sen│
+╰──────────────────────────────────────╯
+nearby close: None
+answer: Ok({"question_0": String("alpha")})
+
+=== multi-select repeated click needs Enter (100x14) ===
+╭ × Question 1/1 · 0 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Question 1                                                                                        │
+│Prompt 1                                                                                          │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
+│Input requested                                                                                   │
+│☒ 1  Alpha                                                                                        │
+│☐ 2  Beta                                                                                         │
+│☐ 3  Other                                                                                        │
 │                                                                                                  │
+│                                                                                                  │
+│  Confirm     Decline     Cancel                                                                  │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-recorded form: second click lands on "✎ Other"; Ok({"question_0": String("Memcached")}), answered=true, now on question 2, response=None
-with Dragonfly after Memcached: second click lands on "○ Dragonfly"; Ok({"question_0": String("Memcached")}), answered=true, now on question 2, response=None
+first click: None
+second click: None
+Enter: Some(Accept { content: {"question_0": StringArray(["alpha"])} })
 
-=== Claude Enter does not pick the cursor option (100x20) ===
-╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
+=== Claude repeated click and the Other label keep the answer (100x20) ===
+╭ × Question 1/2 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Cache                                                                                             │
 │Which cache should the service use?                                                               │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│○ Redis                                                                                           │
-│○ Memcached                                                                                       │
+│  1  Redis                                                                                        │
+│›  2  Memcached                                                                                   │
+│✎ Other                                                                                           │
+│    Type your own answer, or add a note to the option you chose above (optional).                 │
+│>                                                                                                 │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
+│Option 2 chosen — Enter or Next continues. · Alt+←/→ steps                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+repeated click on Memcached with a one-cell drift: answered=false, now on question 1
+back to question 1, click Other: Ok({"question_0": String("Memcached")}), answered=true
+
+=== Claude Enter does not pick the cursor option (100x20) ===
+╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Cache                                                                                             │
+│Which cache should the service use?                                                               │
+│                                                                                                  │
+│Please answer the following questions.                                                            │
+│  1  Redis                                                                                        │
+│  2  Memcached                                                                                    │
 │    Simple volatile cache                                                                         │
 │✎ Other                                                                                           │
 │    Valkey                                                                                        │
@@ -249,61 +327,262 @@ with Dragonfly after Memcached: second click lands on "○ Dragonfly"; Ok({"ques
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
+│  Next     Previous     Decline     Cancel                                                        │
+│Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter on Memcached, nothing picked, Other blank: Ok({})
 Enter on Memcached, nothing picked, Other holds Valkey: Ok({"question_0_custom": String("Valkey")})
 
 === ordinary required single-select Enter requires a deliberate pick (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Required choice (required)                                                                        │
 │Choose one option.                                                                                │
 │                                                                                                  │
 │Choose an architecture                                                                            │
-│○ Alpha                                                                                           │
-│○ Beta                                                                                            │
+│  1  Alpha                                                                                        │
+│  2  Beta                                                                                         │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│  Confirm     Decline     Cancel                                                                  │
+│Alt+1-9 or Space choose option · Enter confirms                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter on Alpha, nothing picked: error="Required choice is required"
 Space then Enter: Some(Accept { content: {"question_0": String("alpha")} })
 
-=== Claude permission form uses the same three actions (100x14) ===
+=== number shortcuts select and clear (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Required choice (required)                                                                        │
+│Choose one option.                                                                                │
+│                                                                                                  │
+│Choose an architecture                                                                            │
+│›  1  Alpha                                                                                       │
+│  2  Beta                                                                                         │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│  Confirm option 1     Decline     Cancel                                                         │
+│Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Down only moves: Err("Required choice is required")
+Alt+2 picks: Ok({"question_0": String("beta")})
+Alt+2 clears: Err("Required choice is required")
+
+=== custom choice follows deliberate selection (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Question 1                                                                                        │
+│Prompt 1                                                                                          │
+│                                                                                                  │
+│Input requested                                                                                   │
+│  1  Alpha                                                                                        │
+│›  2  Beta                                                                                        │
+│    Choose beta                                                                                   │
+│○ 3  Other                                                                                        │
+│                                                                                                  │
+│  Confirm option 2     Decline     Cancel                                                         │
+│Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+move away keeps Other: Ok({"question_0__other": String("draft")})
+Alt+2 replaces Other: Ok({"question_0": String("beta")})
+
+=== write-in cursor movement keeps the picked option (100x14) ===
+╭ × Question 1/1 · 0 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Question 1                                                                                        │
+│Prompt 1                                                                                          │
+│                                                                                                  │
+│Input requested                                                                                   │
+│›  1  Alpha                                                                                       │
+│  2  Beta                                                                                         │
+│○ 3  Other                                                                                        │
+│    Type your own answer instead of choosing an option above.                                     │
+│>                                                                                                 │
+│  Confirm option 1     Decline     Cancel                                                         │
+│Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+still confirmed: true
+Enter: Some(Accept { content: {"question_0": String("alpha")} })
+
+=== detail cursor movement keeps the picked option (100x14) ===
+╭ × Question 1/1 · 0 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
+│plan-line-00                                                                                      │
+│plan-line-01                                                                                      │
+│plan-line-02                                                                                      │
+│plan-line-03                                                                                      │
+│1/1  Architecture (required)                                                                      │
+│›  1  Implement                                                                                   │
+│  2  Revise                                                                                       │
+│    Describe what the agent should change                                                         │
+│>                                                                                                 │
+│  Confirm option 1     Decline     Cancel                                                         │
+│Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+still confirmed: true
+Enter: Some(Accept { content: {"question_0": String("implement")} })
+
+=== editing a companion changes the answer (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
+│plan-line-00                                                                                      │
+│plan-line-01                                                                                      │
+│plan-line-02                                                                                      │
+│plan-line-03                                                                                      │
+│1/1  Architecture (required)                                                                      │
+│  1  Implement                                                                                    │
+│›  2  Revise                                                                                      │
+│    Describe what the agent should change                                                         │
+│> x                                                                                               │
+│  Confirm option 2     Decline     Cancel                                                         │
+│Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+other confirmed: false; Ok({"question_0__other": String("x")})
+detail confirmed: false; Ok({"feedback": String("x"), "question_0": String("revise")})
+
+=== option ten has no shortcut hint (100x20) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Required choice (required)                                                                        │
+│Choose one option.                                                                                │
+│                                                                                                  │
+│Choose an architecture                                                                            │
+│  1  Option 1                                                                                     │
+│  2  Option 2                                                                                     │
+│  3  Option 3                                                                                     │
+│  4  Option 4                                                                                     │
+│  5  Option 5                                                                                     │
+│  6  Option 6                                                                                     │
+│  7  Option 7                                                                                     │
+│  8  Option 8                                                                                     │
+│  9  Option 9                                                                                     │
+│›  10  Option 10                                                                                  │
+│                                                                                                  │
+│  Confirm option 10     Decline     Cancel                                                        │
+│Option 10 chosen — Enter or Confirm sends it.                                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+=== multi-select shortcuts and Other (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Question 1                                                                                        │
+│Prompt 1                                                                                          │
+│                                                                                                  │
+│Input requested                                                                                   │
+│☐ 1  Alpha                                                                                        │
+│☐ 2  Beta                                                                                         │
+│☒ 3  Other                                                                                        │
+│    Type your own answer instead of choosing an option above.                                     │
+│> other                                                                                           │
+│  Confirm     Decline     Cancel                                                                  │
+│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+answer: Ok({"question_0__other": String("other")})
+
+=== permission decline (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ PERMISSION  Tool permission                                                                      │
 │Permission (required)                                                                             │
 │                                                                                                  │
 │Claude Code requests permission:                                                                  │
 │Run cargo test                                                                                    │
-│○ Yes                                                                                             │
-│○ Yes, and don't ask again for `cargo test` commands                                              │
-│○ No                                                                                              │
+│  1  Yes                                                                                          │
+│  2  Yes, and don't ask again for `cargo test` commands                                           │
+│  3  No                                                                                           │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
+│  Confirm     Decline     Cancel turn                                                             │
+│Alt+1-9 or Space choose option · Enter confirms                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+action: Some(Decline)
+
+=== Claude permission form uses the same three actions (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ PERMISSION  Tool permission                                                                      │
+│Permission (required)                                                                             │
 │                                                                                                  │
-│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
+│Claude Code requests permission:                                                                  │
+│Run cargo test                                                                                    │
+│  1  Yes                                                                                          │
+│  2  Yes, and don't ask again for `cargo test` commands                                           │
+│  3  No                                                                                           │
+│                                                                                                  │
+│                                                                                                  │
+│  Confirm     Decline     Cancel turn                                                             │
+│Alt+1-9 or Space choose option · Enter confirms                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 skip: Ok(Decline)
 
-=== Claude permission requires a deliberate pick (100x14) ===
+=== narrow six-row permission shows validation (30x6) ===
+╭ × PERMISSION · Tool permiss╮
+│Permission (required)       │
+│  1  Yes                    │
+│  Confirm     Decline       │
+│Permission is required      │
+╰────────────────────────────╯
+
+=== compact fieldless prompt keeps its message (14x5) ===
+╭ × QUESTION ╮
+│Proceed now?│
+│  Confirm   │
+│  Decline   │
+╰────────────╯
+
+=== narrow permission wraps its actions (30x12) ===
+╭ × Question 1/1 · 1 unanswer╮
+│ PERMISSION  Tool permission│
+│Permission (required)       │
+│                            │
+│Claude Code requests        │
+│permission:                 │
+│  1  Yes                    │
+│  2  Yes, and don't ask     │
+│  Confirm     Decline       │
+│  Cancel turn               │
+│PgUp/PgDn scroll · Alt+1-9 o│
+╰────────────────────────────╯
+last action: Some(Cancel)
+
+=== capped permission reveals the focused action (30x5) ===
+╭ × PERMISSION · Tool permiss╮
+│Permission (required)       │
+│  1  Yes                    │
+│  Cancel turn               │
+╰────────────────────────────╯
+last action: Some(Cancel)
+
+=== click clears the required error (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ PERMISSION  Tool permission                                                                      │
 │Permission (required)                                                                             │
 │                                                                                                  │
 │Claude Code requests permission:                                                                  │
 │Run cargo test                                                                                    │
-│○ Yes                                                                                             │
-│○ Yes, and don't ask again for `cargo test` commands                                              │
-│○ No                                                                                              │
+│›  1  Yes                                                                                         │
+│  2  Yes, and don't ask again for `cargo test` commands                                           │
+│  3  No                                                                                           │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
+│  Confirm option 1     Decline     Cancel turn                                                    │
+│Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+error after click: none
+
+=== Claude permission requires a deliberate pick (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ PERMISSION  Tool permission                                                                      │
+│Permission (required)                                                                             │
 │                                                                                                  │
+│Claude Code requests permission:                                                                  │
+│Run cargo test                                                                                    │
+│  1  Yes                                                                                          │
+│  2  Yes, and don't ask again for `cargo test` commands                                           │
+│  3  No                                                                                           │
+│                                                                                                  │
+│                                                                                                  │
+│  Confirm     Decline     Cancel turn                                                             │
 │Permission is required                                                                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter with nothing picked: response=None, error="Permission is required"
@@ -312,38 +591,41 @@ Enter on a form that carries a default: response=None, error="Permission is requ
 Down then Enter: None
 Wheel over the options then Enter: None
 Click No then Enter: Some(Accept { content: {"choice": String("reject")} })
-Double-click Yes: Some(Accept { content: {"choice": String("allow-once")} })
+Enter with nothing picked, then Alt+1: error="none"
+Repeated click Yes: None; Enter: Some(Accept { content: {"choice": String("allow-once")} })
+Short prompt: click Yes, then nearby Confirm twice: None, None; Confirm after interval: Some(Accept { content: {"choice": String("allow-once")} })
 Click Yes, then press on No and release on Yes: None, value=Single(Some(0))
 Space, Down, Enter: Some(Accept { content: {"choice": String("allow-once")} })
 
 === persistent permission form uses the same three actions (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ PERMISSION  Tool permission                                                                      │
 │Permission (required)                                                                             │
 │                                                                                                  │
 │Codex requests permission:                                                                        │
 │Reach crates.io                                                                                   │
-│○ Yes, and allow this host in the future                                                          │
-│○ No, and block this host in the future                                                           │
+│  1  Yes, and allow this host in the future                                                       │
+│  2  No, and block this host in the future                                                        │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
+│  Confirm     Cancel turn                                                                         │
+│Alt+1-9 or Space choose option · Enter confirms                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 skip: Err("this permission request offers no one-time rejection to skip with; choose one of its options, or cancel to stop the turn")
 
 === small question pane keeps the focused custom answer and actions (60x6) ===
-╭ × Question 1/1 · 1 unanswered ───────────────────────────╮
+╭ × QUESTION · Question · Question 1/1 · 1 unanswered ─────╮
 │Question 1                                                │
 │> custom draft                                            │
-│  Answer & Next     Previous     Cancel                   │
+│  Confirm     Decline     Cancel                          │
 │Text 1–1/4 · PgUp/PgDn or wheel scroll · Space toggle · En│
 ╰──────────────────────────────────────────────────────────╯
 focused value=[Multi({}), Text(TextInput { value: "custom draft", cursor: 12, kill_buffer: "", chain_kill: false, max_chars: None, filter: Any, multiline: false, preferred_column: None, history: None })]
 
 === plan review before scrolling (100x30) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
 │plan-line-00                                                                                      │
 │plan-line-01                                                                                      │
 │plan-line-02                                                                                      │
@@ -366,17 +648,17 @@ focused value=[Multi({}), Text(TextInput { value: "custom draft", cursor: 12, ki
 │plan-line-19                                                                                      │
 │plan-line-20                                                                                      │
 │1/1  Architecture (required)                                                                      │
-│● Implement                                                                                       │
+│›  1  Implement                                                                                   │
 │    Approve and continue                                                                          │
-│○ Revise                                                                                          │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Text 1–21/80 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Alt+←/→ questions        │
+│  2  Revise                                                                                       │
+│  Confirm option 1     Decline     Cancel                                                         │
+│PgUp/PgDn scroll · Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 focus index=0
 
 === plan review after paging to the end (100x30) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
 │plan-line-59                                                                                      │
 │plan-line-60                                                                                      │
 │plan-line-61                                                                                      │
@@ -399,17 +681,17 @@ focus index=0
 │plan-line-78                                                                                      │
 │plan-line-79                                                                                      │
 │1/1  Architecture (required)                                                                      │
-│● Implement                                                                                       │
+│›  1  Implement                                                                                   │
 │    Approve and continue                                                                          │
-│○ Revise                                                                                          │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Text 60–80/80 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Alt+←/→ questions       │
+│  2  Revise                                                                                       │
+│  Confirm option 1     Decline     Cancel                                                         │
+│PgUp/PgDn scroll · Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 focus index=0
 
 === boolean checkbox click (100x30) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Architecture                                                                                      │
 │                                                                                                  │
 │Choose an architecture                                                                            │
@@ -435,14 +717,14 @@ focus index=0
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
+│  Confirm     Decline     Cancel                                                                  │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 field value=Boolean(true)
 
 === boolean field title click (100x30) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Architecture                                                                                      │
 │                                                                                                  │
 │Choose an architecture                                                                            │
@@ -468,14 +750,50 @@ field value=Boolean(true)
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
+│  Confirm     Decline     Cancel                                                                  │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 field value=Boolean(true)
 
+=== Space picks then edits detail (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
+│plan-line-00                                                                                      │
+│plan-line-01                                                                                      │
+│plan-line-02                                                                                      │
+│plan-line-03                                                                                      │
+│1/1  Architecture (required)                                                                      │
+│  1  Implement                                                                                    │
+│›  2  Revise                                                                                      │
+│    Describe what the agent should change                                                         │
+│>                                                                                                 │
+│  Confirm option 2     Decline     Cancel                                                         │
+│Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+first Space: Ok({"question_0": String("revise")}); text=""
+second Space: Ok({"question_0": String("revise")}); text=" "
+
+=== Space picks then edits the free-text alternative (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Question 1                                                                                        │
+│Prompt 1                                                                                          │
+│                                                                                                  │
+│Input requested                                                                                   │
+│  1  Alpha                                                                                        │
+│  2  Beta                                                                                         │
+│● 3  Other                                                                                        │
+│    Type your own answer instead of choosing an option above.                                     │
+│>                                                                                                 │
+│  Confirm     Decline     Cancel                                                                  │
+│Alt+1-9 or Space choose option · Enter confirms                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Space on Alpha, then Space on Other: text="", Other picked=true
+second Space: text=" "
+
 === plan review implement option selected (100x30) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
 │plan-line-00                                                                                      │
 │plan-line-01                                                                                      │
 │plan-line-02                                                                                      │
@@ -498,16 +816,16 @@ field value=Boolean(true)
 │                                                                                                  │
 │                                                                                                  │
 │1/1  Architecture (required)                                                                      │
-│● Implement                                                                                       │
+│›  1  Implement                                                                                   │
 │    Approve and continue                                                                          │
-│○ Revise                                                                                          │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│  2  Revise                                                                                       │
+│  Confirm option 1     Decline     Cancel                                                         │
+│Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === revise option exposes inline feedback (100x30) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
 │plan-line-00                                                                                      │
 │plan-line-01                                                                                      │
 │plan-line-02                                                                                      │
@@ -529,17 +847,17 @@ field value=Boolean(true)
 │                                                                                                  │
 │                                                                                                  │
 │1/1  Architecture (required)                                                                      │
-│○ Implement                                                                                       │
-│● Revise                                                                                          │
+│›  1  Implement                                                                                   │
+│  2  Revise                                                                                       │
 │    Describe what the agent should change                                                         │
 │>                                                                                                 │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│  Confirm option 1     Decline     Cancel                                                         │
+│Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === revise submits its feedback with the selected action (100x30) ===
 ╭ × Question 1/1 · 0 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
 │plan-line-00                                                                                      │
 │plan-line-01                                                                                      │
 │plan-line-02                                                                                      │
@@ -561,26 +879,26 @@ field value=Boolean(true)
 │                                                                                                  │
 │                                                                                                  │
 │1/1  Architecture (required)                                                                      │
-│○ Implement                                                                                       │
-│● Revise                                                                                          │
+│  1  Implement                                                                                    │
+│›  2  Revise                                                                                      │
 │    Describe what the agent should change                                                         │
 │> add a regression test                                                                           │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│  Confirm option 2     Decline     Cancel                                                         │
+│Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 action: Some(Accept { content: {"feedback": String("add a regression test"), "question_0": String("revise")} })
 
 === paired custom answer starts on question one of three (100x30) ===
 ╭ × Question 1/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Question 1                                                                                        │
 │Prompt 1                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
-│○ Alpha                                                                                           │
+│  1  Alpha                                                                                        │
 │    Choose alpha                                                                                  │
-│○ Beta                                                                                            │
-│○ Other                                                                                           │
+│  2  Beta                                                                                         │
+│○ 3  Other                                                                                        │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
@@ -598,22 +916,22 @@ action: Some(Accept { content: {"feedback": String("add a regression test"), "qu
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│  Next     Previous     Decline     Cancel                                                        │
+│Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 display fields=3
 
 === paired custom answer advances to question two of three (100x30) ===
 ╭ × Question 2/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Question 2                                                                                        │
 │Prompt 2                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
-│○ Alpha                                                                                           │
+│  1  Alpha                                                                                        │
 │    Choose alpha                                                                                  │
-│○ Beta                                                                                            │
-│○ Other                                                                                           │
+│  2  Beta                                                                                         │
+│○ 3  Other                                                                                        │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
@@ -631,22 +949,22 @@ display fields=3
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│  Next     Previous     Decline     Cancel                                                        │
+│Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 display fields=3
 
 === last question keeps the same three actions (100x20) ===
 ╭ × Question 3/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Question 3                                                                                        │
 │Prompt 3                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
-│○ Alpha                                                                                           │
+│  1  Alpha                                                                                        │
 │    Choose alpha                                                                                  │
-│○ Beta                                                                                            │
-│○ Other                                                                                           │
+│  2  Beta                                                                                         │
+│○ 3  Other                                                                                        │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
@@ -654,21 +972,21 @@ display fields=3
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│  Confirm     Previous     Decline     Cancel                                                     │
+│Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === previous returns to the confirmed answer (100x20) ===
 ╭ × Question 2/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Question 2                                                                                        │
 │Prompt 2                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
-│○ Alpha                                                                                           │
+│  1  Alpha                                                                                        │
 │    Choose alpha                                                                                  │
-│○ Beta                                                                                            │
-│○ Other                                                                                           │
+│  2  Beta                                                                                         │
+│○ 3  Other                                                                                        │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
@@ -676,13 +994,13 @@ display fields=3
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│  Next     Previous     Decline     Cancel                                                        │
+│Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === unanswered warning keeps the same three actions (100x20) ===
 ╭ × Unanswered questions ──────────────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Submit with 1 unanswered question?                                                                │
 │                                                                                                  │
 │1. Question 1                                                                                     │
@@ -698,13 +1016,13 @@ display fields=3
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Enter confirm · Esc go back                                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === cancel remains available from the unanswered warning (100x20) ===
 ╭ × Unanswered questions ──────────────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
 │Submit with 1 unanswered question?                                                                │
 │                                                                                                  │
 │1. Question 1                                                                                     │
@@ -720,8 +1038,7 @@ display fields=3
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Answer & Next     Previous     Cancel                                                           │
-│                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Enter confirm · Esc go back                                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 action: Some(Cancel)

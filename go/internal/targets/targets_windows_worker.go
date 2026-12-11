@@ -11,25 +11,9 @@
 
 package targets
 
-import (
-	"fmt"
-	"strings"
+import "github.com/BrokkAi/mjolnir/go/internal/core"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
-)
-
-// PowershellHomePath is PowerShell that resolves a path relative to the
-// user's profile directory. .NET and native programs started from PowerShell
-// use the process directory, which for an SSH session is not guaranteed to be
-// the home, so every relative target path is anchored explicitly. The base is
-// `%USERPROFILE%`, the one the direct commands change into
-// (`SSHWindowsDirectCommandInHome`).
-const PowershellHomePath = "function P($p) { if ([IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) $p } }; "
-
-// How often cleanup retries a path a dying process still holds, and how many
-// times: 20 attempts 250 ms apart. A live `hel.exe worker proxy` of the
-// closing session can hold files in the root for a moment after the worker is
-// stopped; a path still held after the last attempt fails visibly.
+// Cleanup retries while a Windows process still holds a path.
 const (
 	WindowsCleanupAttempts = 20
 	WindowsCleanupRetryMs  = 250
@@ -80,49 +64,4 @@ func WindowsWorkerControlCommand(ssh *core.SshTarget, workerRoot, subcommand str
 // lanes.
 func WindowsWorkerProxyCommand(class core.SshTrafficClass, ssh *core.SshTarget, workerRoot string) core.CommandSpec {
 	return WindowsWorkerCommand(class, ssh, workerRoot, []string{"proxy", "--root", workerRoot})
-}
-
-// WindowsCleanupCommand stops the worker and removes the directories a
-// session owns on a Windows host: its private workspace, worker root and
-// profile home. The user's attached repository is never among them.
-//
-// The worker is stopped first (`worker stop --kill` ends its whole job and
-// waits until the root is unlocked), unless the caller holds proof that it
-// already stopped. Removal retries for WindowsCleanupAttempts attempts,
-// because a closing `worker proxy` or a harness child can hold a file for a
-// moment, and fails non-zero naming the exact path and the .NET error when a
-// path is still held after the last one. Nothing is silenced: a missing path
-// is skipped by an explicit `Test-Path`, and every other failure is reported.
-func WindowsCleanupCommand(ssh *core.SshTarget, workerRoot string, directories []string, stopWorker bool) core.CommandSpec {
-	script, err := func() (string, error) {
-		root, err := core.PowershellLiteral(workerRoot)
-		if err != nil {
-			return "", err
-		}
-		script := PowershellHomePath + "$r = P " + root + "; "
-		if stopWorker {
-			script += "$h = Join-Path $r 'hel.exe'; " +
-				"if (Test-Path -LiteralPath $h -PathType Leaf) { & $h worker stop --kill --root $r; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; "
-		}
-		literals := make([]string, 0, len(directories))
-		for _, directory := range directories {
-			literal, err := core.PowershellLiteral(directory)
-			if err != nil {
-				return "", err
-			}
-			literals = append(literals, literal)
-		}
-		script += fmt.Sprintf("foreach ($d in @(%s)) { $p = P $d; "+
-			"for ($i = 1; $i -le %d; $i++) { "+
-			"if (-not (Test-Path -LiteralPath $p)) { break }; "+
-			"try { Remove-Item -LiteralPath $p -Recurse -Force; break } "+
-			"catch { if ($i -eq %d) { [Console]::Error.WriteLine('cannot remove ' + $p + ': ' + $_.Exception.Message); exit 1 }; Start-Sleep -Milliseconds %d } } }",
-			strings.Join(literals, ", "), WindowsCleanupAttempts, WindowsCleanupAttempts, WindowsCleanupRetryMs)
-		return script, nil
-	}()
-	purpose := "remove exact stopped Windows session state"
-	if stopWorker {
-		purpose = "stop the Windows Mjolnir worker and remove exact Windows session state"
-	}
-	return core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, err).WithPurpose(purpose)
 }

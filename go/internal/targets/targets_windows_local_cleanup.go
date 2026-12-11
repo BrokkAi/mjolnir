@@ -1,7 +1,7 @@
 // Removing a local Windows session's state, in Go.
 //
-// On a Windows SSH host, WindowsCleanupCommand stops the worker and removes
-// the session's directories in PowerShell. A local Windows root is a
+// On a Windows SSH host, the cleanup worker stops the worker and removes
+// the session's directories through the pinned helper. A local Windows root is a
 // directory of this machine, so the same steps run here: the worker's own
 // `hel.exe worker stop` ends its job first, and only then are the files
 // removed (a surviving writer would recreate what was removed under it).
