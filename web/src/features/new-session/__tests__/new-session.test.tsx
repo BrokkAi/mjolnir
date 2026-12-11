@@ -198,14 +198,14 @@ describe('new session wizard', () => {
     expect(screen.getByRole('checkbox', { name: 'Enable the oracle tool' })).toBeChecked();
   });
 
-  it('ranks and badges recently used bundles from launch options even when only stopped sessions used them', async () => {
+  it('ranks and badges recently used bundles from launch options even when only stopped sessions used them, and reorders on newer live activity', async () => {
     const options = {
       ...LAUNCH_OPTIONS,
       bundles: [
         LAUNCH_OPTIONS.bundles[0],
         { id: 'z-stopped-recent', primary_repository: 'stopped', repositories: [{ id: 'repo', github: 'owner/stopped', destination: '/stopped' }] },
       ],
-      recent_bundle_ids: ['z-stopped-recent'],
+      recent_bundles: [{ bundle_id: 'z-stopped-recent', last_activity_at_ms: 5_000 }],
     };
     useSessionStore.setState({ sessionsById: {} });
     mockFetch({
@@ -219,6 +219,16 @@ describe('new session wizard', () => {
     const bundleOptions = within(list).getAllByRole('option');
     expect(bundleOptions[0]).toHaveTextContent('z-stopped-recent');
     expect(bundleOptions[0]).toHaveTextContent('Recent');
+
+    // Newer live activity in another bundle reorders the open form.
+    act(() => {
+      useSessionStore.setState({
+        sessionsById: { live: { ...liveRow('live'), bundle_id: LAUNCH_OPTIONS.bundles[0].id, last_activity_at_ms: 9_000 } },
+      });
+    });
+    await waitFor(() =>
+      expect(within(list).getAllByRole('option')[0]).toHaveTextContent(LAUNCH_OPTIONS.bundles[0].id));
+    expect(within(list).getAllByRole('option')[1]).toHaveTextContent('z-stopped-recent');
   });
 
   it('reports a provider lookup failure, permits manual selection, and retries the lookup', async () => {

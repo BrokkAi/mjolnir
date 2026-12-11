@@ -72,13 +72,13 @@ func launchOptions(snapshot *ViewerSnapshot, preferencesPath string) LaunchOptio
 		Profiles:          profiles,
 		Targets:           launchTargets,
 		Bundles:           bundles,
-		RecentBundleIDs:   recentBundleIDs(snapshot),
+		RecentBundles:     recentBundles(snapshot),
 		Hosts:             hosts,
 		Default:           savedDefault(preferencesPath),
 	}
 }
 
-func recentBundleIDs(snapshot *ViewerSnapshot) []string {
+func recentBundles(snapshot *ViewerSnapshot) []RecentBundle {
 	latest := make(map[string]int64)
 	for row := range snapshot.Sessions.Iter() {
 		if row.BundleID == "" {
@@ -97,20 +97,20 @@ func recentBundleIDs(snapshot *ViewerSnapshot) []string {
 	if len(latest) == 0 {
 		return nil
 	}
-	ids := make([]string, 0, len(latest))
-	for id := range latest {
-		ids = append(ids, id)
+	bundles := make([]RecentBundle, 0, len(latest))
+	for id, stamp := range latest {
+		bundles = append(bundles, RecentBundle{BundleID: id, LastActivityAtMs: stamp})
 	}
-	slices.SortFunc(ids, func(a, b string) int {
-		if latest[b] != latest[a] {
-			if latest[b] > latest[a] {
+	slices.SortFunc(bundles, func(a, b RecentBundle) int {
+		if a.LastActivityAtMs != b.LastActivityAtMs {
+			if b.LastActivityAtMs > a.LastActivityAtMs {
 				return 1
 			}
 			return -1
 		}
-		return strings.Compare(a, b)
+		return strings.Compare(a.BundleID, b.BundleID)
 	})
-	return ids
+	return bundles
 }
 
 func launchTarget(target *ViewerTarget, hosts []ViewerTargetCapacity) LaunchTarget {

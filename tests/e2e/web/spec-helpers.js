@@ -3,6 +3,7 @@
 
 const { test } = require('@playwright/test');
 const { createDistServer, attachStrictGuards, installCspCollector } = require('./dist-server');
+const { viewerDetailResponse } = require('./lab-env');
 
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1280, height: 800 };
@@ -14,6 +15,71 @@ const DESKTOP = { width: 1280, height: 800 };
  * cellular specs count requests there.
  */
 function installCommonRoutes(server, { transcripts = {}, extra } = {}) {
+  server.handle('GET', /^\/api\/v1\/sessions\/[^/]+\/row$/, ({ url }) => {
+    const detail = viewerDetailResponse(server.snapshot || {}, decodeURIComponent(url.pathname.split('/')[4]));
+    return detail ? { json: detail } : { status: 404, json: { error: 'session not found' } };
+  });
+  server.handle('GET', '/api/v1/viewer/sessions', ({ url }) => {
+    const q = url.searchParams;
+    const scope = q.get('scope');
+    const parent = (server.snapshot?.sessions || []).find(row => row.id === q.get('parent_id'));
+    const kind = q.get('child_kind');
+    const limit = q.has('limit') ? Number(q.get('limit')) : 50;
+    const invalid = [...q.keys()].some(key => !['scope', 'workspace_id', 'parent_id', 'child_kind', 'q', 'limit', 'cursor'].includes(key) || q.getAll(key).length !== 1)
+      || !['suspended', 'stopped', 'search', 'children'].includes(scope)
+      || (kind && !['subagent', 'reviewer'].includes(kind))
+      || (scope === 'children' ? !q.get('parent_id') || q.get('workspace_id') || q.get('q') : q.get('parent_id') || kind)
+      || (scope === 'search' && !q.get('q')?.trim()) || !Number.isInteger(limit) || limit <= 0;
+    if (invalid) return { status: 400, json: { error: 'invalid viewer sessions query' } };
+    if (scope === 'children' && !parent) return { status: 404, json: { error: 'session not found' } };
+    const rows = server.snapshot?.sessions || [];
+    const suspended = row => !row.subagent_parent_id && (row.lifecycle === 'suspended' || (row.capabilities || server.snapshot?.interned?.[row.capabilities_ref])?.resume);
+    const stopped = row => ['suspended', 'lost', 'destroyed_with_data_loss'].includes(row.state) || (row.subagent_parent_id && row.state === 'parked');
+    const excluded = row => stopped(row) && !row.transitioning && !row.operation && !row.move_recovery && !row.notification_card;
+    const needle = (scope === 'search' ? (q.get('q') || '').trim() : q.get('q') || '').toLowerCase();
+    const matches = row => [row.title, row.id, row.project_label, row.display_location, row.target_id,
+      ...(scope === 'search' ? [] : [row.lifecycle, row.state, row.activity, row.question_message, row.launch_error, row.storage_problem, ...(row.preview || [])])]
+      .some(value => typeof value === 'string' && value.toLowerCase().includes(needle));
+    let selected = rows.filter(row => {
+      if (scope === 'children') return (parent.subagent_session_ids || []).includes(row.id) &&
+        (!kind || ((parent.reviewer_session_ids || []).includes(row.id) === (kind === 'reviewer')));
+      if (q.get('workspace_id') && row.workspace_id !== q.get('workspace_id')) return false;
+      if (scope === 'search') return excluded(row) && matches(row);
+      return (scope === 'suspended' ? suspended(row) : (!row.subagent_parent_id && (suspended(row) || stopped(row))) || (needle && row.subagent_parent_id && excluded(row))) && (!needle || matches(row));
+    });
+    const ranks = { needs_input: 0, important: 1, failed: 2, unreachable: 2, unread: 3, working: 4, idle: 5, inactive: 6 };
+    const key = row => scope === 'suspended' || scope === 'stopped'
+      ? { scope, updated_at: row.updated_at || '', id: row.id }
+      : { scope, rank: ranks[row.attention] ?? 7, stamp: row.last_message_at_ms ?? row.last_activity_at_ms ?? (Date.parse(row.updated_at) || 0), title: row.title || '', id: row.id };
+    const cmp = (a, b) => scope === 'suspended' || scope === 'stopped'
+      ? b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id)
+      : a.rank - b.rank || b.stamp - a.stamp || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+    selected.sort((a, b) => cmp(key(a), key(b)));
+    const total = selected.length;
+    if (q.has('cursor')) {
+      try {
+        const cursor = JSON.parse(Buffer.from(q.get('cursor'), 'base64url').toString());
+        if (cursor.scope !== scope || !cursor.id) throw new Error('invalid cursor');
+        selected = selected.filter(row => cmp(key(row), cursor) > 0);
+      } catch { return { status: 400, json: { error: 'invalid pagination' } }; }
+    }
+    const page = selected.slice(0, Math.min(limit, 200));
+    const hasMore = selected.length > page.length;
+    const emitted = [...page];
+    if (scope === 'stopped' && needle) for (const row of page) {
+      let id = row.subagent_parent_id;
+      const visited = new Set([row.id]);
+      while (id && !visited.has(id)) {
+        visited.add(id);
+        const ancestor = rows.find(item => item.id === id && excluded(item));
+        if (!ancestor) break;
+        if (!emitted.some(item => item.id === id)) emitted.push(ancestor);
+        id = ancestor.subagent_parent_id;
+      }
+    }
+    return { json: { sessions: emitted, interned: server.snapshot?.interned || {}, total, has_more: hasMore,
+      ...(hasMore ? { next_cursor: Buffer.from(JSON.stringify(key(page[page.length - 1]))).toString('base64url') } : {}) } };
+  });
   server.handle('GET', /^\/api\/v1\/conversations\/[^/]+$/, ({ entry, url }) => {
     const id = decodeURIComponent(url.pathname.split('/').pop());
     const source = transcripts[id];

@@ -813,7 +813,7 @@ func TestViewerSessionsSearchScopeMatchesStoppedAndParkedChildren(t *testing.T) 
 	}
 }
 
-func TestLaunchOptionsRecentBundleIDsIncludesStoppedSessions(t *testing.T) {
+func TestLaunchOptionsRecentBundlesIncludeStoppedSessions(t *testing.T) {
 	olderLive := feedRow(t, "live-old", "running")
 	olderLive.BundleID = "bundle-live-old"
 	olderMs := int64(1000)
@@ -828,9 +828,12 @@ func TestLaunchOptionsRecentBundleIDsIncludesStoppedSessions(t *testing.T) {
 
 	snap := feedSnapshot(1, olderLive, newerStopped)
 	opts := launchOptions(&snap, "")
-	want := []string{"bundle-stopped-new", "bundle-live-old"}
-	if !reflect.DeepEqual(opts.RecentBundleIDs, want) {
-		t.Fatalf("RecentBundleIDs = %v, want %v", opts.RecentBundleIDs, want)
+	want := []RecentBundle{
+		{BundleID: "bundle-stopped-new", LastActivityAtMs: newerMs},
+		{BundleID: "bundle-live-old", LastActivityAtMs: olderMs},
+	}
+	if !reflect.DeepEqual(opts.RecentBundles, want) {
+		t.Fatalf("RecentBundles = %v, want %v", opts.RecentBundles, want)
 	}
 }
 

@@ -411,6 +411,21 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     launchTarget?.requires_project_directory ?? viewerTarget?.requires_project_directory ?? false;
   const resourceKind = viewerTarget?.resource_allocation_kind ?? 'fixed';
 
+  // Latest session activity per bundle: the launch options cover stopped
+  // sessions the live feed omits, and the live feed keeps it current while the
+  // form stays open.
+  const bundleActivity = useMemo(() => {
+    const latest = new Map<string, number>();
+    const note = (id: string | undefined, stamp: number) => {
+      if (id && stamp > (latest.get(id) ?? -Infinity)) latest.set(id, stamp);
+    };
+    for (const bundle of options?.recent_bundles ?? []) note(bundle.bundle_id, bundle.last_activity_at_ms);
+    for (const row of Object.values(sessions)) {
+      note(row.bundle_id, row.last_activity_at_ms ?? (Date.parse(row.updated_at) || 0));
+    }
+    return latest;
+  }, [options, sessions]);
+
   const bundleChoices = useMemo<BundleChoice[]>(() => {
     const choices = new Map<string, BundleChoice>();
     for (const bundle of options?.bundles ?? []) {
@@ -437,18 +452,16 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     for (const bundle of createdBundles) {
       if (!choices.has(bundle.id)) choices.set(bundle.id, bundle);
     }
-    const recent = new Map<string, number>();
-    for (const id of options?.recent_bundle_ids ?? []) {
-      if (!recent.has(id)) recent.set(id, recent.size);
-    }
-    const sorted = Object.values(sessions).sort((a, b) => (b.last_activity_at_ms ?? (Date.parse(b.updated_at) || 0)) - (a.last_activity_at_ms ?? (Date.parse(a.updated_at) || 0)));
-    for (const row of sorted) if (!recent.has(row.bundle_id)) recent.set(row.bundle_id, recent.size);
-    if (options?.default?.bundle_id && !recent.has(options.default.bundle_id)) recent.set(options.default.bundle_id, recent.size);
-    return [...choices.values()].sort((a, b) => (recent.get(a.id) ?? Infinity) - (recent.get(b.id) ?? Infinity) || a.label.localeCompare(b.label));
-  }, [options, projects, createdBundles, sessions]);
+    const defaultId = options?.default?.bundle_id;
+    const rank = (id: string) => (bundleActivity.has(id) ? 0 : id === defaultId ? 1 : 2);
+    return [...choices.values()].sort((a, b) =>
+      rank(a.id) - rank(b.id) ||
+      (bundleActivity.get(b.id) ?? 0) - (bundleActivity.get(a.id) ?? 0) ||
+      a.label.localeCompare(b.label));
+  }, [options, projects, createdBundles, bundleActivity]);
   const recentBundleIds = useMemo(
-    () => new Set([...(options?.recent_bundle_ids ?? []), ...Object.values(sessions).map(row => row.bundle_id), options?.default?.bundle_id].filter(Boolean)),
-    [sessions, options],
+    () => new Set([...bundleActivity.keys(), options?.default?.bundle_id].filter(Boolean)),
+    [bundleActivity, options],
   );
   const filteredBundles = bundleChoices.filter(bundle => `${bundle.id} ${bundle.label} ${bundle.repositories.join(' ')} ${bundle.search ?? ''}`.toLowerCase().includes(bundleSearch.toLowerCase()));
   const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);

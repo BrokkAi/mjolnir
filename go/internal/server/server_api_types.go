@@ -663,10 +663,12 @@ type LaunchOptions struct {
 	PrimaryConfigured bool            `json:"primary_configured" serde:"default"`
 	Profiles          []LaunchProfile `json:"profiles"`
 	Targets           []LaunchTarget  `json:"targets"`
-	Bundles []LaunchBundle `json:"bundles"`
-	// RecentBundleIDs lists bundle IDs ordered by most recent session activity
-	// across all stored sessions (including stopped rows omitted from the live feed).
-	RecentBundleIDs []string `json:"recent_bundle_ids,omitempty" serde:"default"`
+	Bundles           []LaunchBundle  `json:"bundles"`
+	// RecentBundles lists the bundles of all stored sessions, including
+	// stopped rows omitted from the live feed, most recently active first.
+	// Each carries its latest session activity so a client can merge the
+	// live feed's newer activity into the same order.
+	RecentBundles []RecentBundle `json:"recent_bundles,omitempty" serde:"default"`
 	// Hosts has one entry per host that has published a capacity reading.
 	// The label is how a person names the host; it is never a locator or an
 	// address.
@@ -676,6 +678,12 @@ type LaunchOptions struct {
 	// never an error: a caller that cannot read a preference still has the
 	// lists.
 	Default *LaunchDefault `json:"default,omitempty" serde:"default"`
+}
+
+// RecentBundle is one bundle's latest session activity in LaunchOptions.
+type RecentBundle struct {
+	BundleID         string `json:"bundle_id"`
+	LastActivityAtMs int64  `json:"last_activity_at_ms"`
 }
 
 // LaunchProfile is one account this daemon can run work under. Rust:

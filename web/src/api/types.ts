@@ -1532,13 +1532,18 @@ export interface LaunchDefault {
   target_id: string;
 }
 
+export interface RecentBundle {
+  bundle_id: string;
+  last_activity_at_ms: number;
+}
+
 export interface LaunchOptions {
   revision: number;
   primary_configured?: boolean;
   profiles: LaunchProfile[];
   targets: LaunchTarget[];
   bundles: LaunchBundle[];
-  recent_bundle_ids?: string[];
+  recent_bundles?: RecentBundle[];
   hosts?: LaunchHost[];
   default?: LaunchDefault;
 }
