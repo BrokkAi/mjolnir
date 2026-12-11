@@ -1101,21 +1101,24 @@ func (r *imageRefreshRecorder) record(subject refreshSubject, err error) {
 	}
 	failure := refreshFailure{cause: refreshCauseOf(err), text: errorChainText(err)}
 	attrs := []any{"host", subject.host}
-	message := "could not refresh a container image"
 	if subject.image != "" {
 		attrs = append(attrs, "image", subject.image)
 		if subject.platform != "" {
 			attrs = append(attrs, "platform", subject.platform)
 		}
 	} else {
-		message = "could not " + subject.step
+		attrs = append(attrs, "operation", subject.step)
 	}
 	attrs = append(attrs, "error", failure.text)
 	subjects, warned := host.holders[failure.cause]
 	if warned {
-		r.logger.Debug(message+"; already reported for this host and cause", attrs...)
+		r.logger.Debug("container image refresh failure already reported for this host and cause", attrs...)
 	} else {
-		r.logger.Warn(message, attrs...)
+		if subject.image != "" {
+			r.logger.Warn("could not refresh a container image", attrs...)
+		} else {
+			r.logger.Warn("container image refresh operation failed", attrs...)
+		}
 		subjects = map[refreshSubject]struct{}{}
 		host.holders[failure.cause] = subjects
 	}

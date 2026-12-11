@@ -4577,8 +4577,10 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 				switch {
 				case joinErr != nil:
 					slog.Warn("file transfer task failed", "error", joinErr)
+				case errors.Is(joined.Err, context.Canceled):
+					slog.Debug("cancelled file transfer", "error", joined.Err)
 				case joined.Err != nil:
-					slog.Warn("cancelled file transfer", "error", errorChainText(joined.Err))
+					slog.Warn("cancelled file transfer failed", "error", joined.Err)
 				}
 				lease.Drop()
 				return 0, server.ExportErrorFailed{Err: err}
@@ -6273,7 +6275,7 @@ func (a *ApiBackend) WriteFile(ctx context.Context, sessionID string, path strin
 	task := core.Spawn(func() written {
 		bytes, err := writeWorkspaceFile(detached, a.exports, sessionID, path, body, expectedLen, overwrite, cancelled)
 		if err != nil {
-			slog.Warn("API file injection failed", "error", fmt.Sprintf("%#v", err))
+			slog.Warn("API file injection failed", "error", err)
 		}
 		return written{bytes, err}
 	})

@@ -674,7 +674,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	var admissionTimingOnce sync.Once
 	endAdmissionTiming := func() { admissionTimingOnce.Do(admissionTiming.End) }
 	defer endAdmissionTiming()
-	slog.Info("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
+	slog.Debug("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
 	parent := request.ProfileID
 	useRememberedPolicy := request.RememberLaunchChoices && request.Subagents == nil
 	resolveProvider := request.RememberLaunchChoices
@@ -1045,12 +1045,19 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 	return started, nil
 }
 
-func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, cancelled *atomic.Bool, control LifecycleControl, inputs createInputs, recovering bool, scheduledAt time.Time) (daemonLifecycleResult, error) {
+func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, cancelled *atomic.Bool, control LifecycleControl, inputs createInputs, recovering bool, scheduledAt time.Time) (result daemonLifecycleResult, resultErr error) {
 	state := r
+	outcome := "completed"
+	defer func() {
+		if resultErr != nil {
+			outcome = "failed"
+		}
+		slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds(), "outcome", outcome)
+	}()
 	// Whatever the create does with the phone's publication, it is finished
 	// with it when this ends.
 	defer inputs.dropPublication()
-	slog.Info("session launch lifecycle scheduled", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds())
+	slog.Debug("session launch lifecycle scheduled", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds())
 	total := workerlaunch.NewLaunchPhaseTimer(sessionID, "create lifecycle")
 	defer total.End()
 	loading := workerlaunch.NewLaunchPhaseTimer(sessionID, "load controller")
@@ -1075,6 +1082,7 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	// recovering create is checked by its reset instead.
 	if !recovering {
 		if record := loadedState.State.Sessions.GetShared(sessionID); record == nil || record.State != core.SessionStateProvisioning {
+			outcome = "already settled"
 			return daemonLifecycleResultDone{}, nil
 		}
 	}

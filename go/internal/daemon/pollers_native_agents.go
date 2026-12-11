@@ -313,7 +313,7 @@ func (n *nativeAgentLoader) settle(completed nativeAgentCompletion) {
 		// The next read follows the newer published fingerprint.
 	case deepEqualValues(desired, &read.requested):
 		message := fmt.Sprintf("Could not refresh native agent %s: %s", desired.Agent.Name, strings.Join(core.ErrorChain(read.result.Err), ": "))
-		slog.Warn(message, "id", read.id)
+		slog.Warn("could not refresh native agent", "id", read.id, "error", read.result.Err)
 		n.failures[read.id] = nativeAgentFailure{summary: read.requested, message: message}
 	default:
 		slog.Debug("newer native publication superseded a failed read", "id", read.id, "error", read.result.Err)

@@ -269,7 +269,7 @@ func (c *conversationProjectionDispatcher) finish(result conversationProjectionR
 		delete(c.completed, sessionID)
 	default:
 		delete(c.projectors, sessionID)
-		slog.Warn(fmt.Sprintf("browser transcript projection failed: %s", result.result.Err), "session_id", sessionID)
+		slog.Warn("browser transcript projection failed", "session_id", sessionID, "error", result.result.Err)
 	}
 	if sessionActive {
 		if pending, queued := c.pending[sessionID]; queued {
