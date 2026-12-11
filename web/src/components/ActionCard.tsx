@@ -1,4 +1,4 @@
-import { useId, useState, type ComponentProps, type ReactNode } from 'react';
+import { useId, useState, type ComponentProps, type MouseEvent, type ReactNode } from 'react';
 import { t, tc } from '../l10n';
 import { MarkdownContent } from './MarkdownContent';
 
@@ -25,7 +25,15 @@ export function ActionCardOption({ index, label, recommended, description, markd
     {recommended && <span className="text-xs text-accent">{tc('decision option', 'Recommended')}</span>}
     {showShortcut && index < 9 && <span className="float-right text-xs text-muted">⌘{index + 1} / Ctrl+{index + 1}</span> /* l10n-ignore: key names */}
   </>;
-  return <div onClick={event => { if (!disabled && !(event.target as HTMLElement).closest('a,button,pre,code,label,input')) onSelect(); }} className={`rounded-lg border focus-within:ring-2 focus-within:ring-accent ${selected ? 'border-accent bg-accent/10' : 'border-line'}`}>
+  const pick = (event: MouseEvent<HTMLDivElement>) => {
+    if (disabled || (event.target as HTMLElement).closest('a,button,pre,code,label,input')) return;
+    // The click that ends a drag highlighting text in this option is not a pick.
+    const selection = window.getSelection();
+    const option = event.currentTarget;
+    if (selection && !selection.isCollapsed && (option.contains(selection.anchorNode) || option.contains(selection.focusNode))) return;
+    onSelect();
+  };
+  return <div onClick={pick} className={`rounded-lg border focus-within:ring-2 focus-within:ring-accent ${selected ? 'border-accent bg-accent/10' : 'border-line'}`}>
     {!multiple && radioName ? <label className={`block w-full cursor-pointer p-3 text-left [overflow-wrap:anywhere] ${disabled ? 'opacity-50' : ''}`}>
       <input type="radio" autoFocus={autoFocus} name={radioName} checked={selected} onChange={onSelect} disabled={disabled} aria-describedby={description ? descId : undefined} className="sr-only" />
       {header}

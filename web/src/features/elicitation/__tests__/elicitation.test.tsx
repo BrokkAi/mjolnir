@@ -474,10 +474,10 @@ describe('unified card selection', () => {
     expect(actionCalls(fetchMock.calls)[0]).toMatchObject({ response: { action: 'accept', content: { choice: 'b' } } });
   });
 
-  it('requires an explicit permission selection and keeps preview controls separate', async () => {
+  it('requires an explicit permission selection and keeps preview controls and description text separate', async () => {
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     const permission = request([{ id: 'choice', title: 'Permission', kind: 'single_select', required: true,
-      default: 'yes', options: [{ value: 'yes', title: 'Allow (Recommended)', preview: 'line\n'.repeat(10) }] }],
+      default: 'yes', options: [{ value: 'yes', title: 'Allow (Recommended)', description: 'Runs the command once', preview: 'line\n'.repeat(10) }] }],
       { tool_permission: { skip: true } });
     render(<ElicitationHost session={sessionFor(permission)} />);
     const option = screen.getByRole('radio', { name: /Allow/ });
@@ -486,6 +486,15 @@ describe('unified card selection', () => {
     expect(confirm).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
     expect(option).not.toBeChecked();
+    // The click that ends highlighting the description is not a pick.
+    const description = screen.getByText('Runs the command once');
+    const range = document.createRange();
+    range.selectNodeContents(description);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.click(description);
+    expect(option).not.toBeChecked();
+    window.getSelection()!.removeAllRanges();
     fireEvent.keyDown(option, { key: '1', ctrlKey: true });
     expect(option).toBeChecked();
     expect(actionCalls(fetchMock.calls)).toHaveLength(0);
