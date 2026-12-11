@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 // Port of the #[cfg(unix)] test of mj-worker/src/relay/journal/tests.rs.
 

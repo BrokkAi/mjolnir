@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func TestSuspendBlockerWireSchemaPreservesLegacyKindsAndRejectsUnknownFields(t *testing.T) {
@@ -145,6 +147,26 @@ func TestSuspendConsentUnreadableIdentitiesRequireAny(t *testing.T) {
 			shown := UntrackedConsent{Kind: ConsentShown, Shown: []UntrackedItem{item}}
 			if got, want := shown.Covers(&item), identity == "readable"; got != want {
 				t.Fatalf("%s %s: shown covers = %v, want %v", identity, item.Kind, got, want)
+			}
+		}
+	}
+}
+
+// The dashboard offers the interrupt confirmation when a suspend refusal names
+// the flag, and the refusal reaches it worded in the dashboard's own language:
+// every language's wording must keep the flag, or the confirmation would be
+// offered in English only.
+func TestEveryInterruptSuspendRefusalNamesTheFlagInEveryLanguage(t *testing.T) {
+	for _, message := range []l10n.Text{
+		"cannot suspend: %s; retry later or pass --interrupt",
+		"cannot suspend: session has queued startup prompts; retry later or pass --interrupt",
+		"cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt",
+		"cannot suspend: session has a review in progress; retry later or pass --interrupt",
+		"cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt",
+	} {
+		for _, language := range l10n.Languages() {
+			if text := l10n.For(language).T(message); !IsInterruptSuspendRefusal(text) {
+				t.Errorf("%s: %q does not name %s", language, text, InterruptRefusalHint)
 			}
 		}
 	}

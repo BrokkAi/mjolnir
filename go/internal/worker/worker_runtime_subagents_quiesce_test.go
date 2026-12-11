@@ -2,7 +2,7 @@
 // the queue's reply acknowledgements and persist under a quiescing relay, and
 // a direct peer send's admission.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

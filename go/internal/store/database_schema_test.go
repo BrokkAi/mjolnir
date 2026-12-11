@@ -214,11 +214,20 @@ func restorePre194SessionNoticeWords(t testing.TB, connection *Connection) {
 	schemaTestExecWhenColumn(t, connection, "session_notices", "words", "ALTER TABLE session_notices DROP COLUMN words")
 }
 
+// restoreBeforeFinishedPin rewinds the finished-pin revision: the pin
+// identity column of the mailbox restore. Does nothing to a store that
+// already has that shape.
+func restoreBeforeFinishedPin(t testing.TB, connection *Connection) {
+	t.Helper()
+	schemaTestExecWhenColumn(t, connection, "mailbox_delivery_state", "pin_id", "ALTER TABLE mailbox_delivery_state DROP COLUMN pin_id")
+}
+
 // restorePre192AgentTextWatermark rewinds revision 192: the agent text
 // watermark column. Does nothing to a store that already has that shape.
 func restorePre192AgentTextWatermark(t testing.TB, connection *Connection) {
 	t.Helper()
 	restorePre194SessionNoticeWords(t, connection)
+	restoreBeforeFinishedPin(t, connection)
 	if schemaTestExists(t, connection, "SELECT 1 FROM pragma_table_info('materialized_sessions') WHERE name='last_agent_text_at_ms'") {
 		schemaTestExec(t, connection, "ALTER TABLE materialized_sessions DROP COLUMN last_agent_text_at_ms;")
 	}
@@ -2829,7 +2838,7 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		restorePre194SessionNoticeWords(t, connection)
 	}
 	if version < finishedPinRevision {
-		schemaTestExecWhenColumn(t, connection, "mailbox_delivery_state", "pin_id", "ALTER TABLE mailbox_delivery_state DROP COLUMN pin_id")
+		restoreBeforeFinishedPin(t, connection)
 	}
 	if version < agentTextWatermarkRevision {
 		restorePre192AgentTextWatermark(t, connection)
