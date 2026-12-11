@@ -1,6 +1,5 @@
-//go:build unix
-
-// Port of the Unix-only tests in mj-core/src/attachment.rs.
+// Port of the symlink tests in mj-core/src/attachment.rs. They run wherever
+// the account may create symbolic links.
 
 package core
 
