@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Rust's `cfg!(test)` in recover_worker_admitted holds for this package's
@@ -629,7 +630,7 @@ func TestWindowsRecoveryReportsUnavailableExitEvidence(t *testing.T) {
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("test", nil).WithPurpose("restart test worker"))}
 	executor := &missingWindowsEvidenceExecutor{}
 	outcome, err := RecoverWorkerControlled(context.Background(), plan, false, nil, executor)
-	if err == nil || executor.restarted || !strings.Contains(err.Error(), "host store evidence unavailable") {
+	if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || executor.restarted {
 		t.Fatalf("outcome=%+v restarted=%v err=%v", outcome, executor.restarted, err)
 	}
 }

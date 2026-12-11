@@ -99,19 +99,27 @@ func NewWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator *core.
 }
 
 func (r *WindowsStoreRunner) Run(args []string) (core.CommandOutput, error) {
-	return r.run(args, !r.readOnly)
+	return r.run(args, !r.readOnly, false)
 }
-func (r *WindowsStoreRunner) run(args []string, allowEnsure bool) (core.CommandOutput, error) {
+func (r *WindowsStoreRunner) run(args []string, allowEnsure, recovery bool) (core.CommandOutput, error) {
 	ssh := WindowsHost(r.locator)
 	if ssh == nil {
 		return core.CommandOutput{}, fmt.Errorf("Windows host required")
 	}
+	var last core.CommandOutput
 	run := func() (core.CommandOutput, error) {
 		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, r.executable, append([]string{"--hel-run"}, args...))
-		return r.executor.Execute(&command)
+		output, err := r.executor.Execute(&command)
+		last = output
+		return output, err
 	}
 	ensure := func() error {
 		if !allowEnsure {
+			// SSH itself uses 255 for transport failure. It proves nothing
+			// about the target executable and must not trigger preparation.
+			if recovery && last.Status != 255 {
+				return ErrWindowsWorkerNeedsPreparation
+			}
 			return fmt.Errorf("published Windows worker unavailable")
 		}
 		path, err := EnsureWindowsWorkerPublished(r.executor, r.locator, r.source)

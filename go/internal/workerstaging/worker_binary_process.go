@@ -128,15 +128,30 @@ func stageControlWorker(caller core.CommandExecutor, locator *core.TargetsTarget
 // ProbeWorkerLiveness asks the installed control on Windows. POSIX may stage
 // a control worker if the root cannot serve the command.
 func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
+	return probeWorkerLiveness(executor, locator, sessionID, workerRoot, false, "")
+}
+
+// ProbeWorkerLivenessForRecovery requests preparation only for its fallback.
+func ProbeWorkerLivenessForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, source string) (core.CommandOutput, error) {
+	return probeWorkerLiveness(executor, locator, sessionID, workerRoot, true, source)
+}
+
+func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, recovery bool, source string) (core.CommandOutput, error) {
 	command := WorkerLivenessCommand(locator, workerRoot).UnstagedCommand()
 	if WindowsHost(locator) != nil {
 		output, err := executor.Execute(&command)
 		if err != nil || output.Status != 0 {
-			missing, fallbackErr := windowsMissingControl(executor, locator, workerRoot)
+			var missing bool
+			var fallbackErr error
+			if recovery && err == nil && output.Status != 255 {
+				missing, fallbackErr = windowsMissingControlForRecovery(executor, locator, workerRoot, source)
+			} else {
+				missing, fallbackErr = windowsMissingControl(executor, locator, workerRoot)
+			}
 			if fallbackErr == nil && missing {
 				return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 			}
-			return output, fmt.Errorf("worker liveness unknown: control error %v (status %d); fallback: %v; if the worker executable is missing, restart the daemon or destroy the session", err, output.Status, fallbackErr)
+			return output, fmt.Errorf("worker liveness unknown: control error %v (status %d); fallback: %w; if the worker executable is missing, restart the daemon or destroy the session", err, output.Status, fallbackErr)
 		}
 		switch strings.TrimSpace(lossyText(output.Stdout)) {
 		case "alive", "starting", "dead":
@@ -986,6 +1001,15 @@ func parseWindowsProbe(data []byte) (*WorkerProbe, error) {
 // It never publishes a build; lack of a runnable helper remains unknown.
 func windowsMissingControl(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (bool, error) {
 	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "missing-control")
+	return interpretWindowsMissingControl(output, err)
+}
+
+func windowsMissingControlForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, source string) (bool, error) {
+	output, err := RunWindowsWorkerProbeForRecovery(executor, locator, source, root, "missing-control")
+	return interpretWindowsMissingControl(output, err)
+}
+
+func interpretWindowsMissingControl(output core.CommandOutput, err error) (bool, error) {
 	if err != nil {
 		return false, err
 	}
@@ -1126,4 +1150,19 @@ func RunWindowsWorkerProbeWithSource(executor core.CommandExecutor, locator *cor
 		return RunWindowsWorkerProbeOperation(executor, locator, root, mode)
 	}
 	return RunWindowsStoreReadOnly(executor, locator, source, []string{"windows-probe", "--root", root, "--mode", mode})
+}
+
+// RunWindowsWorkerProbeForRecovery may request preparation, but never uploads.
+func RunWindowsWorkerProbeForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source, root, mode string) (core.CommandOutput, error) {
+	if source == "" {
+		return core.CommandOutput{}, ErrWindowsWorkerNeedsPreparation
+	}
+	runner, err := NewWindowsStoreRunnerReadOnly(executor, locator, source)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return core.CommandOutput{}, fmt.Errorf("%w: %v", ErrWindowsWorkerNeedsPreparation, err)
+		}
+		return core.CommandOutput{}, err
+	}
+	return runner.run([]string{"windows-probe", "--root", root, "--mode", mode}, false, true)
 }

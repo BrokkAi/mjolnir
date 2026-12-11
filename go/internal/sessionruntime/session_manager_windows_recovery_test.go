@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,108 @@ type unresponsiveRecoveryExecutor struct {
 	id                                             string
 	missingAfterPublish, checkPermit               bool
 	published, staged, linked, promoted, restarted bool
+}
+
+type observedRecoveryExecutor struct {
+	unresponsiveRecoveryExecutor
+	answers                     []string
+	probes, reads, publications int
+	denied                      bool
+}
+
+func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		if e.probes >= len(e.answers) {
+			return core.CommandOutput{}, errors.New("too many liveness probes")
+		}
+		answer := e.answers[e.probes]
+		e.probes++
+		if answer == "control-failed" {
+			return core.CommandOutput{Status: 1}, nil
+		}
+		return core.CommandOutput{Stdout: []byte(answer + "\n")}, nil
+	}
+	if command.Purpose == "publish and link Mjolnir worker" {
+		e.publications++
+	}
+	if command.Purpose == "" {
+		args := strings.Join(command.Args, " ")
+		if strings.Contains(args, "windows-probe") {
+			e.reads++
+			if e.denied {
+				return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\naccess denied\nhel-run-exit: 1\n")}, nil
+			}
+			if strings.Contains(args, "missing-control") {
+				return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+			}
+			return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+		}
+	}
+	return e.unresponsiveRecoveryExecutor.Execute(command)
+}
+
+func runWindowsObservationRecovery(t *testing.T, answers []string, denied bool, expected WorkerRecoveryOutcomeKind, wantRestart bool) {
+	t.Helper()
+	const marker = "MJ_TEST_WINDOWS_OBSERVATION_RETRY"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	record, err := store.ReadDurableSessionRecord(id)
+	if err != nil || record == nil {
+		t.Fatalf("session: %v", err)
+	}
+	target := core.TargetLocatorSshBare{Host: "windows-observation-test", Workspace: "workspace/" + id}
+	record.Target = target
+	if err := store.SaveSession(record); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: "workspace/" + id, SSH: &core.SshTarget{Destination: "windows-observation-test", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
+	gate := core.NewRecoveryGate()
+	fixture := &observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}, answers: answers, denied: denied}
+	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		fixture.CancellableProcessExecutor = executor
+		return fixture
+	})
+	if denied {
+		if err == nil || !strings.Contains(err.Error(), "access denied") || fixture.restarted {
+			t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
+		}
+	} else if err != nil || outcome.Kind != expected || fixture.restarted != wantRestart {
+		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
+	}
+	if fixture.publications != 1 || !fixture.staged || fixture.probes != len(answers) {
+		t.Fatalf("preparation/probes: %+v", fixture)
+	}
+	if wantRestart && fixture.reads != 1 {
+		t.Fatalf("exit was not read exactly once: %+v", fixture)
+	}
+}
+
+func TestWindowsRecoveryPreparesExitAfterLivenessChanges(t *testing.T) {
+	runWindowsObservationRecovery(t, []string{"alive", "dead", "dead"}, false, WorkerRecoveryOutcomeKindRestartedDead, true)
+}
+func TestWindowsRecoveryRechecksAliveAfterPreparation(t *testing.T) {
+	runWindowsObservationRecovery(t, []string{"alive", "dead", "alive"}, false, WorkerRecoveryOutcomeKindAlive, false)
+}
+func TestWindowsRecoveryExitAccessDeniedStaysPending(t *testing.T) {
+	runWindowsObservationRecovery(t, []string{"alive", "dead", "dead"}, true, 0, false)
+}
+func TestWindowsRecoveryPreparesMissingLivenessFallback(t *testing.T) {
+	runWindowsObservationRecovery(t, []string{"alive", "control-failed", "dead"}, false, WorkerRecoveryOutcomeKindRestartedDead, true)
+}
+func TestWindowsRecoveryLivenessAccessDeniedStaysPending(t *testing.T) {
+	runWindowsObservationRecovery(t, []string{"alive", "control-failed", "control-failed"}, true, 0, false)
 }
 
 func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {

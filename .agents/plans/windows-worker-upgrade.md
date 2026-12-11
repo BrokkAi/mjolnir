@@ -47,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: admitted recovery alone may request one preparation when its exit read or frozen-liveness fallback needs the host-store helper. Preparation releases admission and the worker permit, checks storage, and retries the complete observation; a helper that ran and reported an access, I/O or ownership error remains unknown. Other read-only consumers and stop/start recovery do not acquire this retry.
+  Date/Author: 2026-12-10, repository owner after round 15 review.
+
 - Decision: each failed-exit-read path follows its existing POSIX behavior on both platforms: relay recovery reports the error and retries, while failed unpark logs it and rolls a dead worker back to parked. Windows prepares its unpark evidence build after the wake intent is durable and outside daemon admission. Prepared recovery staging is closed on every outcome and its registration is released when Windows promotion consumes the pin.
   Date/Author: 2026-12-10, parent after round 13 review.
 

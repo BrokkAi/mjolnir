@@ -76,6 +76,46 @@ func TestWindowsReadOnlyRunnerDoesNotPublishMissingBuild(t *testing.T) {
 	}
 }
 
+func TestWindowsRecoveryProbeDistinguishesMissingFromFailedHelper(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker.exe")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	for _, tc := range []struct {
+		name             string
+		output           core.CommandOutput
+		err              error
+		needsPreparation bool
+	}{
+		{name: "missing command", output: core.CommandOutput{Status: 1}, needsPreparation: true},
+		{name: "ssh failure", output: core.CommandOutput{Status: 255}},
+		{name: "lost reply", err: errors.New("connection lost")},
+		{name: "access denied", output: core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\naccess denied\nhel-run-exit: 1\n")}},
+		{name: "crashed after start", output: core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\ncrashed\n")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return tc.output, tc.err }}
+			output, err := RunWindowsWorkerProbeForRecovery(executor, locator, source, "root", "exit")
+			if errors.Is(err, ErrWindowsWorkerNeedsPreparation) != tc.needsPreparation {
+				t.Fatalf("output=%+v err=%v", output, err)
+			}
+			if tc.name == "access denied" && (err != nil || output.Status != 1 || !strings.Contains(string(output.Stderr), "access denied")) {
+				t.Fatalf("output=%+v err=%v", output, err)
+			}
+		})
+	}
+}
+
+func TestWindowsRecoveryLivenessPreservesPreparationError(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{Status: 1}, nil }}
+	_, err := ProbeWorkerLivenessForRecovery(executor, locator, "session", "root", "")
+	if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		t.Fatalf("liveness error lost preparation sentinel: %v", err)
+	}
+}
+
 func TestWindowsProbeRequiresExplicitOwnership(t *testing.T) {
 	for _, tc := range []struct {
 		name, body       string

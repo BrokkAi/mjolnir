@@ -92,7 +92,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	var output core.CommandOutput
 	var err error
 	if plan.WindowsProbeLocator != nil {
-		output, err = workerstaging.RunWindowsWorkerProbeWithSource(executor, plan.WindowsProbeLocator, plan.WindowsProbeSource, plan.WindowsProbeRoot, "exit")
+		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeSource, plan.WindowsProbeRoot, "exit")
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
 		}
@@ -372,7 +372,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	var outputs []core.CommandOutput
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		output, err = workerstaging.ProbeWorkerLiveness(executor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot)
+		output, err = workerstaging.ProbeWorkerLivenessForRecovery(executor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot, plan.WindowsProbeSource)
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows liveness failed: %s", output.Stderr)
 		}
