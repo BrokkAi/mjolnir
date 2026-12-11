@@ -26,7 +26,8 @@ Concretely, a user sees:
 - [x] (2026-12-11) Pushed to origin/master through 9d6b8781c (Milestone 1 and its review rounds). Separately pushed (user request): terminal Priority Activity and Decisions list the newest card at the bottom (through af76c2ffa).
 - [ ] (2026-12-11, refreshed) Milestone 2 status before it starts: already landed in go/internal/chat during Milestone 1 review: permissions start unpicked (02b8eb3e8), the parser no longer synthesizes defaults, Enter never picks (3bf38929c), permissions pick on purpose with ↑/↓ and the wheel moving only the cursor (15dad5af9), and a double-click confirms only after a completed second click (5c1949193). The remaining Milestone 2 steps are below.
 - [x] (2026-12-11) Milestone 2 implemented (Alt+1–9, pick-on-purpose for every single-select, Decline / Next / Confirm option N / Cancel turn, numbered rows with the recommended marker, PERMISSION/QUESTION badges, borderless addElicitationCard on Priority → Decisions, translations); in review.
-- [ ] Milestone 2: Implement, validate, review, and push the **Go TUI & `go/internal/chat` Unified Card UI** slice (`go/internal/chat`, `go/internal/tui`, Go l10n catalogs, and goldens).
+- [x] (2026-12-11) Milestone 2 pushed to origin/master (merge a0198f191) after 15 review rounds; the user chose to ship with these tracked: #2058 (paging the message scrolls the question away in short prompts), #2065 (clicks on a free-text row or Next/Previous don't arm the quick-second-click guard), #2066 (the guard can swallow a release whose press a control captured).
+- [x] Milestone 2: Implement, validate, review, and push the **Go TUI & `go/internal/chat` Unified Card UI** slice (`go/internal/chat`, `go/internal/tui`, Go l10n catalogs, and goldens).
 - [ ] Milestone 3: Install all 7 optimized local binaries into `/home/jonathan/.local/bin/` and verify `go version -m` across all 7 binaries.
 
 ## Surprises & Discoveries
