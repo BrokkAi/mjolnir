@@ -716,7 +716,7 @@ func writerSchemaState(path string, conn *Connection, label string, observedRevi
 	if err == nil {
 		return nil
 	}
-	slog.Error("could not establish store compatibility; refusing the operation",
+	slog.Info("could not establish store compatibility; refusing the operation",
 		"operation", label, "path", path, "error", err)
 	return fmt.Errorf("check database compatibility before %s at %s: %w", label, path, err)
 }

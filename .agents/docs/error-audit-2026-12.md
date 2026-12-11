@@ -159,3 +159,10 @@ The following functions reside in a non-`_test.go` file but are explicitly fixtu
 ## Search coverage and limitations
 
 Searched all non-`_test.go` Go files for `.Error`, `ErrorContext`, `slog.Log`, `LogAttrs`, `slog.LevelError`, and slog logger creation. The 145 direct `slog.Error` calls include four fixture calls above. The three dynamic `slog.Log` paths in quota telemetry, Claude grant renewal and daemon command stage reporting use only DEBUG/INFO/WARN. `slog.NewLogLogger` in server uses WARN and the SSH proxy uses DEBUG. Shared code is not an exclusive daemon allowlist. No runtime measurements were performed; C and P are deliberately conservative, and flagging a site P does not identify which occurrences contain sensitive values.
+
+## Milestone 1 decisions: other daemon-process packages
+
+| Site (file and message) | Decision | Reason |
+|---|---|---|
+| `go/internal/store/database_writer.go` — could not establish store compatibility; refusing the operation | INFO | Schema read or compatibility check failed; the operation returns the error to its caller, with no automatic retry or cancellation path. This level also suits worker and CLI callers. |
+| `go/internal/store/database_startup.go` — Move draft recovery remains saved | Open | Draft decode or merge failure leaves the rejecting row intact; later Move writes can repeat this attempt, and daemon startup delivery separately retries the row. The daemon pauses its queue and exposes a notice. Retry ownership spans the store and daemon and needs a coordinated fix. |
