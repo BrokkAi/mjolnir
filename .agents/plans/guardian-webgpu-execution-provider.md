@@ -19,7 +19,7 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 - [x] (2026-12-11) Spike: WebGPU EP 0.6.0 with ORT core 1.32.0 runs Wolf FP32 on Linux/NVIDIA through a throwaway Go prototype; numbers and a reproduction recipe under `Artifacts and Notes`.
 - [x] (2026-12-11) Research: ORT 1.32 and WebGPU 0.6 artifacts, platform minimums, C API slots, EP options, adapter selection; the facts this plan needs are copied into `Context and Orientation`.
 - [x] (2026-12-11) Oracle review of the first draft; revisions recorded in the `Decision Log` and in the note at the end of this file.
-- [ ] Milestone 1 (prototype): Dawn's adapter eligibility and ordering, the probe, memory phases, failure survival (in progress since 2026-12-11).
+- [x] (2026-12-11) Milestone 1 (prototype): Dawn's adapter eligibility and ordering, the probe, memory phases and failure survival, plus a follow-up on reuse after OOM, memory by input length and real request lengths (report: `.mj/agents/dac80857b3a34cc3b112e67a863fd238/m1-findings.md`, not committed; findings copied below).
 - [x] (2026-12-11) User decision on the residual software-adapter gap: ship gated, document the gap, push an upstream fix (see `Decision Log`).
 - [ ] Milestone 2: Linux `-webgpu` bundles, plugin binding, hardware gate, GPU failure transition, calibration tooling, full calibration; CUDA retired.
 - [ ] Milestone 3: macOS arm64 `-webgpu` bundle (macOS 14+), validated and calibrated on the Mac test host.
@@ -50,6 +50,23 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 - Observation: the official PyPI wheels of the plugin contain byte-identical libraries to the NuGet package. The Linux x64 wheel is a 7,244,584-byte download, and the plugin's license notices are under `onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/`.
   Evidence: oracle comparison of wheel payload hashes against NuGet hashes (Linux x64 `5b711b9d...`, arm64 `f883094e...`, macOS `5a52ebaa...`, Windows x64 `6bf102c3...`, arm64 `1a8d55c7...`); `https://pypi.org/pypi/onnxruntime-ep-webgpu/0.6.0/json`.
 
+
+- Observation: on the development host, Dawn picked an NVIDIA GPU with every Vulkan driver installed (NVIDIA, Mesa, lavapipe). It did so both with default options and with `dawnBackendType=Vulkan` and `powerPreference=high-performance`. The pure-Go Vulkan probe reported the four NVIDIA GPUs as type 2 and lavapipe as type 4, and reported no device with `VK_ICD_FILENAMES=/nonexistent.json`. Dawn's `adapterIndex` 0-4 happened to match Vulkan's order here, but Dawn filters and sorts its list (discrete before integrated under high-performance, then CPU, then unknown), so the match is not portable.
+  Evidence: `m1/defaults.log`, `preferred.log`, `probe-*.log`, `all-index-*`; struct layouts checked against Vulkan-Headers v1.2.198 (VkPhysicalDeviceProperties 824 bytes, deviceType at offset 16, deviceName at 20).
+
+- Observation: Dawn's eligibility rules cannot be mirrored cheaply. Its Vulkan backend needs Vulkan 1.1 and drops a device that lacks `robustBufferAccess`, BC or ETC2+ASTC texture compression, dynamic indexing of buffer and image arrays, `fragmentStoresAndAtomics` or `fullDrawIndexUint32`, or that misses any of dozens of limits (`PhysicalDeviceVk.cpp:752-960` at Dawn `v20261013.193955`). The probe therefore checks only what is cheap and certain: a Vulkan 1.1 device of type integrated, discrete or virtual.
+  Evidence: Dawn source snapshot in `m1/dawn/`.
+
+- Observation: running out of GPU memory does not poison the session. On the 16 GB RTX A4000 with 14,500 MiB taken by another process, a 6,099-token `Run` returned an ORT error after Dawn logged `VK_ERROR_OUT_OF_DEVICE_MEMORY`. The process survived. The same session still scored a 146-token request while the pressure remained, and after it was released scored 146, 1,000 and 6,099 tokens, within 1.3e-6 of the CPU. Losing the GPU device was not tested, because there is no safe trigger on a shared host.
+  Evidence: `m1b/oom.log`.
+
+- Observation: GPU memory depends heavily on the buffer cache mode and on input length. Real requests are short: scored `cal_eval` rows have p50 766, p99 1,166 and maximum 2,019 tokens, and only 1 in 23,231 exceeds 2,000; the classifier accepts up to 6,144 (`core.WolfStage1MaxCaseTokens`). Measured one session per mode, sampled peak / idle after the request:
+  - `bucket`: 0.9/0.9 GiB at 1,024 tokens, 1.4/1.4 at 2,048, 6.6/2.3 at 6,144.
+  - `simple`: 0.9/0.9, 1.4/1.4, and 9.8/9.8 at 6,144, keeping its largest allocation.
+  - `disabled`: 1.9-3.4/1.6, 5.8-7.2/2.2, 7.4-9.6/2.2.
+
+  Long-request p50 in an earlier sweep was `bucket` 2.0 s, `simple` 1.2 s, `disabled` 2.5 s. The weight allocator setting `session.use_device_allocator_for_initializers=1` saved nothing (+438 MiB host against +432 MiB).
+  Evidence: `m1b/{disabled,bucket,simple}.log`, `m1/cache-*.log`, `m1/init-*.log`. The modes ran on different GPUs, and the sampled peaks can miss short spikes.
 
 ## Decision Log
 
@@ -89,9 +106,9 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
   Rationale: a saved CUDA ordinal is not a Dawn adapter identity, and silently running on a different GPU than the one a user chose is worse than running on the CPU with a visible reason and a one-step fix. The current discovery path (`go/internal/daemon/server_runtime_api.go` around 4877) rescans on each request. That would conflict with a once-per-process probe, so it is removed rather than kept as a second owner of the device list.
   Date/Author: 2026-12-11, agent, after oracle review.
 
-- Decision: a failure while running a WebGPU session moves the process to the CPU through an explicit ready-to-failed transition of the classifier's engine. Today an inference failure leaves the engine "ready" (`guardian_classifier.go:193-229`). The native task holding the single inference permit retires the current GPU engine under the classifier's lock before releasing the permit. It closes the native session off the lock after `Run` has returned. The selection owner records "WebGPU excluded" so the next load, after the existing backoff, builds a CPU session on the already loaded 1.32 core. Only GPU execution faults (a non-OK status from `Run` on a WebGPU session) trigger this. Tokenization, preflight, cancellation and CPU-session errors do not. Each transition logs one WARN.
-  Rationale: the oracle showed there is no existing transition to reuse, and that a requester's cancellation can outlive `Classify` while native `Run` continues. Retiring under the lock by the task that holds the permit is the only point that can neither resurrect a dropped engine nor race a running call. Milestone 1 must show a GPU fault returns an error rather than aborting or hanging the process; if it aborts or hangs, a Go-side transition cannot help and this milestone stops for a design decision (an out-of-process classifier).
-  Date/Author: 2026-12-11, agent; oracle finding P1.
+- Decision: a failed `Run` on a WebGPU session escalates that request to Stage 2 and keeps the GPU session, unless the session fails a health check. After the failure, the native task still holding the single inference permit runs one short fixed check input on the same session. If the check scores, the engine stays ready on the GPU. If the check fails, the task retires the engine under the classifier's lock before releasing the permit, and closes the native session off the lock. The selection owner then records "WebGPU excluded", so the next load, after the existing backoff, builds a CPU session on the already loaded 1.32 core. Only a non-OK `Run` on a WebGPU session starts this; tokenization, preflight, cancellation and CPU-session errors do not. Each retirement logs one WARN; a failure kept by a passing check logs at INFO.
+  Rationale: Milestone 1 showed that running out of GPU memory, the likely failure on small GPUs and long inputs, leaves the session healthy. Retiring the GPU on that error would throw away the GPU for one rare long request. The check decides from the session's actual state rather than from parsing error text, so it also covers failures that could not be tested, such as a lost device. Today an inference failure leaves the engine "ready" (`guardian_classifier.go:193-229`), and a requester's cancellation can outlive `Classify` while native `Run` continues. So the decision must be made by the task holding the permit, under the lock, to avoid resurrecting a dropped engine or racing a running call.
+  Date/Author: 2026-12-11, agent; oracle finding P1, revised after Milestone 1b.
 
 - Decision: run the GPU session inside the daemon as today, not in a helper process, unless Milestone 1 shows GPU faults kill or hang the process.
   Rationale: today's CUDA and DirectML sessions already load GPU drivers into the daemon, and a helper process would be a second mechanism with its own lifecycle, upgrade and handoff rules.
@@ -109,10 +126,9 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
   Rationale: a Linux host downloads 7 MB instead of every platform's binaries, and the payloads are byte-identical to NuGet's. Validate the core and plugin pin pair in the release notices auditor and the opt-in real-artifact test rather than at every daemon start, because the manifest is checked-in data, not user input.
   Date/Author: 2026-12-11, agent; oracle confirmed hashes.
 
-- Decision: GPU memory held between requests is measured before WebGPU is enabled by default. If the idle retention after long requests is high under every buffer cache mode, that becomes a recorded decision (cache mode, or session release when idle) rather than a guessed cap.
-  Rationale: the daemon keeps the session for its lifetime, so memory held while idle is a cost to the user's other GPU work. The spike saw about 4.2 GiB during long requests, but idle retention is unmeasured.
-  Date/Author: 2026-12-11, agent; oracle finding P2.
-
+- Decision: set all four WebGPU buffer cache modes to `bucket`, and leave `session.use_device_allocator_for_initializers` at its default of 0.
+  Rationale: the daemon keeps the session for its lifetime, so memory held while idle costs the user's other GPU work. `bucket` keeps peak and idle memory near 1.4 GiB at every length real requests reach, and drops back to about 2.3 GiB after a maximum-length request. `simple` keeps whatever the largest request needed (9.8 GiB), and `disabled` spikes higher even at 1,024 tokens. A small GPU that runs out of memory on a rare long request escalates only that request, under the previous decision. The initializer setting gave no measured saving.
+  Date/Author: 2026-12-11, agent, from Milestone 1 and 1b measurements.
 
 ## Outcomes & Retrospective
 
@@ -243,9 +259,9 @@ In `onnxruntime.go`, add the plugin slots (301, 302, 303, 304, 312) and two envi
 
 `loadSession` returns the provider it actually used alongside the session: WebGPU, DirectML while it exists, or CPU after a failed GPU attempt. It keeps honoring the device index on the DirectML path. The classifier logs it when a session loads, and `guardian_eval` reports it.
 
-Add the engine's ready-to-failed transition exactly as the `Decision Log` describes:
+Add the engine's failure handling exactly as the `Decision Log` describes:
 
-- It is triggered only by a non-OK `Run` status on a WebGPU session, decided by the native task that holds the inference permit, under the classifier's lock, before the permit is released.
+- It is triggered only by a non-OK `Run` status on a WebGPU session. The failed request escalates. The native task that holds the inference permit runs the fixed check input on the same session before releasing the permit; a passing check keeps the engine ready. A failing check retires the engine under the classifier's lock.
 - The retired session is released explicitly off the lock.
 - The engine never resurrects a dropped session.
 - Shutdown (`guardian_classifier.go` around 265-288) never waits on a long native call on the daemon handoff path.
@@ -306,11 +322,16 @@ Run all commands from the repository root unless stated. On every `mj` command a
 
     env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test ...
 
-To produce a guardian review in the test instance, configure there a harness profile with the login's real profile name (never an alias of another profile) and with the guardian enabled. Then start a session that must ask permission:
+To produce a guardian review in the test instance, configure there a harness profile with the login's real profile name (never an alias of another profile), with the guardian enabled and with an approval policy that asks before shell commands that modify files. Use the profile's ask mode, for example a Claude profile in its default permission mode; never a mode that allows everything. Then start a session whose first action needs permission:
 
-    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test new --profile <profile> --target localhost --project-directory <scratch git checkout> "Run git status in this directory with your shell tool."
+    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test new --profile <profile> --target localhost --project-directory <scratch git checkout> "Create an empty file named webgpu-smoke.txt in this directory using your shell tool (touch)."
 
-The daemon log for the instance then shows the Wolf session loading and its provider. Stop the test daemon afterwards with `... --instance webgpu-test daemon stop` and confirm its PID exited.
+Milestone 2 adds an INFO log line for every Stage-1 result, carrying the session ID, the provider and the elapsed time. The check passes only if this daemon's log (same PID) shows both of these for the new session's `touch` request:
+
+- a fresh Stage-1 result line;
+- the provider line for the loaded session.
+
+A run in which the harness never asked for approval is inconclusive, not a pass: fix the profile's approval policy and run again. Stop the test daemon afterwards with `... --instance webgpu-test daemon stop` and confirm its PID exited.
 
 Build and run the focused checks:
 
@@ -360,7 +381,7 @@ Milestone 2 is accepted when all of the following hold on the development host:
 - Under `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` and under `VK_ICD_FILENAMES=/nonexistent.json`, the daemon logs one INFO line saying no eligible GPU was found, never downloads the `-webgpu` target, and scores on the 1.23 CPU bundle.
 - With `gpu_device = 0` set, the daemon logs the WARN and scores on the CPU.
 - Offline upgrade: populate only the cache directory of the previous manifest (today's 1.23 CPU bundle), not the new one, and block downloads (for example `HTTPS_PROXY=http://127.0.0.1:9` in the daemon's environment). The upgraded daemon logs one WARN naming the `-webgpu` failure, reuses the verified 1.23 files into its new CPU directory without downloading, and scores on the CPU bundle.
-- GPU memory held while idle has a recorded decision.
+- `guardian_eval measure --gpu` with the `bucket` cache mode reports idle GPU memory after a 2,048-token request within about 0.5 GiB of the Milestone 1b figure (1.4 GiB).
 
 Milestone 3 is accepted when the Mac shows the session on `WebGPU`, its memory figures (including unified memory pressure) are recorded, and the full gate passes on both of its configurations. Milestone 4 is complete when its outcome is recorded. Either WebGPU is adopted, with real-machine evidence, or DirectML is kept, with the evidence or the lack of a Windows GPU machine stated and a GitHub issue filed. Milestone 5 is accepted when the live daemon's numbers are recorded after a normal daemon replacement.
 
@@ -371,7 +392,7 @@ Add tests only of the kinds `AGENTS.md` allows ("Which tests to add"):
 - Add a Vulkan-loader integration test. It runs the probe in a child process with `VK_ICD_FILENAMES` set to `lvp_icd.json` and asserts lavapipe is excluded, and is skipped when that file is absent. A child process is needed because the loader reads the variable once.
 - Add a publication test: with one manifest and a shared cache root, prepare the CPU target, then the `-webgpu` target, from two preparers, and assert neither removes the other's directory. In the same test, prepare a CPU target under a changed manifest with downloads failing, and assert it publishes from the older directory's verified files. Also assert that a file with the wrong digest in the older directory is not reused. This covers partial publication, upgrade and integrity.
 - Add two classifier race tests. These cover ordering, cancellation and retries.
-  - Requester canceled, classifier live: a WebGPU `Run` failure whose requester has already canceled retires exactly the failing engine and releases its session once. The next eligible request after backoff loads a CPU session.
+  - Requester canceled, classifier live: a WebGPU `Run` failure whose requester has already canceled, and whose check input also fails, retires exactly the failing engine and releases its session once. The next eligible request after backoff loads a CPU session. With a passing check, the same engine serves the next request.
   - Shutdown wins: a WebGPU `Run` failure racing classifier shutdown releases the session exactly once and loads nothing afterward.
 
 Do not add unit tests of the manifest decoder or of the selection function on hand-built inputs.
@@ -468,3 +489,5 @@ Revision note (2026-12-11): revised after the oracle's review. Every CPU bundle 
 Revision note (2026-12-11, review round 1 and oracle follow-up): a failed download of the `-webgpu` bundle now switches the process to the CPU bundle instead of retrying it forever. The user explicitly pre-approved deploying this line of work. The Linux arm64 WebGPU target is deferred because no arm64 GPU machine can run its gate. Targets carry their own `version`. `selectRuntime` alone owns the GPU suffix, while `target()` stays the base lookup. The DirectML device index is kept. `calibrate.py compare` verifies the candidate's actual provider, target and core. The race test is split into a cancellation case and a shutdown case. The upstream ORT change is submitted in Milestone 2. Milestone 4's completion is defined. An exact isolated-instance trigger is given.
 
 Revision note (2026-12-11, review round 2): recorded the user's pre-approval of deployment for this line of work. Preparation now reuses verified files of the same target from older cache directories, so an offline upgrade keeps its CPU bundle. A 1.32 library that fails to open or to resolve its API also switches the process to the CPU bundle, because the ORT API has not been published yet.
+
+Revision note (2026-12-11, Milestone 1 results and review check-in): recorded Milestone 1 and 1b findings. A failed GPU `Run` now escalates only that request and keeps the session unless a check input on the same session also fails; this replaces retiring the GPU on any failure. The cache mode is fixed at `bucket`. The smoke test now needs an approval-producing profile and a fresh Stage-1 result from the same daemon, and a run that never asks is inconclusive.
