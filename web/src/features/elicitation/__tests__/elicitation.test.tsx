@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ElicitationField,
@@ -10,6 +10,7 @@ import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { liveRow, mockFetch } from '../../../test-utils';
 import { ElicitationHost } from '../ElicitationHost';
+import { clearAllElicitationDrafts, elicitationDraftKey } from '../elicitationDrafts';
 
 const originalMatchMedia = window.matchMedia;
 
@@ -96,7 +97,7 @@ describe('elicitation rendering', () => {
     );
     expect(screen.getByText('Descriptive')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Details heading' })).toBeInTheDocument();
-    expect(screen.getByText('Alpha')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Alpha/ })).toHaveAccessibleDescription('Descriptive option');
     expect(screen.getByText('Recommended')).toBeInTheDocument();
     expect(screen.getByText(/preview line 1/)).toBeInTheDocument();
 
@@ -106,18 +107,18 @@ describe('elicitation rendering', () => {
     // Toggling the preview must not select the option it lives inside.
     expect(screen.getByRole('radio', { name: /Alpha/ })).not.toBeChecked();
 
-    const bodies = screen.getAllByTestId('elicitation-sheet-body');
-    expect(bodies).toHaveLength(1);
-    expect(bodies[0].className).toContain('overflow-y-auto');
-    expect(bodies[0].className).toContain('overscroll-contain');
-    let ancestor = bodies[0].parentElement;
+    const card = screen.getByTestId('elicitation-inline-card');
+    expect(card.className).toContain('overflow-y-auto');
+    expect(card.className).toContain('overscroll-contain');
+    expect(card.querySelectorAll('[class*="overflow-y-auto"]')).toHaveLength(0);
+    let ancestor = card.parentElement;
     while (ancestor && ancestor !== document.body) {
       expect(ancestor.className).not.toContain('overflow-y-auto');
       ancestor = ancestor.parentElement;
     }
   });
 
-  it('bounds the inline desktop card so its body scrolls inside one scrollport', () => {
+  it('bounds the conversation card into one scrollport', () => {
     const options = Array.from({ length: 40 }, (_, index) => ({
       value: `o${index}`,
       title: `Option ${index}`,
@@ -129,93 +130,33 @@ describe('elicitation rendering', () => {
     render(<ElicitationHost session={sessionFor(elicitation)} />);
 
     const card = screen.getByTestId('elicitation-inline-card');
-    expect(card.className).toMatch(/max-h-\[min\(70dvh,calc\(100dvh-13rem\)\)\]/);
-    expect(card.className).toContain('overflow-hidden');
-    expect(card.className).not.toContain('overflow-y-auto');
-    expect(card).toContainElement(screen.getByTestId('elicitation-sheet-body'));
+    expect(card.className).toContain('max-h-[70dvh] min-h-0');
+    expect(card.className).toContain('overflow-y-auto');
   });
 
-  it('opens the full-height sheet once on a phone and collapses to the dock without losing the draft', async () => {
+  it('retains a phone draft after remounting', () => {
     setViewport(false);
-    const elicitation = request([
-      { id: 'name', title: 'Name', kind: 'text', required: true },
-    ]);
+    const elicitation = request([{ id: 'name', title: 'Name', kind: 'text', required: true }]);
     mockFetch({});
     const view = render(<ElicitationHost session={sessionFor(elicitation)} />);
-
-    expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Grace' } });
-
-    fireEvent.click(screen.getByRole('button', { name: 'Peek transcript' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByLabelText(/Name/)).toHaveValue('Grace');
-    expect(sessionStorage.getItem('mj-elicit:s1:e1')).toBeTruthy();
-
     view.unmount();
     render(<ElicitationHost session={sessionFor(elicitation)} />);
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
     expect(screen.getByLabelText(/Name/)).toHaveValue('Grace');
-    expect(document.body.className).toBe('');
   });
 
-  it('does not auto-open on a phone when autoOpenPhone is false, until Answer is tapped', async () => {
-    setViewport(false);
-    const elicitation = request([
-      { id: 'name', title: 'Name', kind: 'text', required: true },
-    ]);
+  it('shows the published request when requestId changes', () => {
+    const first = request([], { id: 'perm-1', message: 'First request' });
+    const second = request([], { id: 'perm-2', message: 'Second request' });
     mockFetch({});
-    render(<ElicitationHost session={sessionFor(elicitation)} autoOpenPhone={false} />);
-
-    expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByLabelText(/Name/)).toBeInTheDocument();
+    const session = liveRow('s1', { pending_elicitations: [first, second] });
+    const view = render(<ElicitationHost session={session} requestId="perm-1" />);
+    expect(screen.getByTestId('elicitation-inline-card')).toHaveTextContent('First request');
+    view.rerender(<ElicitationHost session={session} requestId="perm-2" />);
+    expect(screen.getByTestId('elicitation-inline-card')).toHaveTextContent('Second request');
   });
 
-  it('closes an open modal sheet when the published requestId changes to a newer request', async () => {
-    setViewport(false);
-    const first = request(
-      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: true, options: [{ value: 'yes', title: 'Allow' }] }],
-      { id: 'perm-1', message: 'Run git status?' },
-    );
-    const second = request(
-      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: true, options: [{ value: 'yes', title: 'Allow' }] }],
-      { id: 'perm-2', message: 'Run rm -rf /tmp/demo?' },
-    );
-    mockFetch({});
-    const view = render(
-      <ElicitationHost
-        session={liveRow('s1', { pending_elicitations: [first] })}
-        autoOpenPhone={false}
-        requestId="perm-1"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    expect(await screen.findByRole('dialog')).toHaveTextContent('Run git status?');
-
-    // A second request arrives and becomes the published request while perm-1 is still pending.
-    view.rerender(
-      <ElicitationHost
-        session={liveRow('s1', { pending_elicitations: [first, second] })}
-        autoOpenPhone={false}
-        requestId="perm-2"
-      />,
-    );
-
-    // The sheet closes instead of swapping perm-2 under the operator's open modal.
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByTestId('elicitation-dock')).toHaveTextContent('Run rm -rf /tmp/demo?');
-  });
-
-  it('auto-opens the second already-queued request on a phone after submitting the first', async () => {
+  it('shows the second already-queued request on a phone after submitting the first', async () => {
     setViewport(false);
     const first = request(
       [{ id: 'choice', title: 'Approve', kind: 'single_select', required: false, options: [{ value: 'yes', title: 'Allow' }] }],
@@ -230,11 +171,11 @@ describe('elicitation rendering', () => {
     });
     render(<ElicitationHost session={liveRow('s1', { pending_elicitations: [first, second] })} />);
 
-    expect(await screen.findByRole('dialog')).toHaveTextContent('First question?');
+    expect(await screen.findByTestId('elicitation-inline-card')).toHaveTextContent('First question?');
     fireEvent.click(screen.getByRole('radio', { name: /Allow/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
 
-    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Second question?'));
+    await waitFor(() => expect(screen.getByTestId('elicitation-inline-card')).toHaveTextContent('Second question?'));
   });
 });
 
@@ -272,7 +213,7 @@ describe('elicitation companion roles', () => {
     fireEvent.click(screen.getByRole('radio', { name: /Other answer/ }));
     const textarea = await screen.findByRole('textbox', { name: 'Other answer' });
     fireEvent.change(textarea, { target: { value: 'my own answer' } });
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
 
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
     expect(actionCalls(fetchMock.calls)[0]).toEqual({
@@ -308,7 +249,7 @@ describe('elicitation companion roles', () => {
     const note = screen.getByRole('textbox', { name: 'Add a note' });
     fireEvent.change(note, { target: { value: 'extra detail' } });
     fireEvent.click(screen.getByRole('radio', { name: /Option A/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
 
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
     expect(actionCalls(fetchMock.calls)[0]).toMatchObject({
@@ -346,7 +287,7 @@ describe('elicitation companion roles', () => {
     fireEvent.change(await screen.findByRole('textbox', { name: 'Why B?' }), {
       target: { value: 'because B' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
 
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
     expect(actionCalls(fetchMock.calls)[0]).toMatchObject({
@@ -400,12 +341,12 @@ describe('elicitation validation and payloads', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /Y tag/ }));
     fireEvent.click(screen.getByRole('button', { name: /Next/ }));
     fireEvent.change(screen.getByLabelText(/Ratio/), { target: { value: '11' } });
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     expect(await screen.findByText('Ratio must be at most 10.')).toBeInTheDocument();
     expect(actionCalls(fetchMock.calls)).toHaveLength(0);
 
     fireEvent.change(screen.getByLabelText(/Ratio/), { target: { value: '2.5' } });
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
   });
 
@@ -444,6 +385,7 @@ describe('elicitation validation and payloads', () => {
 
     fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Grace' } });
     fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+    fireEvent.click(screen.getByRole('radio', { name: /A/ }));
     fireEvent.click(screen.getByRole('button', { name: /Next/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /X/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Y/ }));
@@ -453,7 +395,7 @@ describe('elicitation validation and payloads', () => {
     fireEvent.change(screen.getByLabelText(/Count/), { target: { value: '7' } });
     fireEvent.click(screen.getByRole('button', { name: /Next/ }));
     fireEvent.change(screen.getByLabelText(/Ratio/), { target: { value: '2.5' } });
-    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
 
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
     expect(actionCalls(fetchMock.calls)[0]).toEqual({
@@ -504,4 +446,160 @@ describe('elicitation validation and payloads', () => {
       response: { action: 'cancel' },
     });
   });
+});
+
+describe('unified card selection', () => {
+  it('uses one native radio group including custom and options beyond nine', () => {
+    const options = Array.from({ length: 11 }, (_, i) => ({ value: `v${i}`, title: `Option ${i + 1}` }));
+    const elicitation = request([
+      { id: 'choice', title: 'Choice', kind: 'single_select', required: false, options },
+      { id: 'other', title: 'Write another answer', kind: 'text', required: false, custom_answer_for: 'choice' },
+    ]);
+    mockFetch({});
+    render(<ElicitationHost session={sessionFor(elicitation)} />);
+    const radios = screen.getAllByRole('radio') as HTMLInputElement[];
+    expect(radios).toHaveLength(12);
+    expect(radios.every(radio => radio.name === radios[0].name && radio.name !== '')).toBe(true);
+    expect(screen.getByRole('radio', { name: /Option 11/ })).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: /Write another answer/ })).not.toBeChecked();
+  });
+
+  it('preserves and submits an explicit optional question default', async () => {
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    const elicitation = request([{ id: 'choice', title: 'Choice', kind: 'single_select', required: false, default: 'b', options: [{ value: 'a', title: 'Alpha' }, { value: 'b', title: 'Beta' }] }]);
+    render(<ElicitationHost session={sessionFor(elicitation)} />);
+    expect(screen.getByRole('radio', { name: /Beta/ })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm selection' }));
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+    expect(actionCalls(fetchMock.calls)[0]).toMatchObject({ response: { action: 'accept', content: { choice: 'b' } } });
+  });
+
+  it('requires an explicit permission selection and keeps preview controls and description text separate', async () => {
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    const permission = request([{ id: 'choice', title: 'Permission', kind: 'single_select', required: true,
+      default: 'yes', options: [{ value: 'yes', title: 'Allow (Recommended)', description: 'Runs the command once', preview: 'line\n'.repeat(10) }] }],
+      { tool_permission: { skip: true } });
+    render(<ElicitationHost session={sessionFor(permission)} />);
+    const option = screen.getByRole('radio', { name: /Allow/ });
+    const confirm = screen.getByRole('button', { name: 'Confirm selection' });
+    expect(option).not.toBeChecked();
+    expect(confirm).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+    expect(option).not.toBeChecked();
+    // The click that ends highlighting the description is not a pick.
+    const description = screen.getByText('Runs the command once');
+    const range = document.createRange();
+    range.selectNodeContents(description);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.click(description);
+    expect(option).not.toBeChecked();
+    window.getSelection()!.removeAllRanges();
+    fireEvent.keyDown(option, { key: '1', ctrlKey: true });
+    expect(option).toBeChecked();
+    expect(actionCalls(fetchMock.calls)).toHaveLength(0);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+    expect(actionCalls(fetchMock.calls)[0]).toMatchObject({ response: { action: 'accept', content: { choice: 'yes' } } });
+  });
+});
+
+describe('request queue', () => {
+  it('shows the queue count and advances sequentially when the first request is answered', async () => {
+    const first = request([{ id: 'c', title: 'Choice', kind: 'single_select', required: true, options: [{ value: 'a', title: 'Alpha' }] }], { id: 'first', message: 'First request' });
+    const second = request([{ id: 'c', title: 'Choice', kind: 'single_select', required: true, options: [{ value: 'b', title: 'Beta' }] }], { id: 'second', message: 'Second request' });
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    render(<ElicitationHost session={liveRow('s1', { pending_elicitations: [first, second] })} />);
+    expect(screen.getByText('1 of 2')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Next request' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Previous request' })).toBeNull();
+    expect(screen.getByTestId('elicitation-inline-card')).toHaveTextContent('First request');
+    expect(screen.getByTestId('elicitation-inline-card')).toHaveTextContent('1 of 2');
+    fireEvent.keyDown(screen.getByRole('radio', { name: /Alpha/ }), { key: '1', metaKey: true });
+    expect(screen.getByRole('radio', { name: /Alpha/ })).toBeChecked();
+    fireEvent.keyDown(screen.getByRole('radio', { name: /Alpha/ }), { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText('Second request')).toBeInTheDocument());
+  });
+});
+
+describe('permission draft safety and shortcuts', () => {
+  const field: ElicitationField = { id: 'choice', title: 'Permission', kind: 'single_select', required: true, default: 'allow_once', options: [{ value: 'allow_once', title: 'Allow once' }, { value: 'deny', title: 'Deny' }] };
+  const permission = request([field], { id: 'perm', tool_permission: { skip: true } });
+  const reloadDraft = () => {
+    const key = elicitationDraftKey('s1', 'perm');
+    const saved = sessionStorage.getItem(key) as string;
+    clearAllElicitationDrafts();
+    sessionStorage.setItem(key, saved);
+  };
+
+  it('ignores legacy permission selections but retains deliberate choices after reopening and reload', () => {
+    mockFetch({});
+    sessionStorage.setItem(elicitationDraftKey('s1', 'perm'), JSON.stringify({ values: { choice: 'allow_once' }, step: 0 }));
+    const view = render(<ElicitationHost session={sessionFor(permission)} />);
+    expect(screen.getByRole('radio', { name: /Allow once/ })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Confirm selection' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('radio', { name: /Allow once/ }));
+    expect(JSON.parse(sessionStorage.getItem(elicitationDraftKey('s1', 'perm')) as string)).toMatchObject({ explicit: true, values: { choice: 'allow_once' } });
+    expect(screen.getByRole('radio', { name: /Allow once/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /Allow once/ })).toBeChecked();
+    view.unmount();
+    reloadDraft();
+    render(<ElicitationHost session={sessionFor(permission)} />);
+    expect(screen.getByRole('radio', { name: /Allow once/ })).toBeChecked();
+  });
+
+  it('retains a legacy non-permission question draft', () => {
+    mockFetch({});
+    sessionStorage.setItem(elicitationDraftKey('s1', 'question'), JSON.stringify({ values: { choice: 'deny' }, step: 0 }));
+    render(<ElicitationHost session={sessionFor(request([field], { id: 'question' }))} />);
+    expect(screen.getByRole('radio', { name: /Deny/ })).toBeChecked();
+  });
+
+  it('accepts keyboard shortcuts on a selected radio', async () => {
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    render(<ElicitationHost session={sessionFor(request([field]))} />);
+    const first = screen.getByRole('radio', { name: /Allow once/ });
+    fireEvent.keyDown(first, { key: '2', metaKey: true });
+    expect(screen.getByRole('radio', { name: /Deny/ })).toBeChecked();
+    fireEvent.keyDown(first, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+    expect(actionCalls(fetchMock.calls)[0]).toMatchObject({ response: { action: 'accept', content: { choice: 'deny' } } });
+  });
+
+  it('leaves focus in another card when an earlier answer is rejected', async () => {
+    let finishSubmit: ((response: Response) => void) | undefined;
+    mockFetch({ '/api/v1/actions': () => new Promise<Response>(resolve => { finishSubmit = resolve; }) });
+    const name: ElicitationField = { id: 'name', title: 'Name', kind: 'text', required: false };
+    render(<>
+      <ElicitationHost session={liveRow('s1', { pending_elicitations: [request([name], { id: 'first' })] })} />
+      <ElicitationHost session={liveRow('s2', { pending_elicitations: [request([name], { id: 'second' })] })} />
+    </>);
+    const [firstCard, secondCard] = screen.getAllByTestId('elicitation-inline-card');
+    fireEvent.click(within(firstCard).getByRole('button', { name: 'Confirm selection' }));
+    await waitFor(() => expect(finishSubmit).toBeDefined());
+    const typing = within(secondCard).getByRole('textbox');
+    typing.focus();
+    await act(async () => { finishSubmit?.(new Response('boom', { status: 500 })); });
+    expect(await within(firstCard).findByRole('alert')).toBeInTheDocument();
+    expect(typing).toHaveFocus();
+  });
+
+  it('accepts keyboard selection and confirmation for permission', async () => {
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    render(<ElicitationHost session={sessionFor(permission)} />);
+    const first = screen.getByRole('radio', { name: /Allow once/ });
+    expect(first).not.toBeChecked();
+    first.focus();
+    // Confirming with nothing picked fails; the keys that follow still reach
+    // the card from wherever focus is.
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter', ctrlKey: true });
+    expect(screen.getByText('Answer the highlighted field before continuing.')).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement!, { key: '1', ctrlKey: true });
+    expect(first).toBeChecked();
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+  });
+
+
 });

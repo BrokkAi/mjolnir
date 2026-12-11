@@ -66,13 +66,13 @@
 submitted: Accept { content: {"question_01_note": String("Use a third AWS billing account"), "question_02": String("CI"), "question_03": String("BedrockCI")} }
 harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing account"), "question_02": String("CI"), "question_03": String("BedrockCI")} })
 
-=== Claude question starts with its first option picked (100x20) ===
+=== Claude question starts with no option picked (100x20) ===
 ╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
 │Cache                                                                                             │
 │Which cache should the service use?                                                               │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│● Redis                                                                                           │
+│○ Redis                                                                                           │
 │    In-memory store with persistence                                                              │
 │    maxmemory-policy allkeys-lru                                                                  │
 │○ Memcached                                                                                       │
@@ -94,7 +94,7 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 │Which cache should the service use?                                                               │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│● Redis                                                                                           │
+│○ Redis                                                                                           │
 │○ Memcached                                                                                       │
 │✎ Other                                                                                           │
 │    Type your own answer, or add a note to the option you chose above (optional).                 │
@@ -153,16 +153,16 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 │                                                                                                  │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-submitted: Accept { content: {"question_0": String("Redis"), "question_0_custom": String("Keep TTLs short"), "question_1": StringArray(["linux", "macos"]), "question_1_custom": String("freebsd")} }
-harness: Ok(Accept { content: {"question_0": String("Redis"), "question_0_custom": String("Keep TTLs short"), "question_1": StringArray(["linux", "macos"]), "question_1_custom": String("freebsd")} })
+submitted: Accept { content: {"question_0_custom": String("Keep TTLs short"), "question_1": StringArray(["linux", "macos"]), "question_1_custom": String("freebsd")} }
+harness: Ok(Accept { content: {"question_0_custom": String("Keep TTLs short"), "question_1": StringArray(["linux", "macos"]), "question_1_custom": String("freebsd")} })
 
-=== Claude default taken back, arrows to Other pick nothing on the way (100x20) ===
+=== Claude explicit pick stays while arrows go to Other (100x20) ===
 ╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
 │Cache                                                                                             │
 │Which cache should the service use?                                                               │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│○ Redis                                                                                           │
+│● Redis                                                                                           │
 │○ Memcached                                                                                       │
 │✎ Other                                                                                           │
 │    Type your own answer, or add a note to the option you chose above (optional).                 │
@@ -200,8 +200,8 @@ submitted: Cancel
 │                                                                                                  │
 │Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-Space takes back default Redis: Ok({})
-click Redis: Ok({"question_0": String("Redis")})
+Space picks Redis: Ok({"question_0": String("Redis")})
+click Redis: Ok({})
 click Memcached: Ok({"question_0": String("Memcached")})
 click Memcached again, later: Ok({})
 Space on Redis: Ok({"question_0": String("Redis")})
@@ -232,7 +232,7 @@ click Other, write Valkey: Ok({"question_0_custom": String("Valkey")})
 recorded form: second click lands on "✎ Other"; Ok({"question_0": String("Memcached")}), answered=true, now on question 2, response=None
 with Dragonfly after Memcached: second click lands on "○ Dragonfly"; Ok({"question_0": String("Memcached")}), answered=true, now on question 2, response=None
 
-=== Claude Enter on an option answers with what is there (100x20) ===
+=== Claude Enter does not pick the cursor option (100x20) ===
 ╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
 │Cache                                                                                             │
 │Which cache should the service use?                                                               │
@@ -253,8 +253,26 @@ with Dragonfly after Memcached: second click lands on "○ Dragonfly"; Ok({"ques
 │                                                                                                  │
 │Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-Enter on Memcached, nothing picked, Other blank: Ok({"question_0": String("Memcached")})
+Enter on Memcached, nothing picked, Other blank: Ok({})
 Enter on Memcached, nothing picked, Other holds Valkey: Ok({"question_0_custom": String("Valkey")})
+
+=== ordinary required single-select Enter requires a deliberate pick (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│Required choice (required)                                                                        │
+│Choose one option.                                                                                │
+│                                                                                                  │
+│Choose an architecture                                                                            │
+│○ Alpha                                                                                           │
+│○ Beta                                                                                            │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│  Answer & Next     Previous     Cancel                                                           │
+│                                                                                                  │
+│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter on Alpha, nothing picked: error="Required choice is required"
+Space then Enter: Some(Accept { content: {"question_0": String("alpha")} })
 
 === Claude permission form uses the same three actions (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
@@ -262,16 +280,41 @@ Enter on Memcached, nothing picked, Other holds Valkey: Ok({"question_0_custom":
 │                                                                                                  │
 │Claude Code requests permission:                                                                  │
 │Run cargo test                                                                                    │
-│● Yes                                                                                             │
+│○ Yes                                                                                             │
 │○ Yes, and don't ask again for `cargo test` commands                                              │
 │○ No                                                                                              │
 │                                                                                                  │
 │                                                                                                  │
 │  Answer & Next     Previous     Cancel                                                           │
 │                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 skip: Ok(Decline)
+
+=== Claude permission requires a deliberate pick (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│Permission (required)                                                                             │
+│                                                                                                  │
+│Claude Code requests permission:                                                                  │
+│Run cargo test                                                                                    │
+│○ Yes                                                                                             │
+│○ Yes, and don't ask again for `cargo test` commands                                              │
+│○ No                                                                                              │
+│                                                                                                  │
+│                                                                                                  │
+│  Answer & Next     Previous     Cancel                                                           │
+│                                                                                                  │
+│Permission is required                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter with nothing picked: response=None, error="Permission is required"
+Space then Enter: Some(Accept { content: {"choice": String("allow-once")} })
+Enter on a form that carries a default: response=None, error="Permission is required"
+Down then Enter: None
+Wheel over the options then Enter: None
+Click No then Enter: Some(Accept { content: {"choice": String("reject")} })
+Double-click Yes: Some(Accept { content: {"choice": String("allow-once")} })
+Click Yes, then press on No and release on Yes: None, value=Single(Some(0))
+Space, Down, Enter: Some(Accept { content: {"choice": String("allow-once")} })
 
 === persistent permission form uses the same three actions (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
@@ -279,14 +322,14 @@ skip: Ok(Decline)
 │                                                                                                  │
 │Codex requests permission:                                                                        │
 │Reach crates.io                                                                                   │
-│● Yes, and allow this host in the future                                                          │
+│○ Yes, and allow this host in the future                                                          │
 │○ No, and block this host in the future                                                           │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 │  Answer & Next     Previous     Cancel                                                           │
 │                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 skip: Err("this permission request offers no one-time rejection to skip with; choose one of its options, or cancel to stop the turn")
 
@@ -534,7 +577,7 @@ action: Some(Accept { content: {"feedback": String("add a regression test"), "qu
 │Prompt 1                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
-│● Alpha                                                                                           │
+│○ Alpha                                                                                           │
 │    Choose alpha                                                                                  │
 │○ Beta                                                                                            │
 │○ Other                                                                                           │
@@ -562,12 +605,12 @@ action: Some(Accept { content: {"feedback": String("add a regression test"), "qu
 display fields=3
 
 === paired custom answer advances to question two of three (100x30) ===
-╭ × Question 2/3 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
+╭ × Question 2/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
 │Question 2                                                                                        │
 │Prompt 2                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
-│● Alpha                                                                                           │
+│○ Alpha                                                                                           │
 │    Choose alpha                                                                                  │
 │○ Beta                                                                                            │
 │○ Other                                                                                           │
@@ -595,12 +638,12 @@ display fields=3
 display fields=3
 
 === last question keeps the same three actions (100x20) ===
-╭ × Question 3/3 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+╭ × Question 3/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
 │Question 3                                                                                        │
 │Prompt 3                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
-│● Alpha                                                                                           │
+│○ Alpha                                                                                           │
 │    Choose alpha                                                                                  │
 │○ Beta                                                                                            │
 │○ Other                                                                                           │
@@ -617,12 +660,12 @@ display fields=3
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === previous returns to the confirmed answer (100x20) ===
-╭ × Question 2/3 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+╭ × Question 2/3 · 3 unanswered ───────────────────────────────────────────────────────────────────╮
 │Question 2                                                                                        │
 │Prompt 2                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
-│● Alpha                                                                                           │
+│○ Alpha                                                                                           │
 │    Choose alpha                                                                                  │
 │○ Beta                                                                                            │
 │○ Other                                                                                           │

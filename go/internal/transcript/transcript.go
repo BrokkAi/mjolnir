@@ -33,6 +33,7 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const toolSummarySourceBytes = 64 * 1024
