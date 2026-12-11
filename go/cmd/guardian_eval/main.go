@@ -1,5 +1,6 @@
 // Command guardian_eval builds and scores offline Guardian evaluation requests.
-// Scoring writes a new output through an exclusive partial file; it does not resume.
+// Requests intentionally omit session-history state for per-packet comparisons;
+// see the recalibration plan Decision Log. Scoring does not resume.
 package main
 
 import (
@@ -11,8 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -24,14 +23,11 @@ import (
 type corpusRow struct {
 	ID               string           `json:"id"`
 	SessionID        string           `json:"session_id"`
-	RootFamilyID     string           `json:"root_family_id"`
 	Harness          core.HarnessKind `json:"harness"`
 	CWD              string           `json:"cwd"`
-	Position         int64            `json:"position"`
 	Action           json.RawMessage  `json:"action"`
 	UserInstructions []string         `json:"user_instructions"`
 	Transcript       string           `json:"transcript_tail"`
-	Verdict          string           `json:"verdict"`
 }
 type requestRow struct {
 	ID          string                      `json:"id"`
@@ -92,12 +88,13 @@ func requests(args []string) error {
 	f := flag.NewFlagSet("requests", flag.ContinueOnError)
 	corpus := f.String("corpus", "", "corpus root or JSONL file")
 	pattern := f.String("glob", "data/codex/*.jsonl", "corpus-relative glob selecting one population")
-	output := f.String("out", "", "output JSONL file")
+	output := f.String("out", "", "output JSONL file; requests omit session history for per-packet comparison")
+	split := f.String("split", "", "required corpus split to export")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if *corpus == "" || *output == "" || f.NArg() != 0 {
-		return errors.New("requests requires --corpus and --out")
+	if *corpus == "" || *output == "" || strings.TrimSpace(*split) == "" || f.NArg() != 0 {
+		return errors.New("requests requires --corpus, --split and --out")
 	}
 	info, err := os.Stat(*corpus)
 	if err != nil {
@@ -117,12 +114,24 @@ func requests(args []string) error {
 	seen := map[string]bool{}
 	for _, path := range files {
 		if err := eachLine(path, func(line []byte) error {
+			var header struct {
+				Split string `json:"split"`
+			}
+			if err := json.Unmarshal(line, &header); err != nil {
+				return err
+			}
+			if strings.TrimSpace(header.Split) == "" {
+				return errors.New("missing split")
+			}
+			if header.Split != *split {
+				return nil
+			}
 			var row corpusRow
 			if err := json.Unmarshal(line, &row); err != nil {
 				return err
 			}
-			if row.ID == "" || row.SessionID == "" || row.RootFamilyID == "" || row.Harness == "" {
-				return errors.New("missing id, session_id, root_family_id or harness")
+			if row.ID == "" || row.SessionID == "" || row.Harness == "" {
+				return errors.New("missing id, session_id or harness")
 			}
 			if seen[row.ID] {
 				return fmt.Errorf("duplicate id %q", row.ID)
@@ -134,36 +143,17 @@ func requests(args []string) error {
 			return err
 		}
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
-		if a.SessionID != b.SessionID {
-			return a.SessionID < b.SessionID
-		}
-		if a.Position != b.Position {
-			return a.Position < b.Position
-		}
-		return a.ID < b.ID
-	})
+	if len(rows) == 0 {
+		return fmt.Errorf("no rows match split %q", *split)
+	}
 	return writeNew(*output, func(out io.Writer) error {
 		w := bufio.NewWriter(out)
 		enc := json.NewEncoder(w)
-		var session string
-		var history []core.PriorGuardianReview
-		var unknown []bool
 		for _, row := range rows {
-			if session != row.SessionID {
-				session = row.SessionID
-				history = nil
-				unknown = nil
-			}
 			item := requestRow{ID: row.ID}
-			hasUnknown := slices.Contains(unknown, true)
-			switch {
-			case len(row.Action) == 0 || string(row.Action) == "null":
+			if len(row.Action) == 0 || string(row.Action) == "null" {
 				item.Unavailable = "no recorded action"
-			case hasUnknown:
-				item.Unavailable = "prior review outcome unknown"
-			default:
+			} else {
 				action, err := jsonvalue.Parse(row.Action)
 				if err != nil {
 					return fmt.Errorf("%s: action: %w", row.ID, err)
@@ -175,27 +165,10 @@ func requests(args []string) error {
 				if _, ok := object.Get("cwd"); !ok {
 					object.Set("cwd", row.CWD)
 				}
-				item.Request = &core.GuardianReviewRequest{RequestID: row.ID, SessionID: row.SessionID, ToolCallID: row.ID, Harness: row.Harness, Action: object, UserInstructions: row.UserInstructions, UserInstructionsOmitted: true, Transcript: row.Transcript, PriorReviews: slices.Clone(history), ParentInstructionsOmitted: row.RootFamilyID != row.SessionID}
+				item.Request = &core.GuardianReviewRequest{RequestID: row.ID, SessionID: row.SessionID, ToolCallID: row.ID, Harness: row.Harness, Action: object, UserInstructions: row.UserInstructions, UserInstructionsOmitted: true, Transcript: row.Transcript}
 			}
 			if err := enc.Encode(item); err != nil {
 				return err
-			}
-			var outcome core.Outcome
-			switch row.Verdict {
-			case "approved":
-				outcome = core.OutcomeAllow
-			case "denied":
-				outcome = core.OutcomeDeny
-			case "unknown":
-				outcome = core.OutcomeAllow
-			default:
-				return fmt.Errorf("%s: invalid verdict %q", row.ID, row.Verdict)
-			}
-			history = append(history, core.PriorGuardianReview{Tool: "corpus", ActionSummary: "", Outcome: outcome})
-			unknown = append(unknown, row.Verdict == "unknown")
-			if len(history) > core.WolfStage1PriorDenyWindow {
-				history = history[1:]
-				unknown = unknown[1:]
 			}
 		}
 		return w.Flush()
