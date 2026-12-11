@@ -365,10 +365,45 @@ func TestSuccessfulLifecycleReportsReloadFailure(t *testing.T) {
 	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil {
 		t.Fatal("reload failure not returned")
 	}
-	// One fault, one ERROR: the reload failure is the operation's result.
+	// One fault, one ERROR, from the reload itself.
 	logText := logs.String()
-	if got := strings.Count(logText, "level=ERROR"); got != 1 || !strings.Contains(logText, "level=ERROR msg=\"lifecycle operation failed\"") || !strings.Contains(logText, "fixture reload failure") {
-		t.Fatalf("want exactly one lifecycle ERROR carrying the reload failure, got %d:\n%s", got, logText)
+	if got := strings.Count(logText, "level=ERROR"); got != 1 || !strings.Contains(logText, "level=ERROR msg=\"could not reload the controller after a lifecycle operation\"") || !strings.Contains(logText, "fixture reload failure") {
+		t.Fatalf("want exactly one reload ERROR, got %d:\n%s", got, logText)
+	}
+}
+
+func TestReloadFailureAfterCancelledSuccessLogsError(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	session := runtimeTestSession("reload-after-cancel", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	state.controllerLoader = func() (controller.Controller, error) {
+		return controller.Controller{}, errors.New("fixture reload failure")
+	}
+	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		if !control.RequestCancel("person cancelled") {
+			t.Error("cancel was refused")
+		}
+		// The work finished anyway; only the reload fails.
+		return daemonLifecycleResultDone{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil {
+		t.Fatal("reload failure not returned")
+	}
+	logText := logs.String()
+	if got := strings.Count(logText, "level=ERROR"); got != 1 || !strings.Contains(logText, "level=ERROR msg=\"could not reload the controller after a lifecycle operation\"") {
+		t.Fatalf("want exactly one reload ERROR despite the cancel, got %d:\n%s", got, logText)
 	}
 }
 
@@ -591,5 +626,48 @@ func TestCancelledRestartIntentReleaseFailureLogsInfo(t *testing.T) {
 	}
 	if !foundError {
 		t.Fatalf("missing cancelled intent-release log:\n%s", logs.String())
+	}
+}
+
+func TestCancelledMoveValueKeepsItsErrorAtInfo(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	session := runtimeTestSession("cancelled-move", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	// A cancel that also met a real failure: the outcome says cancelled
+	// and keeps only the failure's text.
+	text := "destination cleanup failed: permission denied"
+	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		if !control.RequestCancel("person cancelled") {
+			t.Error("cancel was refused")
+		}
+		return daemonLifecycleResultMove{value: core.MoveOutcome{SessionID: session.ID, Outcome: "cancelled", Error: &text}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err != nil {
+		t.Fatal(err)
+	}
+	logText := logs.String()
+	if strings.Contains(logText, "level=ERROR") || strings.Contains(logText, "level=WARN") {
+		t.Fatalf("a cancelled Move logged WARN or ERROR:\n%s", logText)
+	}
+	found := false
+	for _, line := range strings.Split(logText, "\n") {
+		if strings.Contains(line, "level=INFO") && strings.Contains(line, "msg=\"lifecycle operation cancelled\"") && strings.Contains(line, "permission denied") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing INFO cancellation line with the error text:\n%s", logText)
 	}
 }
