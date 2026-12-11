@@ -3257,3 +3257,22 @@ func TestPriorityKeepsTheStandInForAResolvedCard(t *testing.T) {
 		t.Fatalf("after a resolution and an arrival the keyboard is on %q, want the stand-in dec_2", active())
 	}
 }
+
+// A tab that empties keeps no place: when several cards arrive afterwards,
+// more than the window holds, it opens on the newest, as a first open does.
+func TestPriorityReopensAnEmptiedTabOnTheNewestCard(t *testing.T) {
+	d := priorityDashboard()
+	d.SetPriorityTab(PriorityTabDecisions)
+	terminal := newRatatuiTestTerminal(100, 40)
+	active := func() string { return d.priorityDeck()[d.priorityActiveIndex(d.priorityDeck())].decisionID() }
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40)})
+	terminal.drawPriority(d, nil)
+	d.SetDecisionCards(nil)
+	terminal.drawPriority(d, nil)
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_2", "d1", 50), decisionAt("dec_3", "d2", 60), decisionAt("dec_4", "d1", 70)})
+	lines := terminal.drawPriority(d, nil)
+	geometry, ok := d.notifications.scrollbar.Geometry()
+	if !ok || geometry.MaxScroll == 0 || d.notifications.priority.current().scroll == 0 || active() != "dec_4" {
+		t.Fatalf("refilled tab: scroll %d of %d, active %q:\n%s", d.notifications.priority.current().scroll, geometry.MaxScroll, active(), strings.Join(lines, "\n"))
+	}
+}

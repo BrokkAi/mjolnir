@@ -415,6 +415,12 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		stream  *priorityStream
 		top     int
 	)
+	// A tab with no cards has no place to keep: every position it holds is in
+	// a stream that is gone. When cards return it opens as if for the first
+	// time, on the newest.
+	if len(deck) == 0 {
+		*dashboard.notifications.priority.current() = priorityTabState{}
+	}
 	if len(deck) > 0 && streamArea.Dy() > 0 && streamArea.Dx() > 0 {
 		active, context, stream, top, _ = dashboard.settlePriorityView(chats, deck, active, streamArea, focused)
 		context.chainTitled = make([]bool, len(deck))
