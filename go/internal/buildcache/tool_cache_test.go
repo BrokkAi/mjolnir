@@ -110,6 +110,7 @@ func TestAMacPreparesNativeCachesForBareSessionsButNotContainers(t *testing.T) {
 }
 
 func TestFailedCachePreparationCannotPublishAPartialMountSet(t *testing.T) {
+	skipLocalLinuxCacheHostOnWindows(t)
 	settings := core.TargetBuildCache{ToolsDirectory: stringPointer("/cache/native")}
 	config := configWithLocalMachine(settings)
 	encodedSettings, err := json.Marshal(settings)

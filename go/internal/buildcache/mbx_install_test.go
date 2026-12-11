@@ -272,6 +272,7 @@ func TestDestinationInstallsAbsentMbxAndReplacesOnlyManagedPaths(t *testing.T) {
 }
 
 func TestLocalInstallCopiesAtomicallyRunsSetupAndVerifiesTheVersion(t *testing.T) {
+	skipLocalLinuxCacheHostOnWindows(t)
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home with ' quotes")
 	mkdirAll(t, home)
@@ -353,16 +354,25 @@ func (e *shellSSHExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.
 	e.mu.Unlock()
 	local := command.Clone()
 	local.SSHSession = nil
-	local.Program = "/bin/sh"
+	// The remote host's login, played by a POSIX shell here. Its PATH and
+	// XDG_DATA_HOME are set in the script, where $HOME is already spelled as
+	// the shell spells it (on Windows Git's MSYS shell).
+	shell, err := core.POSIXShell()
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	local.Program = shell
+	const login = `export PATH="$HOME/bin:/usr/bin:/bin" XDG_DATA_HOME="$HOME/data" SHELL=/bin/sh; `
+	// The script reaches the shell in the environment, not on its command
+	// line: Git's MSYS shell parses a Windows command line itself and
+	// mangles POSIX quoting such as '\'' (the home holds a quote).
 	remote := command.Args[len(command.Args)-1]
-	local.Args = []string{"-c", remote}
+	local.Args = []string{"-c", `eval "$MJ_REMOTE_SCRIPT"`}
 	if local.Env == nil {
 		local.Env = map[string]string{}
 	}
 	local.Env["HOME"] = e.home
-	local.Env["SHELL"] = "/bin/sh"
-	local.Env["PATH"] = filepath.Join(e.home, "bin") + ":/usr/bin:/bin"
-	local.Env["XDG_DATA_HOME"] = filepath.Join(e.home, "data")
+	local.Env["MJ_REMOTE_SCRIPT"] = login + remote
 	if command.SSHGzipStdin {
 		var compressed bytes.Buffer
 		writer := gzip.NewWriter(&compressed)
@@ -373,7 +383,7 @@ func (e *shellSSHExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.
 			return core.CommandOutput{}, err
 		}
 		local.SSHGzipStdin = false
-		local.Args[1] = "gzip -dc | " + remote
+		local.Env["MJ_REMOTE_SCRIPT"] = login + "gzip -dc | " + remote
 		return core.ProcessExecutor{}.ExecuteWithStdin(&local, &compressed)
 	}
 	return core.ProcessExecutor{}.ExecuteWithStdin(&local, input)
@@ -385,7 +395,7 @@ func TestSshInstallBatchesDiscoveryCompressedStagingAndPublication(t *testing.T)
 	if err := os.MkdirAll(home, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS != "windows" {
+	{
 		tools := filepath.Join(home, "bin")
 		if err := os.Mkdir(tools, 0o777); err != nil {
 			t.Fatal(err)
@@ -443,6 +453,7 @@ func TestSshInstallBatchesDiscoveryCompressedStagingAndPublication(t *testing.T)
 }
 
 func TestSetupFailureSurfacesStderrAndStopsBeforeProfileChanges(t *testing.T) {
+	skipLocalLinuxCacheHostOnWindows(t)
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home")
 	mkdirAll(t, home)
@@ -465,6 +476,7 @@ func TestSetupFailureSurfacesStderrAndStopsBeforeProfileChanges(t *testing.T) {
 }
 
 func TestMiseInstallRefusalHappensBeforeDownloadOrHostMutation(t *testing.T) {
+	skipLocalLinuxCacheHostOnWindows(t)
 	home := "/home/build"
 	fake := fakeWithProbes(output(0, "/home/build/.local/share/mise/installs/mbx/1.21/bin/mbx\nmbx 1.21.0\n", ""))
 	downloaded := false
@@ -968,15 +980,21 @@ func TestProfilePreviewAndInstallUseOneSharedRuleScript(t *testing.T) {
 func TestPosixProfileMovesShimAndBinaryDirectoriesAheadOfExistingPathEntries(t *testing.T) {
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home")
-	shimDir := filepath.Join(temp, "xdg data's/mbx/bin")
-	binaryDir := filepath.Join(temp, "local bin's")
+	// Directories on a POSIX host, as the shell that plays it spells them.
+	shimDir := installShellPath(t, filepath.Join(temp, "xdg data's/mbx/bin"))
+	binaryDir := installShellPath(t, filepath.Join(temp, "local bin's"))
 	mkdirAll(t, home)
 	block := posixProfileBlock(binaryDir, shimDir)
 	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte(block), 0o666); err != nil {
 		t.Fatal(err)
 	}
 	initial := "/usr/bin:" + binaryDir + ":/bin:" + shimDir + ":" + binaryDir
-	command := core.NewCommandSpec("/bin/sh", []string{"-c", `. "$HOME/.profile"; . "$HOME/.profile"; printf '%s' "$PATH"`})
+	// PATH is under test, so a shell that keeps the PATH it is given.
+	shell, err := core.POSIXShellKeepingPATH()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := core.NewCommandSpec(shell, []string{"-c", `. "$HOME/.profile"; . "$HOME/.profile"; printf '%s' "$PATH"`})
 	command.Env = map[string]string{"HOME": home, "PATH": initial}
 	result := mustRun(t, command)
 	if got, want := string(result.Stdout), shimDir+":"+binaryDir+":/usr/bin:/bin"; got != want {
@@ -1026,4 +1044,15 @@ func TestInstallerScriptsCoverAbsoluteCandidatesAndMarkedProfilePaths(t *testing
 			t.Fatalf("missing %q", expected)
 		}
 	}
+}
+
+// installShellPath is path as the POSIX shell that plays an install host
+// spells it.
+func installShellPath(t *testing.T, path string) string {
+	t.Helper()
+	spelled, err := core.POSIXShellPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spelled
 }

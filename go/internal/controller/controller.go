@@ -1146,12 +1146,10 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && !core.IsBareProjectTarget(template) {
 		return SessionRegistration{}, errors.New("managed worktree creation requires a bare Git project")
 	}
-	if template.SSHHostOS().IsWindows() {
-		// Before any session record: a harness with no Windows launch
-		// would otherwise fail only when the worker starts.
-		if _, _, err := core.WindowsAmbientLaunch(profile.Kind, core.ExecutionPolicyConfiguredApprovals); err != nil {
-			return SessionRegistration{}, core.RefusalUnusable(err.Error())
-		}
+	// Before any session record: a harness with no launch on this host
+	// would otherwise fail only when the worker starts.
+	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
+		return SessionRegistration{}, core.RefusalUnusable(refusal)
 	}
 	if template.SSHHostOS().IsWindows() && (branch != nil || launchBase != nil) {
 		return SessionRegistration{}, core.RefusalUnusable(

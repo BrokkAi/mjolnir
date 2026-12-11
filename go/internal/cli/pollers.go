@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -65,9 +66,9 @@ func dashboardLifecycleFailureFrom(err error) dashboardLifecycleFailure {
 func (f dashboardLifecycleFailure) Error() string {
 	switch f.kind {
 	case dashboardLifecycleAdmissionUnconfirmed:
-		return "daemon acceptance was not confirmed; check session status before retrying"
+		return l10n.T("daemon acceptance was not confirmed; check session status before retrying")
 	case dashboardLifecycleObservationUnavailable:
-		return "operation observation is unavailable; check session status"
+		return l10n.T("operation observation is unavailable; check session status")
 	case dashboardLifecycleFailed:
 		return f.message
 	}
@@ -96,7 +97,7 @@ func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemonfeed.Work
 		// last_error.
 		dashboard.MarkTranscriptUnavailable(update.SessionID)
 		dashboard.ClearSessionUnreachable(update.SessionID)
-		dashboard.SetNotice(fmt.Sprintf(
+		dashboard.SetNotice(l10n.F(
 			"Session %s: transcript projection failed: %s",
 			update.SessionID[:min(len(update.SessionID), 8)],
 			failure.Message,
@@ -106,7 +107,7 @@ func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemonfeed.Work
 		// poll fact like projection integrity, never persisted.
 		dashboard.MarkTranscriptUnavailable(update.SessionID)
 		dashboard.ClearSessionUnreachable(update.SessionID)
-		dashboard.SetNotice(fmt.Sprintf(
+		dashboard.SetNotice(l10n.F(
 			"Session %s: %s",
 			update.SessionID[:min(len(update.SessionID), 8)],
 			failure.Message,

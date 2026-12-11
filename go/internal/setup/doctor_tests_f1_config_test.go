@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -192,6 +193,9 @@ func TestANewerBuildsConfigNeverAsksTheUserToFixConfigToml(t *testing.T) {
 }
 
 func TestDoctorAcceptsOlderSharedContainerHostMbx(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1293: checks the build cache on this machine as a Linux host, which a Windows controller's own machine is not")
+	}
 	config := configWith(
 		targetEntry{"podman", core.TargetTemplateLocalPodman{ContainerTemplate: container("ubuntu:24.04")}},
 		targetEntry{"docker", core.TargetTemplateLocalDocker{ContainerTemplate: container("ubuntu:24.04")}},
@@ -253,6 +257,9 @@ func TestDoctorAcceptsOlderSharedContainerHostMbx(t *testing.T) {
 }
 
 func TestDoctorDistinguishesCompatibleAbsentAndUncheckableHostMbx(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1293: checks the build cache on this machine as a Linux host, which a Windows controller's own machine is not")
+	}
 	config := configWith(targetEntry{"podman", core.TargetTemplateLocalPodman{ContainerTemplate: container("ubuntu:24.04")}})
 	for _, expected := range []struct {
 		response     fakeResponse
