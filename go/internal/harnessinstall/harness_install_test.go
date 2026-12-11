@@ -3936,3 +3936,36 @@ func TestImageMcodeInterpreterRespectsItsEngineRange(t *testing.T) {
 		})
 	}
 }
+
+func TestHealthyCachedNodeSurvivesUnreadableHousekeepingDirectory(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	if os.Geteuid() == 0 {
+		t.Skip("root can list the fixture")
+	}
+	temp := t.TempDir()
+	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
+	_, env := harnessTestFakeNodeServer(t, archive, temp)
+	env["XDG_CACHE_HOME"] = temp
+	root, err := core.ManagedNodeCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := installManagedNode(context.Background(), root, env, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := initial.Path()
+	initial.Release()
+	if err := os.Chmod(root, 0111); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0755) })
+	selected, err := EnsureNodeRuntime(context.Background(), maps.Clone(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer selected.Release()
+	if selected.Source != NodeRuntimeManaged || selected.Path() != install || selected.LeasePath() == nil {
+		t.Fatalf("selection: %+v", selected)
+	}
+}

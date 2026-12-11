@@ -46,7 +46,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 		}
 		environment[key] = path
 	}
-	prepared := PreparedHarnessLaunch{harness: spec.Harness}
+	prepared := PreparedHarnessLaunch{harness: spec.Harness, usesBridgeProviders: true}
 	defer prepared.Release()
 	var managedNode *harnessinstall.ManagedNodeRuntime
 	if spec.HarnessRuntime.MayInstall() {
