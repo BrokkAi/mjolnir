@@ -1073,8 +1073,14 @@ func (t *lifecycleTask) run() {
 		elapsed := time.Since(t.startedAt).Milliseconds()
 		switch {
 		case handedOff:
-			// The replacement daemon continues the create.
-			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "interrupted")
+			// Shutdown stopped the create. Whether the replacement daemon
+			// continues it or it was rolled back is decided by the create
+			// path; the error, when there is one, says which.
+			attrs := []any{"session_id", sessionID, "elapsed_ms", elapsed, "outcome", "stopped_by_shutdown"}
+			if failed {
+				attrs = append(attrs, "error", failure.detail)
+			}
+			slog.Info("session launch finished", attrs...)
 		case failed:
 			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "failed", "error", failure.detail)
 		default:
