@@ -6,8 +6,9 @@ package cli
 
 import (
 	"errors"
-	"fmt"
 	"syscall"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // signalHostDaemon sends SIGTERM to the daemon at pid, which every
@@ -23,7 +24,7 @@ func signalHostDaemon(pid uint32) error {
 	}
 	// The PID comes from owner-only daemon metadata.
 	if err := syscall.Kill(int(pid), syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("stop superseded Mjolnir daemon: %w", err)
+		return l10n.Errorf("stop superseded Mjolnir daemon: %w", err)
 	}
 	return nil
 }

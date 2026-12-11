@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -1056,7 +1057,7 @@ func optionalStringEqual(a, b *string) bool {
 // the failure that replaces a reference-dependent result whose objects did
 // not arrive in time.
 func runtimeWaitExpired(update dashboardIoUpdate) dashboardIoUpdate {
-	err := errors.New(runtimeConfirmationMissing)
+	err := l10n.Errorf(runtimeConfirmationMissing)
 	switch update := update.(type) {
 	case dashboardIoUpdateCreatedBundle:
 		return dashboardIoUpdateCreatedBundle{err: err}
@@ -1065,7 +1066,7 @@ func runtimeWaitExpired(update dashboardIoUpdate) dashboardIoUpdate {
 	case dashboardIoUpdateImportedSessionApplied:
 		return dashboardIoUpdateImportedSessionApplied{err: err}
 	case dashboardIoUpdateCreateSession:
-		return dashboardIoUpdateRuntimeConfirmationMissing{message: runtimeConfirmationMissing}
+		return dashboardIoUpdateRuntimeConfirmationMissing{message: l10n.T(runtimeConfirmationMissing)}
 	default:
 		// Rust's `_ => unreachable!`. The message is built first so the
 		// default is not a bare panic, which the sumtype check rejects.
@@ -1104,7 +1105,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	}
 	if awaitingRuntime(update, &c.controller.Config, &c.controller.State) {
-		c.dashboard.SetNotice("Saved; waiting for the runtime view…")
+		c.dashboard.SetNotice(l10n.T("Saved; waiting for the runtime view…"))
 		c.pendingRuntimeUpdates = append(c.pendingRuntimeUpdates, pendingRuntimeUpdate{
 			update:   update,
 			deadline: time.Now().Add(saveAckTimeout),
@@ -1123,15 +1124,15 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateMoveCancellationRequested:
 		name := c.sessionNoticeName(update.sessionID)
 		if update.err == nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Move cancellation requested for %s.", name))
+			c.dashboard.SetNotice(l10n.F("Move cancellation requested for %s.", name))
 		} else {
-			c.dashboard.SetFailureNotice(fmt.Sprintf("Could not cancel the Move for %s: %s", name, update.err.Error()))
+			c.dashboard.SetFailureNotice(l10n.F("Could not cancel the Move for %s: %s", name, update.err.Error()))
 		}
 	case dashboardIoUpdateSessionUsageFinished:
 		c.dashboard.ApplySessionUsageResult(update.generation, update.report, update.err)
 	case dashboardIoUpdateWorkspacePaneSizes:
 		if update.err != nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Could not load workspace pane sizes: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not load workspace pane sizes: %s", update.err.Error()))
 			return
 		}
 		for _, workspaceID := range slices.Sorted(maps.Keys(update.sizes)) {
@@ -1144,7 +1145,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateWorkspaceLayouts:
 		if update.err != nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Could not load workspace layouts: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not load workspace layouts: %s", update.err.Error()))
 			return
 		}
 		for _, workspaceID := range slices.Sorted(maps.Keys(update.layouts)) {
@@ -1173,18 +1174,18 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		c.applyDashboardIoUpdate(management)
 		if deleted {
-			c.dashboard.SetNotice("Workspace deleted.")
+			c.dashboard.SetNotice(l10n.T("Workspace deleted."))
 		}
 	case dashboardIoUpdateWorkspaceCloseCancelled:
 		if update.err == nil {
-			c.dashboard.SetNotice("Workspace deletion cancellation requested; completed suspensions cannot be undone.")
+			c.dashboard.SetNotice(l10n.T("Workspace deletion cancellation requested; completed suspensions cannot be undone."))
 		} else {
-			c.dashboard.SetNotice(fmt.Sprintf("Could not cancel workspace close: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not cancel workspace close: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateWorkspaceManagement:
 		if update.err != nil {
 			if !c.dashboard.FinishWorkspaceManagement(update.generation, nil, update.err, false).Foreground {
-				c.dashboard.SetNotice(fmt.Sprintf("Workspace operation failed: %s", update.err.Error()))
+				c.dashboard.SetNotice(l10n.F("Workspace operation failed: %s", update.err.Error()))
 			}
 			return
 		}
@@ -1230,7 +1231,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.NativeAgentStopFinished(update.owner, update.child, update.err)
 	case dashboardIoUpdateInterruptAllFinished:
 		if update.err != nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Could not interrupt all: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not interrupt all: %s", update.err.Error()))
 			return
 		}
 		failures := make([]tui.InterruptFailure, 0, len(update.result.Failures))
@@ -1277,7 +1278,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			text = update.text
 		}
 		if c.dashboard.NotificationMessageReadFinished(&update.request, text) && update.err != nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Could not read notification message: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not read notification message: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateStoredSessionSummary:
 		if !c.summaryReads.finish(update.sessionID, update.generation) {
@@ -1309,7 +1310,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateGoSelectionSaved:
 		c.goSelectionInFlight = false
 		if update.err != nil {
-			c.dashboard.SetFailureNotice(fmt.Sprintf("Could not remember this conversation: %s", update.err.Error()))
+			c.dashboard.SetFailureNotice(l10n.F("Could not remember this conversation: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateGitStatus:
 		delete(c.gitProbesInFlight, update.sessionID)
@@ -1326,7 +1327,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if active, ok := c.dashboard.ActiveWorkspaceID(); ok && active == update.workspaceID {
 			c.dashboard.ShowLaunchFailure(update.err.Error(), update.retry)
 		} else {
-			c.dashboard.SetFailureNotice(fmt.Sprintf(
+			c.dashboard.SetFailureNotice(l10n.F(
 				"Session preparation failed in workspace %s: %s. Return to that workspace to retry.",
 				update.workspaceID, update.err.Error(),
 			))
@@ -1346,7 +1347,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		switch outcome := update.outcome.(type) {
 		case remotePreflightOutcomeRepair:
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, errors.New("Git tracking needs repair"))
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, l10n.Errorf("Git tracking needs repair"))
 			if create, ok := update.launch.(tui.DashboardActionCreateSession); ok {
 				c.dashboard.ShowRemoteRepairConfirmation(
 					create.BundleID,
@@ -1405,9 +1406,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				return
 			}
 			if update.definitelyUnaccepted {
-				c.dashboard.SetFailureNotice(fmt.Sprintf("The prompt was not queued: %s; the recalled draft is kept.", failure))
+				c.dashboard.SetFailureNotice(l10n.F("The prompt was not queued: %s; the recalled draft is kept.", failure))
 			} else {
-				c.dashboard.SetFailureNotice(fmt.Sprintf("Could not confirm whether the prompt was queued: %s; checking its status.", failure))
+				c.dashboard.SetFailureNotice(l10n.F("Could not confirm whether the prompt was queued: %s; checking its status.", failure))
 			}
 			return
 		}
@@ -1420,14 +1421,17 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		} else {
 			restored = c.dashboard.RestoreStartupPrompt(sessionID, prompt)
 		}
-		recovery := ""
 		if restored != nil {
-			recovery = fmt.Sprintf("; restoring the draft failed: %s", restored.Error())
+			c.dashboard.SetFailureNotice(l10n.F(
+				"Could not queue the prompt for session %s: %s; restoring the draft failed: %s",
+				c.sessionNoticeName(sessionID), failure, restored.Error(),
+			))
+		} else {
+			c.dashboard.SetFailureNotice(l10n.F(
+				"Could not queue the prompt for session %s: %s",
+				c.sessionNoticeName(sessionID), failure,
+			))
 		}
-		c.dashboard.SetFailureNotice(fmt.Sprintf(
-			"Could not queue the prompt for session %s: %s%s",
-			c.sessionNoticeName(sessionID), failure, recovery,
-		))
 	case dashboardIoUpdateStartupPromptWithdrawn:
 		sessionID, prompt := update.sessionID, update.prompt
 		if c.startupPrompts.withdrawalNeedsReceipt(sessionID, prompt.CommandID) {
@@ -1445,17 +1449,17 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		switch {
 		case err != nil:
-			c.dashboard.SetFailureNotice(fmt.Sprintf("Could not take the prompt back (%s); it is still queued.", err.Error()))
+			c.dashboard.SetFailureNotice(l10n.F("Could not take the prompt back (%s); it is still queued.", err.Error()))
 		case alreadySent && dropped:
-			c.dashboard.SetNotice("That prompt had already been sent, so its unchanged copy was removed from the composer.")
+			c.dashboard.SetNotice(l10n.T("That prompt had already been sent, so its unchanged copy was removed from the composer."))
 		case alreadySent:
-			c.dashboard.SetNotice("That prompt had already been sent; Enter sends your edited draft as a new prompt.")
+			c.dashboard.SetNotice(l10n.T("That prompt had already been sent; Enter sends your edited draft as a new prompt."))
 		}
 	case dashboardIoUpdateRenameSession:
 		if update.err == nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Renamed session to %s", tui.FitSessionName(update.saved, tui.NoticeNameCells)))
+			c.dashboard.SetNotice(l10n.F("Renamed session to %s", tui.FitSessionName(update.saved, tui.NoticeNameCells)))
 		} else {
-			c.dashboard.SetNotice(fmt.Sprintf(
+			c.dashboard.SetNotice(l10n.F(
 				"Rename failed for %s: %s",
 				tui.FitSessionName(update.title, tui.NoticeNameCells), update.err.Error(),
 			))
@@ -1464,18 +1468,18 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.applyDecisionResponse(update)
 	case dashboardIoUpdateNotificationsIgnored:
 		if update.err != nil {
-			verb := "unignore"
 			if update.ignored {
-				verb = "ignore"
+				c.dashboard.SetNotice(l10n.F("Could not ignore notifications: %s", update.err.Error()))
+			} else {
+				c.dashboard.SetNotice(l10n.F("Could not unignore notifications: %s", update.err.Error()))
 			}
-			c.dashboard.SetNotice(fmt.Sprintf("Could not %s notifications: %s", verb, update.err.Error()))
 		}
 	case dashboardIoUpdateChangeWorkspace:
 		workspaceName := tui.FitSessionName(update.workspaceName, tui.NoticeNameCells)
 		if update.err == nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Moved %s to workspace \"%s\".", c.sessionNoticeName(update.sessionID), workspaceName))
+			c.dashboard.SetNotice(l10n.F("Moved %s to workspace \"%s\".", c.sessionNoticeName(update.sessionID), workspaceName))
 		} else {
-			c.dashboard.SetFailureNotice(fmt.Sprintf(
+			c.dashboard.SetFailureNotice(l10n.F(
 				"Could not move %s to workspace \"%s\": %s",
 				c.sessionNoticeName(update.sessionID), workspaceName, update.err.Error(),
 			))
@@ -1483,7 +1487,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateContainerSettings:
 		switch {
 		case update.err != nil:
-			c.dashboard.SetNotice(fmt.Sprintf(
+			c.dashboard.SetNotice(l10n.F(
 				"Container settings failed for %s: %s",
 				c.sessionNoticeName(update.sessionID), update.err.Error(),
 			))
@@ -1494,7 +1498,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetConfig(c.controller.Config)
 			c.dashboard.SetState(c.controller.State)
 			c.refreshChatContext()
-			c.dashboard.SetNotice(fmt.Sprintf(
+			c.dashboard.SetNotice(l10n.F(
 				"Container settings saved for %s; applies when it is next recreated.",
 				c.sessionNoticeName(update.sessionID),
 			))
@@ -1505,7 +1509,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				State:  core.ProjectCatalogStateFailed,
 				Errors: []string{update.err.Error()},
 			})
-			c.dashboard.SetNotice(fmt.Sprintf("Project discovery failed: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Project discovery failed: %s", update.err.Error()))
 			return
 		}
 		history := c.controller.State.MountHistory
@@ -1522,7 +1526,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if summary := update.catalog.Status.FailureSummary(); summary != nil {
 			c.dashboard.SetNotice(*summary)
 		} else {
-			c.dashboard.SetNotice("Recent projects refreshed.")
+			c.dashboard.SetNotice(l10n.T("Recent projects refreshed."))
 		}
 	case dashboardIoUpdateMountHistory:
 		if update.err != nil {
@@ -1544,7 +1548,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ApplyTargetTest(update.targetID, update.err)
 	case dashboardIoUpdateConfigRename:
 		if update.err != nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Could not rename %s: %s", update.what, update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not rename %s: %s", update.what, update.err.Error()))
 			return
 		}
 		c.applyControllerMetadata(update.metadata)
@@ -1553,23 +1557,23 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.refreshChatContext()
 		// The daemon renamed the profile, saw the profile set change and
 		// probes the new id once; nothing to ask here.
-		c.dashboard.SetNotice(fmt.Sprintf("Renamed %s.", update.what))
+		c.dashboard.SetNotice(l10n.F("Renamed %s.", update.what))
 	case dashboardIoUpdateGitIdentityChecked:
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)
 	case dashboardIoUpdateGitIdentitySaved:
 		c.dashboard.ApplyGitIdentitySave(update.identity, update.err)
 	case dashboardIoUpdateCapacityRefreshRequested:
 		if update.err != nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Could not refresh target capacity: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not refresh target capacity: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateQuotaRefreshRequested:
 		if update.err != nil {
 			c.manualQuotaRefreshCycles = nil
-			c.dashboard.SetNotice(fmt.Sprintf("Could not refresh quota: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not refresh quota: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateQuotaProbeRequested:
 		if update.err != nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Could not refresh %s's quota: %s", update.profileID, update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not refresh %s's quota: %s", update.profileID, update.err.Error()))
 		}
 	case dashboardIoUpdateWebAccess:
 		if update.generation == c.webRequestGeneration {
@@ -1626,7 +1630,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if update.err == nil {
 			c.dashboard.ApplyWikiBrief(update.wikiID, update.brief)
 		} else {
-			c.dashboard.ApplyWikiBrief(update.wikiID, fmt.Sprintf("Could not load the transcript: %s", update.err.Error()))
+			c.dashboard.ApplyWikiBrief(update.wikiID, l10n.F("Could not load the transcript: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateWikiHits:
 		if update.err == nil {
@@ -1636,7 +1640,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			// reason sits where the passages were promised.
 			c.dashboard.ApplyWikiHits(update.wikiID, update.query, update.userOnly, &client.WikiHitTranscript{
 				Blocks: []client.WikiHitBlock{{
-					Text: fmt.Sprintf("Could not load the matching passages: %s", update.err.Error()),
+					Text: l10n.F("Could not load the matching passages: %s", update.err.Error()),
 				}},
 				OmittedAfter: 0,
 			})
@@ -1674,7 +1678,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.SetProfileLoginStatuses(update.generation, update.statuses)
 	case dashboardIoUpdateAvailabilityCheckRequested:
 		if update.err != nil {
-			c.dashboard.SetFailureNotice(fmt.Sprintf("Could not request an availability check: %s", update.err.Error()))
+			c.dashboard.SetFailureNotice(l10n.F("Could not request an availability check: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateFirstRunStarted:
 		c.dashboard.BeginWelcome()
@@ -1684,7 +1688,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ReleaseAvailabilityCheck()
 		switch {
 		case update.err != nil:
-			c.dashboard.WelcomeChecked([]string{fmt.Sprintf(
+			c.dashboard.WelcomeChecked([]string{l10n.F(
 				"Setup could not finish: %s. Run `mj doctor` to check the installation, and restart `mj` to retry.",
 				update.err.Error(),
 			)})
@@ -1710,27 +1714,27 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateQuotaPreferredSaved:
 		if update.err != nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Could not update load-balancing preference: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not update load-balancing preference: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateSpinnerStyleSaved:
 		c.dashboard.FinishSpinnerStyleSave()
 		if update.err != nil {
-			c.dashboard.SetFailureNotice(fmt.Sprintf("Could not save spinner style: %s", update.err.Error()))
+			c.dashboard.SetFailureNotice(l10n.F("Could not save spinner style: %s", update.err.Error()))
 			return
 		}
-		palette := ""
 		if key, ok := c.dashboard.FirstKeyLabel(tui.CommandIdPalette); ok {
-			palette = fmt.Sprintf("%s → ", key)
+			c.dashboard.SetNotice(l10n.F("Spinner: %s. %s → Next spinner style to change it.", update.config.Spinner, key))
+		} else {
+			c.dashboard.SetNotice(l10n.F("Spinner: %s. Next spinner style to change it.", update.config.Spinner))
 		}
-		c.dashboard.SetNotice(fmt.Sprintf("Spinner: %s. %sNext spinner style to change it.", update.config.Spinner, palette))
 	case dashboardIoUpdateClipboardWritten:
 		if update.err != nil {
-			c.dashboard.SetFailureNotice(fmt.Sprintf("Copy to the system clipboard failed: %s", update.err.Error()))
+			c.dashboard.SetFailureNotice(l10n.F("Copy to the system clipboard failed: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateClipboardText:
 		c.clipboardReadInFlight = false
 		if update.err != nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Paste failed: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Paste failed: %s", update.err.Error()))
 			return
 		}
 		target := update.target
@@ -1740,7 +1744,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if update.err == nil {
 			delete(c.draftSaveFailures, update.sessionID)
 		} else {
-			message := fmt.Sprintf("Could not confirm saved draft for %s: %s", c.sessionNoticeName(update.sessionID), update.err.Error())
+			message := l10n.F("Could not confirm saved draft for %s: %s", c.sessionNoticeName(update.sessionID), update.err.Error())
 			c.draftSaveFailures[update.sessionID] = message
 			c.dashboard.SetNotice(message)
 		}
@@ -1772,7 +1776,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// wizard opens on.
 		c.dashboard.RememberStoppedRecord(client.SessionRecordWithVerdict{Record: applied.session, Verdict: applied.verdict})
 		c.resolveProjectSources()
-		c.dashboard.SetNotice(fmt.Sprintf("Imported %s session %s.", applied.harness, applied.nativeSessionID))
+		c.dashboard.SetNotice(l10n.F("Imported %s session %s.", applied.harness, applied.nativeSessionID))
 		// Import completion can arrive after a tab switch. Keep the imported
 		// record globally visible, but only open the resume modal in the
 		// workspace that owns it.
@@ -1783,7 +1787,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.applyLifecycleReloaded(update.reloaded)
 	case dashboardIoUpdateLifecycleCancellation:
 		if update.err != nil {
-			c.dashboard.SetFailureNotice(fmt.Sprintf(
+			c.dashboard.SetFailureNotice(l10n.F(
 				"Could not cancel operation for %s: %s",
 				c.sessionNoticeName(update.sessionID), update.err.Error(),
 			))
@@ -1793,15 +1797,15 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		case update.err == nil:
 			c.dashboard.ShowContainerUpgradePreview(update.preview, update.upgradeOnly)
 		case update.upgradeOnly:
-			c.dashboard.SetFailureNotice(fmt.Sprintf("Container upgrade unavailable: %s", update.err.Error()))
+			c.dashboard.SetFailureNotice(l10n.F("Container upgrade unavailable: %s", update.err.Error()))
 		default:
 			c.dashboard.ShowNormalRestart(update.sessionID)
 		}
 	case dashboardIoUpdateBlockerPromptSent:
 		if update.err == nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Sent suspend-blocker cleanup request to %s.", c.sessionNoticeName(update.sessionID)))
+			c.dashboard.SetNotice(l10n.F("Sent suspend-blocker cleanup request to %s.", c.sessionNoticeName(update.sessionID)))
 		} else {
-			c.dashboard.SetFailureNotice(fmt.Sprintf("Could not send cleanup request: %s", update.err.Error()))
+			c.dashboard.SetFailureNotice(l10n.F("Could not send cleanup request: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateSuspendBlockersResolved:
 		if update.err == nil {
@@ -1809,12 +1813,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.ApplySuspendPreflight(update.requestID, update.result.Preflight)
 		} else {
 			c.dashboard.DismissSuspendPreflight(update.sessionID, update.requestID)
-			c.dashboard.SetFailureNotice(fmt.Sprintf("Could not fix safe blockers: %s", update.err.Error()))
+			c.dashboard.SetFailureNotice(l10n.F("Could not fix safe blockers: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateSuspendPreflight:
 		if update.err != nil {
 			if c.dashboard.DismissSuspendPreflight(update.sessionID, update.requestID) {
-				c.dashboard.SetFailureNotice(fmt.Sprintf(
+				c.dashboard.SetFailureNotice(l10n.F(
 					"Could not check workspace for %s: %s",
 					c.sessionNoticeName(update.sessionID), update.err.Error(),
 				))
@@ -1826,9 +1830,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateContainerUpgradeQueued:
 		if update.err == nil {
-			c.dashboard.SetNotice("Container upgrade pending; waiting for accepted work. Cancel through the session operation.")
+			c.dashboard.SetNotice(l10n.T("Container upgrade pending; waiting for accepted work. Cancel through the session operation."))
 		} else {
-			c.dashboard.SetFailureNotice(fmt.Sprintf("Container upgrade was not accepted: %s", update.err.Error()))
+			c.dashboard.SetFailureNotice(l10n.F("Container upgrade was not accepted: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateMovePrepared:
 		if update.err == nil {
@@ -1850,7 +1854,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			}
 			delete(c.checkpointArchivePending, id)
 			if result.Err != nil {
-				failures = append(failures, fmt.Sprintf("%s: %s", id, *result.Err))
+				failures = append(failures, fmt.Sprintf("%s: %s", id, *result.Err)) //l10n:ignore a session id and its cause, joined for a list
 				continue
 			}
 			if hasTarget {
@@ -1860,7 +1864,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		c.dashboard.PatchCheckpointArchiveSizes(answered)
 		if len(failures) != 0 {
-			c.dashboard.SetNotice(fmt.Sprintf(
+			c.dashboard.SetNotice(l10n.F(
 				"Could not read checkpoint archive sizes: %s. Use Refresh to retry.",
 				strings.Join(failures, "; "),
 			))
@@ -1873,7 +1877,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ApplyProjectDiscovery(update.context, update.discovery, update.err)
 	case dashboardIoUpdatePathCompletions:
 		if update.err != nil {
-			c.dashboard.SetNotice(fmt.Sprintf("Path completion failed: %s", update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Path completion failed: %s", update.err.Error()))
 			return
 		}
 		c.dashboard.ApplyPathCompletions(update.context, update.prefix, update.completion)
@@ -1889,7 +1893,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		switch {
 		case update.err != nil:
-			failure := fmt.Sprintf("Could not check attached directories: %s", update.err.Error())
+			failure := l10n.F("Could not check attached directories: %s", update.err.Error())
 			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, errors.New(failure))
 			c.dashboard.FailResumePreflight(failure)
 		case update.failure != nil:
@@ -1897,7 +1901,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		default:
 			if resume, ok := update.launch.(tui.DashboardActionPreflightResumeRepositories); ok {
 				if err := startResumeRepositoryPreflight(c, resume.Launch); err != nil {
-					c.dashboard.FailResumePreflight(fmt.Sprintf("Could not check checkpoint repositories: %s", err.Error()))
+					c.dashboard.FailResumePreflight(l10n.F("Could not check checkpoint repositories: %s", err.Error()))
 				}
 				return
 			}
@@ -1919,7 +1923,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			if update.submittedRepositoryID != nil {
 				c.dashboard.ApplyRepositoryOriginFailure(*update.submittedRepositoryID, update.err.Error())
 			} else {
-				c.dashboard.FailResumePreflight(fmt.Sprintf("Could not check checkpoint repositories: %s", update.err.Error()))
+				c.dashboard.FailResumePreflight(l10n.F("Could not check checkpoint repositories: %s", update.err.Error()))
 			}
 			return
 		}
@@ -1934,7 +1938,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			if update.submittedRepositoryID != nil && *update.submittedRepositoryID == mismatch.RepositoryID {
 				c.dashboard.ApplyRepositoryOriginFailure(
 					mismatch.RepositoryID,
-					fmt.Sprintf("That origin does not contain checkpoint base %s.", mismatch.MissingCommit),
+					l10n.F("That origin does not contain checkpoint base %s.", mismatch.MissingCommit),
 				)
 			} else {
 				c.dashboard.ShowRepositoryOriginDialog(
@@ -2093,6 +2097,22 @@ func (c *dashboardContext) loadResumePreview() {
 	}
 }
 
+// reportedSessionNotice is the newest runtime notice about sessionID the
+// dashboard has already shown, as it showed it.
+func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool) {
+	if c.runtimeNotices == nil || c.reportedNoticeID == nil {
+		return "", false
+	}
+	notices := c.runtimeNotices.Latest()
+	for index := len(notices) - 1; index >= 0; index-- {
+		notice := notices[index]
+		if notice.SessionID == sessionID && notice.ID <= *c.reportedNoticeID {
+			return c.dashboard.NoticeNamingWorkspace(notice.SessionID, notice.Text), true
+		}
+	}
+	return "", false
+}
+
 func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessionUpdate) {
 	switch update := update.(type) {
 	case dashboardCreateSessionUpdateRemoteRepair:
@@ -2114,7 +2134,21 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 			c.dashboard.BeginSessionOperation(sessionID, tui.SessionOperationKindLaunching, nil)
 		}
 		noticeName := c.sessionNoticeName(sessionID)
-		c.dashboard.SetNotice(tui.DashboardActionAnnotateLaunchNotice(registered.retryLaunch, fmt.Sprintf("Launching %s…", noticeName)))
+		action := registered.retryLaunch
+		if create, ok := action.(tui.DashboardActionCreateSession); ok {
+			// Placement already ran, so drop the pre-registration "Choosing a
+			// profile..." annotation on this display copy (keeping retryLaunch intact).
+			create.ProviderOfProfile = ""
+			action = create
+		}
+		launching := tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName))
+		// The daemon publishes what creation changed (a profile fallback, a
+		// delegation downgrade) before it answers. Lead with that change so a
+		// narrow single-line footer does not clip it behind the launch status.
+		if changed, ok := c.reportedSessionNotice(sessionID); ok {
+			launching = changed + " " + launching
+		}
+		c.dashboard.SetNotice(launching)
 		if stillLaunching {
 			c.lifecycleOperations[sessionID] = &activeLifecycleOperation{
 				cancelled:   registered.cancelled,
@@ -2155,9 +2189,9 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 			slog.Warn("could not reload lifecycle observation", "session_id", sessionID, "error", reloaded.err.Error())
 		}
 		if failure.kind == dashboardLifecycleAdmissionUnconfirmed {
-			c.dashboard.SetNotice(fmt.Sprintf("Could not confirm daemon acceptance for %s; check session status before retrying", name))
+			c.dashboard.SetNotice(l10n.F("Could not confirm daemon acceptance for %s; check session status before retrying", name))
 		} else {
-			c.dashboard.SetNotice(fmt.Sprintf("The daemon accepted the operation for %s; check session status for its result", name))
+			c.dashboard.SetNotice(l10n.F("The daemon accepted the operation for %s; check session status for its result", name))
 		}
 		return
 	}
@@ -2174,7 +2208,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		}
 	}
 	if reloaded.err != nil {
-		c.dashboard.SetNotice(fmt.Sprintf("Could not reload completed operation: %s", reloaded.err.Error()))
+		c.dashboard.SetNotice(l10n.F("Could not reload completed operation: %s", reloaded.err.Error()))
 		return
 	}
 	c.applyControllerMetadata(reloaded.metadata)
@@ -2197,17 +2231,21 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 			}
 			c.dashboard.ShowLaunchFailure(message, retry)
 		default:
-			label := "Operation"
+			label := l10n.T("Operation")
 			if operation != nil {
 				label = operation.kind.Label()
 			}
-			c.dashboard.SetFailureNotice(fmt.Sprintf("%s failed: %s", label, message))
+			c.dashboard.SetFailureNotice(l10n.F("%s failed: %s", label, message))
 		}
 		return
 	}
 	switch success := update.success.(type) {
 	case daemonfeed.LifecycleSuccessCreated:
-		c.dashboard.SetNotice(fmt.Sprintf("Session %s is ready", name))
+		ready := l10n.F("Session %s is ready", name)
+		if changed, ok := c.reportedSessionNotice(sessionID); ok {
+			ready = changed + " " + ready
+		}
+		c.dashboard.SetNotice(ready)
 		// No quota probe here. Creating, resuming or moving a session reads
 		// the quota already held; only the explicit Refresh and the
 		// scheduled poll ask the usage endpoint.
@@ -2220,7 +2258,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		if _, shown := c.dashboard.PaneForSession(sessionID); shown {
 			c.requestTranscriptTailSeed(sessionID)
 		}
-		c.dashboard.SetNotice(fmt.Sprintf("Resumed %s with %s on %s", name, success.ProfileID, success.TargetID))
+		c.dashboard.SetNotice(l10n.F("Resumed %s with %s on %s", name, success.ProfileID, success.TargetID))
 	case daemonfeed.LifecycleSuccessMoved:
 		if _, shown := c.dashboard.PaneForSession(sessionID); shown {
 			c.requestTranscriptTailSeed(sessionID)
@@ -2228,16 +2266,16 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		outcome := success.Outcome
 		destination := fmt.Sprintf("%s/%s", outcome.ProfileID, outcome.TargetTemplateID)
 		if outcome.Outcome == "unchanged" {
-			c.dashboard.SetNotice(fmt.Sprintf("Move of %s unchanged on %s (operation %s)", name, destination, outcome.OperationID))
+			c.dashboard.SetNotice(l10n.F("Move of %s unchanged on %s (operation %s)", name, destination, outcome.OperationID))
 		} else {
-			c.dashboard.SetNotice(fmt.Sprintf("Moved %s to %s; ready and idle (operation %s)", name, destination, outcome.OperationID))
+			c.dashboard.SetNotice(l10n.F("Moved %s to %s; ready and idle (operation %s)", name, destination, outcome.OperationID))
 		}
 	case daemonfeed.LifecycleSuccessClosed:
-		c.dashboard.SetNotice(fmt.Sprintf("Suspended %s", name))
+		c.dashboard.SetNotice(l10n.F("Suspended %s", name))
 	case daemonfeed.LifecycleSuccessDestroyedStopped:
-		c.dashboard.SetNotice(fmt.Sprintf("Permanently destroyed suspended session %s", name))
+		c.dashboard.SetNotice(l10n.F("Permanently destroyed suspended session %s", name))
 	case daemonfeed.LifecycleSuccessForceDestroyed:
-		c.dashboard.SetNotice(fmt.Sprintf("Permanently destroyed session %s", name))
+		c.dashboard.SetNotice(l10n.F("Permanently destroyed session %s", name))
 	}
 }
 
@@ -2283,7 +2321,7 @@ func spawnWorkerDiagnosis(
 	tracker client.CriticalOperationTracker,
 ) {
 	cancelled := new(atomic.Bool)
-	guard := tracker.BeginCancellable(fmt.Sprintf("diagnosing session %s", core.ShortID(sessionID)), cancelled)
+	guard := tracker.BeginCancellable(l10n.F("diagnosing session %s", core.ShortID(sessionID)), cancelled)
 	// Rust clones the controller's config and state for the probe.
 	diagnostic := controller.Controller{Config: ctrl.Config, State: ctrl.State}
 	core.Spawn(func() struct{} {
@@ -2297,7 +2335,7 @@ func spawnWorkerDiagnosis(
 		})
 		diagnosis, err := joined.Join(context.Background())
 		if err != nil {
-			err = fmt.Errorf("worker diagnosis task failed: %w", err)
+			err = fmt.Errorf("worker diagnosis task failed: %w", err) //l10n:ignore only logged
 		}
 		report[dashboardIoUpdate]("diagnosing a worker", updates, dashboardIoUpdateWorkerDiagnosis{
 			sessionID: sessionID,

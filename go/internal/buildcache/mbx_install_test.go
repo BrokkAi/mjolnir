@@ -363,12 +363,16 @@ func (e *shellSSHExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.
 	}
 	local.Program = shell
 	const login = `export PATH="$HOME/bin:/usr/bin:/bin" XDG_DATA_HOME="$HOME/data" SHELL=/bin/sh; `
+	// The script reaches the shell in the environment, not on its command
+	// line: Git's MSYS shell parses a Windows command line itself and
+	// mangles POSIX quoting such as '\'' (the home holds a quote).
 	remote := command.Args[len(command.Args)-1]
-	local.Args = []string{"-c", login + remote}
+	local.Args = []string{"-c", `eval "$MJ_REMOTE_SCRIPT"`}
 	if local.Env == nil {
 		local.Env = map[string]string{}
 	}
 	local.Env["HOME"] = e.home
+	local.Env["MJ_REMOTE_SCRIPT"] = login + remote
 	if command.SSHGzipStdin {
 		var compressed bytes.Buffer
 		writer := gzip.NewWriter(&compressed)
@@ -379,7 +383,7 @@ func (e *shellSSHExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.
 			return core.CommandOutput{}, err
 		}
 		local.SSHGzipStdin = false
-		local.Args[1] = login + "gzip -dc | " + remote
+		local.Env["MJ_REMOTE_SCRIPT"] = login + "gzip -dc | " + remote
 		return core.ProcessExecutor{}.ExecuteWithStdin(&local, &compressed)
 	}
 	return core.ProcessExecutor{}.ExecuteWithStdin(&local, input)
@@ -398,11 +402,18 @@ func TestSshInstallBatchesDiscoveryCompressedStagingAndPublication(t *testing.T)
 		}
 		core.InstallFakeCommand(tools, "uname",
 			"#!/bin/sh\ncase $1 in -sm) echo 'Linux x86_64';; -m) echo x86_64;; *) exit 1;; esac\n")
-		if runtime.GOOS == "darwin" {
+		switch runtime.GOOS {
+		case "darwin":
 			// The simulated Linux host has flock; retain the real fd lock
 			// when running its shell script on a Mac without that utility.
 			core.InstallFakeCommand(tools, "flock",
 				"#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = -x ] && [ \"$2\" = 9 ] || exit 1\nexec /usr/bin/python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'\n")
+		case "windows":
+			// Git's shell, which plays the Linux host here, has no flock and
+			// no fd lock to take; this test is about batching, and the
+			// lock is proved where flock exists. The call's shape is kept.
+			core.InstallFakeCommand(tools, "flock",
+				"#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = -x ] && [ \"$2\" = 9 ] || exit 1\n")
 		}
 	}
 	binary := filepath.Join(temp, "downloaded-mbx")
@@ -426,7 +437,12 @@ func TestSshInstallBatchesDiscoveryCompressedStagingAndPublication(t *testing.T)
 		if result.ProfileChanged != expectedChanged {
 			t.Fatalf("profile changed %v, want %v", result.ProfileChanged, expectedChanged)
 		}
-		if installed, err := os.ReadFile(result.Program); err != nil || !bytes.Equal(installed, content) {
+		// The program's path as the stand-in host reports it, read here.
+		program, err := core.POSIXShellPathOnHost(result.Program)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if installed, err := os.ReadFile(program); err != nil || !bytes.Equal(installed, content) {
 			t.Fatalf("installed %s: %v", result.Program, err)
 		}
 		if _, err := os.Stat(filepath.Join(home, "setup-ran")); err != nil {
@@ -533,7 +549,6 @@ func TestVerifiedDownloadCacheSurvivesStagingCleanupAndSupportsOfflineRetry(t *t
 
 // Hard-won: #1514: a short profile append left an open function that another append could not repair.
 func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
-	requireUnix(t)
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	tools := filepath.Join(root, "tools")
@@ -784,7 +799,6 @@ else:
 
 // Hard-won: 7f871fd03: inherited fixture writers made the shell probe silently select the wrong profile.
 func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T) {
-	requireUnix(t)
 	type profileCase struct {
 		name       string
 		loginShell string
@@ -918,7 +932,6 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 }
 
 func TestProfileSelectionFallsBackToShellThenSh(t *testing.T) {
-	requireUnix(t)
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home")
 	tools := filepath.Join(temp, "tools")

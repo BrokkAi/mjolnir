@@ -802,9 +802,6 @@ func TestAClientWaitingOnTheStartLockSeesTheFenceInsteadOfSpawning(t *testing.T)
 	// The Rust original was `#[cfg(unix)]`: it writes the fence row's data
 	// directory as the path's bytes, which is the stored form on Unix only
 	// (Windows stores UTF-16).
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust compiled this test for Unix only")
-	}
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	config := filepath.Join(storage.path(), "config")

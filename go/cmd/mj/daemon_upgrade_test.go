@@ -755,9 +755,6 @@ func TestADaemonThatDiesDuringTheHandoffWaitIsReplaced(t *testing.T) {
 func TestAContainerDaemonThatDoesNotAnswerIsNotReplaced(t *testing.T) {
 	// The Rust original was `#[cfg(unix)]`: the container runtime it asks
 	// is a shell script on PATH.
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust compiled this test for Unix only")
-	}
 	storage := upgradeStorage(t)
 	currentStore(t, storage)
 	// A busy container daemon: its endpoint takes connections and answers none.

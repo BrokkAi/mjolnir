@@ -69,7 +69,7 @@ func createSession(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, err
 	}
 	if codeLocked(state) {
-		return nil, newApiError(http.StatusTooManyRequests, "too many incorrect codes; wait and try again")
+		return nil, newApiErrorf(http.StatusTooManyRequests, "too many incorrect codes; wait and try again")
 	}
 	if !constantTimeEq([]byte(state.viewerCode), []byte(strings.TrimSpace(request.Code))) {
 		recordCodeFailure(state)
@@ -82,7 +82,7 @@ func createSession(ctx context.Context, state *serverState, r *http.Request) (*R
 func issueSessionCookie(state *serverState, status int) (*Response, error) {
 	viewer, err := generateViewerID()
 	if err != nil {
-		return nil, newApiError(http.StatusInternalServerError, "cookie creation failed")
+		return nil, newApiError(http.StatusInternalServerError, "cookie creation failed") //l10n:ignore an in-process random-number failure, not something a person acts on; the log has the cause
 	}
 	policy := "phone"
 	if state.sessionTTL == 0 {
@@ -126,16 +126,16 @@ func snapshot(ctx context.Context, state *serverState, r *http.Request) (*Respon
 		if err != nil {
 			return nil, err
 		}
-		return wireSnapshot(views.Current, &views.Cursor, core.EpochMillis())
+		return wireSnapshot(views.Current, &views.Cursor, core.EpochMillis(), requestLocalizer(ctx))
 	}()
 	if err != nil {
 		slog.Error("could not project browser snapshot", "error", err.Error())
-		return nil, newApiError(http.StatusInternalServerError, "could not create viewer snapshot")
+		return nil, newApiError(http.StatusInternalServerError, "could not create viewer snapshot") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	response, err := valueResponse(http.StatusOK, projection)
 	if err != nil {
 		slog.Error("could not project browser snapshot", "error", err.Error())
-		return nil, newApiError(http.StatusInternalServerError, "could not create viewer snapshot")
+		return nil, newApiError(http.StatusInternalServerError, "could not create viewer snapshot") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	response.Header.Set("Cache-Control", "no-store")
 	return response, nil
@@ -163,17 +163,17 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	views, err := state.browser.Views(nil)
 	if err != nil {
 		slog.Error("could not read browser view", "error", err.Error())
-		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session")
+		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	snapshot := views.Current
 	session, ok := snapshot.Sessions.Get(sessionID)
 	if !ok {
-		return nil, apiErrorNotFound("session not found")
+		return nil, apiErrorNotFoundf("session not found")
 	}
 	row, err := wireDetailRow(session)
 	if err != nil {
 		slog.Error("could not project browser detail row", "error", err.Error(), "session_id", sessionID)
-		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session")
+		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	response, err := valueResponse(http.StatusOK, jsonvalue.Object{
 		{Key: "revision", Value: snapshot.Revision},
@@ -181,7 +181,7 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	})
 	if err != nil {
 		slog.Error("could not project browser detail row", "error", err.Error(), "session_id", sessionID)
-		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session")
+		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	response.Header.Set("Cache-Control", "no-store")
 	return response, nil
@@ -224,7 +224,7 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 	case expected.MessageID == nil && expected.Through == nil && expected.Holder != nil && expected.RequestID != nil && expected.RaisedAtMs != nil:
 		selector = byForm
 	default:
-		return nil, apiErrorBadRequest("select a notification entry with message_id or through, or a live form with holder, request_id and raised_at_ms")
+		return nil, apiErrorBadRequestf("select a notification entry with message_id or through, or a live form with holder, request_id and raised_at_ms")
 	}
 	if selector == byForm {
 		snapshot := state.snapshotRx.Borrow()
@@ -234,14 +234,14 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 		}
 		card := session.NotificationCard
 		if card == nil {
-			return nil, apiErrorNotFound("notification card not found")
+			return nil, apiErrorNotFoundf("notification card not found")
 		}
 		form := card.Form
 		if form == nil ||
 			card.ItemDestination(sessionID, len(card.Entries)) != *expected.Holder ||
 			form.RequestID != *expected.RequestID ||
 			form.RaisedAtMs != *expected.RaisedAtMs {
-			return nil, apiErrorNotFound("notification form not found")
+			return nil, apiErrorNotFoundf("notification form not found")
 		}
 		return JSONResponse(http.StatusOK, map[string]string{"session_id": *expected.Holder, "text": form.Message}), nil
 	}
@@ -271,7 +271,7 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 			}
 		}
 		if entry == nil {
-			return nil, apiErrorNotFound("notification entry not found")
+			return nil, apiErrorNotFoundf("notification entry not found")
 		}
 	}
 	return readNotificationMessage(ctx, sessionID, func(id string) (*string, error) {
@@ -317,7 +317,7 @@ func readNotificationMessage(ctx context.Context, sessionID string, read func(se
 	text, err := read(sessionID)
 	if err != nil {
 		slog.Error("could not read the notification message", "error", err.Error(), "session_id", sessionID)
-		return nil, newApiError(http.StatusInternalServerError, "could not read the notification message")
+		return nil, newApiErrorf(http.StatusInternalServerError, "could not read the notification message")
 	}
 	response := JSONResponse(http.StatusOK, struct {
 		SessionID string  `json:"session_id"`
@@ -373,7 +373,7 @@ func uploadAttachment(ctx context.Context, state *serverState, r *http.Request) 
 	case *query.Mode == "file":
 		imageMode = false
 	default:
-		return nil, apiErrorBadRequest("unsupported attachment upload mode")
+		return nil, apiErrorBadRequestf("unsupported attachment upload mode")
 	}
 	if err := validatePublicID(sessionID); err != nil {
 		return nil, err
@@ -387,7 +387,7 @@ func uploadAttachment(ctx context.Context, state *serverState, r *http.Request) 
 			return nil, err
 		}
 		if imageMode && !session.PromptImagesSupported {
-			return nil, apiErrorBadRequest("this session does not support image prompts")
+			return nil, apiErrorBadRequestf("this session does not support image prompts")
 		}
 	}
 	if !imageMode {
@@ -397,7 +397,7 @@ func uploadAttachment(ctx context.Context, state *serverState, r *http.Request) 
 	if err != nil {
 		var rejection *Rejection
 		if !imageMode && errors.As(err, &rejection) && rejection.Status == http.StatusRequestEntityTooLarge {
-			return nil, newApiError(http.StatusRequestEntityTooLarge, "file is too large; files must be 5 MiB or smaller")
+			return nil, newApiErrorf(http.StatusRequestEntityTooLarge, "file is too large; files must be 5 MiB or smaller")
 		}
 		return nil, err
 	}
@@ -423,7 +423,7 @@ func uploadFileAttachment(ctx context.Context, sessionID string, headers http.He
 	if value := headers.Values("X-Mjolnir-Filename"); len(value) > 0 {
 		decoded, ok := percentDecodeUTF8(value[0])
 		if !ok {
-			return core.FileAttachmentRef{}, apiErrorBadRequest("the attachment filename must be valid UTF-8")
+			return core.FileAttachmentRef{}, apiErrorBadRequestf("the attachment filename must be valid UTF-8")
 		}
 		if strings.TrimSpace(decoded) != "" {
 			filename = decoded
@@ -437,7 +437,7 @@ func uploadFileAttachment(ctx context.Context, sessionID string, headers http.He
 		}
 	}
 	storeError := func() error {
-		return newApiError(http.StatusInternalServerError, "could not store the file attachment")
+		return newApiErrorf(http.StatusInternalServerError, "could not store the file attachment")
 	}
 	reference, err := core.NewFileAttachmentRef(body, filename, mimeType)
 	if err != nil {
@@ -503,25 +503,25 @@ func parseMimeEssence(value string) (string, bool) {
 
 func uploadImageAttachment(ctx context.Context, sessionID string, body []byte) (ViewerPromptImage, error) {
 	if len(body) == 0 {
-		return ViewerPromptImage{}, apiErrorBadRequest("image upload must not be empty")
+		return ViewerPromptImage{}, apiErrorBadRequestf("image upload must not be empty")
 	}
 	optimized, err := client.OptimizeImage(body)
 	if err != nil {
-		return ViewerPromptImage{}, apiErrorBadRequest("unsupported image format or image could not be decoded")
+		return ViewerPromptImage{}, apiErrorBadRequestf("unsupported image format or image could not be decoded")
 	}
 	if len(optimized.Bytes) == 0 || len(optimized.Bytes) > core.MaxImageBytes {
-		return ViewerPromptImage{}, newApiError(http.StatusInternalServerError, "the image optimizer returned an invalid image size")
+		return ViewerPromptImage{}, newApiError(http.StatusInternalServerError, "the image optimizer returned an invalid image size") //l10n:ignore an internal invariant, not something a person acts on
 	}
 	reference, err := core.NewAttachmentRef(optimized.Bytes, optimized.MimeType, optimized.Width, optimized.Height)
 	if err != nil {
-		return ViewerPromptImage{}, newApiError(http.StatusInternalServerError, "could not create image attachment")
+		return ViewerPromptImage{}, newApiError(http.StatusInternalServerError, "could not create image attachment") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	attachments, err := core.AttachmentStoreController(sessionID)
 	if err != nil {
-		return ViewerPromptImage{}, newApiError(http.StatusInternalServerError, "could not open the image attachment store")
+		return ViewerPromptImage{}, newApiErrorf(http.StatusInternalServerError, "could not open the image attachment store")
 	}
 	if err := attachments.Install(&reference, optimized.Bytes); err != nil {
-		return ViewerPromptImage{}, newApiError(http.StatusInternalServerError, "could not store the image attachment")
+		return ViewerPromptImage{}, newApiErrorf(http.StatusInternalServerError, "could not store the image attachment")
 	}
 	return ViewerPromptImage{
 		DataBase64: "",
@@ -554,7 +554,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			_, hasCPUs := members["cpus"]
 			_, hasMemory := members["memory"]
 			if hasCPUs || hasMemory {
-				return nil, apiErrorBadRequest("Container settings now take resource_allocation (whole CPUs and memory bytes); reload the page or update the script.")
+				return nil, apiErrorBadRequestf("Container settings now take resource_allocation (whole CPUs and memory bytes); reload the page or update the script.")
 			}
 		}
 	}
@@ -575,12 +575,14 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 				return nil, newApiError(http.StatusServiceUnavailable, err.Error())
 			}
 			if !subagents.PrimaryConfigured() {
-				return nil, apiErrorBadRequest("primary auto-selection is not configured; set [subagents] primary in config.toml or choose an explicit profile")
+				return nil, apiErrorBadRequestf("primary auto-selection is not configured; set [subagents] primary in config.toml or choose an explicit profile")
 			}
 			selection, err := ResolvePrimarySessionSelection(ctx, backend, nil, subagents.PrimaryChoices())
 			if err != nil {
 				failure := ApiFailureFromError(ctx, err)
-				return nil, newApiError(failure.Status, failure.Message)
+				selectionFailure := newApiError(failure.Status, failure.Message)
+				selectionFailure.words = failure.Words
+				return nil, selectionFailure
 			}
 			created.ProfileID = selection.ProfileID
 			autoPrimarySelection = &selection
@@ -702,7 +704,7 @@ func createBundle(ctx context.Context, state *serverState, r *http.Request) (*Re
 	case request.Source == nil && request.Sources != nil:
 		if !direct {
 			if len(*request.Sources) == 0 || len(*request.Sources) > maxBundleSources {
-				return nil, apiErrorBadRequest("provide between 1 and 32 repository sources")
+				return nil, apiErrorBadRequestf("provide between 1 and 32 repository sources")
 			}
 			for _, candidate := range *request.Sources {
 				if err := validateBundleSource(candidate); err != nil {
@@ -712,7 +714,7 @@ func createBundle(ctx context.Context, state *serverState, r *http.Request) (*Re
 		}
 		exactSources = request.Sources
 	default:
-		return nil, apiErrorBadRequest("provide either source or sources, but not both")
+		return nil, apiErrorBadRequestf("provide either source or sources, but not both")
 	}
 	created, err := createBundleResponse(ctx, state, source, exactSources, false, request.IncludeProject)
 	if err != nil {
@@ -723,10 +725,10 @@ func createBundle(ctx context.Context, state *serverState, r *http.Request) (*Re
 
 func validateBundleSource(source string) error {
 	if strings.TrimSpace(source) == "" {
-		return apiErrorBadRequest("repository source cannot be empty")
+		return apiErrorBadRequestf("repository source cannot be empty")
 	}
 	if utf8.RuneCountInString(source) > maxBundleSourceChars {
-		return apiErrorBadRequest("repository source must contain 1024 characters or fewer")
+		return apiErrorBadRequestf("repository source must contain 1024 characters or fewer")
 	}
 	return nil
 }
@@ -743,7 +745,7 @@ func mutationAdmission(state *serverState, label string) (*core.UpgradeWork, err
 	admission, err := state.upgradeGate.EnterUnlessDraining(label)
 	if err != nil {
 		code := DaemonHandoffCode
-		return nil, newApiError(http.StatusServiceUnavailable, "the Mjolnir daemon is being replaced by an upgrade; ask again").withCode(&code)
+		return nil, newApiErrorf(http.StatusServiceUnavailable, "the Mjolnir daemon is being replaced by an upgrade; ask again").withCode(&code)
 	}
 	return admission, nil
 }
@@ -769,11 +771,11 @@ func createBundleResponse(ctx context.Context, state *serverState, source string
 	}
 	switch failure := result.Err.(type) {
 	case BundleFailureInvalidSource:
-		return CreateBundleResponse{}, apiErrorBadRequest("use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host")
+		return CreateBundleResponse{}, apiErrorBadRequestf("use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host")
 	case BundleFailureRefused:
-		return CreateBundleResponse{}, apiErrorBadRequest(failure.Refusal.Message())
+		return CreateBundleResponse{}, apiErrorWording(http.StatusBadRequest, failure.Refusal)
 	case BundleFailureController:
-		return CreateBundleResponse{}, newApiError(http.StatusInternalServerError, "the controller could not create the bundle")
+		return CreateBundleResponse{}, newApiErrorf(http.StatusInternalServerError, "the controller could not create the bundle")
 	default:
 		panic(fmt.Sprintf("unclassified bundle failure %T", failure))
 	}
@@ -802,12 +804,12 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, err
 	}
 	if session.Transitioning {
-		return nil, newApiError(http.StatusConflict, "conversation unavailable while the session is transitioning")
+		return nil, newApiErrorf(http.StatusConflict, "conversation unavailable while the session is transitioning")
 	}
 	conversations := state.conversationRx.Borrow()
 	transcript := conversations.GetShared(sessionID)
 	if transcript == nil {
-		return nil, apiErrorNotFound("conversation unavailable")
+		return nil, apiErrorNotFoundf("conversation unavailable")
 	}
 	// Presentation grouping can remove or reorder rows without moving the
 	// relay cursor. A client carrying a key from the previous Rich topology
@@ -855,7 +857,7 @@ func markConversationRead(ctx context.Context, state *serverState, r *http.Reque
 		return nil, err
 	}
 	if session.Transitioning {
-		return nil, newApiError(http.StatusConflict, "conversation unavailable while the session is transitioning")
+		return nil, newApiErrorf(http.StatusConflict, "conversation unavailable while the session is transitioning")
 	}
 	clientID := viewerClientID(state, r.Header)
 	if clientID == nil {
@@ -870,7 +872,7 @@ func markConversationRead(ctx context.Context, state *serverState, r *http.Reque
 		return nil, err
 	}
 	if result.Failed {
-		return nil, newApiError(http.StatusConflict, "read receipt failed")
+		return nil, newApiErrorf(http.StatusConflict, "read receipt failed")
 	}
 	return StatusResponse(http.StatusNoContent), nil
 }
@@ -920,16 +922,16 @@ func preflightNew(ctx context.Context, state *serverState, r *http.Request) (*Re
 	case PreflightFailureTerminal:
 		return nil, apiErrorBadRequest(failure.Message)
 	case PreflightFailureInvalidMount:
-		return nil, apiErrorBadRequest("attached directory validation failed; check that each host directory exists and is accessible on the selected target's host")
+		return nil, apiErrorBadRequestf("attached directory validation failed; check that each host directory exists and is accessible on the selected target's host")
 	case PreflightFailureValidation:
 		if projectValidation {
-			return nil, apiErrorBadRequest("project validation failed; check that the directory exists and is accessible, and that Git can inspect it if it is a Git project")
+			return nil, apiErrorBadRequestf("project validation failed; check that the directory exists and is accessible, and that Git can inspect it if it is a Git project")
 		}
-		return nil, apiErrorBadRequest("isolated session repositories need a network Git remote; use a raw local target for a local-only checkout")
+		return nil, apiErrorBadRequestf("isolated session repositories need a network Git remote; use a raw local target for a local-only checkout")
 	case PreflightFailureInvalidRepository:
-		return nil, apiErrorBadRequest("could not resolve the network repository; check its remote URL, authentication, connectivity, and default branch. Repositories without network remotes require a raw local session")
+		return nil, apiErrorBadRequestf("could not resolve the network repository; check its remote URL, authentication, connectivity, and default branch. Repositories without network remotes require a raw local session")
 	case PreflightFailureController:
-		return nil, newApiError(http.StatusServiceUnavailable, "the controller could not check this project")
+		return nil, newApiErrorf(http.StatusServiceUnavailable, "the controller could not check this project")
 	default:
 		panic(fmt.Sprintf("unclassified preflight failure %T", failure))
 	}
@@ -995,15 +997,15 @@ func completePath(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, err
 	}
 	if len(request.Prefix) > maxCompletionPrefixBytes {
-		return nil, apiErrorBadRequest("path prefix is too long")
+		return nil, apiErrorBadRequestf("path prefix is too long")
 	}
 	direct := loopbackAuthenticated(state, r.Header)
 	var host core.CompletionHost
 	switch {
 	case request.Machine != nil && !direct:
-		return nil, newApiError(http.StatusForbidden, "terminal authentication is required")
+		return nil, newApiErrorf(http.StatusForbidden, "terminal authentication is required")
 	case request.TargetID != nil && request.Machine != nil:
-		return nil, apiErrorBadRequest("provide a target or a machine")
+		return nil, apiErrorBadRequestf("provide a target or a machine")
 	case request.Machine != nil:
 		host = core.CompletionHostMachine{Machine: request.Machine}
 	case request.TargetID != nil:
@@ -1029,7 +1031,7 @@ func completePath(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	if result.Failed {
 		slog.Debug("path completion failed", "error", result.Err)
-		return nil, newApiError(http.StatusServiceUnavailable, "the controller could not list that directory")
+		return nil, newApiErrorf(http.StatusServiceUnavailable, "the controller could not list that directory")
 	}
 	return JSONResponse(http.StatusOK, result.Value), nil
 }
@@ -1117,7 +1119,7 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 		}
 	}
 	if !known {
-		return nil, apiErrorNotFound("unknown session")
+		return nil, apiErrorNotFoundf("unknown session")
 	}
 	backend, err := viewerBackend(state)
 	if err != nil {
@@ -1133,9 +1135,9 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 		return JSONResponse(http.StatusOK, result.Value), nil
 	}
 	if _, controller := result.Err.(PreflightFailureController); controller {
-		return nil, newApiError(http.StatusServiceUnavailable, "the controller could not check this checkout")
+		return nil, newApiErrorf(http.StatusServiceUnavailable, "the controller could not check this checkout")
 	}
-	return nil, apiErrorBadRequest("this session cannot resume on that target")
+	return nil, apiErrorBadRequestf("this session cannot resume on that target")
 }
 
 // prepareMove prepares a move without changing the source session. The
@@ -1169,13 +1171,9 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 	}
 	if result.Failed {
 		if refusal := result.Err; refusal != nil {
-			var code *string
-			if value, ok := refusal.Code(); ok {
-				code = &value
-			}
-			return nil, newApiError(http.StatusConflict, refusal.Message()).withCode(code)
+			return nil, apiErrorFromRefusal(http.StatusConflict, *refusal)
 		}
-		return nil, newApiError(http.StatusConflict, "move preparation was rejected; refresh and try again")
+		return nil, newApiErrorf(http.StatusConflict, "move preparation was rejected; refresh and try again")
 	}
 	preparation := result.Value
 	hint, hasHint := preparation.RecoveryHint()
@@ -1203,7 +1201,7 @@ func viewerBackend(state *serverState) (SubagentBackend, error) {
 func storedViewerState[T any](answer InnerResult[T, string]) (T, error) {
 	if answer.Failed {
 		var none T
-		return none, newApiError(http.StatusServiceUnavailable, "the controller could not reach stored viewer state")
+		return none, newApiErrorf(http.StatusServiceUnavailable, "the controller could not reach stored viewer state")
 	}
 	return answer.Value, nil
 }
@@ -1259,13 +1257,13 @@ func saveDraft(ctx context.Context, state *serverState, r *http.Request) (*Respo
 		return nil, err
 	}
 	if len(request.Draft) > maxDraftBytes {
-		return nil, newApiError(http.StatusRequestEntityTooLarge, fmt.Sprintf("draft must be %d bytes or fewer", maxDraftBytes))
+		return nil, newApiErrorf(http.StatusRequestEntityTooLarge, "draft must be %d bytes or fewer", maxDraftBytes)
 	}
 	clientID := viewerClientID(state, r.Header)
 	if clientID == nil {
 		// Nothing to key it to. The phone keeps its draft in the composer, and
 		// silently accepting would promise a persistence that is not there.
-		return nil, newApiError(http.StatusConflict, "this viewer has no stored identity; unlock again to keep drafts")
+		return nil, newApiErrorf(http.StatusConflict, "this viewer has no stored identity; unlock again to keep drafts")
 	}
 	backend, err := viewerBackend(state)
 	if err != nil {
@@ -1330,14 +1328,14 @@ func promptHistory(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, err
 	}
 	if utf8.RuneCountInString(query.Q) > maxTitleChars {
-		return nil, apiErrorBadRequest("search text is too long")
+		return nil, apiErrorBadRequestf("search text is too long")
 	}
 	scope := "project"
 	if query.Scope != nil {
 		scope = *query.Scope
 	}
 	if !slices.Contains([]string{"session", "project", "all"}, scope) {
-		return nil, apiErrorBadRequest("scope must be session, project or all")
+		return nil, apiErrorBadRequestf("scope must be session, project or all")
 	}
 	backend, err := viewerBackend(state)
 	if err != nil {
@@ -1445,7 +1443,7 @@ func publishBrowserChanges(ctx context.Context, state *serverState, source Brows
 	conversations := state.conversationRx.Clone()
 	defer conversations.Close()
 	conversationsOpen := true
-	var feed viewerFeed
+	feed := viewerFeed{language: requestLocalizer(ctx)}
 	reconnect := requestedCursor
 	for {
 		// Observe the wake before reading, so a runtime change that races the
@@ -1540,7 +1538,7 @@ func catalogResponse(ctx context.Context, state *serverState, refresh, retry boo
 func readGitIdentity(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	identity, err := sessionruntime.ControllerGitIdentity()
 	if err != nil {
-		return nil, gitIdentityFailure("read", err)
+		return nil, gitIdentityReadFailure(err)
 	}
 	return JSONResponse(http.StatusOK, identity), nil
 }
@@ -1576,9 +1574,9 @@ func saveGitIdentity(ctx context.Context, state *serverState, r *http.Request) (
 	return JSONResponse(http.StatusOK, identity), nil
 }
 
-func gitIdentityFailure(verb string, err error) *apiError {
-	slog.Warn(verb+" controller Git identity failed", "error", err.Error())
-	return newApiError(http.StatusInternalServerError, fmt.Sprintf("could not %s the Git identity: %v", verb, err))
+func gitIdentityReadFailure(err error) *apiError {
+	slog.Warn("read controller Git identity failed", "error", err.Error())
+	return newApiErrorf(http.StatusInternalServerError, "could not read the Git identity: %v", err)
 }
 
 func askResolveSuspendBlockers(ctx context.Context, state *serverState, sessionID string) (core.ResolveSuspendBlockersResponse, error) {

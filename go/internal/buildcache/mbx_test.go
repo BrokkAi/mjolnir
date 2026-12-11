@@ -551,7 +551,6 @@ func TestLocalStoragePathsFollowMbxCacheAndTargetRootResolution(t *testing.T) {
 }
 
 func TestLocalStoragePathsForEnvUsesProvidedEnvironmentAndRespectsIncludeDefault(t *testing.T) {
-	skipOnWindows(t, "LocalStoragePathsForEnv is Unix-only")
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	var configBase, cacheBase string
