@@ -9,7 +9,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"reflect"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -68,9 +68,8 @@ func ClassifyLegacyMoveOwnership(operation *core.LegacyMoveOperation, session *c
 
 // Notice emitted when a legacy pre-148 source-owned Move is rolled back on
 // startup after upgrading to rev 148+.
-func LegacySourceRollbackNotice(operationID string) string {
-	return fmt.Sprintf("Move %s was interrupted before the destination took ownership and "+
-		"was rolled back to the source after upgrading. Run `mj move` again.", operationID)
+func LegacySourceRollbackNotice(operationID string) l10n.Message {
+	return l10n.Msg("Move %s was interrupted before the destination took ownership and was rolled back to the source after upgrading. Run `mj move` again.", operationID)
 }
 
 // Best-effort local cleanup of ephemeral Move private key and known_hosts

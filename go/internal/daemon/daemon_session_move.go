@@ -764,6 +764,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 							return core.MoveOutcome{}, err
 						}
 						_ = store.DeleteMoveOperation(sessionID)
+						recovery := notice.English()
 						return core.MoveOutcome{
 							OperationID:      legacyForTask.OperationID,
 							SessionID:        sessionID,
@@ -772,14 +773,15 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 							Outcome:          "completed",
 							Error:            nil,
 							PublicError:      nil,
-							Recovery:         &notice,
+							Recovery:         &recovery,
+							RecoveryWords:    &notice,
 						}, nil
 					})
 				if err != nil {
 					return nil, err
 				}
-				if outcome.Recovery != nil {
-					state.pushNotice(sessionID, *outcome.Recovery)
+				if outcome.RecoveryWords != nil {
+					state.pushNoticeMsg(sessionID, *outcome.RecoveryWords)
 				}
 				return daemonLifecycleResultMove{value: outcome}, nil
 			})
