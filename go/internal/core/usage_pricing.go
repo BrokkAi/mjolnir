@@ -48,6 +48,9 @@ func baseModel(model string) string {
 // per million tokens (ten USD ticks per token). Unknown rates stay unknown.
 func Rates(model string) ([4]uint64, bool) {
 	switch baseModel(model) {
+	// Checked 2026-12-11: https://developers.openai.com/api/docs/models/gpt-6.3-astra
+	case "gpt-6.3-astra":
+		return [4]uint64{8000, 40000, 400, 10000}, true
 	// Checked 2026-11-17: https://developers.openai.com/api/docs/pricing
 	case "gpt-6.2-sol":
 		return [4]uint64{2000, 10000, 100, 2500}, true

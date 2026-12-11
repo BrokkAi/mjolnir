@@ -888,7 +888,7 @@ func (o *originDeltaSuspend) cutCheckedStopOutcome(ctx context.Context, admissio
 		return quiescenceHandedOff()
 	}
 	if executor.CancellationRequested() {
-		return errors.New("Move was cancelled before requesting quiescence")
+		return core.OperationCancelled("Move was cancelled before requesting quiescence")
 	}
 	request := core.RelayRequestRequestQuiesce{
 		Operation:        o.operation,
@@ -922,7 +922,7 @@ func (o *originDeltaSuspend) cutCheckedStopOutcome(ctx context.Context, admissio
 	case !completed && executor.ShutdownInterrupted():
 		return quiescenceHandedOff()
 	case !completed:
-		failure = errors.New("Move was cancelled while waiting for quiescence")
+		failure = core.OperationCancelled("Move was cancelled while waiting for quiescence")
 	default:
 		if _, accepted := response.(core.RelayResponsePayloadQuiesceAccepted); accepted {
 			o.requestRecordedField = true
@@ -1178,7 +1178,7 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 			return errors.New("suspend process wait was handed off")
 		}
 		if executor.CancellationRequested() && !cancellationRecorded {
-			if err := o.recordRestart(errors.New("suspend was cancelled"), cleanup); err != nil {
+			if err := o.recordRestart(core.OperationCancelled("suspend was cancelled"), cleanup); err != nil {
 				return err
 			}
 			cancellationRecorded = true

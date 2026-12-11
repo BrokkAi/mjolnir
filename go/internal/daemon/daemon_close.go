@@ -525,7 +525,7 @@ func (r *RuntimeState) suspendWorkspaceMember(ctx context.Context, sessionID str
 
 func (r *RuntimeState) startSuspendSessionOrigin(ctx context.Context, sessionID string, consent core.SuspendConsent, control LifecycleControl, invocation suspendInvocation) (startedLifecycle, error) {
 	if control.Cancelled.Load() {
-		return startedLifecycle{}, errors.New("phone action cancelled")
+		return startedLifecycle{}, core.OperationCancelled("phone action cancelled")
 	}
 	// The refusal uses the same persisted controller as the admitted path
 	// and must precede any target contact.
@@ -1144,7 +1144,7 @@ func (r *RuntimeState) stopSubagentsBeforeClose(parentSessionID string, commit *
 // Rust: `RuntimeState::commit_close`.
 func runtimeStateCommitClose(control *LifecycleControl) error {
 	if !(control.GrantCommit() || control.isCommitted()) {
-		return errors.New("operation cancelled before the session began to stop")
+		return core.OperationCancelled("operation cancelled before the session began to stop")
 	}
 	return nil
 }
@@ -1362,7 +1362,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 		true,
 		func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 			if control.Cancelled.Load() {
-				return nil, errors.New("operation cancelled before the session began to stop")
+				return nil, core.OperationCancelled("operation cancelled before the session began to stop")
 			}
 			runSuspendTestHook(ctx, &childCloseBeforeCommitTestHook)
 			id := sessionID
@@ -1665,7 +1665,8 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string) error {
 	result, err := r.startAutomaticLifecycle(ctx, sessionID, lifecycleKindStartupCleanup,
 		func(ctx context.Context, _ *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-			return blocking(ctx, func() (daemonLifecycleResult, error) {
+			// The durable record remains until cleanup succeeds and is retried.
+			result, err := blocking(ctx, func() (daemonLifecycleResult, error) {
 				loaded, err := controller.ControllerLoad()
 				if err != nil {
 					return nil, err
@@ -1681,6 +1682,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 				}
 				return daemonLifecycleResultDone{}, nil
 			})
+			return result, core.RetryScheduled(err)
 		})
 	if err != nil {
 		slog.Debug("startup cleanup admission deferred", "session_id", sessionID, "error", errorChainText(err))

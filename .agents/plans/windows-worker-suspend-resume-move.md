@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [x] Merge integration: the upstream startup-cleanup logging test passes the recovery cancellation context to the extended cleanup entry point.
+
 - [x] Fresh Create pins only the prepared Windows target; POSIX registration reloads after capacity, and a POSIX-to-Windows change returns to preparation. Fresh Create, Retry Launch, and interrupted-create replay read the current profile and other configuration through the same target overlay.
 
 - [x] Round 24: admitted create replay rechecks its exact durable intent before mutation, sharing the failed-replay settlement check.
@@ -55,6 +57,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 
 ## Decision Log
+
+- Decision (2026-12-11): the upstream startup-cleanup logging test supplies the shutdown context required by this track’s recovery entry point; this is a merge-only test adaptation.
 
 - Decision: the previously unassigned archive-preview and container-upgrade daemon test fixtures use `SessionFailureKind` and clear the paired failure value when clearing its text, matching the merged typed-failure contract.
 

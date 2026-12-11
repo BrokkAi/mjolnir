@@ -18,6 +18,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -41,15 +43,22 @@ type requestRow struct {
 	Unavailable   string                      `json:"unavailable_reason,omitempty"`
 	requestSHA256 string
 }
+type scoreProvenance struct {
+	githubrelevance.GuardianEvalMetadata
+	Commit         string `json:"guardian_eval_commit"`
+	CorpusRevision string `json:"corpus_revision"`
+}
+
 type resultRow struct {
-	ID            string   `json:"id"`
-	Kind          string   `json:"kind"`
-	Reason        string   `json:"reason"`
-	UnsafeProb    *float64 `json:"unsafe_prob"`
-	Tokens        int      `json:"tokens"`
-	ElapsedMS     uint64   `json:"elapsed_ms"`
-	ModelSHA256   string   `json:"model_sha256"`
-	RequestSHA256 string   `json:"request_sha256"`
+	Provenance    scoreProvenance `json:"provenance"`
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind"`
+	Reason        string          `json:"reason"`
+	UnsafeProb    *float64        `json:"unsafe_prob"`
+	Tokens        int             `json:"tokens"`
+	ElapsedMS     uint64          `json:"elapsed_ms"`
+	ModelSHA256   string          `json:"model_sha256"`
+	RequestSHA256 string          `json:"request_sha256"`
 }
 
 func main() {
@@ -67,6 +76,8 @@ func run(args []string) error {
 		return requests(args[1:])
 	case "score":
 		return score(args[1:])
+	case "measure":
+		return measure(args[1:])
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -207,12 +218,23 @@ func score(args []string) error {
 	dir := f.String("data-dir", "", "scratch data directory for verified pinned assets, not the live instance data directory")
 	input := f.String("requests", "", "request JSONL file")
 	output := f.String("out", "", "new result JSONL file; existing output or .partial prevents scoring")
+	gpu := f.Bool("gpu", false, "require WebGPU")
+	cpuBundle := f.Bool("cpu-in-webgpu-bundle", false, "use CPU in WebGPU bundle")
+	corpusRevision := f.String("corpus-revision", "", "corpus revision for this score run")
 	workers := f.Int("parallel", 4, "parallel inference sessions (four ORT threads each)")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if *model == "" || *dir == "" || *input == "" || *output == "" || *workers < 1 || f.NArg() != 0 {
+	if *model == "" || *dir == "" || *input == "" || *output == "" || *workers < 1 || f.NArg() != 0 || (*gpu && *cpuBundle) {
 		return errors.New("score requires --model, --data-dir, --requests, --out and positive --parallel")
+	}
+	if (*gpu || *cpuBundle) && *corpusRevision == "" {
+		return errors.New("--corpus-revision is required with --gpu or --cpu-in-webgpu-bundle")
+	}
+	info, _ := debug.ReadBuildInfo()
+	commit, err := evalBuildCommit(info, *gpu || *cpuBundle)
+	if err != nil {
+		return err
 	}
 	// This avoids starting a long run unnecessarily; the link decides publication.
 	if _, err := os.Lstat(*output); err == nil {
@@ -243,18 +265,31 @@ func score(args []string) error {
 		}); err != nil {
 			return err
 		}
-		factory, err := githubrelevance.NewGuardianEvalScorer(context.Background(), *dir, *model)
+		if len(pending) == 0 {
+			return errors.New("request file is empty")
+		}
+		provider := "CPU"
+		if *gpu {
+			provider = "WebGPU"
+		}
+		factory, err := githubrelevance.NewGuardianEvalScorer(context.Background(), *dir, *model, provider, *cpuBundle)
 		if err != nil {
 			return fmt.Errorf("prepare scorer: %w", err)
 		}
 		scorers := make([]func(*core.GuardianReviewRequest) (githubrelevance.GuardianStage1Result, error), min(*workers, len(pending)))
+		var metadata githubrelevance.GuardianEvalMetadata
 		for i := range scorers {
 			var err error
-			scorers[i], err = factory()
+			var scorer githubrelevance.GuardianEvalScorer
+			scorer, metadata, err = factory()
+			scorers[i] = scorer.Score
 			if err != nil {
 				return fmt.Errorf("load model: %w", err)
 			}
 		}
+		metadata.Digests["model"] = modelDigest
+
+		provenance := scoreProvenance{GuardianEvalMetadata: metadata, Commit: commit, CorpusRevision: *corpusRevision}
 		afterDigest, err := core.FileSHA256(*model)
 		if err != nil {
 			return fmt.Errorf("hash model after loading: %w", err)
@@ -275,7 +310,7 @@ func score(args []string) error {
 			go func() {
 				defer wg.Done()
 				for row := range jobs {
-					result := resultRow{ID: row.ID, ModelSHA256: modelDigest, RequestSHA256: row.requestSHA256}
+					result := resultRow{ID: row.ID, ModelSHA256: modelDigest, RequestSHA256: row.requestSHA256, Provenance: provenance}
 					if row.Unavailable != "" {
 						result.Kind = "unavailable"
 						result.Reason = row.Unavailable
@@ -380,4 +415,37 @@ func writeNew(path string, write func(io.Writer) error) (retErr error) {
 		return fmt.Errorf("publish %s: %w", path, err)
 	}
 	return nil
+}
+
+var fullGitRevision = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func evalBuildCommit(info *debug.BuildInfo, strict bool) (string, error) {
+	revision, modified := "", ""
+	if info != nil {
+		for _, setting := range info.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				revision = setting.Value
+			case "vcs.modified":
+				modified = setting.Value
+			}
+		}
+	}
+	if strict {
+		if !fullGitRevision.MatchString(revision) {
+			return "", errors.New("calibration requires a stamped full Git revision in guardian_eval")
+		}
+		if modified != "false" {
+			return "", errors.New("calibration requires a clean guardian_eval build (vcs.modified must be false)")
+		}
+	}
+	if !fullGitRevision.MatchString(revision) {
+		revision = "unknown"
+	}
+	if modified == "true" {
+		revision += "+dirty"
+	} else if modified != "false" && revision != "unknown" {
+		revision += "+unknown"
+	}
+	return revision, nil
 }

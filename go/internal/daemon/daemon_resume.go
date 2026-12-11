@@ -227,7 +227,7 @@ func endWithLifecycle(what string, sessionID string, result lifecycleWatch, end 
 // that arrives after the resume gave up is released at once.
 func acquireWorkspaceResumeGate(ctx context.Context, gate *async.RwLock[struct{}], control *LifecycleControl) error {
 	if control.Cancelled.Load() {
-		return errors.New("Resume cancelled before workspace admission")
+		return core.OperationCancelled("Resume cancelled before workspace admission")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -250,7 +250,7 @@ func acquireWorkspaceResumeGate(ctx context.Context, gate *async.RwLock[struct{}
 		return nil
 	case <-cancelled:
 		giveUp()
-		return errors.New("Resume cancelled before workspace admission")
+		return core.OperationCancelled("Resume cancelled before workspace admission")
 	case <-ctx.Done():
 		giveUp()
 		return ctx.Err()

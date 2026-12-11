@@ -33,7 +33,7 @@ func authenticationOpen(t *testing.T, root string) *DurableRelay {
 
 func authenticationFailure(t *testing.T, relay *DurableRelay, id, login string) {
 	t.Helper()
-	diagnostic := core.TurnDiagnosticFromACP(&acp.RPCError{Code: acp.ErrorCodeAuthRequired, Message: "Authentication required"})
+	diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, &acp.RPCError{Code: acp.ErrorCodeAuthRequired, Message: "Authentication required"})
 	diagnostic.LoginFingerprint = &login
 	if _, err := relay.RecordCommandCompleted(id, core.RelayCommandOutcomePrompt{
 		StopReason: "error",

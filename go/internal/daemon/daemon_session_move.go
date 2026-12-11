@@ -516,7 +516,7 @@ func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSess
 	case daemonLifecycleResultMove:
 		return result.value, nil
 	case daemonLifecycleResultDone:
-		return core.MoveOutcome{}, errors.New("quota Move was cancelled before it started")
+		return core.MoveOutcome{}, core.OperationCancelled("quota Move was cancelled before it started")
 	default:
 		return core.MoveOutcome{}, errors.New("quota Move returned an unrelated lifecycle result")
 	}
@@ -1851,7 +1851,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 							return core.MoveOutcome{}, err
 						}
 						if cleanupErr != nil {
-							return core.MoveOutcome{}, cleanupErr
+							return core.MoveOutcome{}, core.RetryScheduled(cleanupErr)
 						}
 						profileID := ""
 						if operation.Selection.ProfileID != nil {

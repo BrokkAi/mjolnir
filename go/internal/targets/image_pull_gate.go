@@ -270,7 +270,7 @@ func tryLockFile(path string, mode imagePullMode) (lock *core.FileLock, busy boo
 	return core.NewFileLock(file), false, nil
 }
 
-var errImagePullCancelled = errors.New("cancelled while waiting for image download")
+var errImagePullCancelled = core.OperationCancelled("cancelled while waiting for image download")
 
 // holdImagePullLock takes the lock in mode, waiting for whoever holds it.
 //
