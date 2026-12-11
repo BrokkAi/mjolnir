@@ -8,7 +8,7 @@ import { ActionCardBadge, ActionCardShell } from '../../components/ActionCard';
 // saved for the next mount.
 
 import { Check, ChevronLeft, ChevronRight, ChevronUp, Eye } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { ElicitationRequest, ElicitationResponse, ViewerSession } from '../../api/types';
 import { t, tf, tn } from '../../l10n';
@@ -83,6 +83,7 @@ export function ElicitationCard({
   const submission = useUiStore(state => state.elicitationSubmissions[submissionKey]);
   const titleId = useId();
   const dialogRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState(() => initialDraft(session.id, request));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [actionError, setActionError] = useState<string | null>(null);
@@ -111,6 +112,14 @@ export function ElicitationCard({
     const dialog = dialogRef.current;
     if (variant === 'modal' && dialog && !dialog.contains(document.activeElement)) dialog.focus();
   }, [variant]);
+
+  // The modal opens each question at the top of the request. Focusing its
+  // first control scrolls that control into view, which can hide a long
+  // command above it; layout effects run after child autofocus, so this
+  // restores the start before paint.
+  useLayoutEffect(() => {
+    if (variant === 'modal' && bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [variant, request.id, currentStep]);
 
   const setValue = (fieldId: string, value: string | boolean | string[] | undefined) => {
     setDraft(state => ({
@@ -289,6 +298,7 @@ export function ElicitationCard({
 
   const body = (
     <div
+      ref={bodyRef}
       data-testid="elicitation-sheet-body"
       className={variant === 'inline' ? 'mt-2' : 'flex-1 min-h-0 overflow-y-auto overscroll-contain [overflow-anchor:none] px-4 py-4'}
     >
