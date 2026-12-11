@@ -1,8 +1,3 @@
-// Port of the `cfg(unix)` prepare_managed_harness of
-// mj-worker/src/worker_runtime/unix.rs.
-
-//go:build unix
-
 package worker
 
 import (
