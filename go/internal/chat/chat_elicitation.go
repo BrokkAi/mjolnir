@@ -1098,11 +1098,13 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 	// The dialog alone decides double-clicks on pages that pick on purpose:
 	// a second click on the cell of the last option click, within the
 	// interval, is a double-click on the option drawn there then, whatever
-	// the first click has since reflowed onto that cell.
+	// the first click has since reflowed onto that cell. The second click
+	// must be one the form completed (pressed and released on one control);
+	// a release after a press elsewhere confirms nothing.
 	if click && d.view.lastOptionClick != nil {
 		first := *d.view.lastOptionClick
 		d.view.lastOptionClick = nil
-		if first.column == event.X && first.row == event.Y && now.Sub(first.at) <= DoubleClickInterval {
+		if result.Action != nil && first.column == event.X && first.row == event.Y && now.Sub(first.at) <= DoubleClickInterval {
 			return d.doubleClickOption(first.field, first.option)
 		}
 	}

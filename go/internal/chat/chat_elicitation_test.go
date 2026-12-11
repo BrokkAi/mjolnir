@@ -848,6 +848,16 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			clicked := newElicitationDialog(request)
 			elClickQuestionButton(t, clicked, "No")
 			clickedSubmit := elKey(clicked, tea.KeyEnter, 0)
+			start := time.Unix(1_700_000_000, 0)
+			doubled := newElicitationDialog(request)
+			elClickQuestionButtonAt(t, doubled, "Yes", start)
+			doubledSubmit := elClickQuestionButtonAt(t, doubled, "Yes", start.Add(100*time.Millisecond))
+			dragged := newElicitationDialog(request)
+			yesColumn, yesRow := elLabelCell(t, dragged, "Yes")
+			noColumn, noRow := elLabelCell(t, dragged, "No")
+			elClickCellAt(dragged, yesColumn, yesRow, start)
+			dragged.handleMouseAt(tea.MouseClickMsg{X: noColumn, Y: noRow, Button: tea.MouseLeft}, start.Add(50*time.Millisecond))
+			draggedSubmit := dragged.handleMouseAt(tea.MouseReleaseMsg{X: yesColumn, Y: yesRow, Button: tea.MouseLeft}, start.Add(100*time.Millisecond))
 			kept := newElicitationDialog(request)
 			elKey(kept, ' ', 0)
 			elKey(kept, tea.KeyDown, 0)
@@ -859,6 +869,8 @@ func TestGoldenElicitationDialog(t *testing.T) {
 				"Down then Enter: " + elOptionResponseDebug(movedSubmit),
 				"Wheel over the options then Enter: " + elOptionResponseDebug(wheeledSubmit),
 				"Click No then Enter: " + elOptionResponseDebug(clickedSubmit),
+				"Double-click Yes: " + elOptionResponseDebug(doubledSubmit),
+				"Click Yes, then press on No and release on Yes: " + elOptionResponseDebug(draggedSubmit) + ", value=" + elFieldValueDebug(dragged.values[0]),
 				"Space, Down, Enter: " + elOptionResponseDebug(keptSubmit),
 			}
 			elAppendGoldenState(&output, "Claude permission requires a deliberate pick", elRenderedInPane(unpicked, 100, 14), steps)
