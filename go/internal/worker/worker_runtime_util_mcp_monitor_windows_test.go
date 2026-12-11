@@ -94,7 +94,11 @@ func TestWindowsMonitorStopsItsChildProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer windows.CloseHandle(handle)
+	defer func() {
+		if err := windows.CloseHandle(handle); err != nil {
+			t.Errorf("close process handle: %v", err)
+		}
+	}()
 	job.Kill()
 	_ = command.Wait() // Termination is expected to return a non-zero exit status.
 	status, err := windows.WaitForSingleObject(handle, 5000)
