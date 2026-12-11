@@ -21,6 +21,7 @@ Concretely, a user sees:
 - [x] (2026-12-10 20:19 CST) Completed read-only reconnaissance of both Go (`go/internal/core`, `go/internal/chat`, `go/internal/tui`) and Web (`web/src/features/notifications`, `web/src/features/elicitation`, `web/src/features/conversation`).
 - [x] (2026-12-10 20:25 CST) Authored this ExecPlan at `.agents/plans/unify-elicitation-permission-card-ui.md`.
 - [x] (2026-12-10 20:41 CST) Milestone 1 implementation & Web validation complete (`web l10n`, `typecheck`, `build`, 33/33 files / 350/350 Web tests passing); ready for review and push.
+- [x] (2026-12-10) Milestone 1 Round 4 fix: the Go elicitation parser no longer synthesizes select defaults (see Decision Log).
 - [ ] Milestone 2: Implement, validate, review, and push the **Go TUI & `go/internal/chat` Unified Card UI** slice (`go/internal/chat`, `go/internal/tui`, Go l10n catalogs, and goldens).
 - [ ] Milestone 3: Install all 7 optimized local binaries into `/home/jonathan/.local/bin/` and verify `go version -m` across all 7 binaries.
 
@@ -63,6 +64,9 @@ Concretely, a user sees:
 - Decision: Keep Conversation's pending elicitation queue sequential (displaying the `1 of N` count badge and keeping `activeId` stable across incoming queue reorders, without `‹`/`›` out-of-order request switcher buttons).
   Rationale: Approved by the user (`drop_switcher`) at the Milestone 1 Round 3 review check-in. Eliminates out-of-order modal/async-submit handoff races structurally while preserving the unified Card UI, select-then-Confirm interaction, `1 of N` count badge, and sequential phone auto-open handoff.
   Date/Author: 2026-12-10 / User decision (`dec_aafc7abe10332bac8ab60c8f46cbf37a`).
+- Decision: Stop synthesizing select defaults in `core.ElicitationRequestFromACPParams`: a `single_select` without a schema `default` now has `Default == nil` (not the "(Recommended)" or first option), a `multi_select` without one has an empty default (not its "(Recommended)" options), and Go chat no longer preselects the first option.
+  Rationale: Milestone 1 Round 4 review found the Web card treated the parser's fallback as an explicit default, enabling Confirm (and Ctrl+Enter) for a choice the operator never made. Removing the fallback at its one owner lets every surface trust `default` as the agent's own and follow select-then-Confirm; "(Recommended)" still shows in the option title. Supersedes the Surprises entry about synthesized defaults.
+  Date/Author: 2026-12-10 / Parent orchestrator.
 
 ## Outcomes & Retrospective
 

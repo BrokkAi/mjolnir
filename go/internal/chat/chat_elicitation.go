@@ -1895,9 +1895,6 @@ func defaultValue(field *core.ElicitationField) fieldValue {
 					break
 				}
 			}
-		} else if len(kind.Options) > 0 {
-			first := 0
-			value.Selected = &first
 		}
 		return value
 	case core.ElicitationFieldKindMultiSelect:
