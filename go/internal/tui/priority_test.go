@@ -941,6 +941,95 @@ func TestPriorityDecisionsDrawsAnInlinePermissionWithoutAnInnerFrame(t *testing.
 	}
 }
 
+func TestDecisionsFormFallsBackBelowItsMinimumAndKeepsDraft(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := question("q1")
+	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "q1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("q1", request)
+	chats := map[string]*chat.ActiveChat{"q1": active}
+	large := newRatatuiTestTerminal(120, 30)
+	large.drawPriority(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("large pane has no form")
+	}
+	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, tea.PasteMsg{Content: "kept draft"}))
+	small := newRatatuiTestTerminal(120, 11)
+	lines := small.drawPriority(dashboard, chats)
+	if dashboard.notifications.formArea != nil {
+		t.Fatal("short pane still exposes the form")
+	}
+	text := strings.Join(lines, "\n")
+	if !strings.Contains(text, "Enlarge this pane") || !strings.Contains(text, "Go to Session") {
+		t.Fatalf("fallback missing guidance:\n%s", text)
+	}
+	if _, routed := dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)); routed {
+		t.Fatal("hidden form accepted Enter")
+	}
+	if _, ok, _ := answers.TryRecv(); ok {
+		t.Fatal("hidden form submitted")
+	}
+	openArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "q1"})
+	if !ok || openArea.Dx() == 0 {
+		t.Fatal("Go to Session button is not visible")
+	}
+	surfaceControlsClick(t, dashboard, uv.Pos(openArea.Min.X+1, openArea.Min.Y))
+	if dashboard.ViewingPriority() {
+		t.Fatal("Go to Session did not open the session")
+	}
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	large.drawPriority(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("form did not return after growing")
+	}
+	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)))
+	answer := recvAnswer(t, answers)
+	if !answer.response.Equal(acceptResponse("path", core.ElicitationValueString("kept draft"))) {
+		t.Fatalf("answer lost draft: %#v", answer.response)
+	}
+}
+
+func TestDecisionsMinimalFieldlessAndUnansweredFormsAcceptInput(t *testing.T) {
+	for _, unanswered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unanswered=%t", unanswered), func(t *testing.T) {
+			dashboard := priorityDashboard()
+			request := question("q1")
+			if !unanswered {
+				request.Fields = nil
+			}
+			mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+			serveFormCard(dashboard, "q1", nil, &request)
+			dashboard.SetPriorityTab(PriorityTabDecisions)
+			dashboard.ShowPriority()
+			dashboard.focus = FocusNotifications
+			active, answers := formChat("q1", request)
+			chats := map[string]*chat.ActiveChat{"q1": active}
+			terminal := newRatatuiTestTerminal(120, 12)
+			terminal.drawPriority(dashboard, chats)
+			if dashboard.notifications.formArea == nil {
+				t.Fatal("minimal form is not exposed")
+			}
+			if unanswered {
+				requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)))
+				terminal.drawPriority(dashboard, chats)
+				if dashboard.notifications.formArea == nil {
+					t.Fatal("unanswered form lost its message row")
+				}
+				requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}))
+			}
+			requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)))
+			answer := recvAnswer(t, answers)
+			if answer.response.Action != core.ElicitationResponseAccept {
+				t.Fatalf("response: %#v", answer.response)
+			}
+		})
+	}
+}
+
 // A failure has nothing to reply to. Neither Enter nor Ctrl+Enter submits a
 // draft left on its session by an earlier card, a paste does not fill the
 // reply behind it, and Enter opens the session instead.

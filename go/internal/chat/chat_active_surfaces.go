@@ -194,6 +194,15 @@ func (c *ActiveChat) ElicitationCardHeight(width int) (int, bool) {
 	return max(c.elicitation.naturalHeight(width+2)-2, 0), true
 }
 
+// ElicitationCardMinimum is the borderless form height needed for input,
+// validation feedback and an action.
+func (c *ActiveChat) ElicitationCardMinimum(width int) (int, bool) {
+	if c.elicitation == nil {
+		return 0, false
+	}
+	return c.elicitation.cardMinimum(width), true
+}
+
 // ElicitationIsToolPermission reports the selected request's type.
 func (c *ActiveChat) ElicitationIsToolPermission() bool {
 	return c.elicitation != nil && c.elicitation.req.ToolPermission != nil
@@ -208,7 +217,7 @@ func (c *ActiveChat) DrawElicitationCardIn(frame *Frame, area uv.Rectangle, focu
 		rendered := area
 		d.view.renderedArea = &rendered
 		d.view.form.BeginFrame()
-		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion)
+		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion, true)
 		d.finishSurface()
 	}
 	return surfaces

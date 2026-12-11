@@ -398,12 +398,16 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	// The request's title stays above its form while it is answered: the
 	// borderless form draws the field and message, not the request title.
 	height := 0
-	if formOpen && c.height >= priorityFormChrome+priorityFormMinimum {
+	if formOpen {
+		minimum, _ := c.activeChat.ElicitationCardMinimum(c.width)
 		chrome := priorityFormChrome + 2
 		if headline != "" {
 			chrome++
 		}
-		height = min(max(natural, priorityFormMinimum), max(c.height-chrome, priorityFormMinimum))
+		available := max(c.height-chrome, 0)
+		if available >= minimum {
+			height = min(max(natural, minimum), available)
+		}
 	}
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		badge := " " + l10n.T("QUESTION") + " "
