@@ -58,11 +58,17 @@ func TestDotDotCannotMakeAnOutsidePathLookInside(t *testing.T) {
 
 func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 	for path, want := range map[string]bool{
-		`C:\Users\dev`:   true,
-		"d:/work":        true,
-		"/work":          false,
-		`C:work`:         false,
-		`\\server\share`: false,
+		`C:\Users\dev`:           true,
+		"d:/work":                true,
+		"/work":                  false,
+		`C:work`:                 false,
+		`\\server\share`:         true,
+		`//server/share/repo`:    true,
+		`\\?\C:\repo`:            true,
+		`\\?\UNC\server\share\x`: true,
+		`\\server`:               false,
+		`\\server\`:              false,
+		`\\?\C:relative`:         false,
 	} {
 		if got := IsWindowsAbsolute(path); got != want {
 			t.Errorf("IsWindowsAbsolute(%q) = %v, want %v", path, got, want)
@@ -88,6 +94,16 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 	}
 	if got := JoinForSSH(SshHostOsWindows, `C:\repo`, `D:\other`); got != `D:\other` {
 		t.Errorf("join = %q", got)
+	}
+	for _, tc := range []struct{ input, want string }{
+		{`\\server\share\repo`, `\\server\share\repo`},
+		{`//server/share/repo`, `\\server\share\repo`},
+		{`\\?\C:\repo`, `\\?\C:\repo`},
+		{`\\?\UNC\server\share\repo`, `\\?\UNC\server\share\repo`},
+	} {
+		if !IsAbsoluteForSSH(SshHostOsWindows, tc.input) || JoinForSSH(SshHostOsWindows, `C:\parent`, tc.input) != tc.want {
+			t.Errorf("absolute join failed for %q", tc.input)
+		}
 	}
 	if got := TextForSSH(SshHostOsWindows, "a/b"); got != `a\b` {
 		t.Errorf("text = %q", got)
@@ -153,6 +169,9 @@ func TestADrivePathKeepsItsRootAndReadsBothSeparators(t *testing.T) {
 		{"D:/repo", "D:/", true, "repo", true},
 		{"D:/", "", false, "", false},
 		{`D:\`, "", false, "", false},
+		{`\\server\share`, "", false, "", false},
+		{`\\server\share\repo`, `\\server\share\`, true, "repo", true},
+		{`\\?\C:\repo`, `\\?\C:\`, true, "repo", true},
 		{"D://", "", false, "", false},
 		{"/srv/repo/.git", "/srv/repo", true, ".git", true},
 	} {
@@ -259,6 +278,8 @@ func TestParentForSSHUsesTargetSeparators(t *testing.T) {
 		{SshHostOsWindows, `C:\work\.\muse`, `C:\work\.`},
 		{SshHostOsWindows, `C:\`, `C:\`},
 		{SshHostOsWindows, `\\server\share\`, `\\server\share\`},
+		{SshHostOsWindows, `\\server\share\repo`, `\\server\share\`},
+		{SshHostOsWindows, `//server/share/repo`, `\\server\share\`},
 		{SshHostOsWindows, `\\?\C:\`, `\\?\C:\`},
 		{SshHostOsWindows, `\\?\Volume{abc}\muse`, `\\?\Volume{abc}\`},
 		{SshHostOsWindows, `\\?\UNC\server\share\folder\muse`, `\\?\UNC\server\share\folder`},
@@ -276,6 +297,9 @@ func TestJoinAndStripForSSHPreserveComponents(t *testing.T) {
 	}{
 		{SshHostOsPosix, `/work/link/..`, `./muse/.data`, `/work/link/.././muse/.data`, `./muse/.data`},
 		{SshHostOsWindows, `C:\work\link\..`, `.\muse\.data`, `C:\work\link\..\.\muse\.data`, `./muse/.data`},
+		{SshHostOsWindows, `\\server\share`, `repo`, `\\server\share\repo`, `repo`},
+		{SshHostOsWindows, `\\?\C:\work`, `repo`, `\\?\C:\work\repo`, `repo`},
+		{SshHostOsWindows, `\\?\UNC\server\share`, `repo`, `\\?\UNC\server\share\repo`, `repo`},
 	} {
 		if got := JoinForSSH(tc.os, tc.base, tc.relative); got != tc.joined {
 			t.Errorf("JoinForSSH(%q, %q) = %q, want %q", tc.base, tc.relative, got, tc.joined)

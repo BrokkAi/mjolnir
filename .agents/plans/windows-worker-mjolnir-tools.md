@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Target-path validation and joining recognize Windows UNC and verbatim absolute paths; parent and prefix operations are covered alongside reviewer cwd staging.
+
 - [ ] (2026-12-11) Borrowed-child working directories are joined with target OS rules; the live reviewer exposed a doubled Windows absolute path. Review and live child cleanup remain pending.
 
 - [ ] (2026-12-11) Windows worker launch fixtures stage a store and root executable, so launcher preparation reaches the assertions; full native worker validation is recorded with the CI fix.
@@ -87,6 +89,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): recognize UNC and verbatim Windows absolute paths in the shared target-path owner, so validation, joining and staging agree on every controller.
 
 - Decision (tools implementer, 2026-12-11): apply the existing target-path join to borrowed-child cwd folding in worker_binary_launch.go. This line and its new staging test are not assigned to another plan; the parent was notified under the standing ownership rule.
 

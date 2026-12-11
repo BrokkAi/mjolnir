@@ -25,6 +25,10 @@ func TestWindowsBorrowedChildUsesTargetPathRules(t *testing.T) {
 	}{
 		{"absolute reviewer directory", []string{`C:\work\repo`}, `C:\work\repo`},
 		{"absolute different drive", []string{`D:\other\repo`}, `D:\other\repo`},
+		{"absolute UNC", []string{`\\server\share\repo`}, `\\server\share\repo`},
+		{"absolute slash UNC", []string{`//server/share/repo`}, `\\server\share\repo`},
+		{"verbatim drive", []string{`\\?\C:\work\repo`}, `\\?\C:\work\repo`},
+		{"verbatim UNC", []string{`\\?\UNC\server\share\repo`}, `\\?\UNC\server\share\repo`},
 		{"relative directory", []string{`nested`, `child`}, `C:\work\repo\nested\child`},
 		{"absolute then relative", []string{`D:\other`, `child`}, `D:\other\child`},
 	} {

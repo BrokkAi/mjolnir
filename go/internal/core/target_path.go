@@ -72,8 +72,12 @@ func ProjectFileName(path string) (string, bool) {
 		return pathFileName(path)
 	}
 	trimmed := strings.TrimRight(path, `/\`)
+	root := windowsTargetRootLength(TextForSSH(SshHostOsWindows, path))
+	if len(trimmed) <= root {
+		return "", false
+	}
 	cut := strings.LastIndexAny(trimmed, `/\`)
-	if cut < 0 || len(trimmed) <= 2 {
+	if cut < 0 {
 		return "", false
 	}
 	return trimmed[cut+1:], true
@@ -87,19 +91,18 @@ func ProjectParent(path string) (string, bool) {
 		return pathParent(path)
 	}
 	trimmed := strings.TrimRight(path, `/\`)
-	if len(trimmed) <= 2 {
+	root := windowsTargetRootLength(TextForSSH(SshHostOsWindows, path))
+	if len(trimmed) <= root {
 		return "", false
 	}
 	cut := strings.LastIndexAny(trimmed, `/\`)
 	if cut < 0 {
 		return "", false
 	}
-	prefix := trimmed[:cut]
-	if len(prefix) == 2 {
-		// `D:` alone is not a root: keep the separator.
-		return trimmed[:cut+1], true
+	if cut < root {
+		return path[:root], true
 	}
-	return prefix, true
+	return trimmed[:cut], true
 }
 
 // IsProjectAbsolute is IsAbsoluteOnHostOrTarget, or a Windows drive path: for
@@ -109,9 +112,34 @@ func IsProjectAbsolute(path string) bool {
 	return IsAbsoluteOnHostOrTarget(path) || IsWindowsAbsolute(path)
 }
 
-// IsWindowsAbsolute is whether `path` starts at a drive root of a Windows
-// target (`C:\` or `C:/`), whatever this controller's operating system is.
+// IsWindowsAbsolute recognizes fully qualified drive, UNC and device paths
+// on a Windows target, whatever this controller's operating system is.
 func IsWindowsAbsolute(path string) bool {
+	if windowsDriveAbsolute(path) {
+		return true
+	}
+	text := strings.ReplaceAll(path, "/", `\`)
+	if !strings.HasPrefix(text, `\\`) {
+		return false
+	}
+	rest := text[2:]
+	if strings.HasPrefix(rest, `?\`) || strings.HasPrefix(rest, `.\`) {
+		rest = rest[2:]
+		if len(rest) >= 4 && strings.EqualFold(rest[:4], `UNC\`) {
+			rest = rest[4:]
+		} else if len(rest) >= 2 && rest[1] == ':' {
+			return windowsDriveAbsolute(rest)
+		} else {
+			part, _, _ := strings.Cut(rest, `\`)
+			return part != "" && part != "." && part != ".."
+		}
+	}
+	server, rest, found := strings.Cut(rest, `\`)
+	share, _, _ := strings.Cut(rest, `\`)
+	return found && server != "" && server != "." && server != ".." && share != "" && share != "." && share != ".."
+}
+
+func windowsDriveAbsolute(path string) bool {
 	return len(path) >= 3 &&
 		(path[0] >= 'a' && path[0] <= 'z' || path[0] >= 'A' && path[0] <= 'Z') &&
 		path[1] == ':' && (path[2] == '\\' || path[2] == '/')
@@ -203,14 +231,14 @@ func ParentForSSH(os SshHostOs, target string) string {
 
 // windowsTargetRootLength identifies roots without cleaning any path component.
 func windowsTargetRootLength(text string) int {
-	if IsWindowsAbsolute(text) {
+	if windowsDriveAbsolute(text) {
 		return 3
 	}
 	if strings.HasPrefix(text, `\\`) {
 		start := 2
 		if strings.HasPrefix(text, `\\?\`) || strings.HasPrefix(text, `\\.\`) {
 			start = 4
-			if len(text) >= 7 && IsWindowsAbsolute(text[4:]) {
+			if len(text) >= 7 && windowsDriveAbsolute(text[4:]) {
 				return 7
 			}
 			if len(text) >= 8 && strings.EqualFold(text[4:8], `UNC\`) {
