@@ -56,6 +56,23 @@
         ]
       }
     },
+    "billing class": {
+      "subscription": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "unknown": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "usage": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      }
+    },
     "changed file": {
       "added": {
         "in": [
@@ -361,6 +378,48 @@
         ]
       }
     },
+    "operation kind": {
+      "checkpoint": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "cleanup": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "create": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "destroy": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "move": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "resume": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "stop": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "suspend": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      }
+    },
     "pace forecast": {
       "idle": {
         "in": [
@@ -458,6 +517,38 @@
         ]
       }
     },
+    "relay state": {
+      "connected": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "missing its target": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "not attached": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "out of step with the worker's events": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "unreachable": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "worker events failed verification": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      }
+    },
     "repository role": {
       "Also": {
         "in": [
@@ -489,6 +580,55 @@
       "Suspended": {
         "in": [
           "internal/tui/resume.go"
+        ]
+      }
+    },
+    "review resolution": {
+      "cancelled": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "completed": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "failed": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      }
+    },
+    "review turn": {
+      "cancelled": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "completed": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "failed": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "input required": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "interrupted": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "rejected": {
+        "in": [
+          "internal/cli/api_commands.go"
         ]
       }
     },
@@ -530,6 +670,33 @@
       "working": {
         "in": [
           "internal/tui/lib.go"
+        ]
+      }
+    },
+    "session list": {
+      "failed": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "important": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "login required": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "needs input": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "unreachable": {
+        "in": [
+          "internal/cli/api_commands.go"
         ]
       }
     },
@@ -758,6 +925,18 @@
         ]
       }
     },
+    "usage tree": {
+      "none": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "root": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      }
+    },
     "weekday": {
       "Friday": {
         "in": [
@@ -832,6 +1011,23 @@
         ]
       }
     },
+    "worker state": {
+      "idle": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "not idle": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "working": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      }
+    },
     "workspace": {
       "%s (current)": {
         "in": [
@@ -847,7 +1043,52 @@
         "internal/server/server_settings.go"
       ]
     },
+    "      (empty)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "    fix: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "    handback:": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "    turn: %s%s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "    usage: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "    verdict: clean": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "    verdict: failed: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "    verdict: findings": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "    verdict: none (the reviewer did not settle)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "  $%.3f in / $%.3f cached / $%.3f out per 1M": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -867,6 +1108,21 @@
         "internal/tui/render_quotas.go"
       ],
       "other": "  %d profiles not reporting"
+    },
+    "  %s  %d  (%d turns)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "  %s (%s) profile %s; model %s; effort %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "  %s since %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
     },
     "  %s: fetch %s @ %s; push %s": {
       "in": [
@@ -895,12 +1151,32 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "  no counters": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "  priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "  profile %s: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
+    "  provider session cost: %.4f %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "  target %s  host %s  profile %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "  warning: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -914,6 +1190,12 @@
       "in": [
         "internal/client/settings_detection.go"
       ]
+    },
+    " (%d started turn without a completion report)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ],
+      "other": " (%d started turns without a completion report)"
     },
     " A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.": {
       "in": [
@@ -1125,6 +1407,11 @@
     " · %d of %d working": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    " · checked %s ago": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     " ↑/↓ move · Enter apply/open · Tab moves · Esc back ": {
@@ -1344,11 +1631,31 @@
       ],
       "other": "%d queued"
     },
+    "%d reported an unknown scope": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "%d reported nothing": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "%d reported only their last request": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
       "in": [
         "internal/tui/setup_render.go"
       ],
       "other": "%d reviews · Local %d%% · Stage 2 %d%% · %s"
+    },
+    "%d seconds since the Unix epoch": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
     },
     "%d sess": {
       "in": [
@@ -1391,6 +1698,11 @@
       ],
       "other": "%d staged, %d unstaged, and %d untracked files (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not."
     },
+    "%d started turns without a completion report": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "%d sub · %d/%d": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -1408,11 +1720,23 @@
       ],
       "other": "%d subagents"
     },
+    "%d subagent working": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ],
+      "other": "%d subagents working"
+    },
     "%d task": {
       "in": [
         "internal/client/usage_format.go"
       ],
       "other": "%d tasks"
+    },
+    "%d tool call": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ],
+      "other": "%d tool calls"
     },
     "%d unreachable": {
       "in": [
@@ -1468,6 +1792,16 @@
         "internal/client/usage_format.go"
       ]
     },
+    "%d%% left": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "%d%% left (%d%% reserved)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "%d%% of host memory": {
       "in": [
         "internal/client/settings_schema.go"
@@ -1484,6 +1818,11 @@
         "internal/client/usage_format.go"
       ]
     },
+    "%d/%d used": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "%dB": {
       "in": [
         "internal/core/text.go"
@@ -1491,11 +1830,13 @@
     },
     "%dd": {
       "in": [
+        "internal/cli/api_commands.go",
         "internal/tui/render_sessions.go"
       ]
     },
     "%dd %dh": {
       "in": [
+        "internal/cli/api_commands.go",
         "internal/tui/setup_previews.go"
       ]
     },
@@ -1517,6 +1858,7 @@
     },
     "%dh": {
       "in": [
+        "internal/cli/api_commands.go",
         "internal/tui/render_quotas.go",
         "internal/tui/render_sessions.go"
       ]
@@ -1542,6 +1884,7 @@
     },
     "%dm": {
       "in": [
+        "internal/cli/api_commands.go",
         "internal/tui/render_quotas.go",
         "internal/tui/render_sessions.go",
         "internal/tui/session_cpu_report.go",
@@ -1563,6 +1906,7 @@
     },
     "%ds": {
       "in": [
+        "internal/cli/api_commands.go",
         "internal/client/usage_format.go",
         "internal/tui/render_sessions.go",
         "internal/tui/session_cpu_report.go",
@@ -1582,6 +1926,11 @@
         "internal/chat/chat_transcript.go"
       ]
     },
+    "%s  %s  (choices: %s)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "%s %s free of %s%s": {
       "in": [
         "internal/core/targets_capacity_report.go",
@@ -1596,6 +1945,11 @@
     "%s %s is not bound; %s opens the command palette": {
       "in": [
         "internal/tui/keybinds.go"
+      ]
+    },
+    "%s %s, resets %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "%s (in place)": {
@@ -1736,6 +2090,7 @@
     },
     "%s at %s": {
       "in": [
+        "internal/cli/api_commands.go",
         "internal/tui/palette.go"
       ]
     },
@@ -1894,6 +2249,11 @@
         "internal/tui/ui_requests.go"
       ]
     },
+    "%s started %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "%s stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.": {
       "in": [
         "internal/core/state_session_move.go"
@@ -1986,6 +2346,16 @@
         "internal/chat/chat.go"
       ]
     },
+    "%s: %.1f× pace, exhausts in %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "%s: %d reclaimed": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "%s: %s": {
       "in": [
         "internal/chat/chat_config_picker.go",
@@ -2014,9 +2384,24 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "%s: failed (%s)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "%s: ready": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "%s: skipped (%s)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "%s: would reclaim %d": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "%s; %d reviewer": {
@@ -2033,6 +2418,11 @@
     "%s; no reviewers": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "%s; the session is not idle: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "'%s %s' exists": {
@@ -2084,6 +2474,11 @@
     "+%d more": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    ", disabled": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "--bundle ID or --project-directory PATH": {
@@ -6656,6 +7051,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Mjolnir session %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile": {
       "in": [
         "internal/tui/wizards_subagents.go"
@@ -9959,6 +10359,16 @@
         "internal/tui/notify.go"
       ]
     },
+    "Session %s: %s": {
+      "in": [
+        "internal/cli/pollers.go"
+      ]
+    },
+    "Session %s: transcript projection failed: %s": {
+      "in": [
+        "internal/cli/pollers.go"
+      ]
+    },
     "Session / Model": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -11762,6 +12172,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Total: %d reclaimed": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Total: %d would be reclaimed": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Tracked .mj/keep files": {
       "in": [
         "internal/core/suspend_consent.go"
@@ -12167,6 +12587,11 @@
     "Walk the sessions that need a person in the other direction.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Warning: weekly cross-role reserve inactive: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Watcher": {
@@ -12641,6 +13066,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "a server retry is armed (attempt %d); do not send another prompt yet": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "a session transition is in progress": {
       "in": [
         "internal/tui/actions.go"
@@ -12670,6 +13100,11 @@
       "in": [
         "internal/chat/chat_autocomplete.go",
         "internal/chat/chat_history.go"
+      ]
+    },
+    "accounting retained after cleanup": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "actions": {
@@ -12759,12 +13194,22 @@
         "internal/core/native_agent.go"
       ]
     },
+    "available": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "background task %s cannot be stopped by this worker; skipped": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
     "background task %s: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "billing: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -12787,6 +13232,16 @@
     "build cache": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "cached read %d": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "cached write %d": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "cancel": {
@@ -12907,6 +13362,11 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "continue it with `mj resume --history %s`": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "controlled by parent": {
       "in": [
         "internal/tui/native_agents.go"
@@ -12937,6 +13397,16 @@
         "internal/core/credentials.go"
       ]
     },
+    "credits $%s left": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "credits available": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "current profile": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -12950,6 +13420,11 @@
     "d: dismiss notification": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "daemon acceptance was not confirmed; check session status before retrying": {
+      "in": [
+        "internal/cli/pollers.go"
       ]
     },
     "daemon did not return a runtime snapshot for cached quota reports": {
@@ -12992,6 +13467,16 @@
         "internal/cli/api_client.go"
       ]
     },
+    "default effort": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "default model": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "destruction accepted for %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -13009,6 +13494,7 @@
     },
     "disk full": {
       "in": [
+        "internal/cli/api_commands.go",
         "internal/tui/palette.go"
       ]
     },
@@ -13042,9 +13528,24 @@
         "internal/chat/chat_active_render.go"
       ]
     },
+    "effort (%s): %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "error:": {
       "in": [
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "error: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "error: %s (%s)": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "event stream ended; resume with --after-seq %d": {
@@ -13066,6 +13567,11 @@
       "in": [
         "internal/client/usage_format.go",
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "failed": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "failed: %s": {
@@ -13108,6 +13614,11 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "harness default": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "history": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -13138,6 +13649,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "in %.1fs": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "in-progress operations (would be aborted):": {
       "in": [
         "internal/cli/api_commands.go"
@@ -13157,6 +13673,16 @@
     "inline tools": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "input %d": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "input is pending; inspect it with `mj elicitations --session %s`, answer with `mj respond --session %s --elicitation <id> '<json>'`, or use `mj prompt --return-on-input`": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "inspect %s: %w": {
@@ -13194,6 +13720,11 @@
         "internal/tui/go.go"
       ]
     },
+    "it cannot be continued: it never received a prompt": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "it finishes in the background; check removal with `mj sessions --session %s`": {
       "in": [
         "internal/cli/api_commands.go"
@@ -13228,6 +13759,11 @@
     "last 24 clock hours": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "last turn %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "launch options are unavailable": {
@@ -13286,6 +13822,16 @@
     "lost without a verified checkpoint": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "lower bound: totals from the %d of %d turns that reported a whole turn%s:": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "lower bound: totals from the %d of %d turns that reported a whole turn; %d started turns without a completion report": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "managed target lost: %s": {
@@ -13365,6 +13911,11 @@
       ]
     },
     "mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "model %s; effort %s:": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -13454,6 +14005,16 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "no enabled profiles": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "no finished review is recorded for %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "no host or target %s: the daemon has no hosts": {
       "in": [
         "internal/cli/api_commands.go"
@@ -13485,6 +14046,21 @@
       ]
     },
     "no profile %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "no profile reports any models": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "no quota report yet": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "no review is open": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -13539,6 +14115,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "not in the totals: %s (turns)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "not in totals: %d last-request, %d unknown-scope, %d missing reports": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "not refreshed": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -13587,6 +14173,16 @@
     "open the conversation to interrupt its shell": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "operation observation is unavailable; check session status": {
+      "in": [
+        "internal/cli/pollers.go"
+      ]
+    },
+    "output %d": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "over pace": {
@@ -13696,14 +14292,29 @@
         "internal/tui/render_quotas.go"
       ]
     },
+    "priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "priority order": {
       "in": [
         "internal/client/settings_schema.go"
       ]
     },
+    "probing now": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "process tree": {
       "in": [
         "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "profile %s: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "project": {
@@ -13722,6 +14333,11 @@
       ]
     },
     "provide a JSON response or --response-file": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "provider cost for the session so far: %.4f %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -13959,6 +14575,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "retained session": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "retry Move to recover the retained environment": {
       "in": [
         "internal/tui/actions.go"
@@ -13972,6 +14593,11 @@
     "reverse-i-search [%s]: ": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "review %s: %s, finished %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "review committed work now, or report how review is configured": {
@@ -13989,6 +14615,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "review: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "reviewer model must not be empty": {
       "in": [
         "internal/cli/api_commands.go"
@@ -13997,6 +14628,11 @@
     "ro · read-only": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "running, %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "rw · writes reach the host directory": {
@@ -14091,9 +14727,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "session %s: task %s; parent %s; %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "session command queue is full": {
       "in": [
         "internal/chat/chat_remote.go"
+      ]
+    },
+    "session error: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "session state: %s": {
@@ -14102,6 +14748,11 @@
       ]
     },
     "session state: unavailable": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "session suspended": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -14145,6 +14796,11 @@
     "skip": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "skipped": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "slack · ~%d%% unused": {
@@ -14206,6 +14862,11 @@
     "sub-agents": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "subagents: %d working (session worker is %s)": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "subcommand '%s' exists; to use it, remove the '--' before it": {
@@ -14289,6 +14950,16 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
+    "the daemon's view of this session is %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "the daemon's view of this session is %s: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "the following required arguments were not provided:": {
       "in": [
         "internal/cli/clapparse.go"
@@ -14364,6 +15035,21 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "this is the outcome of a turn the session ran without a prompt, not of turn %d; a session keeps only its latest turn's outcome and reply": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "this is the outcome of turn %d, not of turn %d; a session keeps only its latest turn's outcome and reply": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "this profile's harness reports no models or efforts": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "this session has no recovery copy": {
       "in": [
         "internal/tui/actions.go"
@@ -14380,6 +15066,11 @@
       ]
     },
     "this session's agent offers no settings right now": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "thought %d": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -14419,6 +15110,21 @@
         "internal/chat/chat_active_render.go"
       ]
     },
+    "total %d": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "totals from the %d of %d turns that reported a whole turn%s:": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "totals from the %d of %d turns that reported a whole turn; %d started turns without a completion report": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "transcript": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -14442,6 +15148,11 @@
     "tree of %d; %s, %d of %d measured": {
       "in": [
         "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "turn %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "type %d+ characters": {
@@ -14489,6 +15200,7 @@
     },
     "unknown": {
       "in": [
+        "internal/cli/api_commands.go",
         "internal/tui/wizards_render.go"
       ]
     },
@@ -14512,6 +15224,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "unlimited credits": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "unmeasured": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -14528,6 +15245,11 @@
       ]
     },
     "usage requires --session or --parent": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "usage tree %s: %d sessions": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -14570,6 +15292,11 @@
     "values": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "verdict: %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "view": {
@@ -14616,6 +15343,11 @@
     "week 0%": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "worker relay is %s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "working": {

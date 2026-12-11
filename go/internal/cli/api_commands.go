@@ -696,17 +696,17 @@ func sortedKeys[V any](m map[string]V) []string {
 func modelUsageLines(groups []core.UsageModelTotal) []string {
 	var lines []string
 	for _, group := range groups {
-		model, effort := "unknown", "unknown"
+		model, effort := l10n.T("unknown"), l10n.T("unknown")
 		if group.Selection.Model != nil {
 			model = *group.Selection.Model
 		}
 		if group.Selection.Effort != nil {
 			effort = *group.Selection.Effort
 		}
-		lines = append(lines, fmt.Sprintf("model %s; effort %s:", model, effort))
+		lines = append(lines, l10n.F("model %s; effort %s:", model, effort))
 		for _, counter := range sortedKeys(group.Totals) {
 			total := group.Totals[counter]
-			lines = append(lines, fmt.Sprintf("  %s  %d  (%d turns)", counter, total.Tokens, total.ReportedTurns))
+			lines = append(lines, l10n.F("  %s  %d  (%d turns)", counter, total.Tokens, total.ReportedTurns))
 		}
 	}
 	return lines
@@ -720,40 +720,41 @@ func turnCostUSD(ticks uint64) string {
 // usageTreeLines is what `mj usage --parent` prints without `--json`.
 func usageTreeLines(tree *core.UsageTree) []string {
 	coverage := tree.Summary.Coverage
-	prefix := "totals"
+	totals := l10n.F("totals from the %d of %d turns that reported a whole turn; %d started turns without a completion report",
+		coverage.FullTurnReports, coverage.RecordedTurns, coverage.UnfinishedTurns)
 	if coverage.IsPartial() {
-		prefix = "lower bound: totals"
+		totals = l10n.F("lower bound: totals from the %d of %d turns that reported a whole turn; %d started turns without a completion report",
+			coverage.FullTurnReports, coverage.RecordedTurns, coverage.UnfinishedTurns)
 	}
 	lines := []string{
-		fmt.Sprintf("usage tree %s: %d sessions", tree.ParentSessionID, len(tree.Sessions)),
-		fmt.Sprintf("%s from the %d of %d turns that reported a whole turn; %d started turns without a completion report",
-			prefix, coverage.FullTurnReports, coverage.RecordedTurns, coverage.UnfinishedTurns),
+		l10n.F("usage tree %s: %d sessions", tree.ParentSessionID, len(tree.Sessions)),
+		totals,
 	}
 	lines = append(lines, modelUsageLines(tree.Summary.ByModel)...)
 	lines = append(lines,
-		fmt.Sprintf("not in totals: %d last-request, %d unknown-scope, %d missing reports",
+		l10n.F("not in totals: %d last-request, %d unknown-scope, %d missing reports",
 			coverage.LastRequestReports, coverage.UnspecifiedReports, coverage.MissingReports),
-		fmt.Sprintf("priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)",
+		l10n.F("priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)",
 			turnCostUSD(tree.Summary.TurnCostUsdTicks), coverage.ProviderCostTurns, coverage.EstimatedCostTurns, coverage.MissingCostTurns),
 	)
 	for _, session := range tree.Sessions {
-		task, parent := "root", "none"
+		task, parent := l10n.Tc("usage tree", "root"), l10n.Tc("usage tree", "none")
 		if session.TaskName != nil {
 			task = *session.TaskName
 		}
 		if session.ParentSessionID != nil {
 			parent = *session.ParentSessionID
 		}
-		retained := "accounting retained after cleanup"
+		retained := l10n.T("accounting retained after cleanup")
 		if session.OperationalSessionPresent {
-			retained = "retained session"
+			retained = l10n.T("retained session")
 		}
-		lines = append(lines, fmt.Sprintf("session %s: task %s; parent %s; %s", session.SessionID, task, parent, retained))
+		lines = append(lines, l10n.F("session %s: task %s; parent %s; %s", session.SessionID, task, parent, retained))
 		if cost := session.Summary.ProviderSessionCost; cost != nil {
-			lines = append(lines, fmt.Sprintf("  provider session cost: %.4f %s", cost.Amount, cost.Currency))
+			lines = append(lines, l10n.F("  provider session cost: %.4f %s", cost.Amount, cost.Currency))
 		}
 		costCoverage := session.Summary.Coverage
-		lines = append(lines, fmt.Sprintf("  priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)",
+		lines = append(lines, l10n.F("  priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)",
 			turnCostUSD(session.Summary.TurnCostUsdTicks), costCoverage.ProviderCostTurns, costCoverage.EstimatedCostTurns, costCoverage.MissingCostTurns))
 	}
 	return lines
@@ -766,53 +767,45 @@ func usageTreeLines(tree *core.UsageTree) []string {
 // partial count read as the whole session's.
 func usageLines(page *core.UsagePage) []string {
 	coverage := page.Coverage
-	prefix := "totals"
-	if coverage.IsPartial() {
-		prefix = "lower bound: totals"
-	}
 	var unfinished string
-	switch coverage.UnfinishedTurns {
-	case 0:
-	case 1:
-		unfinished = " (1 started turn without a completion report)"
-	default:
-		unfinished = fmt.Sprintf(" (%d started turns without a completion report)", coverage.UnfinishedTurns)
+	if coverage.UnfinishedTurns > 0 {
+		unfinished = l10n.Count(coverage.UnfinishedTurns, " (%d started turn without a completion report)", " (%d started turns without a completion report)", coverage.UnfinishedTurns)
 	}
-	lines := []string{fmt.Sprintf("%s from the %d of %d turns that reported a whole turn%s:",
-		prefix, coverage.FullTurnReports, coverage.RecordedTurns, unfinished)}
+	totals := l10n.F("totals from the %d of %d turns that reported a whole turn%s:", coverage.FullTurnReports, coverage.RecordedTurns, unfinished)
+	if coverage.IsPartial() {
+		totals = l10n.F("lower bound: totals from the %d of %d turns that reported a whole turn%s:", coverage.FullTurnReports, coverage.RecordedTurns, unfinished)
+	}
+	lines := []string{totals}
 	if len(page.Totals) == 0 {
-		lines = append(lines, "  no counters")
+		lines = append(lines, l10n.T("  no counters"))
 	}
 	for _, counter := range sortedKeys(page.Totals) {
 		total := page.Totals[counter]
-		lines = append(lines, fmt.Sprintf("  %s  %d  (%d turns)", counter, total.Tokens, total.ReportedTurns))
+		lines = append(lines, l10n.F("  %s  %d  (%d turns)", counter, total.Tokens, total.ReportedTurns))
 	}
 	var leftOut []string
-	for _, entry := range []struct {
-		count uint64
-		what  string
-	}{
-		{coverage.LastRequestReports, "reported only their last request"},
-		{coverage.UnspecifiedReports, "reported an unknown scope"},
-		{coverage.MissingReports, "reported nothing"},
-	} {
-		if entry.count > 0 {
-			leftOut = append(leftOut, fmt.Sprintf("%d %s", entry.count, entry.what))
-		}
+	if coverage.LastRequestReports > 0 {
+		leftOut = append(leftOut, l10n.F("%d reported only their last request", coverage.LastRequestReports))
+	}
+	if coverage.UnspecifiedReports > 0 {
+		leftOut = append(leftOut, l10n.F("%d reported an unknown scope", coverage.UnspecifiedReports))
+	}
+	if coverage.MissingReports > 0 {
+		leftOut = append(leftOut, l10n.F("%d reported nothing", coverage.MissingReports))
 	}
 	if len(leftOut) > 0 {
-		lines = append(lines, fmt.Sprintf("not in the totals: %s (turns)", strings.Join(leftOut, ", ")))
+		lines = append(lines, l10n.F("not in the totals: %s (turns)", strings.Join(leftOut, ", ")))
 	}
 	if cost := page.ProviderSessionCost; cost != nil {
-		lines = append(lines, fmt.Sprintf("provider cost for the session so far: %.4f %s", cost.Amount, cost.Currency))
+		lines = append(lines, l10n.F("provider cost for the session so far: %.4f %s", cost.Amount, cost.Currency))
 	}
-	lines = append(lines, fmt.Sprintf("priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)",
+	lines = append(lines, l10n.F("priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)",
 		turnCostUSD(page.TurnCostUsdTicks), coverage.ProviderCostTurns, coverage.EstimatedCostTurns, coverage.MissingCostTurns))
 	lines = append(lines, modelUsageLines(page.ByModel)...)
 	if coverage.UnfinishedTurns > 0 {
-		lines = append(lines, fmt.Sprintf("%d started turns without a completion report", coverage.UnfinishedTurns))
+		lines = append(lines, l10n.F("%d started turns without a completion report", coverage.UnfinishedTurns))
 	}
-	lines = append(lines, fmt.Sprintf("next after seq %d; latest seq %d", page.NextAfterSeq, page.LatestSeq))
+	lines = append(lines, l10n.F("next after seq %d; latest seq %d", page.NextAfterSeq, page.LatestSeq))
 	return lines
 }
 
@@ -2405,29 +2398,25 @@ func suspendedCleanly(response *server.WaitResponse) bool {
 // transcript, where automation never saw it (#1020).
 func waitReportLines(response *server.WaitResponse) []string {
 	if suspendedCleanly(response) {
-		return []string{"session suspended"}
+		return []string{l10n.T("session suspended")}
 	}
 	var lines []string
 	if response.Outcome == sessionruntime.WaitOutcomeError && response.Session.Error != nil {
-		lines = append(lines, "session error: "+*response.Session.Error)
+		lines = append(lines, l10n.F("session error: %s", *response.Session.Error))
 	}
 	// No number: `turn_id` is where the turn's prompt sits in the transcript,
 	// not a count of anything a reader can use, so it stays in --json (I2-5).
-	summary := "turn " + outcomeName(response.Outcome)
+	summary := l10n.F("turn %s", outcomeName(response.Outcome))
 	// How the turn ended, in the words `mj sessions` and the sub-agent notice
 	// use; the harness's own spelling (`EndTurn`) stays in --json (R12-1).
 	if response.StopReason != nil {
 		summary += fmt.Sprintf(" (%s)", core.TurnOutcomeKindCompleted{StopReason: *response.StopReason})
 	}
 	if response.ElapsedMs != nil {
-		summary += fmt.Sprintf(" in %.1fs", float64(max(*response.ElapsedMs, 0))/1000.0)
+		summary += " " + l10n.F("in %.1fs", float64(max(*response.ElapsedMs, 0))/1000.0)
 	}
 	if response.ToolCalls != nil && *response.ToolCalls > 0 {
-		plural := "s"
-		if *response.ToolCalls == 1 {
-			plural = ""
-		}
-		summary += fmt.Sprintf(" · %d tool call%s", *response.ToolCalls, plural)
+		summary += " · " + l10n.Count(*response.ToolCalls, "%d tool call", "%d tool calls", *response.ToolCalls)
 	}
 	// A wait on a turn answers when that turn ends, whatever the session does
 	// after it; say what that is, in the dashboard's words.
@@ -2443,7 +2432,7 @@ func waitReportLines(response *server.WaitResponse) []string {
 			activity.BackgroundCommands = slices.Clone(background.Tasks)
 		}
 		now := uint64(max(core.EpochMillis()/1000, 0))
-		summary += "; the session is not idle: " + client.FormatActivityClock(now, nil, &activity)
+		summary = l10n.F("%s; the session is not idle: %s", summary, client.FormatActivityClock(now, nil, &activity))
 	}
 	lines = append(lines, summary)
 	// A wait for turn N answers with the latest turn that ended, which can be
@@ -2452,11 +2441,11 @@ func waitReportLines(response *server.WaitResponse) []string {
 	// an answer about a finished turn has a turn number.
 	if requested := response.RequestedTurnID; requested != nil && response.TurnNumber != nil &&
 		(response.TurnID == nil || *response.TurnID != *requested) {
-		answered := "a turn the session ran without a prompt"
 		if response.TurnID != nil {
-			answered = fmt.Sprintf("turn %d", *response.TurnID)
+			lines = append(lines, l10n.F("this is the outcome of turn %d, not of turn %d; a session keeps only its latest turn's outcome and reply", *response.TurnID, *requested))
+		} else {
+			lines = append(lines, l10n.F("this is the outcome of a turn the session ran without a prompt, not of turn %d; a session keeps only its latest turn's outcome and reply", *requested))
 		}
-		lines = append(lines, fmt.Sprintf("this is the outcome of %s, not of turn %d; a session keeps only its latest turn's outcome and reply", answered, *requested))
 	}
 	// The wait's message, the diagnostic and the agent's last message are
 	// often one sentence (a Codex quota error was printed three times,
@@ -2474,7 +2463,7 @@ func waitReportLines(response *server.WaitResponse) []string {
 	}
 	if response.Outcome == sessionruntime.WaitOutcomeTimeout && len(response.PendingElicitations) > 0 {
 		sessionID := response.Session.ID
-		lines = append(lines, fmt.Sprintf("input is pending; inspect it with `mj elicitations --session %s`, answer with `mj respond --session %s --elicitation <id> '<json>'`, or use `mj prompt --return-on-input`", sessionID, sessionID))
+		lines = append(lines, l10n.F("input is pending; inspect it with `mj elicitations --session %s`, answer with `mj respond --session %s --elicitation <id> '<json>'`, or use `mj prompt --return-on-input`", sessionID, sessionID))
 	}
 	// Why the turn ended, when the worker recorded a reason.
 	if diagnostic := response.Diagnostic; diagnostic != nil && response.Outcome != sessionruntime.WaitOutcomeFinished && !said(diagnostic.Message) {
@@ -2484,16 +2473,16 @@ func waitReportLines(response *server.WaitResponse) []string {
 		lines = append(lines, recovery.Notice)
 	}
 	if retry := response.CapacityRetry; retry != nil {
-		lines = append(lines, fmt.Sprintf("a server retry is armed (attempt %d); do not send another prompt yet", retry.Attempt))
+		lines = append(lines, l10n.F("a server retry is armed (attempt %d); do not send another prompt yet", retry.Attempt))
 	}
 	// A turn that is still running and a worker the daemon cannot see look
 	// identical from a timeout alone, so name the relay when it is at fault.
 	if relay := response.Relay; response.Outcome == sessionruntime.WaitOutcomeTimeout && relay != nil && relay.State != server.RelayStateConnected {
-		line := "the daemon's view of this session is " + relayStateName(relay.State)
 		if relay.Detail != nil {
-			line += ": " + *relay.Detail
+			lines = append(lines, l10n.F("the daemon's view of this session is %s: %s", relayStateName(relay.State), *relay.Detail))
+		} else {
+			lines = append(lines, l10n.F("the daemon's view of this session is %s", relayStateName(relay.State)))
 		}
-		lines = append(lines, line)
 	}
 	if final := response.FinalMessage; final != nil && !said(*final) {
 		lines = append(lines, "", *final)
@@ -2506,48 +2495,61 @@ func waitReportLines(response *server.WaitResponse) []string {
 func sessionReportLines(session *server.ApiSession, nowMS int64) []string {
 	lines := []string{fmt.Sprintf("%s  %s  %s", session.ID, listedState(session), session.Title)}
 	if session.WorkingSubagents > 0 {
-		lines = append(lines, fmt.Sprintf("subagents: %d working (session worker is %s)", session.WorkingSubagents, workerStateLabel(session)))
+		lines = append(lines, l10n.F("subagents: %d working (session worker is %s)", session.WorkingSubagents, workerStateLabel(session)))
 	}
 	if operation := session.Operation; operation != nil {
-		kind := map[server.ViewerOperationKind]string{
-			server.ViewerOperationKindCreate:     "create",
-			server.ViewerOperationKindResume:     "resume",
-			server.ViewerOperationKindMove:       "move",
-			server.ViewerOperationKindSuspend:    "suspend",
-			server.ViewerOperationKindDestroy:    "destroy",
-			server.ViewerOperationKindStop:       "stop",
-			server.ViewerOperationKindCleanup:    "cleanup",
-			server.ViewerOperationKindCheckpoint: "checkpoint",
-		}[operation.Kind]
-		lines = append(lines, fmt.Sprintf("%s started %s", kind, operationStartTime(operation.StartedAtEpochSeconds)))
+		lines = append(lines, l10n.F("%s started %s", operationKindName(operation.Kind), operationStartTime(operation.StartedAtEpochSeconds)))
 		for _, stage := range operation.Stages {
-			lines = append(lines, fmt.Sprintf("  %s since %s", stage.Label, operationStartTime(stage.StartedAtEpochSeconds)))
+			lines = append(lines, l10n.F("  %s since %s", stage.Label, operationStartTime(stage.StartedAtEpochSeconds)))
 		}
 	}
 	if relay := session.Relay; relay != nil {
-		lines = append(lines, "worker relay is "+relayStateName(relay.State))
+		lines = append(lines, l10n.F("worker relay is %s", relayStateName(relay.State)))
 	}
 	// Silence is reported, never acted on. A turn waiting on a long build
 	// is quiet and healthy, so this says what is true and leaves the
 	// decision — keep waiting, or `mj interrupt-turn` — to the reader.
 	if session.ActivityState != nil {
 		if note, ok := core.SilenceNote(session.ActivityState, nowMS); ok {
-			lines = append(lines, "running, "+note)
+			lines = append(lines, l10n.F("running, %s", note))
 		}
 	}
 	if session.Error != nil {
-		lines = append(lines, "error: "+*session.Error)
+		lines = append(lines, l10n.F("error: %s", *session.Error))
 	}
 	if session.StorageProblem != nil {
 		lines = append(lines, *session.StorageProblem)
 	}
 	if session.ProfileLoginError != nil {
-		lines = append(lines, fmt.Sprintf("profile %s: %s", session.ProfileID, *session.ProfileLoginError))
+		lines = append(lines, l10n.F("profile %s: %s", session.ProfileID, *session.ProfileLoginError))
 	}
 	if outcome := session.LastTurnOutcome; outcome != nil {
-		lines = append(lines, fmt.Sprintf("last turn %s", outcome.Outcome))
+		lines = append(lines, l10n.F("last turn %s", outcome.Outcome))
 	}
 	return lines
+}
+
+// operationKindName is the kind of a session operation in a person's words.
+func operationKindName(kind server.ViewerOperationKind) string {
+	switch kind {
+	case server.ViewerOperationKindCreate:
+		return l10n.Tc("operation kind", "create")
+	case server.ViewerOperationKindResume:
+		return l10n.Tc("operation kind", "resume")
+	case server.ViewerOperationKindMove:
+		return l10n.Tc("operation kind", "move")
+	case server.ViewerOperationKindSuspend:
+		return l10n.Tc("operation kind", "suspend")
+	case server.ViewerOperationKindDestroy:
+		return l10n.Tc("operation kind", "destroy")
+	case server.ViewerOperationKindStop:
+		return l10n.Tc("operation kind", "stop")
+	case server.ViewerOperationKindCleanup:
+		return l10n.Tc("operation kind", "cleanup")
+	case server.ViewerOperationKindCheckpoint:
+		return l10n.Tc("operation kind", "checkpoint")
+	}
+	return ""
 }
 
 // operationStartTime is an operation's start as RFC 3339 in UTC, to the
@@ -2556,7 +2558,7 @@ func operationStartTime(seconds uint64) string {
 	// chrono's DateTime::from_timestamp covers years -262143 to 262142.
 	const maximum = 8210266876799
 	if seconds > maximum {
-		return fmt.Sprintf("%d seconds since the Unix epoch", seconds)
+		return l10n.F("%d seconds since the Unix epoch", seconds)
 	}
 	return time.Unix(int64(seconds), 0).UTC().Format("2006-01-02T15:04:05Z")
 }
@@ -2566,17 +2568,17 @@ func operationStartTime(seconds uint64) string {
 func relayStateName(state server.RelayState) string {
 	switch state {
 	case server.RelayStateConnected:
-		return "connected"
+		return l10n.Tc("relay state", "connected")
 	case server.RelayStateDisconnected:
-		return "not attached"
+		return l10n.Tc("relay state", "not attached")
 	case server.RelayStateUnreachable:
-		return "unreachable"
+		return l10n.Tc("relay state", "unreachable")
 	case server.RelayStateTargetMissing:
-		return "missing its target"
+		return l10n.Tc("relay state", "missing its target")
 	case server.RelayStateProjectionIntegrity:
-		return "out of step with the worker's events"
+		return l10n.Tc("relay state", "out of step with the worker's events")
 	case server.RelayStateUnverifiedEvents:
-		return "worker events failed verification"
+		return l10n.Tc("relay state", "worker events failed verification")
 	}
 	panic(fmt.Sprintf("unknown relay state %q", string(state)))
 }
@@ -2958,41 +2960,41 @@ func selectSessions(sessions []server.ApiSession, rows []core.HostCapacityRow, t
 
 func workerStateLabel(session *server.ApiSession) string {
 	if session.IsIdle {
-		return "idle"
+		return l10n.Tc("worker state", "idle")
 	}
 	computing := session.ActivityState != nil &&
 		session.ActivityState.Kind != core.ActivityStateUnknown &&
 		session.ActivityState.IsComputing(len(session.PendingElicitations) > 0, len(session.BackgroundTasks) > 0)
 	if computing {
-		return "working"
+		return l10n.Tc("worker state", "working")
 	}
-	return "not idle"
+	return l10n.Tc("worker state", "not idle")
 }
 
 // listedState is the STATE column: the session's state, and "disk full"
 // when its target cannot take writes. `--session` prints the whole reason.
 func listedState(session *server.ApiSession) string {
 	state := session.State
+	note := func(text string) { state += " (" + text + ")" }
 	switch session.Attention {
 	case core.SessionAttentionNeedsInput:
-		state += " (needs input)"
+		note(l10n.Tc("session list", "needs input"))
 	case core.SessionAttentionImportant:
-		state += " (important)"
+		note(l10n.Tc("session list", "important"))
 	case core.SessionAttentionFailed:
-		state += " (failed)"
+		note(l10n.Tc("session list", "failed"))
 	case core.SessionAttentionUnreachable:
-		state += " (unreachable)"
+		note(l10n.Tc("session list", "unreachable"))
 	default:
 	}
 	if session.WorkingSubagents > 0 {
-		subagents := core.Counted(session.WorkingSubagents, "subagent", "subagents")
-		state += fmt.Sprintf(" (%s, %s working)", workerStateLabel(session), subagents)
+		note(workerStateLabel(session) + ", " + l10n.Count(session.WorkingSubagents, "%d subagent working", "%d subagents working", session.WorkingSubagents))
 	}
 	if session.StorageProblem != nil {
-		state += " (disk full)"
+		note(l10n.T("disk full"))
 	}
 	if session.ProfileLoginError != nil {
-		state += " (login required)"
+		note(l10n.Tc("session list", "login required"))
 	}
 	return state
 }
@@ -3028,15 +3030,15 @@ func wikiSessionLines(info *client.WikiSessionInfo) []string {
 	}[info.Status]
 	lines := []string{
 		fmt.Sprintf("%s  %s  %s", info.WikiID, status, info.Title),
-		fmt.Sprintf("%s at %s", info.Tool, info.Path),
+		l10n.F("%s at %s", info.Tool, info.Path),
 	}
 	if info.MjolnirSessionID != nil {
-		lines = append(lines, "Mjolnir session "+*info.MjolnirSessionID)
+		lines = append(lines, l10n.F("Mjolnir session %s", *info.MjolnirSessionID))
 	}
 	if info.NothingToRestore {
-		lines = append(lines, "it cannot be continued: it never received a prompt")
+		lines = append(lines, l10n.T("it cannot be continued: it never received a prompt"))
 	} else {
-		lines = append(lines, fmt.Sprintf("continue it with `mj resume --history %s`", info.WikiID))
+		lines = append(lines, l10n.F("continue it with `mj resume --history %s`", info.WikiID))
 	}
 	return lines
 }
@@ -3211,25 +3213,25 @@ func purgeUntrackedLines(response *server.PurgeUntrackedResponse) []string {
 	for _, session := range response.Sessions {
 		switch session.Status {
 		case server.PurgeUntrackedStatusPurged:
-			lines = append(lines, fmt.Sprintf("%s: %d reclaimed", session.SessionID, session.BytesReclaimed))
+			lines = append(lines, l10n.F("%s: %d reclaimed", session.SessionID, session.BytesReclaimed))
 		case server.PurgeUntrackedStatusDryRun:
-			lines = append(lines, fmt.Sprintf("%s: would reclaim %d", session.SessionID, session.BytesReclaimed))
+			lines = append(lines, l10n.F("%s: would reclaim %d", session.SessionID, session.BytesReclaimed))
 		case server.PurgeUntrackedStatusSkipped:
-			lines = append(lines, fmt.Sprintf("%s: skipped (%s)", session.SessionID, reason(session.Reason, "skipped")))
+			lines = append(lines, l10n.F("%s: skipped (%s)", session.SessionID, reason(session.Reason, l10n.T("skipped"))))
 		case server.PurgeUntrackedStatusFailed:
-			lines = append(lines, fmt.Sprintf("%s: failed (%s)", session.SessionID, reason(session.Reason, "failed")))
+			lines = append(lines, l10n.F("%s: failed (%s)", session.SessionID, reason(session.Reason, l10n.T("failed"))))
 		}
 		for _, note := range session.StashUntrackedNotes {
 			lines = append(lines, fmt.Sprintf("  stash %s %s (%s)", note.RepositoryID, note.Commit, note.Message))
 		}
 		for _, warning := range session.Warnings {
-			lines = append(lines, "  warning: "+warning)
+			lines = append(lines, l10n.F("  warning: %s", warning))
 		}
 	}
 	if response.DryRun {
-		lines = append(lines, fmt.Sprintf("Total: %d would be reclaimed", response.TotalBytesReclaimed))
+		lines = append(lines, l10n.F("Total: %d would be reclaimed", response.TotalBytesReclaimed))
 	} else {
-		lines = append(lines, fmt.Sprintf("Total: %d reclaimed", response.TotalBytesReclaimed))
+		lines = append(lines, l10n.F("Total: %d reclaimed", response.TotalBytesReclaimed))
 	}
 	return lines
 }
@@ -3710,14 +3712,14 @@ func review(ctx context.Context, args reviewArgs) error {
 // then the verdict and its text.
 func reviewLines(review *server.ViewerTurnReview) []string {
 	if review == nil {
-		return []string{"no review is open"}
+		return []string{l10n.T("no review is open")}
 	}
-	lines := []string{"review: " + review.Status}
+	lines := []string{l10n.F("review: %s", review.Status)}
 	for _, role := range review.Roles {
 		lines = append(lines, fmt.Sprintf("  %s: %s", role.Label, role.State))
 	}
 	if verdict := review.Verdict; verdict != nil {
-		lines = append(lines, "verdict: "+verdict.Kind)
+		lines = append(lines, l10n.F("verdict: %s", verdict.Kind))
 		if verdict.Text != "" {
 			lines = append(lines, "", verdict.Text)
 		}
@@ -3731,24 +3733,28 @@ func reviewLines(review *server.ViewerTurnReview) []string {
 func finishedReviewLines(response *server.FinishedReviewResponse) []string {
 	review := response.Review
 	if review == nil {
-		return []string{"no finished review is recorded for " + response.SessionID}
+		return []string{l10n.F("no finished review is recorded for %s", response.SessionID)}
 	}
-	resolution := map[core.FinishedReviewResolution]string{
-		core.FinishedReviewResolutionCompleted: "completed",
-		core.FinishedReviewResolutionFailed:    "failed",
-		core.FinishedReviewResolutionCancelled: "cancelled",
-	}[review.Resolution]
+	var resolution string
+	switch review.Resolution {
+	case core.FinishedReviewResolutionCompleted:
+		resolution = l10n.Tc("review resolution", "completed")
+	case core.FinishedReviewResolutionFailed:
+		resolution = l10n.Tc("review resolution", "failed")
+	case core.FinishedReviewResolutionCancelled:
+		resolution = l10n.Tc("review resolution", "cancelled")
+	}
 	finished := fmt.Sprintf("%d ms", review.FinishedAtMs)
 	// chrono's DateTime::from_timestamp_millis covers years -262143 to
 	// 262142.
 	if milliseconds := review.FinishedAtMs; milliseconds >= -8334601228800000 && milliseconds <= 8210266876799999 {
 		finished = time.UnixMilli(milliseconds).UTC().Format("2006-01-02T15:04:05Z")
 	}
-	lines := []string{fmt.Sprintf("review %s: %s, finished %s", review.ReviewID, resolution, finished)}
+	lines := []string{l10n.F("review %s: %s, finished %s", review.ReviewID, resolution, finished)}
 	for _, role := range review.Roles {
-		profile, model, effort := role.Profile, "harness default", "default effort"
+		profile, model, effort := role.Profile, l10n.T("harness default"), l10n.T("default effort")
 		if profile == "" {
-			profile = "unknown"
+			profile = l10n.T("unknown")
 		}
 		if role.Model != nil {
 			model = *role.Model
@@ -3756,58 +3762,66 @@ func finishedReviewLines(response *server.FinishedReviewResponse) []string {
 		if role.Effort != nil {
 			effort = *role.Effort
 		}
-		lines = append(lines, fmt.Sprintf("  %s (%s) profile %s; model %s; effort %s", role.Label, role.Role, profile, model, effort))
+		lines = append(lines, l10n.F("  %s (%s) profile %s; model %s; effort %s", role.Label, role.Role, profile, model, effort))
 		switch verdict := role.Verdict.(type) {
 		case core.ReviewVerdictClean:
-			lines = append(lines, "    verdict: clean")
+			lines = append(lines, l10n.T("    verdict: clean"))
 		case core.ReviewVerdictFindings:
-			lines = append(lines, "    verdict: findings")
+			lines = append(lines, l10n.T("    verdict: findings"))
 			for _, line := range rustLines(verdict.Synthesis) {
 				lines = append(lines, "      "+line)
 			}
 		case core.ReviewVerdictFailed:
-			lines = append(lines, "    verdict: failed: "+verdict.Reason)
+			lines = append(lines, l10n.F("    verdict: failed: %s", verdict.Reason))
 		case nil:
-			lines = append(lines, "    verdict: none (the reviewer did not settle)")
+			lines = append(lines, l10n.T("    verdict: none (the reviewer did not settle)"))
 		}
 		if turn := role.Turn; turn != nil {
 			result := turn.Result()
-			kind := map[core.TurnResultKind]string{
-				core.TurnResultKindCompleted:     "completed",
-				core.TurnResultKindInputRequired: "input required",
-				core.TurnResultKindCancelled:     "cancelled",
-				core.TurnResultKindRejected:      "rejected",
-				core.TurnResultKindInterrupted:   "interrupted",
-				core.TurnResultKindFailed:        "failed",
-			}[result.Kind]
+			var kind string
+			switch result.Kind {
+			case core.TurnResultKindCompleted:
+				kind = l10n.Tc("review turn", "completed")
+			case core.TurnResultKindInputRequired:
+				kind = l10n.Tc("review turn", "input required")
+			case core.TurnResultKindCancelled:
+				kind = l10n.Tc("review turn", "cancelled")
+			case core.TurnResultKindRejected:
+				kind = l10n.Tc("review turn", "rejected")
+			case core.TurnResultKindInterrupted:
+				kind = l10n.Tc("review turn", "interrupted")
+			case core.TurnResultKindFailed:
+				kind = l10n.Tc("review turn", "failed")
+			}
 			detail := ""
 			if result.Message != nil {
 				detail = ": " + *result.Message
 			} else if result.StopReason != nil {
 				detail = ": " + *result.StopReason
 			}
-			lines = append(lines, fmt.Sprintf("    turn: %s%s", kind, detail))
+			lines = append(lines, l10n.F("    turn: %s%s", kind, detail))
 			if usage := turn.Usage; usage != nil {
 				counters := []string{
-					fmt.Sprintf("total %d", usage.TotalTokens),
-					fmt.Sprintf("input %d", usage.InputTokens),
-					fmt.Sprintf("output %d", usage.OutputTokens),
+					l10n.F("total %d", usage.TotalTokens),
+					l10n.F("input %d", usage.InputTokens),
+					l10n.F("output %d", usage.OutputTokens),
 				}
-				for _, counter := range []struct {
-					name  string
-					value *uint64
-				}{{"thought", usage.ThoughtTokens}, {"cached read", usage.CachedReadTokens}, {"cached write", usage.CachedWriteTokens}} {
-					if counter.value != nil {
-						counters = append(counters, fmt.Sprintf("%s %d", counter.name, *counter.value))
-					}
+				if usage.ThoughtTokens != nil {
+					counters = append(counters, l10n.F("thought %d", *usage.ThoughtTokens))
 				}
-				lines = append(lines, "    usage: "+strings.Join(counters, ", "))
+				if usage.CachedReadTokens != nil {
+					counters = append(counters, l10n.F("cached read %d", *usage.CachedReadTokens))
+				}
+				if usage.CachedWriteTokens != nil {
+					counters = append(counters, l10n.F("cached write %d", *usage.CachedWriteTokens))
+				}
+				lines = append(lines, l10n.F("    usage: %s", strings.Join(counters, ", ")))
 			}
 		}
 		if handback := role.Handback; handback != nil {
-			lines = append(lines, "    handback:")
+			lines = append(lines, l10n.T("    handback:"))
 			if *handback == "" {
-				lines = append(lines, "      (empty)")
+				lines = append(lines, l10n.T("      (empty)"))
 			}
 			for _, line := range rustLines(*handback) {
 				lines = append(lines, "      "+line)
@@ -4184,7 +4198,7 @@ func renderModelsAggregate(results []profileModels, json bool) (string, error) {
 		lines = append(lines, fmt.Sprintf("%s  %s: %s", value, entry.name, strings.Join(entry.profiles, ", ")))
 	}
 	if len(byModel) == 0 {
-		lines = append(lines, "no profile reports any models")
+		lines = append(lines, l10n.T("no profile reports any models"))
 	}
 	for _, profile := range unavailableOrder {
 		lines = append(lines, fmt.Sprintf("%s: %s", profile, unavailable[profile]))
@@ -4238,19 +4252,15 @@ func renderModels(choices *core.ProfileConfig, billing wiretypes.QuotaBilling, j
 	}
 	var lines []string
 	if billing != wiretypes.QuotaBillingUsage {
-		name := "unknown"
-		if billing == wiretypes.QuotaBillingSubscription {
-			name = "subscription"
-		}
-		lines = append(lines, "billing: "+name)
+		lines = append(lines, l10n.F("billing: %s", billingName(billing)))
 	}
 	if len(choices.Models) == 0 && len(choices.Efforts) == 0 {
-		lines = append(lines, "this profile's harness reports no models or efforts")
+		lines = append(lines, l10n.T("this profile's harness reports no models or efforts"))
 	}
 	for _, model := range choices.Models {
 		price := ""
 		if r, ok := rates(model.Value); ok {
-			price = fmt.Sprintf("  $%.3f in / $%.3f cached / $%.3f out per 1M", float64(r[0])/1000.0, float64(r[2])/1000.0, float64(r[1])/1000.0)
+			price = l10n.F("  $%.3f in / $%.3f cached / $%.3f out per 1M", float64(r[0])/1000.0, float64(r[2])/1000.0, float64(r[1])/1000.0)
 		}
 		lines = append(lines, fmt.Sprintf("%s  %s%s", model.Value, model.Name, price))
 	}
@@ -4258,7 +4268,7 @@ func renderModels(choices *core.ProfileConfig, billing wiretypes.QuotaBilling, j
 	// printed a bare "effort (default):" line, which reads as a value that
 	// failed to print (F-16).
 	if len(choices.Efforts) > 0 {
-		model := "default model"
+		model := l10n.T("default model")
 		if choices.Model != nil {
 			model = *choices.Model
 		}
@@ -4266,9 +4276,21 @@ func renderModels(choices *core.ProfileConfig, billing wiretypes.QuotaBilling, j
 		for _, effort := range choices.Efforts {
 			efforts = append(efforts, effort.Value)
 		}
-		lines = append(lines, fmt.Sprintf("effort (%s): %s", model, strings.Join(efforts, ", ")))
+		lines = append(lines, l10n.F("effort (%s): %s", model, strings.Join(efforts, ", ")))
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// billingName is the billing class in a person's words; the JSON output keeps
+// the wire word.
+func billingName(billing wiretypes.QuotaBilling) string {
+	switch billing {
+	case wiretypes.QuotaBillingUsage:
+		return l10n.Tc("billing class", "usage")
+	case wiretypes.QuotaBillingSubscription:
+		return l10n.Tc("billing class", "subscription")
+	}
+	return l10n.Tc("billing class", "unknown")
 }
 
 // toValueObject is serde_json::to_value of a struct: the object serde
@@ -4505,16 +4527,16 @@ func quotaRow(id string, profile *core.HarnessProfile, snapshot *wiretypes.Quota
 	var status string
 	switch {
 	case report == nil && probing:
-		status = "probing now"
+		status = l10n.T("probing now")
 	case report == nil:
-		status = "no quota report yet"
+		status = l10n.T("no quota report yet")
 	default:
 		if label, ok := report.ErrorLabel(); ok {
-			held := ""
 			if limit, ok := report.RateLimitLabel(now); ok {
-				held = fmt.Sprintf(" (%s)", limit)
+				status = l10n.F("error: %s (%s)", label, limit)
+			} else {
+				status = l10n.F("error: %s", label)
 			}
-			status = fmt.Sprintf("error: %s%s", label, held)
 		} else if label, ok := report.WindowlessLabel(); ok {
 			status = label
 		} else {
@@ -4526,20 +4548,20 @@ func quotaRow(id string, profile *core.HarnessProfile, snapshot *wiretypes.Quota
 				switch {
 				case window.RemainingPercent != nil:
 					if reserved, ok := reservedPercentFor(snapshot, id, label); ok {
-						usage = fmt.Sprintf("%d%% left (%d%% reserved)", *window.RemainingPercent, reserved)
+						usage = l10n.F("%d%% left (%d%% reserved)", *window.RemainingPercent, reserved)
 					} else {
-						usage = fmt.Sprintf("%d%% left", *window.RemainingPercent)
+						usage = l10n.F("%d%% left", *window.RemainingPercent)
 					}
 				case window.Used != nil && window.Limit != nil:
-					usage = fmt.Sprintf("%d/%d used", *window.Used, *window.Limit)
+					usage = l10n.F("%d/%d used", *window.Used, *window.Limit)
 				default:
-					usage = "available"
+					usage = l10n.T("available")
 				}
 				reset := window.ResetDisplay(now, report.BankedResetsForWindow(window))
 				if reset == "" {
 					parts = append(parts, fmt.Sprintf("%s %s", label, usage))
 				} else {
-					parts = append(parts, fmt.Sprintf("%s %s, resets %s", label, usage, reset))
+					parts = append(parts, l10n.F("%s %s, resets %s", label, usage, reset))
 				}
 			}
 			status = strings.Join(parts, " · ")
@@ -4555,11 +4577,11 @@ func quotaRow(id string, profile *core.HarnessProfile, snapshot *wiretypes.Quota
 				// show what Go holds rather than hide the row.
 				balance = fmt.Sprint(report.PaidCredits.Balance)
 			}
-			credits = fmt.Sprintf("credits $%s left", balance)
+			credits = l10n.F("credits $%s left", balance)
 		case wiretypes.PaidCreditsUnlimited:
-			credits = "unlimited credits"
+			credits = l10n.T("unlimited credits")
 		case wiretypes.PaidCreditsAvailable:
-			credits = "credits available"
+			credits = l10n.T("credits available")
 		}
 	}
 	var parts []string
@@ -4572,11 +4594,11 @@ func quotaRow(id string, profile *core.HarnessProfile, snapshot *wiretypes.Quota
 	entry.Set("detail", status)
 	disabled := ""
 	if !profile.Enabled {
-		disabled = ", disabled"
+		disabled = l10n.T(", disabled")
 	}
-	text := fmt.Sprintf("%s (%s, %s%s): %s", id, profile.Kind.DisplayName(), billingLabel, disabled, status)
+	text := fmt.Sprintf("%s (%s, %s%s): %s", id, profile.Kind.DisplayName(), billingName(billing), disabled, status)
 	if report != nil {
-		text += " · checked " + quotaAge(now, report.RefreshedAtEpochSeconds) + " ago"
+		text += l10n.F(" · checked %s ago", quotaAge(now, report.RefreshedAtEpochSeconds))
 	}
 	return text, entry
 }
@@ -4614,13 +4636,13 @@ func quotaAge(now, epochSeconds uint64) string {
 	}
 	switch {
 	case age < 60:
-		return fmt.Sprintf("%ds", age)
+		return l10n.F("%ds", age)
 	case age < 3600:
-		return fmt.Sprintf("%dm", age/60)
+		return l10n.F("%dm", age/60)
 	case age < 24*3600:
-		return fmt.Sprintf("%dh", age/3600)
+		return l10n.F("%dh", age/3600)
 	}
-	return fmt.Sprintf("%dd", age/(24*3600))
+	return l10n.F("%dd", age/(24*3600))
 }
 
 // renderQuota is renderQuotaAt now.
@@ -4679,7 +4701,7 @@ func renderQuotaAt(metadata *wiretypes.RuntimeMetadata, only *string, withDisabl
 		return string(encoded), nil
 	}
 	if len(rows) == 0 {
-		return "no enabled profiles", nil
+		return l10n.T("no enabled profiles"), nil
 	}
 	texts := make([]string, 0, len(rows))
 	for _, row := range rows {
@@ -4701,7 +4723,7 @@ func renderQuotaAt(metadata *wiretypes.RuntimeMetadata, only *string, withDisabl
 			if projection.ProjectedExhaustionEpochSeconds != nil {
 				exhaustion = *projection.ProjectedExhaustionEpochSeconds
 			}
-			notes = append(notes, fmt.Sprintf("%s: %.1f× pace, exhausts in %s",
+			notes = append(notes, l10n.F("%s: %.1f× pace, exhausts in %s",
 				projection.WindowLabel, *projection.PaceRatio, quotaForecastDuration(core.SaturatingSubInt64(exhaustion, int64(now)))))
 		}
 		if len(notes) == 0 {
@@ -4712,7 +4734,7 @@ func renderQuotaAt(metadata *wiretypes.RuntimeMetadata, only *string, withDisabl
 	}
 	rendered := strings.Join(texts, "\n")
 	if reason := snapshot.ReserveSolverError; reason != nil {
-		rendered += "\nWarning: weekly cross-role reserve inactive: " + *reason
+		rendered += "\n" + l10n.F("Warning: weekly cross-role reserve inactive: %s", *reason)
 	}
 	return rendered, nil
 }
@@ -4723,11 +4745,11 @@ func quotaForecastDuration(secs int64) string {
 	hours := secs / 3600
 	switch {
 	case hours >= 24:
-		return fmt.Sprintf("%dd %dh", hours/24, hours%24)
+		return l10n.F("%dd %dh", hours/24, hours%24)
 	case hours >= 1:
-		return fmt.Sprintf("%dh", hours)
+		return l10n.F("%dh", hours)
 	}
-	return fmt.Sprintf("%dm", max(secs/60, 1))
+	return l10n.F("%dm", max(secs/60, 1))
 }
 
 // hostsArgs are the arguments of `mj hosts`.
@@ -4852,7 +4874,7 @@ func setConfig(ctx context.Context, args setConfigArgs) error {
 func configOptionLines(options []server.ViewerConfigOption) []string {
 	lines := make([]string, 0, len(options))
 	for _, option := range options {
-		current := "unknown"
+		current := l10n.T("unknown")
 		if option.Current != nil {
 			current = *option.Current
 		}
@@ -4860,7 +4882,7 @@ func configOptionLines(options []server.ViewerConfigOption) []string {
 		for _, choice := range option.Choices {
 			choices = append(choices, choice.Value)
 		}
-		lines = append(lines, fmt.Sprintf("%s  %s  (choices: %s)", option.Key, current, strings.Join(choices, ", ")))
+		lines = append(lines, l10n.F("%s  %s  (choices: %s)", option.Key, current, strings.Join(choices, ", ")))
 	}
 	return lines
 }
