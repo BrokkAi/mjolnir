@@ -699,11 +699,10 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 // skipSkillFile leaves one skill file out of a collection, saying so the
 // first time.
 func skipSkillFile(path string, problem string) {
-	message := "skills file " + problem + "; leaving it out of skills sync"
 	if firstReportOfSkippedSkill(path) {
-		slog.Warn(message, "path", path)
+		slog.Warn("leaving skills file out of skills sync", "problem", problem, "path", path)
 	} else {
-		slog.Debug(message, "path", path)
+		slog.Debug("leaving skills file out of skills sync", "problem", problem, "path", path)
 	}
 }
 

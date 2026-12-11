@@ -362,8 +362,7 @@ func sleepBeforeRetry(cancel context.Context, operation string, attempt uint64, 
 // cancel (which may be nil) is cancelled first.
 func SleepBeforeRetryForTier(cancel context.Context, operation string, tier LlmRetryTier, attempt uint64, reason string) error {
 	delay := RetryBackoffForTier(tier, attempt)
-	slog.Warn(fmt.Sprintf("%s failed (%s); retrying request (%d/%d) in %s",
-		operation, reason, attempt, tier.MaxAttempts(), DurationDebug(delay)))
+	slog.Warn("request failed; retrying", "operation", operation, "error", reason, "attempt", attempt, "max_attempts", tier.MaxAttempts(), "delay", DurationDebug(delay))
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	if cancel == nil {
