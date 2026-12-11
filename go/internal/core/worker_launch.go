@@ -1212,11 +1212,11 @@ func (c *WorkerLaunchConfig) Write(path string) error {
 		}
 		created = true
 		if _, err := file.Write(body); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		if err := file.Sync(); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		if err := file.Close(); err != nil {

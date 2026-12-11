@@ -137,7 +137,7 @@ func placeVerified(content []byte, manifest, asset, destination string) error {
 	}
 	defer core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 	if _, err := staged.Write(content); err != nil {
-		staged.Close()
+		staged.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return l10n.Errorf("write the installer: %w", err)
 	}
 	if err := staged.Close(); err != nil {

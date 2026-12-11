@@ -894,7 +894,7 @@ type canonicalLock struct {
 
 func (l *canonicalLock) release() {
 	l.lock.Drop()
-	l.file.Close()
+	l.file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 }
 
 func lockCanonical(root string) (*canonicalLock, error) {
@@ -913,13 +913,13 @@ func lockCanonical(root string) (*canonicalLock, error) {
 	// The lock is created with the process umask. Restrict it to the owner.
 	if runtime.GOOS != "windows" {
 		if err := file.Chmod(0o600); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			return nil, fmt.Errorf("restrict %s: %w", path, err)
 		}
 	}
 	lock, err := AcquireFileLockCancellable(file, func() bool { return false })
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, err
 	}
 	return &canonicalLock{lock: lock, file: file}, nil
@@ -1060,7 +1060,7 @@ func writeCanonicalBeforeRename(root string, state *CanonicalMemory, beforeRenam
 	persisted := false
 	defer func() {
 		if !persisted {
-			temporary.Close()
+			temporary.Close() //nolint:errcheck // closed and checked on the success path
 			RemoveLeftover(temporary.Name(), LeftoverScratch)
 		}
 	}()
@@ -2889,7 +2889,7 @@ func memoryPathParent(path string) (string, bool) {
 // ConfinedDir does.
 func closeConfinedDir(directory *ConfinedDir) {
 	if directory != nil && directory.dir != nil {
-		directory.dir.Close()
+		directory.dir.Close() //nolint:errcheck // read-only handle
 	}
 }
 

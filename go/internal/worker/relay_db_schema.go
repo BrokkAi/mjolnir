@@ -73,11 +73,11 @@ func relayDBOpenConnectionAt(path string) (*relayDBConnection, error) {
 	}
 	if runtime.GOOS != "windows" {
 		if err := file.Chmod(0o600); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return nil, err
 		}
 	}
-	file.Close()
+	file.Close() //nolint:errcheck // opened only to create and chmod the file; nothing is written
 	// Rust's bundled SQLite enforces foreign keys on every connection; the
 	// option sets the flag when the connection opens, which reads no file.
 	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, "mode=rwc&_txlock=immediate&_pragma=foreign_keys(1)"))

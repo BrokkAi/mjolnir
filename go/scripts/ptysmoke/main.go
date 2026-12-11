@@ -261,9 +261,9 @@ func runScenario(scenario scenario, mj, instance, root string, environment []str
 	if err != nil {
 		return err
 	}
-	defer pty.Close()
+	defer pty.Close() //nolint:errcheck // pseudo-terminal: closing it cannot lose data
 	terminal := &terminal{pty: pty, screen: vt.NewEmulator(columns, rows)}
-	defer terminal.screen.Close()
+	defer terminal.screen.Close() //nolint:errcheck // in-memory terminal emulator: nothing is written
 	// The emulator answers some questions on its own pipe; the answers that
 	// matter are this terminal's.
 	go func() { _, _ = io.Copy(io.Discard, terminal.screen) }()

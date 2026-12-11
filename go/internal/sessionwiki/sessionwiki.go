@@ -438,7 +438,7 @@ func (a *MjolnirAdapter) newestArchives() (map[string]archiveFile, bool) {
 		}
 		return newest, hadError
 	}
-	defer directory.Close()
+	defer directory.Close() //nolint:errcheck // directory handle: nothing is written through it
 	// A listing that fails part way still yields the entries read before the
 	// failure, as Rust's iterator does; the failure is the had-error flag.
 	entries, err := directory.ReadDir(-1)

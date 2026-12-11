@@ -637,7 +637,7 @@ func readSubagentReport(path string, limit uint64, total uint64) (data []byte, g
 	if err != nil {
 		return nil, nil, fmt.Errorf("open sub-agent report %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	reader := io.Reader(file)
 	if limit <= math.MaxInt64 {
 		reader = io.LimitReader(file, int64(limit))
@@ -954,7 +954,7 @@ func readStagedFile(root string, relative string, maximum uint64) ([]byte, error
 	if err != nil {
 		return nil, fmt.Errorf("open staged checkpoint file %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	body := make([]byte, 0, info.Size())
 	buffer := bytesWriter{body: body}
 	if _, err := io.Copy(&buffer, file); err != nil {
