@@ -44,6 +44,9 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Decision Log
 
+- Decision: resolve the monitor Git through the session environment before registering a monitor or taking its lock. Extract the shared Git-to-shell lookup in the otherwise unassigned core/test_hooks.go to keep one interpretation of the Git layout.
+  Date/Author: 2026-12-11, tools implementer after review.
+
 - Decision: run the Windows agent monitor with Git for Windows Bash in a Job Object, resolving it through the existing Git shell lookup. Interactive user shells are out of scope; no PowerShell is run by the monitor.
   Date/Author: 2026-12-10, user and parent.
 

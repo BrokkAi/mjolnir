@@ -113,6 +113,22 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			timeout = 300_000
 		}
 	}
+	// Resolve before registering or holding monitorsMu: Git discovery may block.
+	s.monitorBeforeResolveMu.Lock()
+	resolveGate := s.monitorBeforeResolve
+	s.monitorBeforeResolve = nil
+	s.monitorBeforeResolveMu.Unlock()
+	if resolveGate != nil {
+		close(resolveGate.reached)
+		if _, open := <-resolveGate.release; !open {
+			return nil, errors.New("monitor resolution test gate closed")
+		}
+	}
+	child, err := utilMCPMonitorCommand(s.environmentSnapshot(), command)
+	if err != nil {
+		return nil, err
+	}
+	child.Dir = s.cwd
 	taskID := utilMCPID()
 	s.monitorsMu.Lock()
 	if s.ctx.Err() != nil {
@@ -147,12 +163,6 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			return nil, errors.New("monitor test gate closed")
 		}
 	}
-	child, err := utilMCPMonitorCommand(s.environmentSnapshot(), command)
-	if err != nil {
-		abandon()
-		return nil, err
-	}
-	child.Dir = s.cwd
 	stdout, stderr, group, err := startUserShell(child)
 	if err != nil {
 		abandon()

@@ -144,8 +144,10 @@ type utilMCPService struct {
 	// monitorBeforeSpawn stops the next monitor start after its registration
 	// and before its process spawns, until the test releases it (Rust:
 	// cfg(test)).
-	monitorBeforeSpawnMu sync.Mutex
-	monitorBeforeSpawn   *utilMCPMonitorGate
+	monitorBeforeResolveMu sync.Mutex
+	monitorBeforeResolve   *utilMCPMonitorGate
+	monitorBeforeSpawnMu   sync.Mutex
+	monitorBeforeSpawn     *utilMCPMonitorGate
 }
 
 // utilMCPMonitorGate is the test gate in front of a monitor's spawn: reached

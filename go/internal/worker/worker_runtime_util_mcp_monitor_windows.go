@@ -7,9 +7,11 @@ package worker
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -18,7 +20,37 @@ import (
 // utilMCPMonitorCommand uses the Git for Windows bash that runs agent shell
 // commands, found beside the Git for Windows sh used by our fixtures.
 func utilMCPMonitorCommand(environment map[string]string, text string) (*exec.Cmd, error) {
-	shell, err := core.POSIXShell()
+	path, ok := core.LookupEnvironment(environment, "PATH")
+	if !ok || path == "" {
+		return nil, fmt.Errorf("find Git for Windows bash for monitor: session PATH is unavailable")
+	}
+	lookup := maps.Clone(environment)
+	for key := range lookup {
+		if strings.EqualFold(key, "PATH") {
+			delete(lookup, key)
+		}
+	}
+	lookup["PATH"] = path
+	git := childCommand("git.exe", []string{"--exec-path"}, lookup)
+	selected, err := filepath.Abs(filepath.Dir(git.Path))
+	if err != nil {
+		return nil, fmt.Errorf("find Git for Windows bash for monitor: %w", err)
+	}
+	found := false
+	for _, directory := range filepath.SplitList(path) {
+		if directory == "" {
+			directory = "."
+		}
+		absolute, err := filepath.Abs(directory)
+		if err == nil && strings.EqualFold(filepath.Clean(absolute), filepath.Clean(selected)) {
+			found = true
+			break
+		}
+	}
+	if !found || git.Err != nil {
+		return nil, fmt.Errorf("find Git for Windows bash for monitor: git.exe is not on the session PATH")
+	}
+	shell, err := core.POSIXShellFromGit(git)
 	if err != nil {
 		return nil, fmt.Errorf("find Git for Windows bash for monitor: %w", err)
 	}

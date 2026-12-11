@@ -4,6 +4,7 @@ package worker
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -140,5 +142,67 @@ func TestWindowsGitBashFindsExecutableOnPath(t *testing.T) {
 	}
 	if !strings.Contains(string(output.Stdout), "gh") || !strings.Contains(string(output.Stdout), "TestWindowsMonitorReportsMissingGitBash") {
 		t.Fatalf("Git Bash did not find and execute gh.exe: %s", output.Stdout)
+	}
+}
+
+func TestWindowsMonitorUsesSessionPath(t *testing.T) {
+	path := os.Getenv("PATH")
+	if path == "" {
+		t.Fatal("test worker has no Git PATH")
+	}
+	t.Setenv("PATH", "")
+	if _, err := utilMCPMonitorCommand(map[string]string{"PATH": path}, "echo ok"); err != nil {
+		t.Fatalf("Git on session PATH was not found: %v", err)
+	}
+	t.Setenv("PATH", path)
+	if _, err := utilMCPMonitorCommand(map[string]string{"PATH": t.TempDir()}, "echo ok"); err == nil || !strings.Contains(err.Error(), "Git for Windows bash") {
+		t.Fatalf("Git outside session PATH was accepted: %v", err)
+	}
+}
+
+func TestWindowsBlockedMonitorResolutionDoesNotBlockStop(t *testing.T) {
+	root := core.ShortTempDir(t)
+	relay, err := openRelay(t, root, "monitor-resolution", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := map[string]string{}
+	for _, item := range os.Environ() {
+		if key, value, ok := strings.Cut(item, "="); ok {
+			environment[key] = value
+		}
+	}
+	guard, err := utilMCPStartService(root, root, environment, core.HarnessKindCodex, false, nil, NewRelayCell(relay), newDispatchWakeChannel())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Shutdown()
+	arguments := jsonvalue.Object{{Key: "description", Value: "test"}, {Key: "command", Value: "while :; do :; done"}, {Key: "persistent", Value: true}}
+	first, err := utilMCPMonitorStart(guard.service, arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := first.(jsonvalue.Object).Get("task_id")
+	gate := &utilMCPMonitorGate{reached: make(chan struct{}), release: make(chan struct{})}
+	guard.service.monitorBeforeResolveMu.Lock()
+	guard.service.monitorBeforeResolve = gate
+	guard.service.monitorBeforeResolveMu.Unlock()
+	started := make(chan error, 1)
+	go func() { _, err := utilMCPMonitorStart(guard.service, arguments); started <- err }()
+	select {
+	case <-gate.reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("resolution did not start")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, stopErr := utilMCPMonitorStop(ctx, guard.service, id.(string))
+	close(gate.release)
+	startErr := <-started
+	if stopErr != nil {
+		t.Fatalf("stop while resolution blocked: %v", stopErr)
+	}
+	if startErr == nil {
+		t.Fatal("closed resolver gate unexpectedly started a monitor")
 	}
 }
