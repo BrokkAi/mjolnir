@@ -161,12 +161,17 @@ func ConfigureKimiHistoryMCP(profileStage, workerRoot string, historySocket *str
 // Claude's session-private settings. The command is finalized on the worker
 // because remote worker roots are home-relative while staging runs on the
 // controller.
-func ConfigureClaudeMailboxHook(profileStage, workerRoot string) error {
+func ConfigureClaudeMailboxHook(profileStage, workerRoot string, targetOS core.SshHostOs) error {
 	path := pathJoin(profileStage, "settings.json")
 	worker := core.Join(workerRoot, "hel")
 	socket := core.Join(workerRoot, "control.sock")
 	command := fmt.Sprintf("MJOLNIR_MAILBOX_HOOK=1 %s worker mailbox-hook --socket %s --event PostToolBatch",
 		core.PosixQuote(core.Text(worker)), core.PosixQuote(core.Text(socket)))
+	var args []any
+	if targetOS.IsWindows() {
+		command = core.JoinForSSH(targetOS, workerRoot, "hel.exe")
+		args = []any{"worker", "mailbox-hook", "--socket", core.JoinForSSH(targetOS, workerRoot, "control.sock"), "--event", "PostToolBatch"}
+	}
 	return EditStagedJSONObject(path, "staged Claude settings", func(root map[string]any) error {
 		hooksEntry, ok := root["hooks"]
 		if !ok {
@@ -203,7 +208,9 @@ func ConfigureClaudeMailboxHook(profileStage, workerRoot string) error {
 				}
 				kind, _ := hook["type"].(string)
 				text, isText := hook["command"].(string)
-				if kind == "command" && isText && strings.HasPrefix(text, "MJOLNIR_MAILBOX_HOOK=1 ") {
+				hookArgs, _ := hook["args"].([]any)
+				ownedExec := targetOS.IsWindows() && strings.EqualFold(core.TextForSSH(targetOS, text), core.TextForSSH(targetOS, command)) && len(hookArgs) >= 2 && hookArgs[0] == "worker" && hookArgs[1] == "mailbox-hook"
+				if kind == "command" && isText && (strings.HasPrefix(text, "MJOLNIR_MAILBOX_HOOK=1 ") || ownedExec) {
 					existing = hook
 					break search
 				}
@@ -212,14 +219,17 @@ func ConfigureClaudeMailboxHook(profileStage, workerRoot string) error {
 		if existing != nil {
 			existing["command"] = command
 			existing["timeout"] = core.MailboxHookTimeoutSecs
+			if args != nil {
+				existing["args"] = args
+			} else {
+				delete(existing, "args")
+			}
 		} else {
-			groups = append(groups, map[string]any{
-				"hooks": []any{map[string]any{
-					"type":    "command",
-					"command": command,
-					"timeout": core.MailboxHookTimeoutSecs,
-				}},
-			})
+			hook := map[string]any{"type": "command", "command": command, "timeout": core.MailboxHookTimeoutSecs}
+			if args != nil {
+				hook["args"] = args
+			}
+			groups = append(groups, map[string]any{"hooks": []any{hook}})
 		}
 		hooks["PostToolBatch"] = groups
 		return nil
