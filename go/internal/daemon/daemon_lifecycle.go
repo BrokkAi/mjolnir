@@ -1132,8 +1132,10 @@ func (t *lifecycleTask) run() {
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case outcomeFailure.retryScheduled:
 			slog.Debug("lifecycle cleanup will retry", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", outcomeFailure.detail)
-		case cancelled && outcomeFailure.reason != nil && *outcomeFailure.reason == sessiontypes.LifecycleFailureReasonSuspendPending:
-			slog.Warn("lifecycle operation cancelled with unresolved state", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "reason", *outcomeFailure.reason, "error", outcomeFailure.detail)
+		case outcomeFailure.reason != nil && *outcomeFailure.reason == sessiontypes.LifecycleFailureReasonSuspendPending:
+			// The suspension stays pending and recovery reconciles it,
+			// whether or not a cancel preceded it.
+			slog.Warn("lifecycle operation left a suspension pending", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "reason", *outcomeFailure.reason, "error", outcomeFailure.detail)
 		case cancelled && outcomeFailure.cancellationOnly:
 			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case cancelled:

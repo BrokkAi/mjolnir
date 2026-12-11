@@ -266,7 +266,7 @@ func TestSealedSuspendRetainsItsCheckpointWhenCaptureContactFails(t *testing.T) 
 	if !hasReason || reason != sessiontypes.LifecycleFailureReasonSuspendPending {
 		t.Fatalf("failure reason = %v (present %v), want SuspendPending", reason, hasReason)
 	}
-	if !strings.Contains(logs.String(), "level=WARN msg=\"lifecycle operation cancelled with unresolved state\"") {
+	if !strings.Contains(logs.String(), "level=WARN msg=\"lifecycle operation left a suspension pending\"") {
 		t.Fatalf("missing unresolved cancellation warning: %s", logs.String())
 	}
 	_, err = loaded.RecordFailedClose(core.LatchRelaySession, "sealed cleanup pending", &reason)

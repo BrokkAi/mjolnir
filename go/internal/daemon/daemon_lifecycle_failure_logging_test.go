@@ -54,7 +54,8 @@ func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
 		{"failure driven", lifecycleKindSuspend, 2, context.Canceled, "ERROR", "lifecycle operation failed"},
 		{"person before phone failure", lifecycleKindSuspend, 3, context.Canceled, "DEBUG", "lifecycle operation cancelled"},
 		{"mixed cancellation", lifecycleKindSuspend, 1, errors.Join(context.Canceled, errors.New("cleanup failed")), "INFO", "lifecycle operation cancelled"},
-		{"pending suspension", lifecycleKindSuspend, 1, sessiontypes.LifecycleFailureReasonSuspendPending, "WARN", "lifecycle operation cancelled with unresolved state"},
+		{"pending suspension after cancel", lifecycleKindSuspend, 1, sessiontypes.LifecycleFailureReasonSuspendPending, "WARN", "lifecycle operation left a suspension pending"},
+		{"pending suspension without cancel", lifecycleKindSuspend, 0, sessiontypes.LifecycleFailureReasonSuspendPending, "WARN", "lifecycle operation left a suspension pending"},
 		{"committed move shutdown", lifecycleKindMove, 4, context.Canceled, "INFO", "lifecycle operation stopped by daemon exit"},
 		{"plain failure", lifecycleKindSuspend, 0, errors.New("target refused connection"), "ERROR", "lifecycle operation failed"},
 	}
