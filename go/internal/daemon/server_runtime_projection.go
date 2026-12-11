@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Transcript projection parses every stored ACP content chunk. Keep that work
@@ -145,7 +146,7 @@ func removeProjectionWaiter(queue *[]chan struct{}, target chan struct{}) bool {
 
 type conversationProjectionRequest struct {
 	demandGeneration uint64
-	materialized     core.MaterializedSession
+	tail             *wiretypes.SessionTail
 	key              conversationProjectionKey
 	generation       uint64
 }
@@ -199,11 +200,12 @@ func newConversationProjectionDispatcherWithGate(results async.MpscSender[conver
 	}
 }
 
-// Queue a session's newest durable view. At most one request is running
-// and one newer request is retained for any given session.
-func (c *conversationProjectionDispatcher) enqueue(materialized core.MaterializedSession) {
-	sessionID := materialized.SessionID
-	key := conversationProjectionKeyOf(&materialized)
+// Queue a session's newest durable tail without materializing its items on the
+// control loop. At most one request is running and one newer request is
+// retained for any given session.
+func (c *conversationProjectionDispatcher) enqueue(tail *wiretypes.SessionTail) {
+	sessionID := tail.Header.SessionID
+	key := conversationProjectionKeyOf(&tail.Header)
 	if completed, found := c.completed[sessionID]; found && !key.isNewerThan(&completed) {
 		return
 	}
@@ -216,7 +218,7 @@ func (c *conversationProjectionDispatcher) enqueue(materialized core.Materialize
 			if !queued || pending.generation != generation || key.isNewerThan(&pending.key) {
 				c.pending[sessionID] = conversationProjectionRequest{
 					demandGeneration: c.demandGeneration,
-					materialized:     materialized,
+					tail:             tail,
 					key:              key,
 					generation:       generation,
 				}
@@ -230,7 +232,7 @@ func (c *conversationProjectionDispatcher) enqueue(materialized core.Materialize
 	}{key, generation}
 	c.start(conversationProjectionRequest{
 		demandGeneration: c.demandGeneration,
-		materialized:     materialized,
+		tail:             tail,
 		key:              key,
 		generation:       generation,
 	})
@@ -272,7 +274,7 @@ func (c *conversationProjectionDispatcher) finish(result conversationProjectionR
 	if sessionActive {
 		if pending, queued := c.pending[sessionID]; queued {
 			delete(c.pending, sessionID)
-			c.enqueue(pending.materialized)
+			c.enqueue(pending.tail)
 		}
 	} else {
 		delete(c.pending, sessionID)
@@ -326,7 +328,7 @@ func (c *conversationProjectionDispatcher) forget(sessionID string) {
 }
 
 func (c *conversationProjectionDispatcher) start(request conversationProjectionRequest) {
-	sessionID := request.materialized.SessionID
+	sessionID := request.tail.Header.SessionID
 	projector, found := c.projectors[sessionID]
 	if !found {
 		projector = async.NewMutex(client.BrowserTranscriptProjector{})
@@ -353,13 +355,14 @@ func (c *conversationProjectionDispatcher) start(request conversationProjectionR
 		}
 		projection := core.SpawnBlockingIn(demandCtx, func() client.WebBrowserTranscript {
 			started := time.Now()
+			materialized := request.tail.Materialized()
 			guard := projector.Lock()
 			defer projector.Unlock()
-			transcript := guard.Project(&request.materialized)
+			transcript := guard.Project(&materialized)
 			slog.Debug("browser transcript projected",
 				"target", "mj_controller::latency",
-				"session_id", request.materialized.SessionID,
-				"ordinal", request.materialized.AppliedEventOrdinal,
+				"session_id", materialized.SessionID,
+				"ordinal", materialized.AppliedEventOrdinal,
 				"queue_ms", float64(started.Sub(queuedAt))/float64(time.Millisecond),
 				"elapsed_ms", float64(time.Since(started))/float64(time.Millisecond))
 			return transcript

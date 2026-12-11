@@ -286,7 +286,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 			activeDemandGen = demand.generation
 			for id, tail := range transcripts.All() {
 				if record := controllerArg.State.Sessions.GetShared(id); record != nil && record.State.IsActive() {
-					conversationProjections.enqueue(tail.Materialized())
+					conversationProjections.enqueue(tail)
 				}
 			}
 		}
@@ -351,13 +351,13 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 							conversationProjections.forget(id)
 						} else if before := controllerArg.State.Sessions.GetShared(id); before == nil || !before.State.IsActive() {
 							if tail := published.Transcripts.GetShared(id); tail != nil {
-								conversationProjections.enqueue(tail.Materialized())
+								conversationProjections.enqueue(tail)
 							}
 						}
 					}
 					for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
 						if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
-							conversationProjections.enqueue(tail.Materialized())
+							conversationProjections.enqueue(tail)
 						} else {
 							conversationProjections.forget(id)
 						}
