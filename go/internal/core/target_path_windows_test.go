@@ -21,7 +21,7 @@ func TestWindowsTargetVolumeAndAbsolutenessMatchFilepath(t *testing.T) {
 			if want := filepath.VolumeName(path); volume != want {
 				t.Errorf("volume = %q, want %q", volume, want)
 			}
-			if got, want := IsAbsoluteForSSH(SshHostOsWindows, path), filepath.IsAbs(path); got != want {
+			if got, want := windowsPathIsAbsolute(path), filepath.IsAbs(path); got != want {
 				t.Errorf("absolute = %v, want %v", got, want)
 			}
 		})

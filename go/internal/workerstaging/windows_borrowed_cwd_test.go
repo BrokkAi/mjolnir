@@ -9,6 +9,9 @@ import (
 )
 
 func TestWindowsBorrowedChildUsesTargetPathRules(t *testing.T) {
+	if err := core.ValidateBareProjectPath(core.SshHostOsWindows, `\\server\share\repo`); err == nil {
+		t.Fatal("UNC path must not be accepted as an SSH project")
+	}
 	const sessionID = "0123456789abcdef0123456789abcdef"
 	project := `C:\work\repo`
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}, Workspace: "workspace/" + sessionID}

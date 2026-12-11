@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Restored existing SSH project-path validation and used native absoluteness for child-folder validation; review pending.
+
 - [ ] (2026-12-11) Windows child-path resolution shares the existing component walker and PathBuf rules across hosts. Native comparison, rooted and drive-relative fixtures, Linux tests, Windows vet and lint pass; existing project helpers retain their prior POSIX and drive-path behavior. Review and live child cleanup remain pending.
 
 - [ ] (2026-12-11) Target-path validation and joining recognize Windows UNC and verbatim absolute paths; parent and prefix operations are covered alongside reviewer cwd staging.
@@ -105,6 +107,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (user, 2026-12-11): retain the existing Windows SSH project-path acceptance rules; the child-folder fold uses the target-aware component join and the worker checks its own path with filepath.IsAbs. Windows network-path project support is tracked in #2046.
 
 - Decision (user, 2026-12-11): reuse the existing Windows component walker and PathBuf push for target-aware joins, with one cross-host Windows volume parser based on Go. Preserve textual `.` and `..`; spawn validation and staging share the resolver. Native Windows comparison protects the existing Windows-controller behavior, including drive-relative paths.
 

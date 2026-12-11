@@ -656,7 +656,7 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 			targetOS = core.SshHostOsWindows
 		}
 		parent := ""
-		if !core.IsAbsoluteForSSH(targetOS, args.WorkingDirectory) {
+		if !filepath.IsAbs(args.WorkingDirectory) {
 			directory, err := os.Getwd()
 			if err != nil {
 				return nil, false, fmt.Errorf("the parent's working directory is gone; pass an absolute working_directory: %w", err)

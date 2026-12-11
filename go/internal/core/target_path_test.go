@@ -97,7 +97,7 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 		{`\\?\C:\repo`, `\\?\C:\repo`},
 		{`\\?\UNC\server\share\repo`, `\\?\UNC\server\share\repo`},
 	} {
-		if !IsAbsoluteForSSH(SshHostOsWindows, tc.input) || JoinForSSH(SshHostOsWindows, `C:\parent`, tc.input) != tc.want {
+		if JoinForSSH(SshHostOsWindows, `C:\parent`, tc.input) != tc.want {
 			t.Errorf("absolute join failed for %q", tc.input)
 		}
 	}
