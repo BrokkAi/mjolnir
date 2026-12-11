@@ -357,11 +357,11 @@ export default function UsageView() {
           </section>
           {!!report.agent_usage?.length && <section className="rounded-lg border border-line bg-surface p-4">
             <h2 className="font-semibold">{t('Usage by Role')}</h2>
-            <table className="mt-3 w-full text-sm"><thead><tr className="text-left text-muted"><th>{t('Role / Model')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Est $')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Tokens')}</th><th /></tr></thead>
+            <div className="mt-3 overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-muted"><th>{t('Role / Model')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Est $')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Tokens')}</th><th /></tr></thead>
               <tbody>{report.agent_usage.map(role => <Fragment key={role.role}>
                 <tr className="border-t border-line"><th className="py-2 text-left">{roleLabels[role.role]?.() ?? role.role.replaceAll('_', ' ')}</th><td className="px-2 py-2 text-right tabular-nums">{costText(role.cost_usd_ticks, role.models.some(m => (m.unreported_turns ?? 0) > 0))}</td><td className="px-2 py-2 text-right tabular-nums">{tokenText(tokenSum(role.models, ['total_tokens']), counterPartial(role.models, ['total_tokens'], false))}</td><td /></tr>
                 {role.models.map((m, i) => <tr key={i} className="border-t border-line/40 text-muted"><th className="py-2 pl-6 text-left font-normal">{m.model ?? t('Unknown model')}</th><td className="px-2 py-2 text-right tabular-nums">{costText(m.cost_usd_ticks, (m.unreported_turns ?? 0) > 0)}</td><td className="px-2 py-2 text-right tabular-nums">{tokenText(tokenSum([m], ['total_tokens']), counterPartial([m], ['total_tokens'], false))}</td><td className="pl-3">{(m.unreported_turns ?? 0) > 0 && tn(m.unreported_turns ?? 0, '%d unreported', '%d unreported', m.unreported_turns ?? 0)}</td></tr>)}
-              </Fragment>)}</tbody></table>
+              </Fragment>)}</tbody></table></div>
           </section>}
         </>}
       </div>
