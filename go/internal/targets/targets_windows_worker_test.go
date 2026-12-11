@@ -3,7 +3,11 @@
 package targets
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -314,5 +318,144 @@ func TestUnavailableWorkerExitRecordDoesNotReadLocalFiles(t *testing.T) {
 	reader := WorkerExitRecordRead{}
 	if _, err := reader.Read(core.ProcessExecutor{}); err == nil {
 		t.Fatal("empty reader must report unavailable")
+	}
+}
+
+func (*windowsFallbackFixture) CheckLocalWindowsOwner(string) error {
+	return fmt.Errorf("unexpected local ownership check")
+}
+func (*windowsFallbackFixture) StopLocalWindowsOwner(string) error {
+	return fmt.Errorf("unexpected local owner stop")
+}
+
+func TestLocalWindowsControlPreservesFailure(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "hel.exe"), []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	for _, tc := range []struct {
+		name   string
+		output core.CommandOutput
+		err    error
+	}{
+		{"denied", core.CommandOutput{Status: 1, Stderr: []byte("access denied")}, nil},
+		{"cancelled", core.CommandOutput{Stderr: []byte("cancel detail")}, core.ErrOperationCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execute := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return tc.output, tc.err }}
+			command := ControlCommand{command: core.NewCommandSpec("worker", nil).WithPurpose("local control"), localWorker: &localWorkerControl{root: root}}
+			assert := func(err error) {
+				t.Helper()
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				if tc.err != nil && (!errors.Is(err, tc.err) || !strings.Contains(err.Error(), "cancel detail")) {
+					t.Fatalf("lost cancellation or stderr: %v", err)
+				}
+				if tc.err == nil && !strings.Contains(err.Error(), "access denied") {
+					t.Fatalf("lost stderr: %v", err)
+				}
+			}
+			_, err := RunControl(execute, &windowsFallbackFixture{}, locator, "session", command)
+			assert(err)
+			plan, err := NewWorkerControlPlan("local control", []ControlCommand{command}, locator, "session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = plan.Execute(execute, &windowsFallbackFixture{})
+			assert(err)
+		})
+	}
+}
+
+func TestLocalWindowsDestroyCancellationKeepsFiles(t *testing.T) {
+	for _, failure := range []error{core.ErrOperationCancelled, context.DeadlineExceeded} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "hel.exe")
+			if err := os.WriteFile(binary, []byte("worker"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, failure }}
+			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
+			_, err := cleanup.run(executor, &windowsFallbackFixture{})
+			if !errors.Is(err, failure) {
+				t.Fatalf("cancellation: %v", err)
+			}
+			if _, err := os.Stat(binary); err != nil {
+				t.Fatalf("destroy removed files: %v", err)
+			}
+		})
+	}
+}
+
+func TestLocalWindowsDestroyUnexpectedStopFailureKeepsFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		output core.CommandOutput
+		err    error
+	}{
+		{"executor failure", core.CommandOutput{}, errors.New("executor failed")},
+		{"unrelated path failure", core.CommandOutput{}, &os.PathError{Op: "open", Path: "unrelated", Err: os.ErrPermission}},
+		{"worker failed", core.CommandOutput{Status: 1, Stderr: []byte("worker stop failed")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "hel.exe")
+			if err := os.WriteFile(binary, []byte("worker"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return tc.output, tc.err }}
+			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
+			_, err := cleanup.run(executor, &windowsFallbackFixture{})
+			if err == nil {
+				t.Fatal("unexpectedly succeeded")
+			}
+			if tc.err != nil && !errors.Is(err, tc.err) {
+				t.Fatalf("lost executor error: %v", err)
+			}
+			if _, err := os.Stat(binary); err != nil {
+				t.Fatalf("destroy removed files: %v", err)
+			}
+		})
+	}
+}
+
+type localDrainFixture struct {
+	windowsFallbackFixture
+	stops   int
+	stopErr error
+}
+
+func (*localDrainFixture) CheckLocalWindowsOwner(string) error  { return nil }
+func (s *localDrainFixture) StopLocalWindowsOwner(string) error { s.stops++; return s.stopErr }
+
+func TestLocalWindowsDestroyDrainsRecordedJobBeforeRemoval(t *testing.T) {
+	for _, state := range []string{"missing", "running-control", "non-regular"} {
+		t.Run(state, func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "hel.exe")
+			switch state {
+			case "running-control":
+				if err := os.WriteFile(binary, []byte("worker"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "non-regular":
+				if err := os.Mkdir(binary, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fixture := &localDrainFixture{stopErr: errors.New("drain failed")}
+			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }}
+			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
+			_, err := cleanup.run(executor, fixture)
+			if fixture.stops != 1 || !errors.Is(err, fixture.stopErr) {
+				t.Fatalf("stops=%d error=%v", fixture.stops, err)
+			}
+			if _, err := os.Stat(root); err != nil {
+				t.Fatalf("destroy removed root after failed drain: %v", err)
+			}
+		})
 	}
 }

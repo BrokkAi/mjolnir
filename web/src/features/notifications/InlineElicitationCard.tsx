@@ -1,7 +1,7 @@
-// A live vanilla elicitation inside Priority: the same ElicitationHost the
-// conversation mounts above its composer, so drafts, validation and
-// submission stay single-owner. The daemon may publish the form on an
-// unmuted ancestor while a muted subagent holds the request
+// A live elicitation or permission card inside Priority → Decisions: the same
+// unified ElicitationCard the conversation mounts above its composer, so
+// drafts, validation and submission stay single-owner. The daemon may publish
+// the form on an unmuted ancestor while a muted subagent holds the request
 // (`notification_card.holder` / `form_holder`); answer against the holder.
 // A summary holder cannot answer yet — it shows the published card message
 // while its detail loads, then goes live.
@@ -9,9 +9,10 @@
 import { useEffect, useState } from 'react';
 import { isSummaryRow, type ElicitationRequest, type SessionRow, type ViewerSession } from '../../api/types';
 import { t, tf } from '../../l10n';
-import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
-import { parseReviewerQuestionId, useUiStore } from '../../stores/useUiStore';
-import { ElicitationHost } from '../elicitation/ElicitationHost';
+import { pruneElicitationSubmissionsForSessions, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { elicitationSubmissionKey, parseReviewerQuestionId, useUiStore } from '../../stores/useUiStore';
+import { ElicitationCard } from '../elicitation/ElicitationCard';
+import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
 import { elicitationTimestamp, openRouteFor, relativeTime } from './notificationsLogic';
 
 function messageOf(error: unknown): string {
@@ -127,14 +128,26 @@ export function InlineElicitationCard({
     };
   }, [attempt, fetchSessionId]);
 
+  const pendingSignature = (activeDetail?.pending_elicitations ?? []).map(request => request.id).join('\u001f');
+  useEffect(() => {
+    if (activeDetail) pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById, activeDetail);
+  }, [activeDetail?.id, pendingSignature]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const targetRow = parentMatch ? (reviewedParentRow ?? row) : (holderRow ?? row);
   const targetSessionId = parentMatch ? reviewedParentId : (holderRow ? holderId : row.id);
   const resume = openRouteFor(targetRow) === 'resume';
   // Keep ElicitationHost mounted for the same published request even while a
-  // background detail refresh runs, so typing focus and open mobile sheets are
+  // background detail refresh runs, so typing focus and drafts are
   // preserved. Only show the loading/retry state when the published request is
   // not yet present in detail.
-  const canAnswer = Boolean(activeDetail?.capabilities.open && activeRequest);
+  // An accepted answer leaves the form at once, as Conversation does, while the
+  // session update that drops the request is still on its way.
+  const answered = useUiStore(state =>
+    activeDetail && activeRequest
+      ? state.elicitationSubmissions[elicitationSubmissionKey(activeDetail.id, activeRequest.id)]?.status === 'answered'
+      : false,
+  );
+  const canAnswer = Boolean(activeDetail?.capabilities.open && activeRequest) && !answered;
   const publishedMessage =
     row.notification_card?.form?.message ||
     activeRequest?.message ||
@@ -151,17 +164,12 @@ export function InlineElicitationCard({
     }
   };
 
-  const button =
-    'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
+  const button = CARD_BUTTON_CLASS;
+  const meta = <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span> {now !== undefined && <span>{relativeTime(elicitationTimestamp(row), now)}</span>} <span>{resume ? t('Suspended — resume to answer') : targetRow.attention === 'working' ? t('● working') : t('Idle')}</span></>;
+  const extra = <button type="button" className={button} onClick={open}>{resume ? t('Resume') : t('Open Session ↗')}</button>;
+  if (activeDetail && activeRequest && canAnswer) return <ElicitationCard key={elicitationSubmissionKey(activeDetail.id, activeRequest.id)} data-testid={`elicitation-card-${row.id}`} session={activeDetail} request={activeRequest} pendingIndex={0} pendingTotal={1} variant="inline" active={active} autoFocus={false} headerMeta={meta} footerExtra={extra} onSubmitted={() => {}} />;
 
-  const body = activeDetail && activeRequest && canAnswer ? (
-    <ElicitationHost
-      session={activeDetail}
-      autoOpenPhone={false}
-      autoFocusInline={false}
-      requestId={activeRequest.id}
-    />
-  ) : needsDetail ? (
+  const body = needsDetail ? (
     <div className="min-w-0">
       {publishedMessage && (
         <p className="line-clamp-2 min-w-0 break-words text-[13px] text-fg">{publishedMessage}</p>
@@ -195,7 +203,9 @@ export function InlineElicitationCard({
         </p>
       )}
       <p className="mt-1 text-[13px] text-muted">
-        {activeRequest
+        {answered
+          ? t('Answer sent.')
+          : activeRequest
           ? resume
             ? t('Resume the session to answer.')
             : t('This session cannot be answered here.')
@@ -204,39 +214,8 @@ export function InlineElicitationCard({
     </div>
   );
 
-  const content = (
-    <>
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-        <span className="rounded-full border border-accent/50 px-2 py-1 font-semibold text-accent">
-          {t('Elicitation')}
-        </span>
-        {workspaceName && <span>{workspaceName}</span>}
-        <span>{row.title || row.id}</span>
-        {now !== undefined && <span>{relativeTime(elicitationTimestamp(row), now)}</span>}
-        <span>
-          {resume
-            ? t('Suspended — resume to answer')
-            : targetRow.attention === 'working'
-              ? t('● working')
-              : t('Idle')}
-        </span>
-      </div>
-      <div className="mt-3 min-w-0">{body}</div>
-      <div className="mt-3 flex gap-2">
-        <button type="button" className={button} onClick={open}>
-          {resume ? t('Resume') : t('Open Session ↗')}
-        </button>
-      </div>
-    </>
-  );
-
-  return (
-    <article
-      tabIndex={0}
-      data-testid={`elicitation-card-${row.id}`}
-      className={`min-w-0 rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'}`}
-    >
-      {content}
-    </article>
-  );
+  return <ActionCardShell active={active} data-testid={`elicitation-card-${row.id}`}>
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted"><ActionCardBadge tone={activeRequest?.tool_permission ? 'warn' : 'accent'}>{activeRequest?.tool_permission ? t('Permission') : t('Question')}</ActionCardBadge>{meta}</div>
+    <div className="mt-3 min-w-0">{body}</div><div className="mt-3">{extra}</div>
+  </ActionCardShell>;
 }

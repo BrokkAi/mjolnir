@@ -40,6 +40,17 @@ afterEach(() => {
 });
 
 describe('ConversationView', () => {
+  it.each([true, false])('mounts the request above the composer on desktop=%s', async desktop => {
+    vi.stubGlobal('matchMedia', vi.fn().mockImplementation((query: string) => ({ matches: desktop && query.includes('min-width: 640px'), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn() })));
+    const row = liveRow('s1', { pending_elicitations: [{ id: 'q1', message: 'Choose now', fields: [{ id: 'answer', title: 'Answer', kind: 'text', required: false }] }] });
+    useSessionStore.getState().applySnapshot(snapshot([row]));
+    mockFetch({ '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }) });
+    render(<ConversationView sessionId="s1" />);
+    const card = screen.getByTestId('elicitation-inline-card');
+    expect(card.compareDocumentPosition(screen.getByTestId('composer')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card).toHaveTextContent('Choose now');
+  });
+
   it('keeps historical sub-agents accessible and badges only working children', () => {
     mockFetch({ '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }) });
     const row = liveRow('s1', { subagent_session_ids: ['c1'] });
