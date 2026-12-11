@@ -541,6 +541,22 @@ func TestWindowsRecoveryUploadDoesNotHoldAdmission(t *testing.T) {
 	}
 }
 
+func TestWindowsRecoveryFullStorageSkipsPublication(t *testing.T) {
+	const host = "windows-full-recovery-host"
+	target := core.TargetLocatorSshBare{Host: host, Workspace: `workspace\test`}
+	paths := core.SessionStoragePathsOf(target, "", nil)
+	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+	var probes atomic.Int32
+	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		return liveWindowsRecoveryExecutor{executor, "dead", &probes}
+	})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindStorageFull || probes.Load() != 1 {
+		t.Fatalf("outcome=%+v probes=%d err=%v", outcome, probes.Load(), err)
+	}
+}
+
 type refusedRecoverySwapExecutor struct {
 	core.ProcessExecutor
 	image, pin string

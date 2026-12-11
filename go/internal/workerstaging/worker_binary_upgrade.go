@@ -212,7 +212,18 @@ func (p *PreparedWorkerBinary) Close() {
 // image's worker and a host copy never share bytes, so the digest gate below
 // would otherwise copy a host worker over a current one.
 func PrepareRecoveryWorkerBinary(executor core.CommandExecutor, refresh *sessiontypes.DeferredWorkerBinaryRefresh) (*PreparedWorkerBinary, error) {
-	worker, err := WorkerInstallForTarget(&refresh.Locator, executor)
+	var worker WorkerInstall
+	var err error
+	if WindowsHost(&refresh.Locator) != nil {
+		var source string
+		source, err = WindowsWorkerSourceIfAvailable(executor, &refresh.Locator)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrWindowsWorkerNeedsPreparation, err)
+		}
+		worker = WorkerInstallHost{Path: source}
+	} else {
+		worker, err = WorkerInstallForTarget(&refresh.Locator, executor)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +238,7 @@ func PrepareRecoveryWorkerBinary(executor core.CommandExecutor, refresh *session
 	if targets.InstalledDigestMatches(executor, &refresh.InstalledDigest, expected) {
 		return nil, nil
 	}
-	return StageWorkerBinaryForUpgrade(executor, &refresh.Locator, refresh.SessionID, worker)
+	return stageWorkerBinaryForUpgrade(executor, &refresh.Locator, refresh.SessionID, worker, WindowsHost(&refresh.Locator) == nil)
 }
 
 // FileSize is the bytes a local file will take on the target.
@@ -240,6 +251,10 @@ func FileSize(path string) (uint64, error) {
 }
 
 func StageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall) (*PreparedWorkerBinary, error) {
+	return stageWorkerBinaryForUpgrade(executor, locator, sessionID, worker, true)
+}
+
+func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, allowUpload bool) (*PreparedWorkerBinary, error) {
 	id, err := core.NewCommandID("upgrade-stage")
 	if err != nil {
 		return nil, err
@@ -294,7 +309,7 @@ func StageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 			prepared.Close()
 			return nil, err
 		}
-		err = installWindowsWorkerBinary(executor, ssh, locator, sessionID, source, stagedPath, windowsStagingSweep{root: root, live: liveStagingNames(sessionID)})
+		err = installWindowsWorkerBinaryMode(executor, ssh, locator, sessionID, source, stagedPath, allowUpload, windowsStagingSweep{root: root, live: liveStagingNames(sessionID)})
 		guard.Release()
 		if err != nil {
 			prepared.Close()

@@ -50,6 +50,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - Decision: each failed-exit-read path follows its existing POSIX behavior on both platforms: relay recovery reports the error and retries, while failed unpark logs it and rolls a dead worker back to parked. Windows prepares its unpark evidence build after the wake intent is durable and outside daemon admission. Prepared recovery staging is closed on every outcome and its registration is released when Windows promotion consumes the pin.
   Date/Author: 2026-12-10, parent after round 13 review.
 
+- Decision: recovery checks measured storage before publishing and stages only from a published Windows entry while holding its permit. A missing entry releases admission and permit, prepares once, then retries; a second miss fails for the next scheduled recovery. Other existing cross-platform permit-held staging paths are tracked by #1991.
+  Date/Author: 2026-12-10, parent after round 14 review.
+
 - Decision: accept that a missing Windows root executable may leave ownership unknown for the lifetime of the daemon when its pinned build cannot be read; restarting the daemon recaptures its sources, and destroying the session is also available. The repeated source resolution is tracked by #1988, and the runner's retry after a lost SSH reply by #1987. Runner invocations use an explicit dispatch mode that emits start and exit markers for every operation; ordinary controls remain unchanged.
   Date/Author: 2026-12-10, repository owner after round 12 review.
 

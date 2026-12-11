@@ -216,6 +216,19 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 	// recovery admission or the session's worker permit. Cancellation stops
 	// this preparation when the recovery caller goes away.
 	return relayBlocking(ctx, "worker recovery task failed", func() (WorkerRecoveryOutcome, error) {
+		prepare := func(executor core.CommandExecutor) (WorkerRecoveryOutcome, bool, error) {
+			if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
+				return full, true, nil
+			}
+			source, err := workerstaging.WorkerBinaryFor(plan.WindowsProbeLocator, executor)
+			if err == nil {
+				_, err = workerstaging.NewWindowsStoreRunner(executor, plan.WindowsProbeLocator, source)
+				if err == nil {
+					plan.WindowsProbeSource = source
+				}
+			}
+			return WorkerRecoveryOutcome{}, false, err
+		}
 		if plan.WindowsProbeLocator != nil {
 			cancelled := new(atomic.Bool)
 			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
@@ -226,13 +239,12 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			output, err := workerstaging.ProbeWorkerLiveness(probeExecutor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot)
 			probeFailed := err != nil
 			if probeFailed || strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead" {
-				var source string
-				source, err = workerstaging.WorkerBinaryFor(plan.WindowsProbeLocator, executor)
-				if err == nil {
-					_, err = workerstaging.NewWindowsStoreRunner(executor, plan.WindowsProbeLocator, source)
-					if err == nil {
-						plan.WindowsProbeSource = source
-					}
+				var outcome WorkerRecoveryOutcome
+				var blocked bool
+				outcome, blocked, err = prepare(executor)
+				if blocked {
+					stop()
+					return outcome, nil
 				}
 			}
 			stop()
@@ -246,27 +258,47 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery observation: %w", err)
 			}
 		}
-		var attempt *core.RecoveryAttempt
-		if sessionID != nil {
-			started, refusal := gate.TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
-			if refusal != nil {
-				slog.Debug("relay recovery deferred", "session_id", *sessionID, "holders", refusal.Holders)
-				return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: refusal}, nil
+		for round := 0; ; round++ {
+			outcome, err := func() (WorkerRecoveryOutcome, error) {
+				var attempt *core.RecoveryAttempt
+				if sessionID != nil {
+					started, refusal := gate.TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
+					if refusal != nil {
+						slog.Debug("relay recovery deferred", "session_id", *sessionID, "holders", refusal.Holders)
+						return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: refusal}, nil
+					}
+					attempt = started
+				}
+				work := context.WithoutCancel(ctx)
+				cancelled := new(atomic.Bool)
+				var admission *core.SessionAdmission
+				if attempt != nil {
+					defer attempt.Release()
+					cancelled = attempt.Cancellation()
+					held := attempt.Admission()
+					defer held.Release()
+					admission = &held
+				}
+				executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout)
+				return RecoverWorkerAdmitted(work, plan, restartUnresponsive, sessionID, admission, wrap(executor))
+			}()
+			if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || plan.WindowsProbeLocator == nil || round != 0 {
+				return outcome, err
 			}
-			attempt = started
+			cancelled := new(atomic.Bool)
+			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
+			full, blocked, prepareErr := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)))
+			stop()
+			if err := ctx.Err(); err != nil {
+				return WorkerRecoveryOutcome{}, err
+			}
+			if blocked {
+				return full, nil
+			}
+			if prepareErr != nil {
+				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery worker: %w", prepareErr)
+			}
 		}
-		work := context.WithoutCancel(ctx)
-		cancelled := new(atomic.Bool)
-		var admission *core.SessionAdmission
-		if attempt != nil {
-			defer attempt.Release()
-			cancelled = attempt.Cancellation()
-			held := attempt.Admission()
-			defer held.Release()
-			admission = &held
-		}
-		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout)
-		return RecoverWorkerAdmitted(work, plan, restartUnresponsive, sessionID, admission, wrap(executor))
 	})
 }
 
@@ -485,11 +517,6 @@ func restartOwnedWorker(ctx context.Context, plan *sessiontypes.WorkerRecoveryPl
 		if err := owner.VerifyTarget(plan.SourceTarget); err != nil {
 			return err
 		}
-		if provedDead {
-			if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
-				return err
-			}
-		}
 	}
 	var deferred *sessiontypes.DeferredWorkerBinaryRefresh
 	if refresh, ok := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred); ok {
@@ -513,6 +540,11 @@ func restartOwnedWorker(ctx context.Context, plan *sessiontypes.WorkerRecoveryPl
 	}
 	defer swap.Release()
 	if owner != nil {
+		if provedDead {
+			if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
+				return err
+			}
+		}
 		if err := owner.BeginRestart(ctx, plan.SourceTarget, ""); err != nil {
 			return err
 		}

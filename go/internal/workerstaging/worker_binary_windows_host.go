@@ -11,6 +11,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -80,6 +81,13 @@ type windowsStagingSweep struct {
 }
 
 func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination string, sweep ...windowsStagingSweep) error {
+	return installWindowsWorkerBinaryMode(executor, ssh, locator, sessionID, source, destination, true, sweep...)
+}
+
+// ErrWindowsWorkerNeedsPreparation means publication must run without a permit.
+var ErrWindowsWorkerNeedsPreparation = errors.New("Windows worker build needs preparation")
+
+func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination string, allowUpload bool, sweep ...windowsStagingSweep) error {
 	digest, err := core.WorkerExecutableDigest(source)
 	if err != nil {
 		return err
@@ -144,6 +152,9 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 		}
 	}
 
+	if !allowUpload {
+		return ErrWindowsWorkerNeedsPreparation
+	}
 	id, err := core.NewCommandID("worker-store")
 	if err != nil {
 		return err
