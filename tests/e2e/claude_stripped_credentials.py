@@ -318,6 +318,11 @@ def stop_windows_process_tree(child):
     if not kernel.TerminateJobObject(job, 1):
         raise ctypes.WinError(ctypes.get_last_error())
     child.process.wait(timeout=10)
+    deadline = time.monotonic() + 10
+    while windows_job_active(job):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("terminated Windows job still has running processes")
+        time.sleep(0.05)
     if not kernel.CloseHandle(job):
         raise ctypes.WinError(ctypes.get_last_error())
     child.job = None
@@ -400,6 +405,9 @@ class Jsonl:
                 os.killpg(self.process.pid, signal.SIGKILL)
                 self.process.wait()
             raise AssertionError("child process tree did not exit after stdin closed") from error
+        if self.process.returncode != 0:
+            raise AssertionError(f"child failed during normal shutdown: exit status {self.process.returncode}; "
+                                 f"stderr: {''.join(self.stderr)[-800:]}")
         if os.name == "nt":
             kernel, job = self.job
             if not kernel.CloseHandle(job):
@@ -462,8 +470,14 @@ def with_home(body):
     try:
         body(Lab(), home)
     finally:
-        terminate_children()
-        shutil.rmtree(home, ignore_errors=True)
+        try:
+            terminate_children()
+        except Exception as error:
+            raise RuntimeError(f"could not stop test processes; test home retained at {home}") from error
+        try:
+            shutil.rmtree(home)
+        except OSError as error:
+            raise RuntimeError(f"could not remove test home {home}: {error}") from error
 
 
 def refresh_window(claude):

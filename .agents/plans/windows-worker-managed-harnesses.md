@@ -14,6 +14,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M5 round 3: only a zero-status normal shutdown counts; Windows failure cleanup waits until its job is empty and reports any test home it cannot remove. Native timeout fixture, pinned Windows check and Linux check pass.
+
 - [x] (2026-12-11) M5 review: CLI and bridge exit normally after stdin closes before refresh and credential assertions; the positive control follows the same shutdown. Native Windows and Linux checks pass.
 
 - [x] (2026-12-11) Milestone 5: the stripped-credentials check passes against pinned managed Claude and its ACP bridge on minastirith and on Linux, including its refresh-token positive control.
