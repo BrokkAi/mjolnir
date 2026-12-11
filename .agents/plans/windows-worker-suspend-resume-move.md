@@ -15,8 +15,9 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/4f6d9df8b86e711e8d817cf586085b72/recon.md`, not checked in); cross-OS follow-up filed as #1957; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
 - [x] (2026-12-11) Milestone 1: capture and real-worker live-sync tests ported and passed natively on Windows; SQLite and large-append tests passed.
-- [ ] Milestone 2: Go raw-record and owned-root cleanups use the read-only host-store runner; native Windows cleanup tests cover long paths, read-only and absent files, stop-before-remove, sharing retries and runner markers. The live SSH destroy with a non-ASCII linked common directory remains pending managed-harness Milestone 2. Checkpoint export refusal removed and raw launch baseline enabled, with Windows cleanup. Live mirror and delta checks remain pending managed-harness Milestone 2 on `master`. Suspend preflight remains guarded until Milestone 3.
-- [ ] Milestone 3: live checks pending managed-harness Milestone 2; suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
+- [ ] Milestone 2: Go raw-record and owned-root cleanups use the read-only host-store runner; native Windows cleanup tests cover long paths, read-only and absent files, stop-before-remove, sharing retries and runner markers. Managed-harness Milestone 2 is on master; the live SSH destroy, mirror and delta checks remain pending. Suspend preflight remains guarded until Milestone 3.
+- [ ] Round-10 fixes: confirmed loss distinguishes a borrowed child's matching remote failure from other-host and database failures; retry and startup replay prepare the prospective Windows destination and detect a repointed template before reservation. Review pending.
+- [ ] Milestone 3: suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
 
 
 ## Surprises & Discoveries
@@ -34,6 +35,12 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 
 ## Decision Log
+
+- Decision: a confirmed lost placement permits best-effort destroy to report that placement's remote cleanup failure as a warning, including a missing pinned helper. Other placements, unconfirmed loss, cancellation and local database failures retain the session. Retry Launch and interrupted-create replay prepare the recorded retirement hosts and prospective owned Windows destination before admission. A changed destination is prepared again and the checked controller configuration is carried into provisioning; failure to prepare the destination stops the attempt before reservation. After retiring the old owned placement, `controller_provisioning.go` replaces its recorded Windows SSH connection with the selected destination and clears the old host's tool-cache placement; its other access settings still pass the existing comparison.
+  Date/Author: 2026-12-11, user and parent after round-9 review.
+
+- Decision: tag the two remote errors returned by the tools-owned `stopWorkersInEnvironments` with their environment and worker, preserving messages and causes, so a borrowed child's destroy can identify the matching lost placement. Other-host and database failures still propagate.
+  Date/Author: 2026-12-11, parent ownership ruling.
 
 - Decision: all phone actions check accepted cancellation before dispatch, including the early Destroy, Move, Resume and Suspend branches. An acknowledged Destroy cancelled before dispatch leaves the session and its files intact. The cross-platform regression is in the new `phone_action_cancellation_test.go`.
   Date/Author: 2026-12-11, parent after round-8 review.
@@ -210,6 +217,8 @@ Live tests use only the isolated instance and scratch directories under `%TEMP%`
 - Windows raw launch cleanup: a Go worker subcommand resolves Git common directory from bytes and removes the record with Go file operations. Native tests cover a long record path, non-ASCII common directory and a locked record. The Windows native owned-root and runner-marker tests pass on minastirith; live destroy over SSH remains pending. Startup recovery tests exercise a missing helper with a blocked fake-SSH upload, cleanup after startup, durable retry after handoff, and suspension refusing before any host command.
 
 - On minastirith, an aged, unlinked store entry survives actual store collection after preparation and runs the owned-root cleanup. A daemon-level destroy regression drives collection between preparation and cleanup and confirms the session is removed.
+
+- Round-10 native tests passed for raw and owned-root cleanup, sharing failures, store preparation and lost-placement destroy. The create-recovery regressions exercise absent and old recorded targets, a configured independent child, and destination changes after preparation for both Retry Launch and startup replay; each failure after reservation removes the prepared destination's owned roots.
 
 - Native Windows tests and daemon inventory tests exercise recorded SSH placements after a target template is repointed or removed, for Windows and POSIX. A missing startup pin leaves a Windows session in Error with restart guidance; a cancelled phone create stops a blocked worker upload.
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -13,6 +14,125 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+// windowsCreateHosts includes both the old placements to retire and the
+// destination that a recovering owned create will reserve.
+type windowsCreateHostInventory struct {
+	recorded    []core.TargetsTargetLocator
+	prospective *core.TargetsTargetLocator
+}
+
+func windowsCreateHosts(ctx context.Context, sessionID string) (windowsCreateHostInventory, error) {
+	recorded, err := windowsCleanupHosts(ctx, sessionID)
+	if err != nil {
+		return windowsCreateHostInventory{}, err
+	}
+	prospective, err := blocking(ctx, func() (*core.TargetsTargetLocator, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		return windowsCreateDestination(&loaded, sessionID), nil
+	})
+	if err != nil {
+		return windowsCreateHostInventory{}, err
+	}
+	return windowsCreateHostInventory{recorded: recorded, prospective: prospective}, nil
+}
+
+func windowsCreateDestination(loaded *controller.Controller, sessionID string) *core.TargetsTargetLocator {
+	session := loaded.State.Sessions.GetShared(sessionID)
+	owns, known := loaded.State.OwnsEnvironment(sessionID)
+	if session == nil || !known || !owns {
+		return nil
+	}
+	template, ok := loaded.Config.Targets[session.TargetTemplateID].(core.TargetTemplateSshBare)
+	if !ok || template.SSH.Os != core.SshHostOsWindows {
+		return nil
+	}
+	ssh := core.SshTargetFromSshConnection(&template.SSH)
+	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
+}
+
+func (h windowsCreateHostInventory) empty() bool {
+	return len(h.recorded) == 0 && h.prospective == nil
+}
+
+func prepareWindowsCreateHosts(ctx context.Context, hosts windowsCreateHostInventory, control *LifecycleControl) error {
+	executor := control.executor().WithCancellation(ctx)
+	recorded := make([]core.TargetsTargetLocator, 0, len(hosts.recorded))
+	for _, host := range hosts.recorded {
+		if hosts.prospective == nil || !reflect.DeepEqual(host.SSH, hosts.prospective.SSH) {
+			recorded = append(recorded, host)
+		}
+	}
+	if err := prepareWindowsCleanupHostsUsing(ctx, recorded, executor); err != nil {
+		return err
+	}
+	if executor.CancellationRequested() {
+		return errors.New("operation cancelled while preparing Windows cleanup")
+	}
+	if hosts.prospective != nil {
+		result, err := core.SpawnBlockingIn(ctx, func() error {
+			return workerstaging.PrepareWindowsCleanupWorker(executor, hosts.prospective)
+		}).Join(ctx)
+		if err != nil {
+			return err
+		}
+		if result != nil {
+			return fmt.Errorf("prepare Windows launch destination: %w", result)
+		}
+	}
+	if executor.CancellationRequested() {
+		return errors.New("operation cancelled while preparing Windows launch")
+	}
+	return nil
+}
+
+func sameWindowsCreateDestination(a, b windowsCreateHostInventory) bool {
+	return reflect.DeepEqual(a.prospective, b.prospective)
+}
+
+func prepareRecoveringCreateHosts(ctx context.Context, sessionID string, hosts windowsCreateHostInventory, control *LifecycleControl) (windowsCreateHostInventory, error) {
+	for {
+		prepareErr := prepareWindowsCreateHosts(ctx, hosts, control)
+		if ctx.Err() != nil {
+			return hosts, ctx.Err()
+		}
+		if control.executor().CancellationRequested() {
+			return hosts, errors.New("operation cancelled while preparing Windows launch")
+		}
+		current, err := windowsCreateHosts(ctx, sessionID)
+		if err != nil {
+			return hosts, err
+		}
+		if sameWindowsCreateDestination(hosts, current) {
+			if prepareErr == nil && core.TestHooksEnabled() {
+				if err := core.ReachTestHook("windows_create_prepared"); err != nil {
+					return hosts, err
+				}
+			}
+			return hosts, prepareErr
+		}
+		hosts = current
+	}
+}
+
+var errWindowsCreateDestinationChanged = errors.New("Windows launch destination changed during preparation")
+
+// The checked controller is also the one used to provision, so a later
+// configuration reload cannot silently send the create to an unprepared host.
+func loadPreparedCreateController(ctx context.Context, sessionID string, hosts windowsCreateHostInventory) (*controller.Controller, error) {
+	loaded, err := blocking(ctx, controller.ControllerLoad)
+	if err != nil {
+		return nil, err
+	}
+	current := windowsCreateHostInventory{prospective: windowsCreateDestination(&loaded, sessionID)}
+	if !sameWindowsCreateDestination(hosts, current) {
+		return nil, errWindowsCreateDestinationChanged
+	}
+	return &loaded, nil
+}
 
 // prepareWindowsCleanupTree inventories hosts under short database admission,
 // then probes and publishes outside admission and worker permits.
@@ -101,14 +221,6 @@ func prepareWindowsCleanupTree(ctx context.Context, sessionID string) error {
 		return err
 	}
 	return prepareWindowsCleanupHosts(ctx, locators)
-}
-
-func prepareWindowsCleanupTreeControlled(ctx context.Context, sessionID string, control *LifecycleControl) error {
-	locators, err := windowsCleanupHosts(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	return prepareWindowsCleanupHostsControlled(ctx, locators, control)
 }
 
 func prepareWindowsCleanupHostsControlled(ctx context.Context, locators []core.TargetsTargetLocator, control *LifecycleControl) error {

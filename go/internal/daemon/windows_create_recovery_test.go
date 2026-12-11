@@ -1,0 +1,260 @@
+//go:build !windows
+
+package daemon
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.T) {
+	for _, replay := range []bool{false, true} {
+		for _, oldHost := range []bool{false, true} {
+			for _, repointed := range []bool{false, true} {
+				name := "retry"
+				if replay {
+					name = "startup"
+				}
+				if oldHost {
+					name += "-old-host"
+				} else {
+					name += "-no-old-host"
+				}
+				if repointed {
+					name += "-repointed"
+				}
+				t.Run(name, func(t *testing.T) {
+					if !isolatedTestStore(t, daemonTestsModule) {
+						return
+					}
+					root := t.TempDir()
+					defer func() {
+						if t.Failed() {
+							commands, _ := os.ReadFile(filepath.Join(root, "commands"))
+							t.Logf("SSH commands:\n%s", commands)
+						}
+					}()
+					bin := filepath.Join(root, "bin")
+					if err := os.MkdirAll(bin, 0700); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("MJ_TEST_CREATE_HOSTS", root)
+					t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+					if repointed {
+						core.EnableTestHooks()
+						t.Setenv("MJ_CHAOS_ISOLATED", "1")
+						t.Setenv("MJ_TEST_HOOK", "windows_create_prepared")
+						t.Setenv("MJ_TEST_HOOK_DIR", root)
+					}
+					script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in *old.test*) host=old;; *new.test*) host=new;; *next.test*) host=next;; *child.test*) host=child;; *) host=other;; esac
+printf '%s %s\n' "$host" "$*" >> "$MJ_TEST_CREATE_HOSTS/commands"
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *tar.exe*) cat >/dev/null; printf '%s\n' "$host" >> "$MJ_TEST_CREATE_HOSTS/uploads"; while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow" ]; do sleep 0.01; done; exit 0;;
+ *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-$host"; exit 0;;
+ *--hel-run*)
+   [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || exit 1
+   printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2
+   case "$*" in *windows-cleanup*) printf '%s\n' "$host" >> "$MJ_TEST_CREATE_HOSTS/cleanups";; *missing-control*) printf 'missing\n';; esac
+   exit 0;;
+ *) exit 0;;
+esac
+`
+					if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+						t.Fatal(err)
+					}
+					source := filepath.Join(root, "hel.exe")
+					if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+						t.Fatal(err)
+					}
+					workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+						{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+					}})
+					config := core.DefaultConfig()
+					config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+					config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "new.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+					config.Targets["childwin"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "child.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+					remote := "https://example.test/project.git"
+					config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: &remote, Destination: "app"}}}
+					if err := config.Save(); err != nil {
+						t.Fatal(err)
+					}
+					workspace, err := store.CreateWorkspace("Windows create recovery")
+					if err != nil {
+						t.Fatal(err)
+					}
+					session := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateProvisioning)
+					session.TargetTemplateID = "winbox"
+					newTarget := config.Targets["winbox"]
+					runtime := core.TargetRuntimeSettingsFromTemplate(newTarget)
+					session.TargetRuntime = &runtime
+					if oldHost {
+						session.Target = core.TargetLocatorSshBare{Host: "old.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+						old := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old.test", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces"}
+						runtime := core.TargetRuntimeSettingsFromTemplate(old)
+						session.TargetRuntime = &runtime
+					}
+					if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+						t.Fatal(err)
+					}
+					child := runtimeTestSession("22222222222222222222222222222222", workspace.ID, core.SessionStateRunning)
+					child.TargetTemplateID = "childwin"
+					child.Target = core.TargetLocatorSshBare{Host: "child.test", Workspace: `.local\share\hel\workspaces\` + child.ID}
+					childRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["childwin"])
+					child.TargetRuntime = &childRuntime
+					resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, session.ID), true)
+					if !replay {
+						session.State = core.SessionStateStartupCleanup
+						if err := store.SaveLifecycleSession(&session); err != nil {
+							t.Fatal(err)
+						}
+					}
+					intents, err := store.LoadSessionCreateIntents()
+					if err != nil || (replay && len(intents) != 1) || (!replay && len(intents) != 0) {
+						t.Fatalf("intents=%+v err=%v", intents, err)
+					}
+					state := testRuntimeStateLoadingTheStore(t)
+					ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+					defer cancel()
+					retryDone := make(chan error, 1)
+					var startup *core.UpgradeWork
+					if replay {
+						startup, err = core.UpgradeStartupRecovery()
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer startup.Release()
+						if _, err := state.recoverCreatesUsing(ctx, ctx, intents, state.startCreateLifecycle); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := os.Stat(filepath.Join(root, "uploads")); !os.IsNotExist(err) {
+							t.Fatalf("startup waited for publication: %v", err)
+						}
+						startup.Release()
+					} else {
+						go func() {
+							started, err := state.startResumeSession(ctx, resumeRequest(session.ID, workspace.ID, "codex", "winbox"), NewLifecycleControl())
+							if err == nil {
+								_, err = waitStartedLifecycle(ctx, started)
+							}
+							retryDone <- err
+						}()
+					}
+					pollDaemonTest(t, daemonTestWait, "Windows upload started", func() bool {
+						_, err := os.Stat(filepath.Join(root, "uploads"))
+						return err == nil
+					})
+					if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
+						t.Fatalf("publication held admission: %v", labels)
+					}
+					if err := os.WriteFile(filepath.Join(root, "allow"), nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+					expectedHost := "new"
+					if repointed {
+						pollDaemonTest(t, 10*time.Second, "prepared destination", func() bool {
+							_, err := os.Stat(filepath.Join(root, "windows_create_prepared.reached"))
+							return err == nil
+						})
+						config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "next.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+						if err := config.Save(); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(root, "windows_create_prepared.continue"), nil, 0600); err != nil {
+							t.Fatal(err)
+						}
+						expectedHost = "next"
+					}
+					pollDaemonTest(t, 10*time.Second, "reserved Windows destination cleaned up", func() bool {
+						data, _ := os.ReadFile(filepath.Join(root, "cleanups"))
+						return strings.Contains(string(data), expectedHost+"\n")
+					})
+					data, err := os.ReadFile(filepath.Join(root, "uploads"))
+					if err != nil || !strings.Contains(string(data), expectedHost+"\n") {
+						t.Fatalf("destination was not prepared: %q, %v", data, err)
+					}
+					if !replay {
+						select {
+						case err := <-retryDone:
+							if err == nil || !strings.Contains(err.Error(), "managed clone is not supported on a Windows target") {
+								t.Fatalf("retry result = %v", err)
+							}
+						case <-ctx.Done():
+							t.Fatal("retry did not finish after cleanup")
+						}
+					}
+					if err := state.ForceDestroySession(ctx, child.ID, controller.BranchDispositionKeep); err != nil {
+						t.Fatalf("unrelated configured child could not be recovered: %v", err)
+					}
+					remaining, err := store.LoadSessionRecord(child.ID)
+					if err != nil || remaining != nil {
+						t.Fatalf("child after destroy = %+v, %v", remaining, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "ssh-called")
+	t.Setenv("MJ_TEST_RETRY_SSH", marker)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ssh := "#!/bin/sh\nprintf called > \"$MJ_TEST_RETRY_SSH\"\nprintf 'MJOLNIR-SSH-SESSION-STARTED\\nAMD64\\n'\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(ssh), 0700); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}})
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "new.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Windows retry validation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateStartupCleanup)
+	session.TargetTemplateID = "winbox"
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	request := resumeRequest(session.ID, workspace.ID, "codex", "different")
+	if _, err := state.startResumeSession(t.Context(), request, NewLifecycleControl()); err == nil || !strings.Contains(err.Error(), "stored launch request") {
+		t.Fatalf("changed request: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("invalid retry contacted host: %v", err)
+	}
+	request.TargetTemplateID = "winbox"
+	if _, err := state.startResumeSession(t.Context(), request, NewLifecycleControl()); err == nil || !strings.Contains(err.Error(), "startup") {
+		t.Fatalf("missing pinned worker: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("valid retry did not inspect destination: %v", err)
+	}
+	current, err := store.LoadSessionRecord(session.ID)
+	if err != nil || current == nil || current.State != core.SessionStateStartupCleanup || current.Target != nil {
+		t.Fatalf("retry reserved despite failed preparation: %+v, %v", current, err)
+	}
+}

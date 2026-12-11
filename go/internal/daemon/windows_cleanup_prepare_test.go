@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -18,6 +20,73 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+func TestWindowsCreateInventoryIncludesProspectiveOwnedHost(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Windows create destinations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "new.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, hasOldHost := range []bool{false, true} {
+		id := "create-without-old-host"
+		if hasOldHost {
+			id = "create-with-old-host"
+		}
+		session := runtimeTestSession(id, workspace.ID, core.SessionStateProvisioning)
+		session.TargetTemplateID = "winbox"
+		if hasOldHost {
+			session.Target = core.TargetLocatorSshBare{Host: "old.test", Workspace: `.local\share\hel\workspaces\` + id}
+			old := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old.test", Os: core.SshHostOsWindows}}
+			runtime := core.TargetRuntimeSettingsFromTemplate(old)
+			session.TargetRuntime = &runtime
+		}
+		if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		hosts, err := windowsCreateHosts(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hosts.prospective == nil || hosts.prospective.SSH.Destination != "new.test" {
+			t.Fatalf("old=%v: prospective=%+v", hasOldHost, hosts.prospective)
+		}
+		if hasOldHost && (len(hosts.recorded) != 1 || hosts.recorded[0].SSH.Destination != "old.test") {
+			t.Fatalf("recorded hosts=%+v", hosts.recorded)
+		}
+		if !hasOldHost && len(hosts.recorded) != 0 {
+			t.Fatalf("unexpected recorded hosts=%+v", hosts.recorded)
+		}
+		if _, err := loadPreparedCreateController(t.Context(), id, hosts); err != nil {
+			t.Fatalf("prepared host rejected: %v", err)
+		}
+		config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "repointed.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+		if err := config.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadPreparedCreateController(t.Context(), id, hosts); !errors.Is(err, errWindowsCreateDestinationChanged) {
+			t.Fatalf("repointed host: %v", err)
+		}
+		config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "new.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+		if err := config.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFailedLaunchRequestValidationPrecedesPreparation(t *testing.T) {
+	record := core.SessionRecord{WorkspaceID: "workspace", LastProfile: "profile", TargetTemplateID: "target"}
+	request := client.ResumeSessionRequest{WorkspaceID: "workspace", ProfileID: "profile", TargetTemplateID: "different"}
+	if err := validateFailedLaunchRequest(request, &record); err == nil {
+		t.Fatal("changed target was accepted")
+	}
+}
 
 type pausedWindowsCleanupProbe struct {
 	core.ProcessExecutor

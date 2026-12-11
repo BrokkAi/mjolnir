@@ -508,6 +508,19 @@ func (c *Controller) resetInterruptedCreate(ctx context.Context, sessionID strin
 			record.ProjectDirectory = &directory
 		}
 		record.Target = nil
+		// The retired placement's connection names its old host. A retry
+		// uses the checked current Windows destination, while retaining the
+		// other recorded access settings for the normal comparison below.
+		if record.TargetRuntime != nil && record.TargetRuntime.HostOS().IsWindows() {
+			if template, ok := c.Config.Targets[record.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
+				if old, ok := record.TargetRuntime.Connection.(core.TargetConnectionSsh); ok && !core.SSHConnectionEqual(old.SSH, template.SSH) {
+					updated := *record.TargetRuntime
+					updated.Connection = core.TargetConnectionSsh{SSH: template.SSH}
+					updated.ToolCache = nil
+					record.TargetRuntime = &updated
+				}
+			}
+		}
 	}
 	record.State = core.SessionStateProvisioning
 	record.LastError = nil

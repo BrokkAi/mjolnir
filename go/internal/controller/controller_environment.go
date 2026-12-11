@@ -532,6 +532,15 @@ func stopBorrower(ctx context.Context, sessionID string, config *core.Config, ex
 	return stopWorkersInEnvironments(ctx, sessionID, config, executor, borrowed)
 }
 
+type environmentWorkerRemoteError struct {
+	cause       error
+	environment store.EnvironmentRecord
+	worker      store.EnvironmentWorker
+}
+
+func (e environmentWorkerRemoteError) Error() string { return e.cause.Error() }
+func (e environmentWorkerRemoteError) Unwrap() error { return e.cause }
+
 func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor, environments []*store.EnvironmentRecord) error {
 	permit, err := store.Require(ctx, sessionID)
 	if err != nil {
@@ -558,7 +567,7 @@ func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *co
 				return err
 			}
 			if err := workerstaging.StopWorker(permit, executor, &target, root); err != nil {
-				return err
+				return environmentWorkerRemoteError{cause: err, environment: *environment, worker: workers[i]}
 			}
 			if environment.OwnerSessionID != sessionID {
 				stopped := newStoppedWorker(permit, &target, root)
@@ -567,7 +576,7 @@ func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *co
 					return err
 				}
 				if _, err := plan.Execute(executor, workerstaging.ControlWorker{}); err != nil {
-					return err
+					return environmentWorkerRemoteError{cause: err, environment: *environment, worker: workers[i]}
 				}
 			}
 		}
