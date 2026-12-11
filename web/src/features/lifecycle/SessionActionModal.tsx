@@ -62,7 +62,16 @@ export function SessionActionModal() {
         title={TITLES[modal.kind]()}
         subtitle={modal.sessionId}
         onClose={closeModal}
-        footer={<DialogButton onClick={closeModal}>{t('Close')}</DialogButton>}
+        footer={
+          <>
+            {detailError && (
+              <DialogButton onClick={() => void useSessionStore.getState().ensureSessionDetail(modal.sessionId, { force: true }).catch(() => {})}>
+                {t('Retry')}
+              </DialogButton>
+            )}
+            <DialogButton onClick={closeModal}>{t('Close')}</DialogButton>
+          </>
+        }
       >
         {detailError ? (
           <p role="alert" className="rounded-lg bg-danger/10 p-2.5 text-sm text-danger">

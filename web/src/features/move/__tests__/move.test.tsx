@@ -168,6 +168,21 @@ describe('move session', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('retries a session whose detail answered 404 from its own Retry button', async () => {
+    let calls = 0;
+    mockFetch({
+      '/api/v1/sessions/s2/row': () =>
+        ++calls === 1
+          ? jsonResponse({ error: 'session not found' }, { status: 404 })
+          : jsonResponse({ row: liveRow('s2', { ...SESSION, id: 's2' }) }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s2" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('This session no longer exists.');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(calls).toBe(2);
+  });
+
   it('shows the recovery command without confirming a Move', async () => {
     mockFetch({
       '/api/v1/moves/prepare': () => jsonResponse({ ...preparation([]), source_recovery: { created_at: '2026-12-04T12:00:00Z', live_checkpoint: true }, recovery_hint: 'Source host is gone. Resume will restore from the live checkpoint taken at 2026-12-04T12:00:00Z; later work is not included. Run `mj resume --session s1 --target t2`.' }),

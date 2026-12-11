@@ -386,8 +386,15 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         </p>
       )}
       {detailError && (
-        <p className="text-sm text-danger" role="alert">
+        <p className="flex items-center gap-2 text-sm text-danger" role="alert">
           {detailError}
+          <button
+            type="button"
+            onClick={() => void useSessionStore.getState().ensureSessionDetail(sessionId, { force: true }).catch(() => {})}
+            className="rounded-md border border-danger/40 px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10"
+          >
+            {t('Retry')}
+          </button>
         </p>
       )}
 

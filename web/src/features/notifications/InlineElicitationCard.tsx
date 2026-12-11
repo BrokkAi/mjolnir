@@ -110,9 +110,10 @@ export function InlineElicitationCard({
     let cancelled = false;
     setLoading(true);
     setError(null);
+    // Retry (attempt > 0) forces the read; an unforced one is a no-op for a confirmed-missing session.
     useSessionStore
       .getState()
-      .ensureSessionDetail(fetchSessionId)
+      .ensureSessionDetail(fetchSessionId, attempt > 0 ? { force: true } : undefined)
       .then(() => {
         if (!cancelled) setLoading(false);
       })

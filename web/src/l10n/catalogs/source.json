@@ -5124,6 +5124,8 @@
         "web/src/features/conversation/ConversationView.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx",

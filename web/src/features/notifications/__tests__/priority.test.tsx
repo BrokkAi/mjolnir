@@ -704,7 +704,8 @@ describe('Decisions tab', () => {
     });
   });
 
-  it('offers a retry when loading a summary elicitation detail fails', async () => {
+  // A 404 marks the session missing; Retry must still ask the server again.
+  it.each([500, 404])('offers a retry when loading a summary elicitation detail fails (%s)', async status => {
     useUiStore.setState({ priorityTab: 'decisions' });
     hydrate([summaryElicitation('s1')], []);
     let requests = 0;
@@ -712,7 +713,7 @@ describe('Decisions tab', () => {
       '/api/v1/sessions/s1/row': () => {
         requests += 1;
         return requests === 1
-          ? new Response('boom', { status: 500 })
+          ? new Response(JSON.stringify({ error: 'boom' }), { status })
           : jsonResponse({ revision: 1, row: detailElicitation('s1') });
       },
     });
