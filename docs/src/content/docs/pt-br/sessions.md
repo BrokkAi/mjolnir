@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida das sessões
 description: Criar, enfileirar, desconectar, salvar pontos de controle, parar, retomar, importar e recuperar sessões do Mjolnir.
-sourceHash: "0bef08746170"
+sourceHash: "4b682d48dd22"
 ---
 
 Uma sessão do Mjolnir é uma conversa durável mais o destino em que o harness de código dela é executado. O dashboard pode ir e vir: o worker do lado do destino é dono da fila durável de prompts e do diário de eventos, enquanto o daemon de cada usuário é dono da conexão, da orquestração do ciclo de vida e dos pontos de controle, além de uma projeção local desse estado.
@@ -167,9 +167,9 @@ menu no ponteiro, para a sessão dessa linha e sem mover a seleção:
 - **Copiar o ID da sessão**, a mesma cópia descrita acima.
 - **Nova sessão com estas configurações** inicia na hora uma nova sessão de
   nível superior, sem caixa de diálogo, usando o perfil, o ambiente de execução,
-  o espaço de trabalho, o projeto, os diretórios anexados, as escolhas de
-  delegação e de oráculo, a configuração de revisão, as recusas do GitHub e da
-  memória do projeto e o tamanho do contêiner da sessão. Ela deixa para trás o
+  o espaço de trabalho, o projeto, os diretórios anexados, a delegação e a
+  substituição de modelo do oráculo, a configuração de revisão, as recusas do
+  GitHub e da memória do projeto e o tamanho do contêiner da sessão. Ela deixa para trás o
   título, a conversa, o vínculo com a sessão principal e qualquer árvore de trabalho
   gerenciada, para a qual pede uma nova. Um modelo ou esforço escolhido dentro da
   sessão não é copiado; o perfil os fornece. Se o perfil ou o espaço de trabalho
