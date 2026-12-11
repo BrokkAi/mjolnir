@@ -3365,6 +3365,8 @@ func (k SessionFailureKind) Public() bool {
 	case SessionFailureClose, SessionFailureRestart, SessionFailureMove,
 		SessionFailureContainerUpgrade, SessionFailureDestruction:
 		return true
+	case SessionFailureDeferredCleanup:
+		return false
 	}
 	return false
 }
@@ -3382,6 +3384,9 @@ func (k SessionFailureKind) PrefixWords() l10n.Message {
 		return l10n.Msg(ContainerUpgradeFailurePrefix)
 	case SessionFailureDestruction:
 		return l10n.Msg(DestructionFailurePrefix)
+	case SessionFailureDeferredCleanup:
+		// Not published: its text is a raw error, with no sentence to begin.
+		return l10n.Message{}
 	}
 	return l10n.Message{}
 }

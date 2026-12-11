@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -289,11 +288,11 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 	if err != nil || saved == nil {
 		t.Fatalf("saved record = %+v (%v)", saved, err)
 	}
-	if message, public := saved.PublicError(); !public || !strings.HasPrefix(message, core.ContainerUpgradeFailurePrefix) {
+	if message, public := saved.PublicError(); !public || saved.FailureKind() != core.SessionFailureContainerUpgrade {
 		t.Fatalf("public error = %q (%v), want the container upgrade failure", message, public)
 	}
 	restored := *saved
-	restored.LastError = nil
+	restored.LastError, restored.LastFailure = nil, nil
 	restored.UpdatedAt = session.UpdatedAt
 	// Recording the failure advanced the database-owned generation.
 	restored.FailureGeneration = session.FailureGeneration
