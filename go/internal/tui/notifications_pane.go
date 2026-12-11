@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -1186,6 +1187,11 @@ func (d *DashboardState) sessionHasReviewerQuestion(sessionID, requestID, role, 
 	if d.sessionHasPendingElicitationID(sessionID, requestID, "") {
 		return true
 	}
+	return d.sessionReviewerQuestion(sessionID, role, inner) != nil
+}
+
+// sessionReviewerQuestion resolves a review projection by its owner and id.
+func (d *DashboardState) sessionReviewerQuestion(sessionID, role, inner string) *core.ElicitationRequest {
 	for _, review := range d.sessionReviews(sessionID) {
 		switch review.Phase.(type) {
 		case core.TurnReviewPhaseWritingBrief, core.TurnReviewPhaseRunning:
@@ -1193,12 +1199,12 @@ func (d *DashboardState) sessionHasReviewerQuestion(sessionID, requestID, role, 
 			continue
 		}
 		for _, question := range review.Questions {
-			if review.OwnsReviewer(question.Role) && question.Role == role && question.Request.ID == inner && !core.IsPlanReviewID(question.Request.ID) {
-				return true
+			if review.OwnsReviewer(question.Role) && question.Role == role && question.Request.ID == inner && !core.IsPlanReviewID(inner) {
+				return &question.Request
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 // notificationFormDestination is the session whose chat holds the entry's
@@ -1396,9 +1402,6 @@ func (d *DashboardState) NotificationFormMouseOwnership(chats map[string]*chat.A
 		return false, false
 	}
 	area := d.notifications.formArea
-	if area == nil {
-		return false, false
-	}
 	session, form := d.NotificationFormSession()
 	if !form {
 		return false, false
@@ -1411,14 +1414,29 @@ func (d *DashboardState) NotificationFormMouseOwnership(chats map[string]*chat.A
 		return surface == chat.ElicitationSurfaceNotification, surface == chat.ElicitationSurfaceNotification
 	}
 	position := mouse.Mouse()
-	if rectContains(*area, position.X, position.Y) {
-		// A notch the form cannot scroll belongs to the stream behind it.
-		if wheel, isWheel := mouse.(tea.MouseWheelMsg); isWheel {
-			return active.ElicitationHandlesWheelIn(chat.ElicitationSurfaceNotification, wheel), true
+	if area == nil || !rectContains(*area, position.X, position.Y) {
+		_, press := mouse.(tea.MouseClickMsg)
+		_, release := mouse.(tea.MouseReleaseMsg)
+		if (press || release) && position.Button == tea.MouseLeft && d.ChatInputAvailable(session) && active.HasLiveComposer() &&
+			active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
+			return true, true
 		}
-		return active.ElicitationComponentHandlesMouseIn(chat.ElicitationSurfaceNotification, position), true
+		return false, false
 	}
-	return false, false
+	// The selection engine must not take a message cell that reflowed under
+	// an option click before the dialog can apply its burst guard.
+	_, press := mouse.(tea.MouseClickMsg)
+	_, release := mouse.(tea.MouseReleaseMsg)
+	if (press || release) && position.Button == tea.MouseLeft && d.ChatInputAvailable(session) && active.HasLiveComposer() &&
+		!active.ElicitationComponentHandlesMouseIn(chat.ElicitationSurfaceNotification, position) &&
+		active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
+		return true, true
+	}
+	// A notch the form cannot scroll belongs to the stream behind it.
+	if wheel, isWheel := mouse.(tea.MouseWheelMsg); isWheel {
+		return active.ElicitationHandlesWheelIn(chat.ElicitationSurfaceNotification, wheel), true
+	}
+	return active.ElicitationComponentHandlesMouseIn(chat.ElicitationSurfaceNotification, position), true
 }
 
 // HandleNotificationFormEvent applies notification input to the owning
@@ -1429,13 +1447,8 @@ func (d *DashboardState) HandleNotificationFormEvent(
 ) (chat.EventResult[chat.ChatEventOutcome], bool) {
 	var none chat.EventResult[chat.ChatEventOutcome]
 	_, mouse := event.(tea.MouseMsg)
-	if d.ModalOpen() || (mouse && d.ComponentPointerCaptured()) {
+	if d.ModalOpen() {
 		return none, false
-	}
-	if mouse {
-		if _, captured := d.ConversationPointerSession(chats); captured {
-			return none, false
-		}
 	}
 	session, form := d.NotificationFormSession()
 	if !form {
@@ -1460,6 +1473,24 @@ func (d *DashboardState) HandleNotificationFormEvent(
 	}
 	if !active.HasElicitation() {
 		return none, false
+	}
+	if mouseEvent, isMouse := event.(tea.MouseMsg); isMouse {
+		position := mouseEvent.Mouse()
+		_, press := mouseEvent.(tea.MouseClickMsg)
+		_, release := mouseEvent.(tea.MouseReleaseMsg)
+		outside := d.notifications.formArea == nil || !rectContains(*d.notifications.formArea, position.X, position.Y)
+		if outside && (press || release) && position.Button == tea.MouseLeft &&
+			active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
+			return chat.EventResultHandled[chat.ChatEventOutcome](), true
+		}
+	}
+	if mouse && d.ComponentPointerCaptured() {
+		return none, false
+	}
+	if mouse {
+		if _, captured := d.ConversationPointerSession(chats); captured {
+			return none, false
+		}
 	}
 	var routed bool
 	if surface, captured := active.ElicitationPointerSurface(); mouse && captured {
@@ -1880,6 +1911,8 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		}
 	}
 	switch {
+	case command == CommandIdNotificationResume:
+		return d.BeginResumeFor(sessionID)
 	case command == CommandIdNotificationOpen || (command == CommandIdNotificationDefault && blank):
 		action := d.focusSessionFromCPUReport(sessionID)
 		if !d.ViewingPriority() {
