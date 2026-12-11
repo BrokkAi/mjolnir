@@ -1276,7 +1276,7 @@ func configureCodexMailboxHook(root string, environment map[string]string) error
 	command := fmt.Sprintf("%s%s worker mailbox-hook --socket %s --event PostToolUse",
 		codexMailboxHookMarker, core.PosixQuote(worker), core.PosixQuote(socket))
 	config := jsonvalue.Object{}
-	if existing, ok := environment[subagentsCodexConfigEnv]; ok {
+	if existing, ok := core.LookupEnvironment(environment, subagentsCodexConfigEnv); ok {
 		value, err := jsonvalue.Parse([]byte(existing))
 		object, isObject := value.(jsonvalue.Object)
 		if err != nil || !isObject {
@@ -1345,14 +1345,14 @@ func configureCodexMailboxHook(root string, environment map[string]string) error
 	if err != nil {
 		return err
 	}
-	environment[subagentsCodexConfigEnv] = string(encoded)
+	applyEnvOverrides(environment, map[string]string{subagentsCodexConfigEnv: string(encoded)})
 	return nil
 }
 
 // A moved or reloaded session can retain our old per-thread hook. Remove only
 // that handler and keep the trust-state indices of other handlers aligned.
 func removeCodexMailboxHook(environment map[string]string) error {
-	existing, present := environment[subagentsCodexConfigEnv]
+	existing, present := core.LookupEnvironment(environment, subagentsCodexConfigEnv)
 	if !present {
 		return nil
 	}
@@ -1454,7 +1454,7 @@ func removeCodexMailboxHook(environment map[string]string) error {
 	if err != nil {
 		return err
 	}
-	environment[subagentsCodexConfigEnv] = string(encoded)
+	applyEnvOverrides(environment, map[string]string{subagentsCodexConfigEnv: string(encoded)})
 	return nil
 }
 

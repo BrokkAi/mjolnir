@@ -71,7 +71,7 @@ func childCommand(program string, args []string, environment map[string]string) 
 	for _, name := range slices.Sorted(maps.Keys(environment)) {
 		command.Env = append(command.Env, name+"="+environment[name])
 	}
-	if path, ok := environment["PATH"]; ok && !strings.ContainsAny(program, `/\`) {
+	if path, ok := core.LookupEnvironment(environment, "PATH"); ok && !strings.ContainsAny(program, `/\`) {
 		for _, directory := range filepath.SplitList(path) {
 			if directory == "" {
 				directory = "."

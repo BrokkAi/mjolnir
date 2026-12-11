@@ -514,6 +514,10 @@
       "one": "%d hora selecionada",
       "other": "%d horas selecionadas"
     },
+    "%d idle sub-agent was stopped too": {
+      "one": "%d subagente ocioso também foi parado",
+      "other": "%d subagentes ociosos também foram parados"
+    },
     "%d important": {
       "one": "%d importante",
       "other": "%d importantes"
@@ -688,6 +692,7 @@
     "%s": "%s",
     "%s\nRunning · %s": "%s\nEm execução · %s",
     "%s  %s  (choices: %s)": "%s  %s  (opções: %s)",
+    "%s %s": "%s %s",
     "%s %s free of %s%s": "%s %s livres de %s%s",
     "%s %s is not bound": "%s %s não está atribuído",
     "%s %s is not bound; %s opens the command palette": "%s %s não está atribuído; %s abre a paleta de comandos",
@@ -2021,6 +2026,10 @@
     "In Sessions, its actions menu has: Dismiss notification or Destroy session.": "Em Sessões, o menu de ações dela oferece: Dispensar a notificação ou Destruir a sessão.",
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": "Em uma conexão SSH com o host, execute `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` e verifique MaxSessions e MaxStartups; o mj recomenda 200 e 100:30:300, respectivamente.",
     "In workspace %s: %s": "No espaço de trabalho %s: %s",
+    "In-place harness swap kept %d sub-agent attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.": {
+      "one": "A troca de harness no local manteve %d subagente conectado. Qualquer espera em andamento foi interrompida; execute wait de novo sem argumentos para coletar os relatórios. Confira pending_messages em list_agents antes de reenviar uma mensagem.",
+      "other": "A troca de harness no local manteve %d subagentes conectados. Qualquer espera em andamento foi interrompida; execute wait de novo sem argumentos para coletar os relatórios. Confira pending_messages em list_agents antes de reenviar uma mensagem."
+    },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": "A operação do Git em andamento (%s) será abortada, descartando a resolução de conflitos.",
     "Include disabled profiles, probing once for any without a report": "Incluir os perfis desativados, sondando uma vez os que não têm relatório",
     "Include sub-agents as well as top-level sessions": "Incluir os subagentes além das sessões de nível superior",
@@ -3367,6 +3376,18 @@
     "Suspend every active session first, saving a recovery copy of each, then stop the daemon. A session that does not suspend keeps the daemon running and is named": "Suspender primeiro cada sessão ativa, salvando uma cópia de recuperação de cada uma, e depois parar o daemon. Uma sessão que não é suspensa mantém o daemon em execução e é citada pelo nome",
     "Suspend now": "Suspender agora",
     "Suspend session…": "Suspender a sessão…",
+    "Suspend stopped %d idle sub-agent.": {
+      "one": "A suspensão parou %d subagente ocioso.",
+      "other": "A suspensão parou %d subagentes ociosos."
+    },
+    "Suspend stopped %d working sub-agent: %s.": {
+      "one": "A suspensão parou %d subagente em trabalho: %s.",
+      "other": "A suspensão parou %d subagentes em trabalho: %s."
+    },
+    "Suspend stopped %d working sub-agent: %s; %s.": {
+      "one": "A suspensão parou %d subagente em trabalho: %s; %s.",
+      "other": "A suspensão parou %d subagentes em trabalho: %s; %s."
+    },
     "Suspend with history only": "Suspender apenas com o histórico",
     "Suspend without checkpoint…": "Suspender sem ponto de controle…",
     "Suspended %s": "Sessão %s suspensa",
@@ -3478,6 +3499,8 @@
     "The agent no longer advertises values for %s; this configuration change was not sent": "O agente não anuncia mais valores para %s; esta alteração de configuração não foi enviada",
     "The agent offers no configurable session settings": "O agente não oferece nenhuma configuração de sessão ajustável",
     "The agent's account directory, such as ~/.codex. Save, then choose Sign in.": "O diretório da conta do agente, como ~/.codex. Salve e depois escolha Entrar.",
+    "The automatic switch to profile %s after the quota stop failed: %s.": "A troca automática para o perfil %s após a parada por cota falhou: %s.",
+    "The automatic switch to profile %s after the quota stop failed: %s. %s": "A troca automática para o perfil %s após a parada por cota falhou: %s. %s",
     "The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.": "A origem da montagem bind de %s está ausente. Recrie a origem para tentar esta substituição de novo, ou remova a montagem antes da próxima criação do contêiner.",
     "The cache directory reported by the machine's native mbx installation. Configure its location on that machine.": "O diretório de cache informado pela instalação nativa do mbx da máquina. Configure o local dele nessa máquina.",
     "The cancel key to cancel %s": "Tecla de cancelamento para cancelar: %s",
@@ -3520,6 +3543,7 @@
     "The move ended before this prompt was admitted; its draft is kept.": "A movimentação terminou antes de este prompt ser admitido; o rascunho dele foi mantido.",
     "The operation ended before the prompt was ready; the draft is kept.": "A operação terminou antes de o prompt ficar pronto; o rascunho foi mantido.",
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": "A operação foi salva, mas o feed de execução não a confirmou. Reconecte para atualizar a visão antes de tentar novamente",
+    "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": "O oráculo foi parado. Se você esperava a resposta dele, pergunte de novo; um novo oráculo responderá.",
     "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.": "A cópia de trabalho original foi perdida junto com o host, e as alterações locais dela não podem ser recuperadas. A conversa foi retomada em uma cópia de trabalho nova da branch padrão do origin.",
     "The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.": "A cópia de trabalho original foi perdida junto com o host. O Git capturado foi restaurado, incluindo as edições rastreadas capturadas; os arquivos não rastreados e as alterações de submódulos não foram capturados.",
     "The pane to resize": "O painel a redimensionar",
@@ -4136,6 +4160,7 @@
     "destroyed orphan worker resource %s": "recurso de worker órfão %s destruído",
     "destruction accepted for %s": "destruição aceita para %s",
     "detach": "desconectar",
+    "details are in the daemon log under reference %s": "os detalhes estão no log do daemon sob a referência %s",
     "detecting agent profiles": "detecção de perfis de agente",
     "detecting runtimes": "detecção de ambientes de execução",
     "diagnosing session %s": "diagnóstico da sessão %s",

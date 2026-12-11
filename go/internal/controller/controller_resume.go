@@ -1098,7 +1098,7 @@ func (v *verifiedResumeArchive) nativeSessionToLoad(nativeContinuity bool) (stri
 	return v.nativeSessionToLoadOf(nativeContinuity)
 }
 
-func loadInPlaceSubagentPromptData(sessionID string) (*string, *string, error) {
+func loadInPlaceSubagentPromptData(sessionID string) (*string, *l10n.Message, error) {
 	return loadInPlaceSubagentPromptDataOf(sessionID)
 }
 
