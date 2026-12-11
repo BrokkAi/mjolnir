@@ -937,6 +937,14 @@ func TestGoldenElicitationDialog(t *testing.T) {
 				t.Fatal("required error is hidden in the six-row permission pane")
 			}
 			elAppendGoldenState(&output, "narrow six-row permission shows validation", errorBuffer, nil)
+			// A fieldless request in a compact frame whose actions wrap onto
+			// three rows still shows its message: it is all there is to read.
+			fieldless := newElicitationDialog(core.ElicitationRequest{ID: "fieldless", Message: "Proceed now?"})
+			fieldlessBuffer := elRenderedInPane(fieldless, 14, 5)
+			if !strings.Contains(elBufferText(fieldlessBuffer), "Proceed") {
+				t.Fatal("the compact fieldless prompt hides its message")
+			}
+			elAppendGoldenState(&output, "compact fieldless prompt keeps its message", fieldlessBuffer, nil)
 			narrow := newElicitationDialog(request)
 			narrowBuffer := elRenderedInPane(narrow, 30, 12)
 			narrowColumn, narrowRow, found := 0, 0, false

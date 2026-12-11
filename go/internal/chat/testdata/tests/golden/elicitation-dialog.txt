@@ -470,6 +470,13 @@ skip: Ok(Decline)
 │Permission is required      │
 ╰────────────────────────────╯
 
+=== compact fieldless prompt keeps its message (14x5) ===
+╭ × QUESTION ╮
+│Proceed now?│
+│  Confirm   │
+│  Decline   │
+╰────────────╯
+
 === narrow permission wraps its actions (30x12) ===
 ╭ × Question 1/1 · 1 unanswer╮
 │ PERMISSION  Tool permission│

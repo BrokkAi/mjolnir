@@ -2228,7 +2228,7 @@ func renderElicitationAt(frame *Frame, dialog *elicitationDialog, surfaces *Fram
 		frame.RenderWidget(NewParagraph(TextFrom(header)), uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 1))
 		inner.Min.Y++
 	}
-	renderElicitationBody(frame, dialog, surfaces, inner, focused, focus, focusedField, false)
+	renderElicitationBody(frame, dialog, surfaces, inner, focused, focus, focusedField)
 }
 
 // rectUnion is ratatui's Rect::union: the smallest rectangle holding both,
@@ -2267,25 +2267,29 @@ func paragraphLineCount(lines []Line, width int) int {
 	return NewParagraph(TextFrom(lines...)).WithWrap(Wrap{Trim: false}).LineCount(width)
 }
 
-// bodyReserve keeps the question and field visible; borderless forms also
-// need a message row when no field is present so they can accept input.
-func (d *elicitationDialog) bodyReserve(borderless bool) int {
+// bodyReserve keeps the question and field visible. A page with no field
+// (a fieldless request, or the unanswered-questions confirmation) keeps a
+// message row: it is all there is to read before confirming, and a form
+// with no message row cannot take input.
+func (d *elicitationDialog) bodyReserve() int {
 	if len(d.displayFields) > 0 && !d.confirmingUnanswered {
 		return 2
 	}
-	if borderless {
-		return 1
-	}
-	return 0
+	return 1
 }
 
 // bodyPartition preserves the question/control, then the feedback footer,
 // then as many action rows as fit.
-func (d *elicitationDialog) bodyPartition(height, width int, borderless bool) (body, buttons, footer int) {
+func (d *elicitationDialog) bodyPartition(height, width int) (body, buttons, footer int) {
 	if height >= 4 {
 		footer = 1
 	}
-	buttons = min(len(d.actionRows(width)), max(height-d.bodyReserve(borderless)-footer, 0))
+	if height == 1 && d.bodyReserve() == 1 {
+		// A single row on a page with no field shows its message beside its
+		// first action row (renderElicitationBody), so that row is both.
+		return 0, min(len(d.actionRows(width)), 1), 0
+	}
+	buttons = min(len(d.actionRows(width)), max(height-d.bodyReserve()-footer, 0))
 	body = max(height-footer-buttons, 0)
 	return body, buttons, footer
 }
@@ -2293,20 +2297,20 @@ func (d *elicitationDialog) bodyPartition(height, width int, borderless bool) (b
 // cardMinimum is the first height at which that partition leaves the
 // reserved body, feedback and an action visible.
 func (d *elicitationDialog) cardMinimum(width int) int {
-	for height := d.bodyReserve(true) + 2; ; height++ {
-		body, buttons, footer := d.bodyPartition(height, width, true)
-		if body >= d.bodyReserve(true) && buttons > 0 && footer > 0 {
+	for height := d.bodyReserve() + 2; ; height++ {
+		body, buttons, footer := d.bodyPartition(height, width)
+		if body >= d.bodyReserve() && buttons > 0 && footer > 0 {
 			return height
 		}
 	}
 }
 
-func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *FrameSurfaces, inner uv.Rectangle, focused bool, focus focusContent, focusedField int, borderless bool) {
+func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *FrameSurfaces, inner uv.Rectangle, focused bool, focus focusContent, focusedField int) {
 	naturalFocusHeight := focus.wrappedHeight(inner.Dx())
 	prompt := dialog.promptText()
 	naturalMessageHeight := max(min(NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16), 1)
 	rows := dialog.actionRows(inner.Dx())
-	bodyHeight, buttonsHeight, footerHeight := dialog.bodyPartition(inner.Dy(), inner.Dx(), borderless)
+	bodyHeight, buttonsHeight, footerHeight := dialog.bodyPartition(inner.Dy(), inner.Dx())
 	var messageHeight, focusHeight int
 	switch {
 	case dialog.confirmingUnanswered || len(dialog.displayFields) == 0:

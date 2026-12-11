@@ -217,7 +217,7 @@ func (c *ActiveChat) DrawElicitationCardIn(frame *Frame, area uv.Rectangle, focu
 		rendered := area
 		d.view.renderedArea = &rendered
 		d.view.form.BeginFrame()
-		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion, true)
+		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion)
 		d.finishSurface()
 	}
 	return surfaces
