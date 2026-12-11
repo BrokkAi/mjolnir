@@ -515,7 +515,9 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	snapshot := views.Current
 	session, ok := snapshot.Sessions.Get(sessionID)
 	if !ok {
-		return nil, apiErrorNotFoundf("session not found")
+		response := JSONResponse(http.StatusNotFound, map[string]string{"error": requestLocalizer(ctx).T("session not found")})
+		response.Header.Set("Cache-Control", "no-store")
+		return response, nil
 	}
 	row, err := wireDetailRow(session, requestLocalizer(ctx))
 	if err != nil {

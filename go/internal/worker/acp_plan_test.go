@@ -164,6 +164,9 @@ func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harne
 	}
 	probe.result(initialize, map[string]any{
 		"protocolVersion": 1,
+		// Every top-level session has standing instructions to deliver, so the
+		// probe advertises a channel for them as the pinned adapters do.
+		"agentCapabilities": map[string]any{"sessionCapabilities": map[string]any{"systemPrompt": map[string]any{}}},
 		"_meta": map[string]any{"jetbrains": map[string]any{"air": map[string]any{
 			"version": 1, "capabilities": []any{"nativeSubagentSessions", "backgroundSubagents"}}}},
 	})

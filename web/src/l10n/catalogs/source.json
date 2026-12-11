@@ -2274,7 +2274,7 @@
     },
     "Could not refresh: %s": {
       "in": [
-        "web/src/features/conversation/ConversationHeader.tsx"
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "Could not restart %s: %s": {
@@ -2452,6 +2452,11 @@
     "Destroy": {
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Destroy requested.": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
       ]
     },
     "Destroy session": {
@@ -5099,6 +5104,8 @@
         "web/src/features/conversation/ConversationView.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx",
@@ -5395,11 +5402,6 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx"
-      ]
-    },
-    "Session destroyed.": {
-      "in": [
-        "web/src/features/lifecycle/DestroyDialog.tsx"
       ]
     },
     "Session details": {
@@ -6482,6 +6484,11 @@
     "This session needs a person.": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "This session no longer exists.": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "This target allows at most %d CPU per container.": {
