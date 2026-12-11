@@ -3275,4 +3275,19 @@ func TestPriorityReopensAnEmptiedTabOnTheNewestCard(t *testing.T) {
 	if !ok || geometry.MaxScroll == 0 || d.notifications.priority.current().scroll == 0 || active() != "dec_4" {
 		t.Fatalf("refilled tab: scroll %d of %d, active %q:\n%s", d.notifications.priority.current().scroll, geometry.MaxScroll, active(), strings.Join(lines, "\n"))
 	}
+
+	// The same holds when the tab empties and refills while another is shown.
+	terminal.drawPriority(d, nil)
+	d.SetPriorityTab(PriorityTabActivity)
+	terminal.drawPriority(d, nil)
+	d.SetDecisionCards(nil)
+	terminal.drawPriority(d, nil)
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_5", "d2", 80), decisionAt("dec_6", "d1", 90), decisionAt("dec_7", "d2", 100)})
+	terminal.drawPriority(d, nil)
+	d.SetPriorityTab(PriorityTabDecisions)
+	lines = terminal.drawPriority(d, nil)
+	geometry, _ = d.notifications.scrollbar.Geometry()
+	if geometry.MaxScroll == 0 || d.notifications.priority.current().scroll == 0 || active() != "dec_7" {
+		t.Fatalf("tab refilled while hidden: scroll %d of %d, active %q:\n%s", d.notifications.priority.current().scroll, geometry.MaxScroll, active(), strings.Join(lines, "\n"))
+	}
 }
