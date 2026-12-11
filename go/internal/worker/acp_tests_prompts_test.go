@@ -238,8 +238,12 @@ func TestACodexUsageLimitEndsAsAQuotaStopWithAReadableWarning(t *testing.T) {
 	if stopReason != core.QuotaStopReason {
 		t.Fatalf("stop reason %q", stopReason)
 	}
-	if want := "prompt failed: You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Sep 29th, 2026 10:20 PM."; warning == nil || *warning != want {
+	if want := "prompt failed (usage limit reached): You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Sep 29th, 2026 10:20 PM."; warning == nil || *warning != want {
 		t.Fatalf("warning %v, want %q", warning, want)
+	}
+	_, warning = promptErrorOutcome(core.HarnessKindCodex, limit, &diagnostic, diagnostic.Message)
+	if warning != nil {
+		t.Fatalf("duplicate warning %q", *warning)
 	}
 
 	// Claude JSON-RPC errors use the same trusted provider diagnostic.
@@ -279,7 +283,9 @@ func TestACodexUsageLimitEndsAsAQuotaStopWithAReadableWarning(t *testing.T) {
 }
 
 func TestAnAuthRequiredPromptFailureCarriesTheCredentialMarker(t *testing.T) {
-	auth := promptFailureWarning(core.HarnessKindClaude, acpTestsRPCError(-32000, "Authentication required", nil))
+	authErr := acpTestsRPCError(-32000, "Authentication required", nil)
+	authDiagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, authErr)
+	auth := promptFailureWarning(core.HarnessKindClaude, authErr, &authDiagnostic)
 	if !strings.Contains(auth, "prompt failed") {
 		t.Fatal(auth)
 	}
@@ -287,7 +293,9 @@ func TestAnAuthRequiredPromptFailureCarriesTheCredentialMarker(t *testing.T) {
 		t.Fatal(auth)
 	}
 
-	other := promptFailureWarning(core.HarnessKindClaude, acpTestsRPCError(rpcCodeInternalError, "Internal error", nil))
+	otherErr := acpTestsRPCError(rpcCodeInternalError, "Internal error", nil)
+	otherDiagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, otherErr)
+	other := promptFailureWarning(core.HarnessKindClaude, otherErr, &otherDiagnostic)
 	if !strings.Contains(other, "prompt failed") {
 		t.Fatal(other)
 	}
@@ -298,15 +306,15 @@ func TestAnAuthRequiredPromptFailureCarriesTheCredentialMarker(t *testing.T) {
 
 func TestCodexQuotaErrorsThroughPrompt(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		harness     core.HarnessKind
-		failure     map[string]any
-		stop, reset string
+		name                 string
+		harness              core.HarnessKind
+		failure              map[string]any
+		stop, reset, warning string
 	}{
-		{"spend", core.HarnessKindCodex, map[string]any{"code": -32003, "message": "Project spending cap reached"}, core.QuotaStopReason, ""},
-		{"reset", core.HarnessKindCodex, map[string]any{"code": -32003, "message": "Allowance exhausted", "data": map[string]any{"poolId": "codex", "meterId": "primary", "resetsAt": "2026-10-06T18:00:00Z", "_meta": map[string]any{"jetbrains": map[string]any{"air": map[string]any{"sessionFailure": map[string]any{"category": "limit", "title": "Allowance exhausted", "actions": []any{}}}}}}}, core.QuotaStopReason, "2026-10-06T18:00:00Z"},
-		{"auth", core.HarnessKindCodex, map[string]any{"code": -32000, "message": "Authentication required"}, promptErrorStopReason, ""},
-		{"other bridge", core.HarnessKindClaude, map[string]any{"code": -32003, "message": "Forbidden"}, promptErrorStopReason, ""},
+		{"spend", core.HarnessKindCodex, map[string]any{"code": -32003, "message": "Project spending cap reached"}, core.QuotaStopReason, "", "prompt failed (usage limit reached): Project spending cap reached"},
+		{"reset", core.HarnessKindCodex, map[string]any{"code": -32003, "message": "Allowance exhausted", "data": map[string]any{"poolId": "codex", "meterId": "primary", "resetsAt": "2026-10-06T18:00:00Z", "_meta": map[string]any{"jetbrains": map[string]any{"air": map[string]any{"sessionFailure": map[string]any{"category": "limit", "title": "Allowance exhausted", "actions": []any{}}}}}}}, core.QuotaStopReason, "2026-10-06T18:00:00Z", "prompt failed (usage limit reached): Allowance exhausted"},
+		{"auth", core.HarnessKindCodex, map[string]any{"code": -32000, "message": "Authentication required"}, promptErrorStopReason, "", "prompt failed (ACP auth_required): Authentication required"},
+		{"other bridge", core.HarnessKindClaude, map[string]any{"code": -32003, "message": "Forbidden"}, promptErrorStopReason, "", "prompt failed: Forbidden"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, stream := acpTestsDuplex(64 * 1024)
@@ -343,9 +351,16 @@ func TestCodexQuotaErrorsThroughPrompt(t *testing.T) {
 			spec.ResumeSession = nil
 			driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, queue, NewShared[*OpenedSession](nil), false)
 			sendTestCommand(requests, acpTestsPromptRequest("task", "Do the task"))
+			var warning string
 			for {
 				event := acpTestsExpectEvent(t, queue.rx, driver, 5*time.Second, "prompt finishes", "driver stays open")
+				if w, ok := event.(core.RuntimeEventWarning); ok && strings.HasPrefix(w.Message, "prompt failed") {
+					warning = w.Message
+				}
 				if finished, ok := event.(core.RuntimeEventPromptFinished); ok {
+					if warning != tc.warning {
+						t.Fatalf("warning %q, want %q", warning, tc.warning)
+					}
 					if finished.StopReason != tc.stop || finished.Diagnostic == nil || finished.Diagnostic.IsUsageLimit() != (tc.stop == core.QuotaStopReason) {
 						t.Fatalf("finished: %#v", finished)
 					}
@@ -377,7 +392,8 @@ func TestAUsageLimitSentAsAuthRequiredIsLabelledAUsageLimit(t *testing.T) {
 		"limit. Your quota will reset when the current 7-day window ends. To continue now, "+
 		"purchase extra usage or upgrade your plan: "+
 		"https://www.kimi.com/membership/subscription?tab=quota", nil)
-	label := promptFailureWarning(core.HarnessKindKimi, limit)
+	diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindKimi, limit)
+	label := promptFailureWarning(core.HarnessKindKimi, limit, &diagnostic)
 	if !strings.HasPrefix(label, "prompt failed (usage limit reached): Authentication required: 403") {
 		t.Fatal(label)
 	}
