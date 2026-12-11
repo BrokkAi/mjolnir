@@ -713,3 +713,32 @@ func TestFailedMoveAndFailedReloadAreBothReported(t *testing.T) {
 		t.Fatalf("want both the Move failure and the reload failure at ERROR (move %v, reload %v):\n%s", moveLogged, reloadLogged, logs.String())
 	}
 }
+
+func TestMoveInterruptedByDaemonExitLogsInfo(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	session := runtimeTestSession("move-yields-to-exit", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		control.interrupt()
+		return daemonLifecycleResultMove{value: core.MoveOutcome{SessionID: session.ID, Outcome: "interrupted"}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err != nil {
+		t.Fatal(err)
+	}
+	logText := logs.String()
+	if strings.Contains(logText, "level=ERROR") || strings.Contains(logText, "level=WARN") || !strings.Contains(logText, "level=INFO msg=\"lifecycle operation stopped by daemon exit\"") {
+		t.Fatalf("want the daemon-exit INFO line for a Move that yielded:\n%s", logText)
+	}
+}

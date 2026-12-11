@@ -1149,7 +1149,10 @@ func (t *lifecycleTask) run() {
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		}
 	}
-	if moved, ok := outcome.Value.(daemonLifecycleResultMove); !handedOff && !outcomeFailed && ok && (moved.value.Outcome == "failed" || moved.value.Outcome == "cancelled") {
+	// A Move that yields to daemon exit reports "interrupted" with no error.
+	// An in-place Move interrupted while awaiting reconciliation in ordinary
+	// operation also reports "interrupted"; only the first is logged here.
+	if moved, ok := outcome.Value.(daemonLifecycleResultMove); !handedOff && !outcomeFailed && ok && (moved.value.Outcome == "failed" || moved.value.Outcome == "cancelled" || (moved.value.Outcome == "interrupted" && stopped)) {
 		var detail string
 		if moved.value.PublicError != nil {
 			detail = *moved.value.PublicError
