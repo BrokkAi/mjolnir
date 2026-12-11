@@ -92,6 +92,19 @@ func (m Message) English() string { return m.In(Localizer{}) }
 // daemon's log and an older client have always had.
 func (m Message) String() string { return m.English() }
 
+// WithArg is m with its argument at index replaced by value, and m itself when
+// it has no such argument. A line that changes state (a shell command that
+// goes from queued to running) changes the argument, never the worded text.
+func (m Message) WithArg(index int, value any) Message {
+	if index < 0 || index >= len(m.args) {
+		return m
+	}
+	changed := m
+	changed.args = append([]any(nil), m.args...)
+	changed.args[index] = value
+	return changed
+}
+
 // IsZero is whether m holds no message.
 func (m Message) IsZero() bool { return m.format == "" }
 
