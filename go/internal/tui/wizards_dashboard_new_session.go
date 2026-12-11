@@ -464,8 +464,7 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	return DashboardActionCreateSession{
 		RememberContainerSize: wizard.rememberContainerSize,
 		Subagents:             wizard.subagents.createSelection(),
-		Oracle:                wizard.subagents.createOracle(),
-		OracleChoice:          wizardClonedChoice(wizard.subagents.oracleChoice),
+		OracleChoice:          nil,
 		CreateManagedWorktree: &createManagedWorktree,
 		WorkspaceID:           wizard.workspaceID,
 		ProfileID:             profileID,
@@ -526,6 +525,8 @@ func (d *DashboardState) beginNewSessionLike(sourceID string) DashboardAction {
 
 // newSessionLikeRequest is the creation request for beginNewSessionLike, or
 // why the source's runtime or project cannot be used (the error's text).
+// The daemon owns profile placement and delegation fallback, reporting changes
+// as session notices.
 func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (DashboardAction, error) {
 	config := d.config.Get()
 	targetTemplateID := source.TargetTemplateID
@@ -565,58 +566,6 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 		bundleID = source.BundleID
 	}
 	var changes []string
-	// The daemon picks the profile inside the source's provider, exactly as a
-	// wizard "Auto (<provider>)" launch does, so a source profile that is
-	// exhausted, has lost its login or is switched off no longer forces a
-	// replacement: the daemon draws only from enabled profiles. A profile
-	// that is gone names no provider to launch in, a provider still being
-	// discovered (or whose discovery failed) is not one the daemon can
-	// resolve, and a provider with no offered profile cannot launch at all:
-	// these pin a profile, replacing the source's with a notice when needed.
-	providerOf := func(id string, profile *core.HarnessProfile) core.QuotaProvider {
-		return profileProvider(id, profile, &d.quotaProviders)
-	}
-	var provider core.QuotaProvider
-	if sourceProfile, ok := config.Profiles[source.LastProfile]; ok {
-		provider = launchProvider(source.LastProfile, &sourceProfile, &d.quotaProviders)
-	}
-	if provider != nil {
-		named := false
-		for id, profile := range d.offeredProfiles() {
-			if providerOf(id, &profile) == provider {
-				named = true
-				break
-			}
-		}
-		if !named {
-			provider = nil
-		}
-	}
-	var profileID string
-	if provider == nil {
-		profileID = source.LastProfile
-		if !d.profileOffered(source.LastProfile) {
-			var reason string
-			if _, enabled := config.EnabledProfile(source.LastProfile); !enabled {
-				reason = l10n.T("it is disabled or no longer configured")
-			} else if missing, ok := d.profileMissing(source.LastProfile); ok {
-				reason = missing
-			} else {
-				reason = l10n.T("it is not available")
-			}
-			replacement, ok := d.defaultOfferedProfileID()
-			if !ok {
-				return nil, errors.New(l10n.T("No profile is available here."))
-			}
-			changes = append(changes, l10n.F(
-				"Profile %s is not available (%s), so this session uses %s.",
-				source.LastProfile,
-				strings.TrimRight(reason, "."),
-				replacement,
-			))
-			profileID = replacement
-		}
-	}
 	workspaceID := source.WorkspaceID
 	if !slices.Contains(d.workspaceIDs(), source.WorkspaceID) {
 		active := ""
@@ -639,65 +588,8 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 	if chooser.Subagents != nil {
 		policy = *chooser.Subagents
 	}
-	delegation := newSubagentDraft(policy).withOracle(chooser.Oracle, wizardClonedChoice(chooser.OracleChoice))
-	// The daemon picks the profile later and, for a Mjolnir policy, draws only
-	// from profiles that can delegate. So the policy is kept whenever some
-	// offered profile in the provider can run it (an empty profile checks
-	// configuration alone), and is judged against one of the provider's
-	// offered profiles, none of which can, otherwise.
-	availabilityProfile := profileID
-	var providerKey *string
-	if provider != nil {
-		type offeredProfile struct {
-			id      string
-			profile core.HarnessProfile
-		}
-		var offered []offeredProfile
-		for id, profile := range d.offeredProfiles() {
-			if providerOf(id, &profile) == provider {
-				offered = append(offered, offeredProfile{id, profile})
-			}
-		}
-		availabilityProfile = ""
-		if !slices.ContainsFunc(offered, func(entry offeredProfile) bool { return entry.profile.Kind.SupportsDelegationTools() }) &&
-			len(offered) > 0 {
-			availabilityProfile = offered[0].id
-		}
-		if key, ok := provider.LaunchPreferenceKey(); ok {
-			providerKey = &key
-		}
-	}
-	delegation.refreshCreate(availabilityProfile, providerKey, config, &policy, chooser.Oracle)
-	// The launch starts at once, so a choice the refresh could not keep is
-	// reported, like the profile and workspace above. Native shown as None
-	// for a harness without sub-agents of its own is not a change.
-	keptPolicy := delegation.shown(&policy)
-	if selected := delegation.selected(); !wizardSubagentPolicyEqual(selected, keptPolicy) {
-		change := l10n.F(
-			"Sub-agents: %s is not available, so this session uses %s.",
-			delegation.policyLabel(&policy),
-			delegation.policyLabel(&selected),
-		)
-		if unavailable, ok := delegation.unavailableReason(); ok {
-			change = l10n.F(
-				"Sub-agents: %s is not available (%s), so this session uses %s.",
-				delegation.policyLabel(&policy),
-				strings.TrimRight(unavailable, "."),
-				delegation.policyLabel(&selected),
-			)
-		}
-		changes = append(changes, change)
-	}
-	if chooser.Oracle && !delegation.oracleAvailable() {
-		changes = append(changes,
-			l10n.T("Oracle is not available (no oracle model is configured), so this session "+
-				"starts without it."))
-	}
-	selected := delegation.selected()
-	var oracle *bool
-	if delegation.oracleAvailable() {
-		enabled := delegation.oracle
-		oracle = &enabled
+	if policy.Mode == "" {
+		policy.Mode = core.SubagentPolicyNative
 	}
 	var review *core.SessionReview
 	if chooser.Review != nil {
@@ -716,20 +608,14 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 		joined := strings.Join(changes, " ")
 		note = &joined
 	}
-	var launchedProvider *core.QuotaProvider
-	if provider != nil {
-		launchedProvider = &provider
-	}
 	return DashboardActionCreateSession{
 		RememberContainerSize: false,
-		Subagents:             &selected,
-		Oracle:                oracle,
-		OracleChoice:          wizardClonedChoice(delegation.oracleChoice),
+		Subagents:             &policy,
+		OracleChoice:          wizardClonedChoice(chooser.OracleChoice),
 		Review:                review,
 		CreateManagedWorktree: &createManagedWorktree,
 		WorkspaceID:           workspaceID,
-		ProfileID:             profileID,
-		Provider:              launchedProvider,
+		ProviderOfProfile:     source.LastProfile,
 		BundleID:              bundleID,
 		ProjectDirectory:      directory,
 		TargetTemplateID:      targetTemplateID,

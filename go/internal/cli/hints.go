@@ -111,7 +111,7 @@ func (s *seenHints) save() error {
 		Seen []string `json:"seen"`
 	}{slices.Sorted(maps.Keys(s.seen))})
 	if err != nil {
-		return fmt.Errorf("serialize client hints: %w", err)
+		return fmt.Errorf("serialize client hints: %w", err) //l10n:ignore encoding a list of strings cannot fail; an internal invariant
 	}
 	return core.AtomicWrite(s.path, body)
 }

@@ -8,12 +8,12 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ec2Record is the local record of one create. AWS tags own cloud
@@ -69,7 +69,7 @@ func (s *ec2RecordState) UnmarshalJSON(data []byte) error {
 		*s = state
 		return nil
 	}
-	return fmt.Errorf("unknown variant `%s`, expected one of `preparing`, `active`, `cleaned_up`", text)
+	return fmt.Errorf("unknown variant `%s`, expected one of `preparing`, `active`, `cleaned_up`", text) //l10n:ignore serde-style cause of the sentence that names the record file
 }
 
 // ec2Attempt is one placement a create tried.
@@ -88,15 +88,15 @@ func ec2DecodeMember[T any](members map[string]json.RawMessage, name string, tar
 	raw, present := members[name]
 	if !present {
 		if required {
-			return fmt.Errorf("missing field `%s`", name)
+			return fmt.Errorf("missing field `%s`", name) //l10n:ignore serde-style cause of the sentence that names the record file
 		}
 		return nil
 	}
 	if string(bytes.TrimSpace(raw)) == "null" && !nullable {
-		return fmt.Errorf("invalid type: null for field `%s`", name)
+		return fmt.Errorf("invalid type: null for field `%s`", name) //l10n:ignore serde-style cause of the sentence that names the record file
 	}
 	if err := json.Unmarshal(raw, target); err != nil {
-		return fmt.Errorf("field `%s`: %w", name, err)
+		return fmt.Errorf("field `%s`: %w", name, err) //l10n:ignore serde-style cause of the sentence that names the record file
 	}
 	return nil
 }
@@ -108,7 +108,7 @@ func ec2DecodeObject(data []byte, what string) (map[string]json.RawMessage, erro
 		return nil, err
 	}
 	if members == nil {
-		return nil, fmt.Errorf("invalid type: null, expected struct %s", what)
+		return nil, fmt.Errorf("invalid type: null, expected struct %s", what) //l10n:ignore serde-style cause of the sentence that names the record file
 	}
 	return members, nil
 }
@@ -179,7 +179,7 @@ func (r *ec2Record) matchesSelector(host string) bool {
 // directory is where the operation keeps its keys, under the records root.
 func (r *ec2Record) directory(root string) (string, error) {
 	if len(r.Operation) != 32 || !ec2AllHexDigits(r.Operation) {
-		return "", fmt.Errorf("invalid managed EC2 operation ID %s", core.RustDebugString(r.Operation))
+		return "", l10n.Errorf("invalid managed EC2 operation ID %s", core.RustDebugString(r.Operation))
 	}
 	return filepath.Join(root, r.Operation), nil
 }
@@ -228,14 +228,14 @@ func ec2Records(root string) ([]ec2Record, error) {
 		}
 		var record ec2Record
 		if err := json.Unmarshal(body, &record); err != nil {
-			return nil, fmt.Errorf("read %s: %w", path, err)
+			return nil, l10n.Errorf("read %s: %w", path, err)
 		}
 		directory, err := record.directory(root)
 		if err != nil {
 			return nil, err
 		}
 		if filepath.Join(directory, "resources.json") != path {
-			return nil, errors.New("EC2 record has mismatched operation ID")
+			return nil, l10n.Errorf("EC2 record has mismatched operation ID")
 		}
 		records = append(records, record)
 	}
@@ -246,7 +246,7 @@ func ec2Records(root string) ([]ec2Record, error) {
 func ec2NewRecord(target, region string, profile *string, attempts []ec2Attempt) (ec2Record, error) {
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return ec2Record{}, fmt.Errorf("generate EC2 operation ID: %w", err)
+		return ec2Record{}, l10n.Errorf("generate EC2 operation ID: %w", err)
 	}
 	return ec2Record{
 		Operation:  core.LowerHex(random[:]),

@@ -10,6 +10,7 @@ package sessionruntime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,6 +95,10 @@ type smActorChannels struct {
 // smStartActor is Rust's `run_session_actor` test wrapper: the actor of
 // target on fresh channels, with a recovery watch holding the target's plan.
 func smStartActor(t *testing.T, target sessiontypes.RelaySessionTarget) *smActorChannels {
+	return smStartActorWithReconnect(t, target, 0)
+}
+
+func smStartActorWithReconnect(t *testing.T, target sessiontypes.RelaySessionTarget, interval time.Duration) *smActorChannels {
 	t.Helper()
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	releases := async.NewUnbounded[ReturnedConnection]()
@@ -106,7 +111,12 @@ func smStartActor(t *testing.T, target sessiontypes.RelaySessionTarget) *smActor
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunSessionActor(ctx, target, commandsRx, releases, retirementRx, viewTx, updatesTx, recoveryRx)
+		queue := NewActorCommandQueue(commandsRx, target.SessionID)
+		actor := newSessionActor(ctx, target, queue, releases, retirementRx, viewTx, updatesTx, recoveryRx)
+		actor.reconnectInterval = interval
+		defer queue.Close()
+		defer updatesTx.Release()
+		actor.run()
 	}()
 	return &smActorChannels{
 		commands:   commandsTx,
@@ -333,10 +343,14 @@ type smLeasedActor struct {
 // smLeaseALiveActor starts an actor against a live relay and takes its
 // connection under lease.
 func smLeaseALiveActor(t *testing.T) (*smLeasedActor, uint64, *StandaloneSession) {
+	return smLeaseALiveActorWithReconnect(t, 0)
+}
+
+func smLeaseALiveActorWithReconnect(t *testing.T, interval time.Duration) (*smLeasedActor, uint64, *StandaloneSession) {
 	t.Helper()
 	RegisterLeasedRelaySession()
 	relayRoot := t.TempDir()
-	actor := smStartActor(t, LeasedRelayTarget(relayRoot))
+	actor := smStartActorWithReconnect(t, LeasedRelayTarget(relayRoot), interval)
 	reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
 	err := actor.commands.Send(context.Background(), ActorCommandLease{
 		Returns:   actor.releases,
@@ -427,6 +441,7 @@ func TestRetiringLeasedActorDefersJobAndWakesAfterRetirementIsCancelled(t *testi
 func TestReleasedConnectionCanBeLeasedAgainImmediately(t *testing.T) {
 	const child = "MJ_TEST_DEFERRED_SUBMIT_CHILD"
 	if !smIsChild(child) {
+		t.Parallel()
 		smRunInIsolatedChild(t, child, "TestReleasedConnectionCanBeLeasedAgainImmediately")
 		return
 	}
@@ -438,7 +453,19 @@ func TestReleasedConnectionCanBeLeasedAgainImmediately(t *testing.T) {
 	if granted := smMustRecv(t, response, 30*time.Second, "the second lease was answered"); granted.Err == nil {
 		t.Fatal("an active lease stays exclusive")
 	}
-	for range 32 {
+	for iteration := range 32 {
+		if iteration == 2 {
+			// Exercise the real observer in the first cycles, then leave the
+			// worker preparing so the remaining lease race does not repeatedly
+			// spawn and join an unrelated delegation relay subprocess.
+			preparation, err := json.Marshal(core.HarnessPreparationPreparing{Step: "prepare"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(actor.relayRoot, "preparation.json"), preparation, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// Both channels are ready when the actor next looks: the return is
 		// applied before the next lease is admitted.
 		smReturn(t, actor, leaseID, connection)
@@ -446,6 +473,11 @@ func TestReleasedConnectionCanBeLeasedAgainImmediately(t *testing.T) {
 		granted := smMustRecv(t, response, 30*time.Second, "the lease was answered")
 		if granted.Err != nil {
 			t.Fatalf("a returned lease must not reject the next lifecycle operation: %v", granted.Err)
+		}
+		if iteration >= 2 {
+			if _, ok := granted.Value.Connection.Operational.Get().HarnessPreparation.(core.HarnessPreparationPreparing); !ok {
+				t.Fatal("the worker did not report its preparation state")
+			}
 		}
 		leaseID = *granted.Value.LeaseID
 		granted.Value.LeaseID = nil
@@ -645,6 +677,7 @@ func smRelayRequestsLogged(relayRoot string) int {
 func TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight(t *testing.T) {
 	const child = "MJ_TEST_SYNC_CADENCE_CHILD"
 	if !smIsChild(child) {
+		t.Parallel()
 		smRunInIsolatedChild(t, child, "TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight")
 		return
 	}

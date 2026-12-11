@@ -1159,7 +1159,6 @@ func loadedDashboardFromDaemon(workspaceID, clientID string, workspaces []core.W
 	state.ContainerSizes = startup.Metadata.ContainerSizes
 	state.ApplyLaunchPreferences(core.LaunchPreferences{
 		LastSubagentPolicies: maps.Clone(metadata.LastSubagentPolicies),
-		LastOracleChoices:    maps.Clone(metadata.LastOracleChoices),
 	})
 	launchRecency := slices.Clone(*metadata.LaunchRecency.Get())
 	return loadedDashboard{

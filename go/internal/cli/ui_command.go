@@ -190,7 +190,7 @@ func ui(ctx context.Context, args uiArgs) error {
 	if args.json {
 		encoded, err := core.SerdeJSONPretty(receipt)
 		if err != nil {
-			return fmt.Errorf("serialize the API response: %w", err)
+			return fmt.Errorf("serialize the API response: %w", err) //l10n:ignore text for the agent that runs mj ui inside a session
 		}
 		fmt.Println(string(encoded))
 		return nil
@@ -200,14 +200,14 @@ func ui(ctx context.Context, args uiArgs) error {
 		dashboards = "1 dashboard"
 	}
 	if staged < 0 {
-		fmt.Printf("Sent to %s.\n", dashboards)
+		fmt.Printf("Sent to %s.\n", dashboards) //l10n:ignore text for the agent that runs mj ui inside a session
 		return nil
 	}
 	plural := "s"
 	if staged == 1 {
 		plural = ""
 	}
-	fmt.Printf("Staged %d setting%s in Settings on %s. Nothing is saved until the person presses Save.\n", staged, plural, dashboards)
+	fmt.Printf("Staged %d setting%s in Settings on %s. Nothing is saved until the person presses Save.\n", staged, plural, dashboards) //l10n:ignore text for the agent that runs mj ui inside a session
 	return nil
 }
 
@@ -215,12 +215,12 @@ func ui(ctx context.Context, args uiArgs) error {
 func settingEdit(text string) (wiretypes.SettingEdit, error) {
 	path, value, ok := strings.Cut(text, "=")
 	if !ok {
-		return wiretypes.SettingEdit{}, fmt.Errorf("%s is not PATH=VALUE, for example notify.bell=false", core.RustDebugString(text))
+		return wiretypes.SettingEdit{}, fmt.Errorf("%s is not PATH=VALUE, for example notify.bell=false", core.RustDebugString(text)) //l10n:ignore text for the agent that runs mj ui inside a session
 	}
 	segments := strings.Split(strings.TrimSpace(path), ".")
 	for _, segment := range segments {
 		if segment == "" {
-			return wiretypes.SettingEdit{}, fmt.Errorf("%s names an empty setting path", core.RustDebugString(text))
+			return wiretypes.SettingEdit{}, fmt.Errorf("%s names an empty setting path", core.RustDebugString(text)) //l10n:ignore text for the agent that runs mj ui inside a session
 		}
 	}
 	// A value that reads as JSON is that value, as serde_json reads and

@@ -195,7 +195,6 @@ mj move --session <id> [--target <target-id>] [--profile <profile-id>]
         [--subagents native|mjolnir|none] [--orchestrators]
         [--subagent-straightforward <model>] [--subagent-straightforward-effort <effort>]
         [--subagent-subtle <model>] [--subagent-subtle-effort <effort>]
-        [--oracle enabled|disabled]
         [--subagent-oracle <model>] [--subagent-oracle-effort <effort>]
 mj move-sources --session <id> [--cleanup <operation-id> --yes]
 ```
@@ -250,15 +249,7 @@ sessão. `--subagents none` remove inteiramente as ferramentas de delegação;
 todas as sessões a aceitam. Uma nova tentativa de um Move selado mantém a
 política registrada; uma política explicitamente diferente é recusada.
 
-`--oracle enabled|disabled` ativa ou desativa o oráculo da sessão, e
-`--subagent-oracle M` substitui o modelo do oráculo nesta sessão e implica
-`enabled`; nenhuma das duas depende da política de delegação.
-`--subagent-oracle-effort` exige `--subagent-oracle`, e `adaptive` é inválido.
-As flags omitidas mantêm a escolha da sessão, e desativar o oráculo mantém a
-substituição de modelo dele. Combinar `--subagent-oracle` com
-`--oracle disabled` é recusado. Quando você pede o oráculo, mas nenhum modelo
-está configurado ou foi informado, o Move ainda é executado, com o oráculo
-desativado, e avisa isso.
+Quando `[subagents].oracle` está configurado, todas as sessões que possuem um espaço de trabalho recebem automaticamente o oráculo somente leitura, independentemente da política de delegação. `--subagent-oracle M` substitui o modelo do oráculo nesta sessão. `--subagent-oracle-effort` exige `--subagent-oracle`, e `adaptive` é inválido.
 
 Uma sessão que trabalha em uma cópia de trabalho bare em um host SSH não pode
 ser movida para outra máquina. A árvore de trabalho dela é a própria cópia de
@@ -354,7 +345,6 @@ mj new (--workspace <name> | --workspace-id <id>) [--profile <id>] [--target <id
        [--model <name>] [--effort <name>] [--subagents native|mjolnir|none] [--orchestrators]
        [--subagent-straightforward <model>] [--subagent-straightforward-effort <effort>]
        [--subagent-subtle <model>] [--subagent-subtle-effort <effort>]
-       [--oracle enabled|disabled]
        [--subagent-oracle <model>] [--subagent-oracle-effort <effort>]
        [--review <off|push>] [--reviewer MODEL[:EFFORT]]...
        [--ignore-notifications]
@@ -477,16 +467,7 @@ mj new --workspace eval --bundle product --target builder \
   subagentes](/pt-br/profiles/) para ver como as sessões principais encaminham o
   trabalho. O Mjolnir escolhe pela cota um perfil ativado que ofereça o modelo
   e o esforço dela.
-- `mj new --oracle enabled|disabled` escolhe se a sessão pode consultar o
-  oráculo, um consultor somente leitura por trás da ferramenta `ask_oracle`.
-  Ele funciona com qualquer política de delegação e qualquer harness. Quando
-  omitida, usa a última escolha feita para o perfil, que começa ativada. O
-  oráculo precisa de um modelo em `[subagents.oracle]` ou de uma substituição
-  da sessão. `--subagent-oracle M` substitui o modelo nesta sessão e implica
-  `enabled`; `--subagent-oracle-effort` a exige, e `adaptive` é inválido.
-  Combinar `--subagent-oracle` com `--oracle disabled` é recusado. Quando você
-  pede o oráculo sem um modelo, a sessão começa com o oráculo desativado e
-  avisa isso.
+- Quando `[subagents].oracle` está configurado, todas as sessões que possuem um espaço de trabalho recebem automaticamente o consultor somente leitura acessível pela ferramenta `ask_oracle`, independentemente da política de delegação ou do harness. `--subagent-oracle M` substitui o modelo nesta sessão; `--subagent-oracle-effort` o exige, e `adaptive` é inválido.
 - `mj new --review off|push` define o modo de revisão da sessão, substituindo
   `[review]`. `mj import <harness>` aceita a mesma opção para a sessão que ele
   adota. Repita `--reviewer MODEL[:EFFORT]` até três vezes para escolher os revisores. Consulte

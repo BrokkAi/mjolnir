@@ -14,29 +14,31 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 func harnessChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
 	cfg, gap := harnessStatusConfig(config)
+	title := l10n.T("Harness profiles")
 	if gap != nil {
 		if newer, ok := gap.(configGapNewerVersion); ok {
-			return []DoctorCheck{newerConfigSkip("harness.profiles", "Harness profiles", newer.value)}
+			return []DoctorCheck{newerConfigSkip("harness.profiles", title, newer.value)}
 		}
 		return []DoctorCheck{DoctorCheckFixable(
 			"harness.profiles",
-			"Harness profiles",
-			fmt.Sprintf("Harness homes cannot be checked until %s.", configGapAwaited(gap)),
+			title,
+			l10n.F("Harness homes cannot be checked until %s.", configGapAwaited(gap)),
 			configGapRemediation(gap),
 		)}
 	}
 	if len(cfg.Profiles) == 0 {
 		return []DoctorCheck{DoctorCheckFixable(
 			"harness.profiles",
-			"Harness profiles",
-			"No harness profiles are configured.",
-			fmt.Sprintf(
+			title,
+			l10n.T("No harness profiles are configured."),
+			l10n.F(
 				"Open Mjolnir, press %s for Settings, and choose Agent Profiles to detect accounts or add a profile.",
 				settingsKey(cfg),
 			),
@@ -65,7 +67,7 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		return nil
 	}
 	checkID := fmt.Sprintf("harness.%s.aws-scope", id)
-	title := fmt.Sprintf("AWS credentials for profile %s", id)
+	title := l10n.F("AWS credentials for profile %s", id)
 	if !targets.IsBedrock(profile) {
 		// Sessions run, without scoping; they are not refused.
 		role := profile.AWS
@@ -75,11 +77,11 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		return []DoctorCheck{doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf(
+			l10n.F(
 				"[profiles.%s.aws] names %s, but %s, so it has no effect. Sessions run without role-scoped credentials.",
 				id, role.RoleARN, targets.CredentialsWithheldNotBedrock.WhyARoleCannotApply(),
 			),
-			fmt.Sprintf(
+			l10n.F(
 				"Remove `[profiles.%s.aws]`, or configure Bedrock (the AWS credential chain) for this profile.",
 				id,
 			),
@@ -110,11 +112,11 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		return []DoctorCheck{doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf(
+			l10n.F(
 				"Sessions on %s receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.",
 				strings.Join(receiving, ", "),
 			),
-			fmt.Sprintf(
+			l10n.F(
 				"Create an IAM role for sessions that the host's AWS login may assume, and set `[profiles.%s.aws] role_arn = \"arn:aws:iam::<account>:role/<name>\"`. Sessions then receive short-lived credentials limited to that role and to a Bedrock-only session policy.",
 				id,
 			),
@@ -124,12 +126,12 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 	for _, entry := range withheld {
 		checks = append(checks, doctorCheckWarning(
 			fmt.Sprintf("%s.%s", checkID, entry.id),
-			fmt.Sprintf("AWS credentials for profile %s on target %s", id, entry.id),
-			fmt.Sprintf(
+			l10n.F("AWS credentials for profile %s on target %s", id, entry.id),
+			l10n.F(
 				"[profiles.%s.aws] names %s, but it has no effect on sessions on target %s: %s. Those sessions run with that target's own AWS identity, not role-scoped credentials.",
 				id, role.RoleARN, entry.id, entry.reason.WhyARoleCannotApply(),
 			),
-			"Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need.",
+			l10n.T("Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need."),
 		))
 	}
 	if len(receiving) == 0 {
@@ -140,45 +142,44 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		checks = append(checks, DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("The profile's AWS identity could not be selected: %s", strings.Join(core.ErrorChain(err), ": ")),
-			"Fix the profile's Codex configuration or AWS_PROFILE setting.",
+			l10n.F("The profile's AWS identity could not be selected: %s", strings.Join(core.ErrorChain(err), ": ")),
+			l10n.T("Fix the profile's Codex configuration or AWS_PROFILE setting."),
 		))
 		return checks
 	}
 	credentials, err := targets.Probe(&source, executor)
 	if err == nil {
-		until := ""
+		detail := l10n.F(
+			"The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.",
+			role.RoleARN, strings.Join(receiving, ", "),
+		)
 		if millis, ok := credentials.ExpiresAtEpochMillis(); ok {
 			if at, ok := harnessChronoMillisDisplay(millis); ok {
-				until = fmt.Sprintf(" Those credentials last until %s.", at)
+				detail = l10n.F("%s Those credentials last until %s.", detail, at)
 			}
 		}
-		checks = append(checks, doctorCheckReady(
-			checkID,
-			title,
-			fmt.Sprintf(
-				"The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.%s",
-				role.RoleARN, strings.Join(receiving, ", "), until,
-			),
-		))
+		checks = append(checks, doctorCheckReady(checkID, title, detail))
 		return checks
 	}
 	awsProfile, ok := source.Environment["AWS_PROFILE"]
 	if !ok {
 		awsProfile = "default"
 	}
-	sourceIdentity := ""
+	remediation := l10n.F(
+		"Make the controller's AWS login (profile %s) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy. Sessions on this profile are refused until then.",
+		awsProfile,
+	)
 	if role.SourceIdentity {
-		sourceIdentity = " with sts:SetSourceIdentity allowed (source_identity is on)"
+		remediation = l10n.F(
+			"Make the controller's AWS login (profile %s) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy with sts:SetSourceIdentity allowed (source_identity is on). Sessions on this profile are refused until then.",
+			awsProfile,
+		)
 	}
 	checks = append(checks, DoctorCheckFixable(
 		checkID,
 		title,
 		strings.Join(core.ErrorChain(err), ": "),
-		fmt.Sprintf(
-			"Make the controller's AWS login (profile %s) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy%s. Sessions on this profile are refused until then.",
-			awsProfile, sourceIdentity,
-		),
+		remediation,
 	))
 	return checks
 }
@@ -206,9 +207,9 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 	for _, id := range slices.Sorted(maps.Keys(failures)) {
 		checks = append(checks, DoctorCheckFixable(
 			fmt.Sprintf("harness.%s.login", id),
-			fmt.Sprintf("Harness profile %s login", id),
+			l10n.F("Harness profile %s login", id),
 			failures[id],
-			fmt.Sprintf("Run `mj login --profile %s`. Interrupted authentication-failed work continues when the new login reaches its worker.", id),
+			l10n.F("Run `mj login --profile %s`. Interrupted authentication-failed work continues when the new login reaches its worker.", id),
 		))
 	}
 	return checks
@@ -216,13 +217,13 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 
 // The readiness of one profile: its home, and whether it can authenticate.
 func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.CommandExecutor) DoctorCheck {
-	title := fmt.Sprintf("Harness profile %s", id)
+	title := l10n.F("Harness profile %s", id)
 	checkID := fmt.Sprintf("harness.%s", id)
 	if !profile.Enabled {
 		return doctorCheckReady(
 			checkID,
 			title,
-			"Profile is disabled; home and authentication checks were skipped.",
+			l10n.T("Profile is disabled; home and authentication checks were skipped."),
 		)
 	}
 	// Rust's `Path::is_dir`: false for anything that cannot be inspected.
@@ -230,12 +231,12 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 		// A harness without a login never creates its home itself.
 		var remediation string
 		if _, ok := profile.Kind.APIKeyVariable(); ok {
-			remediation = fmt.Sprintf(
+			remediation = l10n.F(
 				"Create %s. It needs no login; it holds the profile's optional %s and, when DSH runs there, the key DSH saves.",
 				profile.Home, profile.Kind.AgentInstructionsFile(),
 			)
 		} else {
-			remediation = fmt.Sprintf(
+			remediation = l10n.F(
 				"%s If this profile should use an existing installation, select its home in Setup.",
 				harnessLoginRemediation(id, profile),
 			)
@@ -243,7 +244,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("%s does not exist", profile.Home),
+			l10n.F("%s does not exist", profile.Home),
 			remediation,
 		)
 	}
@@ -252,7 +253,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 			checkID,
 			title,
 			strings.Join(core.ErrorChain(err), ": "),
-			"Make the change named above. Sessions on this profile are refused until then; the rest of Mjolnir keeps working.",
+			l10n.T("Make the change named above. Sessions on this profile are refused until then; the rest of Mjolnir keeps working."),
 		)
 	}
 	scheme := profile.AuthScheme()
@@ -267,7 +268,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 				checkID,
 				title,
 				strings.Join(core.ErrorChain(err), ": "),
-				"Check that the OpenCode database is readable by this user. Sessions on this profile fail to start until it is.",
+				l10n.T("Check that the OpenCode database is readable by this user. Sessions on this profile fail to start until it is."),
 			)
 		}
 	}
@@ -275,19 +276,22 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("No usable authentication was detected for %s", profile.Home),
+			l10n.F("No usable authentication was detected for %s", profile.Home),
 			harnessLoginRemediation(id, profile),
 		)
 	}
 	environmentLogins := profile.OpencodeEnvironmentLogins()
-	fromEnvironment := ""
 	if len(environmentLogins) != 0 {
-		fromEnvironment = fmt.Sprintf("; provider keys from the environment: %s", strings.Join(environmentLogins, ", "))
+		return doctorCheckReady(
+			checkID,
+			title,
+			l10n.F("%s is present and authentication is available; provider keys from the environment: %s", profile.Home, strings.Join(environmentLogins, ", ")),
+		)
 	}
 	return doctorCheckReady(
 		checkID,
 		title,
-		fmt.Sprintf("%s is present and authentication is available%s", profile.Home, fromEnvironment),
+		l10n.F("%s is present and authentication is available", profile.Home),
 	)
 }
 
@@ -295,9 +299,9 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 // Claude or Codex login. The CLI is optional for SDK credential chains.
 func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, executor core.CommandExecutor) DoctorCheck {
 	checkID := fmt.Sprintf("harness.%s", id)
-	title := fmt.Sprintf("Harness profile %s", id)
+	title := l10n.F("Harness profile %s", id)
 	if token, ok := profile.Environment.Get("AWS_BEARER_TOKEN_BEDROCK"); ok && strings.TrimSpace(token) != "" {
-		return doctorCheckReady(checkID, title, "An Amazon Bedrock API key is available.")
+		return doctorCheckReady(checkID, title, l10n.T("An Amazon Bedrock API key is available."))
 	}
 	command := core.NewCommandSpec("aws", []string{"sts", "get-caller-identity", "--output", "json"}).
 		WithPurpose("check harness AWS credentials")
@@ -308,27 +312,27 @@ func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, exec
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf(
+			l10n.F(
 				"The profile uses the AWS credential chain, but doctor could not probe it: %s",
 				strings.Join(core.ErrorChain(err), ": "),
 			),
-			"Install the AWS CLI to let doctor verify the chain, or verify the profile's AWS credentials through the harness. Native harness login is not required.",
+			l10n.T("Install the AWS CLI to let doctor verify the chain, or verify the profile's AWS credentials through the harness. Native harness login is not required."),
 		)
 	case output.Status == 0:
 		return doctorCheckReady(
 			checkID,
 			title,
-			"The AWS credential chain is available; model access is checked by the harness.",
+			l10n.T("The AWS credential chain is available; model access is checked by the harness."),
 		)
 	default:
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf(
+			l10n.F(
 				"The AWS credential chain failed (exit %d): %s",
 				output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)),
 			),
-			"Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required.",
+			l10n.T("Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required."),
 		)
 	}
 }
@@ -338,11 +342,11 @@ func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, exec
 // delegation both depend on these, and none of them shows in the profile's
 // own table in config.toml.
 func profileSummary(profile *core.HarnessProfile) string {
-	delegation := "disabled, so sub-agents do not use it"
+	delegation := l10n.T("disabled, so sub-agents do not use it")
 	if profile.Enabled {
-		delegation = "sub-agents may use it"
+		delegation = l10n.T("sub-agents may use it")
 	}
-	return fmt.Sprintf("%s; %s; %s.", profile.Kind.DisplayName(), profileQuotaSource(profile), delegation)
+	return l10n.F("%s; %s; %s.", profile.Kind.DisplayName(), profileQuotaSource(profile), delegation)
 }
 
 // Where a profile's quota report comes from, in the terms the quota refresh
@@ -350,36 +354,36 @@ func profileSummary(profile *core.HarnessProfile) string {
 // OpenAI login.
 func profileQuotaSource(profile *core.HarnessProfile) string {
 	if _, chain := profile.AuthScheme().(core.AuthSchemeAwsCredentialChain); chain {
-		return "Amazon Bedrock usage billing"
+		return l10n.T("Amazon Bedrock usage billing")
 	}
 	switch profile.Kind {
 	case core.HarnessKindClaude:
-		return "Claude subscription quota"
+		return l10n.T("Claude subscription quota")
 	case core.HarnessKindMcode:
-		return "M Plan usage API"
+		return l10n.T("M Plan usage API")
 	case core.HarnessKindCodex:
 		switch source := core.CodexQuotaSourceOfProfile(*profile).(type) {
 		case core.CodexQuotaSourceChatGptLogin:
-			return "ChatGPT subscription quota"
+			return l10n.T("ChatGPT subscription quota")
 		case core.CodexQuotaSourceProvider:
 			if accounts.ServesQuota(source.Value.Host) {
-				return fmt.Sprintf("quota from %s", source.Value.Host)
+				return l10n.F("quota from %s", source.Value.Host)
 			}
-			return fmt.Sprintf(
+			return l10n.F(
 				"pay-per-use through %s, counted as 100%% left when choosing a sub-agent's profile",
 				source.Value.Host,
 			)
 		case core.CodexQuotaSourceUsagePriced:
-			return fmt.Sprintf(
+			return l10n.F(
 				"no quota for provider %s, counted as 100%% left when choosing a sub-agent's profile",
 				core.RustDebugString(source.Provider),
 			)
 		case core.CodexQuotaSourceUnreadable:
-			return fmt.Sprintf("its Codex config.toml could not be read (%s)", source.Value)
+			return l10n.F("its Codex config.toml could not be read (%s)", source.Value)
 		}
 		panic("unclassified Codex quota source")
 	default:
-		return fmt.Sprintf("quota as %s reports it", profile.Kind.DisplayName())
+		return l10n.F("quota as %s reports it", profile.Kind.DisplayName())
 	}
 }
 
@@ -395,27 +399,28 @@ func secretChecks(config configStatus, configPath string) []DoctorCheck {
 	secrets := core.SecretsPathBeside(configPath)
 	// Rust's `Path::exists`: false for anything that cannot be inspected.
 	if _, err := os.Stat(secrets); err == nil {
+		title := l10n.T("Secrets file")
 		problem, found, err := core.SecretsPermissionProblem(secrets)
 		switch {
 		case err != nil:
 			checks = append(checks, doctorCheckWarning(
 				"secrets.file",
-				"Secrets file",
+				title,
 				strings.Join(core.ErrorChain(err), ": "),
-				"Make the file readable by the user running Mjolnir.",
+				l10n.T("Make the file readable by the user running Mjolnir."),
 			))
 		case found:
 			checks = append(checks, doctorCheckWarning(
 				"secrets.file",
-				"Secrets file",
+				title,
 				problem,
-				fmt.Sprintf("Run `chmod 600 %s`.", secrets),
+				l10n.F("Run `chmod 600 %s`.", secrets),
 			))
 		default:
 			checks = append(checks, doctorCheckReady(
 				"secrets.file",
-				"Secrets file",
-				fmt.Sprintf("%s is readable only by its owner", secrets),
+				title,
+				l10n.F("%s is readable only by its owner", secrets),
 			))
 		}
 	}
@@ -430,9 +435,9 @@ func secretChecks(config configStatus, configPath string) []DoctorCheck {
 		if err := cfg.Targets[id].EnsureReady(id); err != nil {
 			checks = append(checks, DoctorCheckFixable(
 				fmt.Sprintf("targets.%s.environment", id),
-				fmt.Sprintf("Target %s environment", id),
+				l10n.F("Target %s environment", id),
 				strings.Join(core.ErrorChain(err), ": "),
-				"Make the change named above. Sessions on this target are refused until then.",
+				l10n.T("Make the change named above. Sessions on this target are refused until then."),
 			))
 		}
 	}
@@ -470,12 +475,12 @@ func plainTextCredentialCheck(owner string, environment *core.Environment, secre
 	example := names[0]
 	return doctorCheckWarning(
 		fmt.Sprintf("%s.secrets", owner),
-		"Credentials in config.toml",
-		fmt.Sprintf(
+		l10n.T("Credentials in config.toml"),
+		l10n.F(
 			"[%s.environment] holds %s as plain text; config.toml is copied into isolated instances and read as ordinary configuration",
 			owner, strings.Join(names, ", "),
 		),
-		fmt.Sprintf(
+		l10n.F(
 			"Move each value into %s as `%s = \"...\"` (mode 600) and refer to it as `%s = { from_secret = \"%s\" }`, or use `{ from_env = \"%s\" }` to read the daemon's environment.",
 			secrets, example, example, example, example,
 		),
@@ -495,11 +500,11 @@ func subagentPolicyChecks(config configStatus) []DoctorCheck {
 // given session uses Mjolnir sub-agents at all is a per-session choice, not
 // a global policy, so this check only describes the shared limits.
 func subagentPolicyCheck(config *core.Config) DoctorCheck {
-	detail := fmt.Sprintf(
+	detail := l10n.F(
 		"Claude, Codex, DSH, and OpenCode sessions may opt in, up to %d sub-agents at once per session. Sub-agents may use any enabled profile that offers the configured model and effort.",
 		config.Subagents.MaxConcurrent,
 	)
-	return doctorCheckReady("subagents.policy", "Sub-agent policy", detail)
+	return doctorCheckReady("subagents.policy", l10n.T("Sub-agent policy"), detail)
 }
 
 // Point an unauthenticated profile at `mj login`, which already knows how to
@@ -514,14 +519,14 @@ func harnessLoginRemediation(id string, profile *core.HarnessProfile) string {
 		// An API-key profile has no login to recommend; say what is missing
 		// instead. The authentication gate normally passes such a profile, so
 		// this text appears only when its configuration file is absent.
-		return fmt.Sprintf("%s Check %s.", core.ErrorChain(err)[0], profile.Home)
+		return l10n.F("%s Check %s.", core.ErrorChain(err)[0], profile.Home)
 	}
-	login := fmt.Sprintf(
+	login := l10n.F(
 		"Run `mj login --profile %s`; it signs in through the harness's ACP flow or its CLI (`%s %s` against %s).",
 		id, program, strings.Join(arguments, " "), profile.Home,
 	)
 	if profile.Kind == core.HarnessKindOpenCode {
-		return fmt.Sprintf(
+		return l10n.F(
 			"%s Or export a provider key OpenCode reads, such as DEEPSEEK_API_KEY, and run `mj daemon restart`.",
 			login,
 		)
@@ -585,7 +590,7 @@ func builtinImageCheck(config configStatus, targetID string, check DoctorCheck, 
 	return doctorCheckWarning(
 		check.ID,
 		check.Title,
-		fmt.Sprintf(
+		l10n.F(
 			"%s (built-in `%s` target; the dashboard downloads its image when it starts)",
 			check.Detail, targetID,
 		),
@@ -608,7 +613,7 @@ func builtinTargetAvailability(check DoctorCheck, explicit bool, engine string, 
 	return doctorCheckUnsupported(
 		check.ID,
 		check.Title,
-		fmt.Sprintf(
+		l10n.F(
 			"%s is not available and no configured target uses it, so the built-in `%s` target is marked unavailable, which does not fail the check: %s",
 			engine, targetID, check.Detail,
 		),
@@ -617,21 +622,22 @@ func builtinTargetAvailability(check DoctorCheck, explicit bool, engine string, 
 
 func podmanCheck(config configStatus, executor core.CommandExecutor, platform *targets.ApplePlatform) DoctorCheck {
 	cfg, gap := harnessStatusConfig(config)
+	title := l10n.T("Rootless Podman")
 	if gap != nil {
 		if newer, ok := gap.(configGapNewerVersion); ok {
-			return newerConfigSkip("runtime.podman", "Rootless Podman", newer.value)
+			return newerConfigSkip("runtime.podman", title, newer.value)
 		}
 		return doctorCheckUnsupported(
 			"runtime.podman",
-			"Rootless Podman",
-			fmt.Sprintf("Podman prerequisites cannot be evaluated until %s.", configGapAwaited(gap)),
+			title,
+			l10n.F("Podman prerequisites cannot be evaluated until %s.", configGapAwaited(gap)),
 		)
 	}
 	if platform.Kind != targets.ApplePlatformMacos && len(localPodmanTargets(cfg)) == 0 {
 		return doctorCheckUnsupported(
 			"runtime.podman",
-			"Rootless Podman",
-			"No local-podman target is configured.",
+			title,
+			l10n.T("No local-podman target is configured."),
 		)
 	}
 	return LocalPodmanRuntimeCheck(executor, platform)
@@ -647,15 +653,16 @@ func LocalPodmanRuntimeCheck(executor core.CommandExecutor, platform *targets.Ap
 	if platform.Kind == targets.ApplePlatformMacos {
 		return doctorCheckUnsupported(
 			"runtime.podman",
-			"Podman",
-			targets.PodmanUnsupportedOnMacosMessage,
+			l10n.T("Podman"),
+			l10n.T(targets.PodmanUnsupportedOnMacosMessage),
 		)
 	}
+	title := l10n.T("Rootless Podman")
 	if platform.Kind != targets.ApplePlatformLinux {
 		return doctorCheckUnsupported(
 			"runtime.podman",
-			"Rootless Podman",
-			"Mjolnir's local Podman target requires Linux or WSL2.",
+			title,
+			l10n.T("Mjolnir's local Podman target requires Linux or WSL2."),
 		)
 	}
 	preflight, err := targets.VerifyLocalPodman(executor)
@@ -663,15 +670,15 @@ func LocalPodmanRuntimeCheck(executor core.CommandExecutor, platform *targets.Ap
 	case err != nil:
 		return DoctorCheckFixable(
 			"runtime.podman",
-			"Rootless Podman",
+			title,
 			podmanFailureDetail(err),
 			podmanRemediation(err),
 		)
 	case len(preflight.Warnings) != 0:
 		return doctorCheckWarning(
 			"runtime.podman",
-			"Rootless Podman",
-			fmt.Sprintf(
+			title,
+			l10n.F(
 				"Podman %s has a valid rootless UID map. %s",
 				preflight.Version, preflightWarningDetails(preflight.Warnings),
 			),
@@ -680,8 +687,8 @@ func LocalPodmanRuntimeCheck(executor core.CommandExecutor, platform *targets.Ap
 	default:
 		return doctorCheckReady(
 			"runtime.podman",
-			"Rootless Podman",
-			fmt.Sprintf("Podman %s has a valid rootless UID map.", preflight.Version),
+			title,
+			l10n.F("Podman %s has a valid rootless UID map.", preflight.Version),
 		)
 	}
 }
@@ -729,7 +736,7 @@ func podmanImageChecks(config configStatus, executor core.CommandExecutor, smoke
 
 func podmanImageCheck(id string, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
 	checkID := fmt.Sprintf("runtime.podman.image.%s", id)
-	title := fmt.Sprintf("Podman image for target %s", id)
+	title := l10n.F("Podman image for target %s", id)
 	if smoke {
 		target := core.TargetsTargetTemplate{
 			Kind: core.TargetsTargetTemplateLocalPodman,
@@ -743,17 +750,17 @@ func podmanImageCheck(id string, image string, executor core.CommandExecutor, sm
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf(
+				l10n.F(
 					"Disposable run/exec/remove smoke test failed for image %s: %s",
 					image, strings.Join(core.ErrorChain(err), ": "),
 				),
-				"Fix the configured image or Podman runtime, then run `mj doctor --json --smoke` again.",
+				l10n.T("Fix the configured image or Podman runtime, then run `mj doctor --json --smoke` again."),
 			)
 		}
 		return doctorCheckReady(
 			checkID,
 			title,
-			fmt.Sprintf("Disposable run/exec/remove smoke test passed for image %s.", image),
+			l10n.F("Disposable run/exec/remove smoke test passed for image %s.", image),
 		)
 	}
 
@@ -765,7 +772,7 @@ func podmanImageCheck(id string, image string, executor core.CommandExecutor, sm
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf(
+			l10n.F(
 				"Could not check whether image %s is present in local Podman storage: %s",
 				image, core.ErrorChain(err)[0],
 			),
@@ -775,19 +782,28 @@ func podmanImageCheck(id string, image string, executor core.CommandExecutor, sm
 		return doctorCheckReady(
 			checkID,
 			title,
-			fmt.Sprintf(
-				"Image %s is present in local Podman storage.%s",
-				image, imageWorkerSummary(output.Stdout),
+			withSentence(
+				l10n.F("Image %s is present in local Podman storage.", image),
+				imageWorkerSummary(output.Stdout),
 			),
 		)
 	default:
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("Image %s is not present in local Podman storage.", image),
+			l10n.F("Image %s is not present in local Podman storage.", image),
 			missingImageRemediation(image),
 		)
 	}
+}
+
+// withSentence is first followed by second, or first alone when there is no
+// second.
+func withSentence(first string, second string) string {
+	if second == "" {
+		return first
+	}
+	return first + " " + second
 }
 
 // What an image's inspection says about the worker baked into it, as a
@@ -803,29 +819,29 @@ func imageWorkerSummary(inspection []byte) string {
 	build, found := workerstaging.ImageWorkerLabel(inspection)
 	switch {
 	case !found:
-		return " It carries no Mjolnir worker, so sessions install the host worker."
+		return l10n.T("It carries no Mjolnir worker, so sessions install the host worker.")
 	case build == core.WorkerBuildID() && core.ReleaseImageCarriesWorker():
-		return fmt.Sprintf(
-			" It carries this Mjolnir's worker (build %s), which sessions run directly.",
+		return l10n.F(
+			"It carries this Mjolnir's worker (build %s), which sessions run directly.",
 			build,
 		)
 	case build == core.WorkerBuildID():
 		// A development build's identity covers committed inputs only, so it
 		// prefers the worker it was built with (see `WorkerInstall::for_target`).
-		return fmt.Sprintf(
-			" It carries worker build %s, which this development build runs only when it has no worker of its own.",
+		return l10n.F(
+			"It carries worker build %s, which this development build runs only when it has no worker of its own.",
 			build,
 		)
 	default:
-		return fmt.Sprintf(
-			" It carries worker build %s, not this Mjolnir's %s, so sessions install the host worker.",
+		return l10n.F(
+			"It carries worker build %s, not this Mjolnir's %s, so sessions install the host worker.",
 			build, core.WorkerBuildID(),
 		)
 	}
 }
 
 func missingImageRemediation(image string) string {
-	return fmt.Sprintf(
+	return l10n.F(
 		"Pull it with `podman pull %s` or run `mj doctor --json --smoke` to verify the full pull-and-run path.",
 		image,
 	)
@@ -836,12 +852,12 @@ func dockerChecks(config configStatus, executor core.CommandExecutor, smoke bool
 	cfg, gap := harnessStatusConfig(config)
 	if gap != nil {
 		if newer, ok := gap.(configGapNewerVersion); ok {
-			return []DoctorCheck{newerConfigSkip("runtime.docker", "Docker", newer.value)}
+			return []DoctorCheck{newerConfigSkip("runtime.docker", l10n.T("Docker"), newer.value)}
 		}
 		return []DoctorCheck{doctorCheckUnsupported(
 			"runtime.docker",
-			"Docker",
-			fmt.Sprintf("Docker prerequisites cannot be evaluated until %s.", configGapAwaited(gap)),
+			l10n.T("Docker"),
+			l10n.F("Docker prerequisites cannot be evaluated until %s.", configGapAwaited(gap)),
 		)}
 	}
 	explicit := false
@@ -856,8 +872,8 @@ func dockerChecks(config configStatus, executor core.CommandExecutor, smoke bool
 	if len(dockerTargets) == 0 {
 		return []DoctorCheck{doctorCheckUnsupported(
 			"runtime.docker",
-			"Docker",
-			"No local-docker target is configured.",
+			l10n.T("Docker"),
+			l10n.T("No local-docker target is configured."),
 		)}
 	}
 	preflight := builtinTargetAvailability(
@@ -888,22 +904,22 @@ func LocalDockerRuntimeCheck(executor core.CommandExecutor) DoctorCheck {
 		if errors.As(err, &problem) {
 			return DoctorCheckFixable(
 				"runtime.docker",
-				"Docker",
+				l10n.T("Docker"),
 				problem.Error(),
 				problem.Remediation(),
 			)
 		}
 		return DoctorCheckFixable(
 			"runtime.docker",
-			"Docker",
+			l10n.T("Docker"),
 			strings.Join(core.ErrorChain(err), ": "),
-			"Install and start Docker, then make sure `docker info` succeeds as the user running mj.",
+			l10n.T("Install and start Docker, then make sure `docker info` succeeds as the user running mj."),
 		)
 	}
 	check := doctorCheckReady(
 		"runtime.docker",
-		"Docker",
-		fmt.Sprintf("Docker %s is connected to a Linux daemon.", preflight.Version),
+		l10n.T("Docker"),
+		l10n.F("Docker %s is connected to a Linux daemon.", preflight.Version),
 	)
 	return check.withPreflightWarnings(preflight.Warnings)
 }
@@ -930,7 +946,7 @@ func localDockerTargets(config *core.Config) []struct {
 
 func dockerImageCheck(id string, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
 	checkID := fmt.Sprintf("runtime.docker.image.%s", id)
-	title := fmt.Sprintf("Docker image for target %s", id)
+	title := l10n.F("Docker image for target %s", id)
 	if smoke {
 		target := core.TargetsTargetTemplate{
 			Kind: core.TargetsTargetTemplateLocalDocker,
@@ -945,18 +961,18 @@ func dockerImageCheck(id string, image string, executor core.CommandExecutor, sm
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf(
+				l10n.F(
 					"Disposable run/exec/remove smoke test failed for image %s: %s",
 					image, strings.Join(core.ErrorChain(err), ": "),
 				),
-				"Fix the configured image or Docker runtime, then run `mj doctor --json --smoke` again.",
+				l10n.T("Fix the configured image or Docker runtime, then run `mj doctor --json --smoke` again."),
 			)
 		}
 		if mode != nil && mode.ReadOnly {
 			return doctorCheckReady(
 				checkID,
 				title,
-				fmt.Sprintf(
+				l10n.F(
 					"Disposable run/exec/remove and read-only attachment smoke test passed for image %s. %s.",
 					image, mode.Reason,
 				),
@@ -965,7 +981,7 @@ func dockerImageCheck(id string, image string, executor core.CommandExecutor, sm
 		return doctorCheckReady(
 			checkID,
 			title,
-			fmt.Sprintf(
+			l10n.F(
 				"Disposable run/exec/remove and OverlayFS attachment smoke test passed for image %s.",
 				image,
 			),
@@ -979,21 +995,21 @@ func dockerImageCheck(id string, image string, executor core.CommandExecutor, sm
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("Could not inspect Docker image %s: %s", image, core.ErrorChain(err)[0]),
-			fmt.Sprintf("Make sure `docker info` succeeds, then run `docker pull %s`.", image),
+			l10n.F("Could not inspect Docker image %s: %s", image, core.ErrorChain(err)[0]),
+			l10n.F("Make sure `docker info` succeeds, then run `docker pull %s`.", image),
 		)
 	case output.Status == 0:
 		return doctorCheckReady(
 			checkID,
 			title,
-			fmt.Sprintf("Image %s is present in Docker storage.%s", image, imageWorkerSummary(output.Stdout)),
+			withSentence(l10n.F("Image %s is present in Docker storage.", image), imageWorkerSummary(output.Stdout)),
 		)
 	default:
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("Image %s is not present in Docker storage.", image),
-			fmt.Sprintf("Pull it with `docker pull %s`, or run `mj doctor --json --smoke`.", image),
+			l10n.F("Image %s is not present in Docker storage.", image),
+			l10n.F("Pull it with `docker pull %s`, or run `mj doctor --json --smoke`.", image),
 		)
 	}
 }

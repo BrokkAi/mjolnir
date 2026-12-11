@@ -97,19 +97,17 @@ var pseudoAccents = strings.NewReplacer(
 // pseudoText marks a message: its words accented, a tail of tildes that
 // lengthens it by about 30%, brackets around the whole, and its edge spaces,
 // format directives and escapes untouched. Every character it adds is one
-// cell wide.
+// cell wide. A message that wraps an error ends with ": %w" in every
+// language, because core.ErrorChain cuts the chain there, so the brackets
+// close before it.
 func pseudoText(message string) string {
-	// A message that wraps an error ends with ": %w" in every language
-	// (core.ErrorChain splits the chain there), so the marks go before it.
-	if head, wrapped := strings.CutSuffix(message, ": %w"); wrapped {
-		return pseudoText(head) + ": %w"
-	}
-	body := strings.TrimSpace(message)
-	if body == "" {
+	trimmed := strings.TrimSpace(message)
+	if trimmed == "" {
 		return message
 	}
-	start := strings.Index(message, body)
-	lead, trail := message[:start], message[start+len(body):]
+	start := strings.Index(message, trimmed)
+	lead, trail := message[:start], message[start+len(trimmed):]
+	body, wraps := strings.CutSuffix(trimmed, ": %w")
 
 	var out strings.Builder
 	letters := 0
@@ -130,5 +128,9 @@ func pseudoText(message string) string {
 		out.WriteByte(' ')
 		out.WriteString(strings.Repeat("~", padding))
 	}
-	return lead + "[" + out.String() + "]" + trail
+	marked := lead + "[" + out.String() + "]"
+	if wraps {
+		marked += ": %w"
+	}
+	return marked + trail
 }

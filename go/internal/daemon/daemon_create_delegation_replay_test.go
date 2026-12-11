@@ -148,3 +148,19 @@ func TestReplayedSpawnDoesNotReprovisionAnExistingChild(t *testing.T) {
 		}
 	}
 }
+
+func TestCopiedPlacementRejectsConflictingSelectors(t *testing.T) {
+	source := "source"
+	for _, request := range []client.CreateSessionRequest{
+		{ProviderOfProfile: &source, ProfileID: "other"},
+		{ProviderOfProfile: &source, Provider: core.QuotaProviderOpenAI{}},
+	} {
+		_, err := (&RuntimeState{}).startCreateSession(t.Context(), request)
+		if err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+			t.Fatalf("conflicting selectors: %v", err)
+		}
+		if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindUnusable {
+			t.Fatalf("expected unusable refusal, got %v", err)
+		}
+	}
+}

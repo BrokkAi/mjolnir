@@ -92,16 +92,6 @@ func (d *DashboardState) recentOfferedProfileID() (string, bool) {
 	return session.LastProfile, true
 }
 
-// defaultOfferedProfileID is the profile a launch that cannot use its own
-// starts from: the most recent launch's profile if still offered, else the
-// first offered one.
-func (d *DashboardState) defaultOfferedProfileID() (string, bool) {
-	if id, ok := d.recentOfferedProfileID(); ok {
-		return id, true
-	}
-	return d.nthOfferedProfile(0)
-}
-
 // defaultNewProfileChoice is the choice the wizard opens on: the most recent
 // launch's profile, else the first row (Auto when a primary list is
 // configured).
@@ -262,7 +252,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 	if session.Subagents != nil {
 		policy = *session.Subagents
 	}
-	delegation := newSubagentDraft(policy).withOracle(session.Oracle, wizardClonedChoice(session.OracleChoice))
+	delegation := newSubagentDraft(policy)
 	d.mode = ModeResume{&ResumeWizard{
 		subagents:   &delegation,
 		sessionID:   session.ID,
@@ -387,7 +377,7 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 	if session.Subagents != nil {
 		policy = *session.Subagents
 	}
-	delegation := newSubagentDraft(policy).withOracle(session.Oracle, wizardClonedChoice(session.OracleChoice))
+	delegation := newSubagentDraft(policy)
 	workspaceID := ""
 	if active := d.activeWorkspaceID.Get(); *active != nil {
 		workspaceID = **active

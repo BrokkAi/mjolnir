@@ -169,7 +169,7 @@ func BindOwnedLocalListener(path string) (*LocalListener, *SocketGuard, error) {
 func socketHandshakeError(err error, unauthorized string) error {
 	var netError net.Error
 	if errors.As(err, &netError) && netError.Timeout() {
-		return errors.New("local socket authentication timed out")
+		return fmt.Errorf("local socket authentication timed out: %w", err)
 	}
 	return fmt.Errorf("%s: %w", unauthorized, err)
 }
@@ -219,6 +219,15 @@ func ConnectLocalStream(path string) (net.Conn, error) {
 }
 
 func connectLocalStreamWithin(path string, timeout time.Duration) (net.Conn, error) {
+	return ConnectLocalStreamDeadline(path, time.Now().Add(timeout))
+}
+
+// ConnectLocalStreamDeadline bounds both connection and authentication.
+func ConnectLocalStreamDeadline(path string, deadline time.Time) (net.Conn, error) {
+	maximum := time.Now().Add(authHandshakeTimeout)
+	if deadline.IsZero() || maximum.Before(deadline) {
+		deadline = maximum
+	}
 	descriptor, err := readSocketDescriptor(path)
 	if err != nil {
 		return nil, err
@@ -227,7 +236,6 @@ func connectLocalStreamWithin(path string, timeout time.Duration) (net.Conn, err
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(timeout)
 	dialer := net.Dialer{Deadline: deadline}
 	conn, err := dialer.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", descriptor.Port))
 	if err != nil {

@@ -927,7 +927,7 @@ func sessionNotices(ctx context.Context, state *serverState, r *http.Request) (*
 	sessionID := r.PathValue("session_id")
 	snapshot := state.snapshotRx.Borrow()
 	notices := []wiretypes.RuntimeNotice{}
-	for _, notice := range snapshot.Notices {
+	for _, notice := range wiretypes.NoticesIn(snapshot.Notices, requestLocalizer(ctx)) {
 		if notice.SessionID == sessionID {
 			notices = append(notices, notice)
 		}

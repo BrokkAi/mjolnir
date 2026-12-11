@@ -23,11 +23,11 @@ func lockFileMatchesPath(file *os.File, path string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("inspect daemon launch waiter path: %w", err)
+		return false, fmt.Errorf("inspect daemon launch waiter path: %w", err) //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 	}
 	fileInfo, err := file.Stat()
 	if err != nil {
-		return false, fmt.Errorf("inspect daemon launch waiter file: %w", err)
+		return false, fmt.Errorf("inspect daemon launch waiter file: %w", err) //l10n:ignore the waiter is internal: what it reports goes to the daemon log
 	}
 	return os.SameFile(fileInfo, pathInfo), nil
 }

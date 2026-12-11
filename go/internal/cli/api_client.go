@@ -38,6 +38,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -277,7 +278,7 @@ func apiClientConnectTo(ctx context.Context, daemon *client.DaemonClient, identi
 		return nil, err
 	}
 	if !direct {
-		return nil, errors.New("the daemon did not publish its loopback HTTP API endpoint; restart the daemon")
+		return nil, l10n.Errorf("the daemon did not publish its loopback HTTP API endpoint; restart the daemon")
 	}
 	http, err := httpClient(nil, nil)
 	if err != nil {
@@ -439,7 +440,7 @@ func (c *apiClient) dispatch(ctx context.Context, request *apiRequest) (*http.Re
 func (c *apiClient) dispatchOnce(ctx context.Context, request *apiRequest) (*http.Response, *apiError, error) {
 	response, err := c.do(ctx, request, true)
 	if err != nil {
-		return nil, nil, fmt.Errorf("reach the Mjolnir API: %w", err)
+		return nil, nil, l10n.Errorf("reach the Mjolnir API: %w", err)
 	}
 	status := response.StatusCode
 	// Checked before the version: the admission layer refuses a request
@@ -801,7 +802,7 @@ func (c *apiClient) events(ctx context.Context, filter *core.ApiEventFilter, aft
 	}
 	if !strings.HasPrefix(headerText(response.Header, "Content-Type"), "text/event-stream") {
 		response.Body.Close()
-		return nil, errors.New("API events endpoint did not return an event stream")
+		return nil, l10n.Errorf("API events endpoint did not return an event stream")
 	}
 	return response, nil
 }
@@ -879,7 +880,7 @@ func (c *apiClient) diff(ctx context.Context, sessionID string, base *string, pa
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return "", fmt.Errorf("read the session diff: %w", err)
+		return "", l10n.Errorf("read the session diff: %w", err)
 	}
 	return core.LossyUTF8(body), nil
 }
@@ -912,7 +913,7 @@ func (c *apiClient) putFile(
 	defer response.Body.Close()
 	var written server.WriteFileResponse
 	if err := json.NewDecoder(response.Body).Decode(&written); err != nil {
-		return server.WriteFileResponse{}, fmt.Errorf("read file injection result: %w", err)
+		return server.WriteFileResponse{}, l10n.Errorf("read file injection result: %w", err)
 	}
 	return written, nil
 }
@@ -955,12 +956,12 @@ func (c *apiClient) export(ctx context.Context, sessionID string, request *serve
 	}
 	bytes, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read the export: %w", err)
+		return nil, l10n.Errorf("read the export: %w", err)
 	}
 	if strings.HasPrefix(contentType, "application/json") {
 		var pushed server.PushedBranch
 		if err := json.Unmarshal(bytes, &pushed); err != nil {
-			return nil, fmt.Errorf("read the pushed branch: %w", err)
+			return nil, l10n.Errorf("read the pushed branch: %w", err)
 		}
 		return exportResultBranch{branch: pushed}, nil
 	}
@@ -994,7 +995,7 @@ func (c *apiClient) resolveSuspendBlockers(ctx context.Context, sessionID string
 	}
 	var result core.ResolveSuspendBlockersResponse
 	if err := json.Unmarshal(body, &result); err != nil {
-		return core.ResolveSuspendBlockersResponse{}, fmt.Errorf("decode blocker remediation result: %w", err)
+		return core.ResolveSuspendBlockersResponse{}, l10n.Errorf("decode blocker remediation result: %w", err)
 	}
 	return result, nil
 }
@@ -1017,11 +1018,11 @@ func (c *apiClient) suspendPreflight(ctx context.Context, sessionID string, dryR
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return core.SuspendPreflight{}, fmt.Errorf("read the suspend preflight answer: %w", err)
+		return core.SuspendPreflight{}, l10n.Errorf("read the suspend preflight answer: %w", err)
 	}
 	var preflight core.SuspendPreflight
 	if err := json.Unmarshal(body, &preflight); err != nil {
-		return core.SuspendPreflight{}, fmt.Errorf("decode the suspend preflight answer: %w", err)
+		return core.SuspendPreflight{}, l10n.Errorf("decode the suspend preflight answer: %w", err)
 	}
 	return preflight, nil
 }
@@ -1056,14 +1057,14 @@ func (c *apiClient) suspend(ctx context.Context, sessionID string, consent *core
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return server.SuspendSessionResponse{}, fmt.Errorf("read the suspend answer: %w", err)
+		return server.SuspendSessionResponse{}, l10n.Errorf("read the suspend answer: %w", err)
 	}
 	if len(body) == 0 {
 		return server.SuspendSessionResponse{SessionID: sessionID}, nil
 	}
 	var answer server.SuspendSessionResponse
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return server.SuspendSessionResponse{}, fmt.Errorf("read the suspend answer: %w", err)
+		return server.SuspendSessionResponse{}, l10n.Errorf("read the suspend answer: %w", err)
 	}
 	return answer, nil
 }
@@ -1240,18 +1241,18 @@ func probeAPI(ctx context.Context, httpClient *http.Client, baseURL string) erro
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/api/v1/sessions", nil)
 	if err != nil {
-		return fmt.Errorf("reach the daemon API; check `mj daemon status`: %w", err)
+		return l10n.Errorf("reach the daemon API; check `mj daemon status`: %w", err)
 	}
 	response, err := httpClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("reach the daemon API; check `mj daemon status`: %w", err)
+		return l10n.Errorf("reach the daemon API; check `mj daemon status`: %w", err)
 	}
 	defer response.Body.Close()
 	if isHandoffRefusal(response) {
 		return daemonHandoff{}
 	}
 	if response.StatusCode == http.StatusNotFound && len(response.Header.Values(server.APIVersionHeader)) == 0 {
-		return errors.New("this daemon predates the Mjolnir API; run `mj daemon restart`")
+		return l10n.Errorf("this daemon predates the Mjolnir API; run `mj daemon restart`")
 	}
 	if err := checkVersion(response); err != nil {
 		return err
@@ -1259,7 +1260,7 @@ func probeAPI(ctx context.Context, httpClient *http.Client, baseURL string) erro
 	if (response.StatusCode >= 200 && response.StatusCode < 300) || response.StatusCode == http.StatusUnauthorized {
 		return nil
 	}
-	return fmt.Errorf("the daemon API is unavailable (%s); check `mj daemon status`", statusDisplay(response.StatusCode))
+	return l10n.Errorf("the daemon API is unavailable (%s); check `mj daemon status`", statusDisplay(response.StatusCode))
 }
 
 // actionSlots is how full the daemon says its action pool is.
@@ -1338,14 +1339,13 @@ func (e *apiError) intoError() error {
 	if e.code != nil && *e.code == server.DaemonHandoffCode {
 		return daemonHandoff{}
 	}
-	remedy := ""
-	if e.code != nil && *e.code == core.ChoiceUnavailableCode {
-		remedy = " Configure [subagents.straightforward] and optionally [subagents.subtle] in config.toml or TUI Settings → Sub-agents."
-	}
 	if e.message == "" {
-		return fmt.Errorf("the Mjolnir API answered %s", statusDisplay(e.status))
+		return l10n.Errorf("the Mjolnir API answered %s", statusDisplay(e.status))
 	}
-	return fmt.Errorf("the Mjolnir API answered %s: %s%s", statusDisplay(e.status), e.message, remedy)
+	if e.code != nil && *e.code == core.ChoiceUnavailableCode {
+		return l10n.Errorf("the Mjolnir API answered %s: %s Configure [subagents.straightforward] and optionally [subagents.subtle] in config.toml or TUI Settings → Sub-agents.", statusDisplay(e.status), e.message)
+	}
+	return l10n.Errorf("the Mjolnir API answered %s: %s", statusDisplay(e.status), e.message)
 }
 
 // statusDisplay is reqwest's StatusCode Display: the code and the http
@@ -1375,9 +1375,9 @@ func statusDisplay(status int) string {
 // same line without them.
 func waitingNotice(busy *actionSlots) string {
 	if busy != nil {
-		return fmt.Sprintf("Waiting for the daemon: %d of %d actions are in use (sessions still starting). Retrying until one frees up.", busy.running, busy.limit)
+		return l10n.F("Waiting for the daemon: %d of %d actions are in use (sessions still starting). Retrying until one frees up.", busy.running, busy.limit)
 	}
-	return "Waiting for the daemon: all of its actions are in use (sessions still starting). Retrying until one frees up."
+	return l10n.T("Waiting for the daemon: all of its actions are in use (sessions still starting). Retrying until one frees up.")
 }
 
 // exportResult is what an export answered with: exportResultBranch or
@@ -1405,12 +1405,12 @@ func checkVersion(response *http.Response) error {
 	values := response.Header.Values(server.APIVersionHeader)
 	// HeaderValue::to_str accepts only visible ASCII and tab.
 	if len(values) == 0 || !headerValueIsVisible(values[0]) {
-		return fmt.Errorf("the server at this URL did not answer with %s; it is not a Mjolnir API", server.APIVersionHeader)
+		return l10n.Errorf("the server at this URL did not answer with %s; it is not a Mjolnir API", server.APIVersionHeader)
 	}
 	version := strings.TrimSpace(values[0])
 	major, _, _ := strings.Cut(version, ".")
 	if major != server.APIVersion {
-		return fmt.Errorf("this daemon speaks Mjolnir API version %s; this `mj` speaks %s. Upgrade whichever is older.", version, server.APIVersion)
+		return l10n.Errorf("this daemon speaks Mjolnir API version %s; this `mj` speaks %s. Upgrade whichever is older.", version, server.APIVersion)
 	}
 	return nil
 }
@@ -1422,14 +1422,14 @@ func apiDecode[T any](response *http.Response) (T, error) {
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return value, fmt.Errorf("read the API response: %w", err)
+		return value, l10n.Errorf("read the API response: %w", err)
 	}
 	if err := json.Unmarshal(body, &value); err != nil {
 		text := []rune(core.LossyUTF8(body))
 		if len(text) > 200 {
 			text = text[:200]
 		}
-		return value, fmt.Errorf("read the API response body: %s: %w", string(text), err)
+		return value, l10n.Errorf("read the API response body: %s: %w", string(text), err)
 	}
 	return value, nil
 }

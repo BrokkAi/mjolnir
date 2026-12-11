@@ -100,7 +100,6 @@ func SaveNewSession(session *core.SessionRecord, containerSize *HostContainerSiz
 		RememberLaunchChoices: preferenceKey != nil,
 		RememberContainerSize: rememberContainerSize,
 		SubagentPolicy:        SubagentPreferenceWriteReplace,
-		ReplaceOracle:         true,
 		PreferenceKey:         key,
 	})
 	return err
@@ -124,7 +123,6 @@ type NewSessionPreferences struct {
 	RememberLaunchChoices bool
 	RememberContainerSize bool
 	SubagentPolicy        SubagentPreferenceWrite
-	ReplaceOracle         bool
 	PreferenceKey         *string
 }
 
@@ -133,7 +131,6 @@ type NewSessionPreferences struct {
 // at commit time whether an explicit choice already owns the key.
 type SavedLaunchPreferences struct {
 	SubagentPolicy bool
-	Oracle         bool
 }
 
 func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) (SavedLaunchPreferences, error) {
@@ -154,7 +151,6 @@ func saveNewSessionTo(path string, session *core.SessionRecord, containerSize *H
 		RememberLaunchChoices: rememberLaunchChoices,
 		RememberContainerSize: rememberContainerSize,
 		SubagentPolicy:        SubagentPreferenceWriteReplace,
-		ReplaceOracle:         true,
 		PreferenceKey:         preferenceKey,
 	})
 	return err
@@ -214,17 +210,7 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 			}
 			saved.SubagentPolicy = changed != 0
 		}
-		result, err := tx.Exec(`INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, ?2)
-             ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled WHERE ?3`,
-			*key, session.Oracle, preferences.ReplaceOracle)
-		if err != nil {
-			return saved, err
-		}
-		changed, err := result.RowsAffected()
-		if err != nil {
-			return saved, err
-		}
-		saved.Oracle = changed != 0
+
 	}
 	if err := tx.Commit(); err != nil {
 		return SavedLaunchPreferences{}, err
@@ -813,6 +799,34 @@ func LoadSessionState(sessionID string) (core.SessionState, bool, error) {
 
 // LoadSubagentReport is everything recorded about one child's report. A
 // child with nothing recorded yet reads as the empty report.
+// LoadSubagentWithReport reads a child's sub-agent record and recorded report
+// from a single SQLite read transaction so a concurrent session deletion cannot
+// pair a pre-delete sub-agent row with a post-delete empty report.
+func LoadSubagentWithReport(childSessionID string) (*core.SubagentRecord, core.SubagentReport, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, core.SubagentReport{}, err
+	}
+	defer connection.Close()
+	transaction, err := connection.BeginWith(TransactionDeferred)
+	if err != nil {
+		return nil, core.SubagentReport{}, err
+	}
+	defer transaction.Rollback()
+	record, err := loadSubagentWith(transaction, childSessionID)
+	if err != nil || record == nil {
+		return nil, core.SubagentReport{}, err
+	}
+	report, err := loadSubagentReportWith(transaction, childSessionID)
+	if err != nil {
+		return nil, core.SubagentReport{}, err
+	}
+	if report == nil {
+		return record, core.SubagentReport{}, nil
+	}
+	return record, *report, nil
+}
+
 func LoadSubagentReport(childSessionID string) (core.SubagentReport, error) {
 	return loadSubagentReportFrom(DatabasePath(), childSessionID)
 }
@@ -2864,14 +2878,7 @@ func renameProfileReferencesAt(path string, oldID string, newID string) (int, er
 	if _, err := tx.Exec("DELETE FROM subagent_preference WHERE profile_id = ?1", oldID); err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(`INSERT INTO oracle_preference(profile_id, enabled)
-         SELECT ?2, enabled FROM oracle_preference WHERE profile_id = ?1
-         ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled`, oldID, newID); err != nil {
-		return 0, err
-	}
-	if _, err := tx.Exec("DELETE FROM oracle_preference WHERE profile_id = ?1", oldID); err != nil {
-		return 0, err
-	}
+
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO quota_preferred_profiles(profile_id)
          SELECT ?2 FROM quota_preferred_profiles WHERE profile_id = ?1`, oldID, newID); err != nil {
 		return 0, err
