@@ -200,7 +200,6 @@ func selectedRuntimeGPU() runtimeGPU {
 	}
 	return runtimeGPUNone
 }
-func directmlSelected() bool { return selectedRuntimeGPU() == runtimeGPUDirectML }
 
 // excludeWebGPU retires the provider without changing the loaded core.
 func excludeWebGPU() {
@@ -246,10 +245,6 @@ func selectRuntime(useGPU bool, gpuDevice ...*uint32) (selection, error) {
 // the path of its verified copy under root. The owner chooses before
 // loading ORT; a later preference change cannot replace a process-global
 // native library underneath live sessions.
-func prepareSelected(ctx context.Context, root string, useGPU bool, notice Notice, client *http.Client) (string, error) {
-	return prepareSelectedGPU(ctx, root, useGPU, nil, notice, client)
-}
-
 func prepareSelectedGPU(ctx context.Context, root string, useGPU bool, gpuDevice *uint32, _ Notice, client *http.Client) (string, error) {
 	runtimeSelectionMu.Lock()
 	if runtimeSelection.Load() == nil {
