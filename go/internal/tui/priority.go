@@ -83,10 +83,6 @@ type priorityTabState struct {
 	// opened is whether the tab has drawn a frame. Its first frame reveals
 	// the stream's last card, the newest.
 	opened bool
-	// shown is the cards the last frame had in the window. When none of them
-	// is in the stream any more, the tab's place is gone and it opens afresh,
-	// as when it emptied, even while another tab or a session was shown.
-	shown []priorityCardKey
 }
 
 // priorityScrollAnchor is a position in the stream that survives the stream

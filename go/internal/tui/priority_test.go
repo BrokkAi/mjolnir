@@ -3291,3 +3291,25 @@ func TestPriorityReopensAnEmptiedTabOnTheNewestCard(t *testing.T) {
 		t.Fatalf("tab refilled while hidden: scroll %d of %d, active %q:\n%s", d.notifications.priority.current().scroll, geometry.MaxScroll, active(), strings.Join(lines, "\n"))
 	}
 }
+
+// Only an empty tab starts afresh: when the one card in the window resolves
+// while others remain, the window stays where it was.
+func TestPriorityKeepsItsPlaceWhenTheOnlyCardInViewResolves(t *testing.T) {
+	d := priorityDashboard()
+	d.SetPriorityTab(PriorityTabDecisions)
+	terminal := newRatatuiTestTerminal(100, 14)
+	all := []core.DecisionCard{decisionAt("dec_a", "d1", 30), decisionAt("dec_b", "d2", 40), decisionAt("dec_c", "q1", 50)}
+	d.SetDecisionCards(all)
+	terminal.drawPriority(d, nil)
+	d.scrollNotification(-1000)
+	terminal.drawPriority(d, nil)
+	d.scrollNotification(3)
+	terminal.drawPriority(d, nil)
+	state := d.notifications.priority.current()
+	before := state.scroll
+	d.SetDecisionCards(all[1:])
+	terminal.drawPriority(d, nil)
+	if state.scroll != before {
+		t.Fatalf("the window moved from %d to %d when the card in view resolved", before, state.scroll)
+	}
+}

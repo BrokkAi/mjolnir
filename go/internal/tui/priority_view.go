@@ -272,13 +272,6 @@ func (d *DashboardState) settlePriorityView(
 	focused bool,
 ) (int, *streamContext, *priorityStream, int, int) {
 	state := d.notifications.priority.current()
-	// A tab whose place is gone opens afresh, on the newest card: none of
-	// the cards its last frame showed is in the stream any more.
-	if state.opened && !slices.ContainsFunc(state.shown, func(key priorityCardKey) bool {
-		return slices.ContainsFunc(deck, func(entry NotificationEntry) bool { return entry.key() == key })
-	}) {
-		*state = priorityTabState{}
-	}
 	// A resolved active card leaves the last card standing in for it. That
 	// stand-in is the card the keyboard is on now: a newer card arriving
 	// below must not take its place.
@@ -388,12 +381,6 @@ func (d *DashboardState) settlePriorityView(
 	if state.scroll > 0 || state.active != nil {
 		if index := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll }); index >= 0 {
 			state.anchor = &priorityScrollAnchor{key: deck[index].key(), offset: state.scroll - stream.spans[index].start}
-		}
-	}
-	state.shown = state.shown[:0]
-	for index, span := range stream.spans {
-		if span.end > state.scroll && span.start < state.scroll+height {
-			state.shown = append(state.shown, deck[index].key())
 		}
 	}
 	return active, context, stream, state.scroll, maxScroll
