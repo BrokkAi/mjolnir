@@ -196,9 +196,8 @@ func TestSnapshotWireCursorAndDetailRouteShareRevisionAndResolveInternedFields(t
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", missing.Code)
 	}
-	missingCursor := jsonBody(t, missing)["cursor"].(map[string]any)
-	if missingCursor["incarnation"] != cursor["incarnation"] || missingCursor["sequence"] != cursor["sequence"] {
-		t.Fatalf("missing cursor = %v, want %v", missingCursor, cursor)
+	if got := missing.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("missing Cache-Control = %q, want no-store", got)
 	}
 }
 

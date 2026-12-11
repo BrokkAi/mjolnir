@@ -225,87 +225,13 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().details).toBe(current.details);
   });
 
-  it('keeps a cursor-stamped missing session hidden until the stream passes the lookup', async () => {
-    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
-    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone', cursor: cursor(3) }, { status: 404 }) });
-    await expect(sessions().ensureSessionDetail('s1', { force: true })).rejects.toThrow();
-    const catalogEpoch = sessions().suspendedCatalogEpoch;
-    const count = sessions().attentionCount;
-    for (const [from, to] of [[1, 2], [2, 3]]) {
-      sessions().applyFrame(delta(from, to, { sessions: [['s1', liveRow('s1')]] }));
-      expect(selectSessionRow(sessions(), 's1')).toBeUndefined();
-      expect(sessions().missingSessions.s1).toBeTruthy();
-      expect(sessions().suspendedCatalogEpoch).toBe(catalogEpoch);
-      expect(sessions().attentionCount).toBe(count);
-    }
-    sessions().applyFrame(delta(3, 4, { sessions: [['s1', null]] }));
-    expect(sessions().missingSessions.s1).toBeTruthy();
-    sessions().applyFrame(delta(4, 5, { sessions: [['s1', liveRow('s1')]] }));
-    expect(selectSessionRow(sessions(), 's1')).toBeDefined();
-    expect(sessions().missingSessions.s1).toBeUndefined();
-  });
-
-  it('filters stale snapshots and frames from another daemon run, and accepts later ones from the same run', async () => {
+  it('keeps missing markers across snapshots while applying live rows', async () => {
     sessions().applySnapshot(snapshot([], { sequence: 1 }));
-    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone', cursor: cursor(3) }, { status: 404 }) });
-    await expect(sessions().ensureSessionDetail('s1')).rejects.toThrow();
-    for (const sequence of [2, 3]) {
-      sessions().applySnapshot(snapshot([liveRow('s1')], { sequence }));
-      expect(selectSessionRow(sessions(), 's1')).toBeUndefined();
-      expect(sessions().missingSessions.s1).toBeTruthy();
-    }
-    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 4 }));
-    expect(selectSessionRow(sessions(), 's1')).toBeDefined();
-    expect(sessions().missingSessions.s1).toBeUndefined();
-    // A 404 from the replacement daemon cannot be ordered against the previous daemon's
-    // stream: a row from that run (even at a higher sequence) is not applied, and the current
-    // daemon is asked instead. Its second 404 keeps the session missing.
-    let lookups = 0;
-    let exists = false;
-    mockFetch({ '/api/v1/sessions/s1/row': () => {
-      lookups += 1;
-      return exists
-        ? jsonResponse({ row: liveRow('s1', { title: 'Imported' }) })
-        : jsonResponse({ error: 'gone', cursor: { ...cursor(2), incarnation: 'replacement' } }, { status: 404 });
-    } });
-    await expect(sessions().ensureSessionDetail('s1', { force: true })).rejects.toThrow();
-    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 9 }));
-    expect(selectSessionRow(sessions(), 's1')).toBeUndefined();
-    await vi.waitFor(() => expect(lookups).toBe(2));
-    await vi.waitFor(() => expect(sessions().details['s1']?.request).toBeUndefined());
-    expect(sessions().missingSessions.s1).toBeTruthy();
-    // If the current daemon does hold it (published again under another run), its answer shows it.
-    exists = true;
-    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 10 }));
-    await vi.waitFor(() => expect(selectSessionRow(sessions(), 's1')?.title).toBe('Imported'));
-    expect(sessions().missingSessions.s1).toBeUndefined();
-    // A later frame of the replacement daemon's own run also counts as newer.
-    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone', cursor: { ...cursor(2), incarnation: 'replacement' } }, { status: 404 }) });
-    await expect(sessions().ensureSessionDetail('s1', { force: true })).rejects.toThrow();
-    const replacement = snapshot([liveRow('s1')], { sequence: 3 });
-    replacement.cursor.incarnation = 'replacement';
-    sessions().applySnapshot(replacement);
-    expect(selectSessionRow(sessions(), 's1')).toBeDefined();
-    expect(sessions().missingSessions.s1).toBeUndefined();
-  });
-
-  it('lets a 404 remove a live row the stream has not removed yet, until a newer live row shows it', async () => {
-    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
-    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }) });
-    await expect(sessions().ensureSessionDetail('s1', { force: true })).rejects.toThrow();
-    // Every reader of the live rows (dashboard cards, attention, lookups) agrees at once.
-    expect(sessions().sessionsById.s1).toBeUndefined();
-    expect(selectSessionRow(sessions(), 's1')).toBeUndefined();
-    expect(sessions().missingSessions.s1).toBe(true);
-    // Even an unforced read asks the server again rather than trusting the hidden live row.
     mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }) });
     await expect(sessions().ensureSessionDetail('s1')).rejects.toThrow();
-    // The removal frame catching up keeps it missing; a later live row is positive evidence.
-    sessions().applyFrame(delta(1, 2, { sessions: [['s1', null]] }));
-    expect(sessions().missingSessions.s1).toBe(true);
-    sessions().applyFrame(delta(2, 3, { sessions: [['s1', liveRow('s1')]] }));
-    expect(sessions().missingSessions.s1).toBeUndefined();
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 2 }));
     expect(selectSessionRow(sessions(), 's1')).toBeDefined();
+    expect(sessions().missingSessions.s1).toBe(true);
   });
 
   it('keeps detail epochs only for sessions still held, cached or being fetched', async () => {

@@ -71,13 +71,11 @@ import { activeLanguage, t } from '../l10n';
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
-  readonly body?: unknown;
-  constructor(message: string, status: number, code?: string, body?: unknown) {
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
-    this.body = body;
   }
 }
 
@@ -235,18 +233,16 @@ async function failure(response: Response): Promise<ApiError> {
   const text = await response.text().catch(() => '');
   let message = response.statusText || `HTTP ${response.status}`;
   let code: string | undefined;
-  let parsed: unknown;
   if (text) {
     try {
       const body = JSON.parse(text) as { error?: unknown; code?: unknown };
-      parsed = body;
       if (typeof body.error === 'string' && body.error) message = body.error;
       if (typeof body.code === 'string') code = body.code;
     } catch {
       message = text.slice(0, 500);
     }
   }
-  return new ApiError(message, response.status, code, parsed);
+  return new ApiError(message, response.status, code);
 }
 
 /** JSON request. Resolves `undefined` for `202`/`204` (empty body). */

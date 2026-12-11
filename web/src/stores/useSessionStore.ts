@@ -81,7 +81,7 @@ interface SessionState {
   decisionCardsCursor: RuntimeCursor | null;
   sessionsById: Record<string, SessionRow>;
   details: Record<string, SessionDetail>;
-  missingSessions: Record<string, true | RuntimeCursor>;
+  missingSessions: Record<string, true>;
   onDemandOrder: string[];
   sessionRemovalEpoch: number;
   suspendedCatalogEpoch: number;
@@ -177,7 +177,7 @@ export function useRetainedSessionDetail(
   const signedOut = useSessionStore(state => state.auth === 'signed_out');
   const inLive = useSessionStore(state => Boolean(id && state.sessionsById[id]));
   const needsDetail = useSessionStore(state =>
-    Boolean(id && (state.sessionsById[id]?.detail === false || state.details[id]?.stale === true || (!selectSessionRow(state, id) && !selectDetailError(state, id)))),
+    Boolean(id && !state.missingSessions[id] && (state.sessionsById[id]?.detail === false || state.details[id]?.stale === true || (!selectSessionRow(state, id) && !selectDetailError(state, id)))),
   );
   const detailEpoch = useSessionStore(state => (id ? state.details[id]?.epoch ?? 0 : 0));
   const onErrorRef = useRef(onError);
@@ -431,13 +431,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     const { sessions: _sessions, cursor, interned: _interned, ...meta } = snapshot;
     decisionCardBatch = null;
-    const unordered: string[] = [];
     set(state => {
-      for (const id of Object.keys(rows)) {
-        const order = streamRowOrder(state.missingSessions[id], cursor);
-        if (order === 'unordered') unordered.push(id);
-        if (order !== 'newer') delete rows[id];
-      }
       const membershipChanges = [
         ...Object.values(state.sessionsById).filter(row => !rows[row.id]),
         ...Object.values(rows).filter(row => !state.sessionsById[row.id]),
@@ -458,7 +452,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCards: snapshot.decision_cards !== undefined ? sortDecisionCards(snapshot.decision_cards) : state.decisionCards,
       decisionCardsCursor: snapshot.decision_cards !== undefined ? snapshot.cursor : null,
       sessionsById: rows,
-      missingSessions: clearMissing(state.missingSessions, Object.keys(rows)),
       sessionRemovalEpoch: state.sessionRemovalEpoch + (Object.keys(state.sessionsById).some(id => !rows[id]) ? 1 : 0),
       ...derived(state, rows, Object.keys(rows), snapshot.decision_cards ?? state.decisionCards, meta.launch_failures, true),
       details,
@@ -469,7 +462,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       conversationVersions: versions ? { ...versions } : state.conversationVersions,
     }; });
     pruneElicitationSubmissionsForSessions(get().sessionsById);
-    revalidateMissing(unordered);
   },
 
   applyFrame: frame => {
@@ -558,19 +550,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     const interned: InternedTable = Object.keys(frame.interned ?? {}).length ? { ...state.interned, ...frame.interned } : state.interned;
     // Resolve every row first: an unknown reference must leave state untouched.
-    const resolvedChanges = frame.sessions.map(([id, row]) => {
+    const changes = frame.sessions.map(([id, row]) => {
       if (row && row.id !== id) throw new Error('Invalid runtime session changes');
       return [id, row ? resolveSessionInterned(row, interned) : null] as const;
     });
     if (frame.metadata.decision_cards !== undefined) decisionCardBatch = null;
-    const unordered: string[] = [];
     set(current => {
-      const changes = resolvedChanges.filter(([id, row]) => {
-        if (!row) return true;
-        const order = streamRowOrder(current.missingSessions[id], frame.cursor);
-        if (order === 'unordered') unordered.push(id);
-        return order === 'newer';
-      });
       const sessionsChanged = changes.length > 0;
       const detailChangedIds = frame.detail_changed ?? [];
       const sessionsById = sessionsChanged ? { ...current.sessionsById } : current.sessionsById;
@@ -653,7 +638,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         frame.metadata.launch_failures !== undefined;
       return {
         sessionsById, details, onDemandOrder, sessionRemovalEpoch,
-        missingSessions: clearMissing(current.missingSessions, changes.filter(([, row]) => row).map(([id]) => id)),
         ...catalogEpochs(current, membershipChanges, frame.suspended_sessions_changed === true, frame.children_changed_parents ?? []),
         ...(needsDerived
           ? derived(current, sessionsById, changes.map(([id]) => id), frame.metadata.decision_cards ?? current.decisionCards, frame.metadata.launch_failures ?? current.meta?.launch_failures)
@@ -668,7 +652,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
     });
     pruneElicitationSubmissionsForSessions(get().sessionsById);
-    revalidateMissing(unordered);
     return true;
   },
 
@@ -731,22 +714,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         if (!authoritative()) return;
         if (get().details[id]?.epoch !== epoch) { scheduleDetailRetry(id); return; }
         if (error instanceof ApiError && error.status === 404) {
-          set(state => {
-            const dropped = dropSessionDetail(state, id);
-            const body = error.body as { cursor?: unknown } | null | undefined;
-            const cursor = body?.cursor as Partial<RuntimeCursor> | undefined;
-            const missing: true | RuntimeCursor = cursor && typeof cursor.incarnation === 'string' && typeof cursor.sequence === 'number' ? cursor as RuntimeCursor : true;
-            const missingSessions = { ...state.missingSessions, [id]: missing };
-            if (!state.sessionsById[id]) return { ...dropped, missingSessions };
-            // A 404 outranks a live row the feed has not removed yet (ids are never reused),
-            // so the row leaves as a removal frame would take it, and every reader agrees.
-            const { [id]: _removed, ...sessionsById } = state.sessionsById;
-            const { [id]: _version, ...conversationVersions } = state.conversationVersions;
-            const details = { ...dropped.details };
-            putDetail(details, id, details[id], false);
-            return { ...dropped, details, missingSessions, sessionsById, conversationVersions, ...derived(state, sessionsById, [id], state.decisionCards, state.meta?.launch_failures) };
-          });
-          pruneElicitationSubmissionsForSessions(get().sessionsById);
+          set(state => ({ ...dropSessionDetail(state, id), missingSessions: { ...state.missingSessions, [id]: true } }));
           throw error;
         }
         set(state => ({ details: { ...state.details, [id]: { ...state.details[id], error: describe(error) } } }));
@@ -883,30 +851,7 @@ function catalogEpochs(state: SessionState, membershipChanges: SessionRow[], sus
   };
 }
 
-/**
- * How a stream row for a session orders against the 404 that marked it missing. A later sequence
- * of the same daemon run is newer and clears the marker; an earlier one is stale. A row from
- * another run (the previous daemon's stream still draining during a handoff, or a session
- * published again by a replacement daemon) cannot be ordered against the lookup, so it is not
- * applied and the current daemon is asked instead (`revalidateMissing`). A 404 without a cursor
- * (an older daemon) is cleared by any row.
- */
-function streamRowOrder(missing: true | RuntimeCursor | undefined, cursor: RuntimeCursor): 'newer' | 'stale' | 'unordered' {
-  if (!missing || missing === true) return 'newer';
-  if (cursor.incarnation !== missing.incarnation) return 'unordered';
-  return cursor.sequence > missing.sequence ? 'newer' : 'stale';
-}
-
-/** Let the current daemon settle sessions the stream could not order against their 404. */
-function revalidateMissing(ids: readonly string[]): void {
-  for (const id of ids) {
-    void useSessionStore.getState().ensureSessionDetail(id, { force: true }).catch(() => {
-      // A second 404 stamps the marker with the current run; other failures stay on the record.
-    });
-  }
-}
-
-function clearMissing(missing: Record<string, true | RuntimeCursor>, ids: string[]): Record<string, true | RuntimeCursor> {
+function clearMissing(missing: Record<string, true>, ids: string[]): Record<string, true> {
   if (!ids.some(id => missing[id])) return missing;
   const next = { ...missing };
   for (const id of ids) delete next[id];

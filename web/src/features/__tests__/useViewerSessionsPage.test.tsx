@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { selectDetailError, selectSessionRowOr, useSessionStore } from '../../stores/useSessionStore';
-import { cursor, jsonResponse, liveRow, mockFetch, snapshot } from '../../test-utils';
+import { selectDetailError, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { cursor, jsonResponse, liveRow, mockFetch, snapshot, summaryRow } from '../../test-utils';
 import { useViewerSessionsPage } from '../useViewerSessionsPage';
 
 afterEach(() => {
@@ -307,4 +307,35 @@ it('does not restore catalog actions after an old upsert and removal following d
   await act(async () => releaseRefresh(jsonResponse({ sessions: [row], total: 1, has_more: false })));
   expect(result.current.rows).toEqual([]);
   expect(selectSessionRowOr(useSessionStore.getState(), 's1', row)).toBeUndefined();
+});
+
+// A 404 must not make a retained summary fetch again when its epoch changes.
+it('keeps the live summary and does not refetch a missing detail on stream changes', async () => {
+  useSessionStore.setState({ auth: 'signed_in' });
+  useSessionStore.getState().applySnapshot(snapshot([summaryRow('s1')], { sequence: 1 }));
+  let calls = 0;
+  mockFetch({ '/api/v1/sessions/s1/row': () => { calls++; return jsonResponse({ error: 'gone' }, { status: 404 }); } });
+  renderHook(() => useRetainedSessionDetail('s1'));
+  await waitFor(() => expect(useSessionStore.getState().missingSessions.s1).toBe(true));
+  expect(useSessionStore.getState().sessionsById.s1).toBeDefined();
+  for (let n = 1; n <= 3; n++) {
+    act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(n), cursor: cursor(n + 1), metadata: { revision: n + 1, server_time_ms: n + 1, generated_at: 't' }, sessions: [['s1', summaryRow('s1')]], detail_changed: ['s1'], interned: {} }));
+  }
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(calls).toBe(1);
+});
+
+// A captured menu row stays hidden after old stream events until a detail read succeeds.
+it('keeps a captured row suppressed across an upsert and removal', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  const row = liveRow('s1');
+  let exists = false;
+  mockFetch({ '/api/v1/sessions/s1/row': () => exists ? jsonResponse({ row }) : jsonResponse({ error: 'gone' }, { status: 404 }) });
+  await useSessionStore.getState().ensureSessionDetail('s1').catch(() => {});
+  useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't' }, sessions: [['s1', row]], detail_changed: [], interned: {} });
+  useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(2), cursor: cursor(3), metadata: { revision: 3, server_time_ms: 3, generated_at: 't' }, sessions: [['s1', null]], detail_changed: [], interned: {} });
+  expect(selectSessionRowOr(useSessionStore.getState(), 's1', row)).toBeUndefined();
+  exists = true;
+  await useSessionStore.getState().ensureSessionDetail('s1', { force: true });
+  expect(selectSessionRowOr(useSessionStore.getState(), 's1', row)).toBeDefined();
 });
