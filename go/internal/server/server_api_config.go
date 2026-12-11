@@ -4,7 +4,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -131,8 +130,8 @@ func ValidateSelectors(choices *core.ProfileConfig, model, effort *string) error
 		for i, choice := range selector.offered {
 			values[i] = choice.Value
 		}
-		return ApiFailureBadRequest(fmt.Sprintf("this profile does not offer %s as %s; choices: %s",
-			core.RustDebugString(*selector.value), selector.key, strings.Join(values, ", ")))
+		return ApiFailureBadRequestf("this profile does not offer %s as %s; choices: %s",
+			core.RustDebugString(*selector.value), selector.key, strings.Join(values, ", "))
 	}
 	return nil
 }
@@ -157,7 +156,7 @@ func setConfig(ctx context.Context, state *serverState, r *http.Request) (*Respo
 		return nil, err
 	}
 	if err := backend.SetConfig(ctx, sessionID, request.Key, request.Value); err != nil {
-		return nil, ApiFailureConflict(fmt.Sprintf("configuration failed: %v", err))
+		return nil, ApiFailureConflictf("configuration failed: %v", err)
 	}
 	snapshot := state.snapshotRx.Borrow()
 	record, err := requireSessionRecord(&snapshot, sessionID)

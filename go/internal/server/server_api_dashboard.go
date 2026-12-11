@@ -289,7 +289,7 @@ func storedTranscriptItem(ctx context.Context, state *serverState, r *http.Reque
 		return nil, err
 	}
 	if item == nil {
-		return nil, ApiFailureNotFound("transcript item not found")
+		return nil, ApiFailureNotFoundf("transcript item not found")
 	}
 	return JSONResponse(http.StatusOK, item), nil
 }
@@ -319,7 +319,7 @@ func storedAgentMessageThrough(ctx context.Context, state *serverState, r *http.
 		return nil, err
 	}
 	if item == nil {
-		return nil, ApiFailureNotFound("transcript item not found")
+		return nil, ApiFailureNotFoundf("transcript item not found")
 	}
 	return JSONResponse(http.StatusOK, item), nil
 }
@@ -398,7 +398,7 @@ func sessionRecordWithVerdict(ctx context.Context, state *serverState, r *http.R
 		return nil, err
 	}
 	if record == nil {
-		return nil, ApiFailureNotFound("session record not found")
+		return nil, ApiFailureNotFoundf("session record not found")
 	}
 	return JSONResponse(http.StatusOK, record), nil
 }
