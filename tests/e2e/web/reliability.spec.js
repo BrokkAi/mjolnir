@@ -269,11 +269,11 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     await sheet.getByText('No', { exact: true }).click();
     await expect(sheet.getByRole('checkbox')).toBeChecked();
     await page.getByRole('button', { name: 'Next', exact: true }).click();
-    await sheet.getByText('Second', { exact: true }).click();
+    await sheet.getByText(/^\d+\. Second$/).click();
     await expect(sheet.getByRole('radio', { name: 'Second' })).toBeChecked();
     await page.getByRole('button', { name: 'Next', exact: true }).click();
-    await sheet.getByText('Alpha', { exact: true }).click();
-    await sheet.getByText('Gamma', { exact: true }).click();
+    await sheet.getByText(/^\d+\. Alpha$/).click();
+    await sheet.getByText(/^\d+\. Gamma$/).click();
     await expect(sheet.getByRole('checkbox', { name: 'Alpha' })).toBeChecked();
     await expect(sheet.getByRole('checkbox', { name: 'Gamma' })).toBeChecked();
     await page.getByRole('button', { name: 'Submit', exact: true }).click();

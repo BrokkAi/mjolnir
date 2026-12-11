@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // firstViewerSession is `snapshot.sessions[0]`.
@@ -215,7 +216,7 @@ func TestAParentListsItsReviewersApartFromItsOtherChildren(t *testing.T) {
 	stopped.Sessions = state.Sessions
 	stopped.Sessions.Insert("session-1", stoppedParent)
 	snapshot = ViewerSnapshotFromConfigState(&config, &stopped, 1)
-	wire, err := WireRowOf(row(&snapshot, "session-1"))
+	wire, err := WireRowOf(row(&snapshot, "session-1"), l10n.Localizer{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +240,7 @@ func TestAParentListsItsReviewersApartFromItsOtherChildren(t *testing.T) {
 	muted.Sessions = stopped.Sessions
 	muted.Sessions.Insert("session-1", mutedParent)
 	mutedSnapshot := ViewerSnapshotFromConfigState(&config, &muted, 2)
-	mutedWire, err := WireRowOf(row(&mutedSnapshot, "session-1"))
+	mutedWire, err := WireRowOf(row(&mutedSnapshot, "session-1"), l10n.Localizer{})
 	if err != nil {
 		t.Fatal(err)
 	}

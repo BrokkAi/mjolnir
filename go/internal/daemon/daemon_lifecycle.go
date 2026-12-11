@@ -1119,15 +1119,19 @@ func (t *lifecycleTask) run() {
 			slog.Warn("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		}
 	}
-	var failureNotice *string
+	var failureNotice *l10n.Message
 	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted {
-		notice := failure.publicMessage(kind.failurePrefix(), t.operationReference)
+		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
 	} else if result.Err == nil && isMove && moved.value.Outcome == "failed" {
 		// The Move carries the sentence it published. A queued
 		// turn starting on the retained worker may have cleared
 		// the session's last_error since.
-		failureNotice = moved.value.PublicError
+		failureNotice = moved.value.PublicWords
+		if failureNotice == nil && moved.value.PublicError != nil {
+			verbatim := l10n.Msg("%s", *moved.value.PublicError)
+			failureNotice = &verbatim
+		}
 	}
 	// Serialize final Move refusal disposition against any late
 	// startup enqueue, including cancellation before source work.
@@ -1163,9 +1167,9 @@ func (t *lifecycleTask) run() {
 	// therefore lose the worker without losing the sentence.
 	var pendingNotice *store.SessionNotice
 	if failureNotice != nil {
-		text := *failureNotice
+		words := *failureNotice
 		notice, err := blocking(ctx, func() (store.SessionNotice, error) {
-			return store.EnqueueSessionNotice(sessionID, text)
+			return store.EnqueueSessionNoticeOf(sessionID, words)
 		})
 		if err == nil {
 			pendingNotice = &notice
@@ -1389,7 +1393,7 @@ func (t *lifecycleTask) lockStartupDelivery(ctx context.Context, gate *async.Mut
 
 // recordLifecycleNotice puts the failed action's sentence in the session's
 // conversation through its live worker.
-func (r *RuntimeState) recordLifecycleNotice(ctx context.Context, sessionID string, text string) error {
+func (r *RuntimeState) recordLifecycleNotice(ctx context.Context, sessionID string, words l10n.Message) error {
 	handle, err := r.sessionManager.Session(ctx, sessionID)
 	if err != nil {
 		return err
@@ -1398,7 +1402,7 @@ func (r *RuntimeState) recordLifecycleNotice(ctx context.Context, sessionID stri
 	if err != nil {
 		return err
 	}
-	_, err = handle.Submit(ctx, commandID, core.RelayCommandRecordNotice{Text: text})
+	_, err = handle.Submit(ctx, commandID, core.RecordNoticeOf(words))
 	return err
 }
 

@@ -5941,6 +5941,38 @@ PRAGMA user_version=%[1]d;`, sessionFailureFactsRevision))
 		}
 	}
 
+	// Compatible: a nullable column on the narrow table of revision 195,
+	// which no older build reads. O(1): no existing row is touched. The
+	// session query reads this table whatever the store's revision, so the
+	// column is added only where it is missing.
+	if version < sessionFailureWordsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			present, err := tableHasColumn(tx, "session_failure_facts", "words")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE session_failure_facts ADD COLUMN words TEXT"); err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec(fmt.Sprintf(`
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, sessionFailureWordsRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

@@ -692,6 +692,7 @@
     "Destination checks": "Vérifications de la destination",
     "Destination defaults": "Valeurs par défaut de la destination",
     "Destroy": "Détruire",
+    "Destroy requested.": "Destruction demandée.",
     "Destroy session": "Détruire la session",
     "Destroying": "Destruction",
     "Destroy…": "Détruire…",
@@ -1265,7 +1266,6 @@
     "Session / Model": "Session / modèle",
     "Session ID copied": "ID de session copié",
     "Session actions": "Actions de la session",
-    "Session destroyed.": "Session détruite.",
     "Session details": "Détails de la session",
     "Session diff": "Diff de la session",
     "Session history": "Historique des sessions",
@@ -1478,6 +1478,7 @@
     "This session is suspending. Its conversation is paused.": "Cette session est en cours de suspension. Sa conversation est en pause.",
     "This session is transitioning…": "Cette session change d'état…",
     "This session needs a person.": "Cette session a besoin d'une personne.",
+    "This session no longer exists.": "Cette session n’existe plus.",
     "This target allows at most %d CPU per container.": {
       "one": "Cette cible autorise au plus %d CPU par conteneur.",
       "other": "Cette cible autorise au plus %d CPU par conteneur."

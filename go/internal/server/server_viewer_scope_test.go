@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -41,7 +42,7 @@ func TestBrowserFeedScopeAndInternedParity(t *testing.T) {
 	expected := map[string]struct{}{}
 	for row := range snap.Sessions.Iter() {
 		if scope.includes(row.ID) {
-			wire, err := WireRowOf(row)
+			wire, err := WireRowOf(row, l10n.Localizer{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -222,7 +223,7 @@ func TestInternedKeysParityForDetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire, err := WireRowOf(&row)
+	wire, err := WireRowOf(&row, l10n.Localizer{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2835,9 +2835,6 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
-	if version < sessionFailureFactsRevision {
-		schemaTestExec(t, connection, "DROP TABLE IF EXISTS session_failure_facts")
-	}
 	if version < sessionNoticeWordsRevision {
 		restorePre194SessionNoticeWords(t, connection)
 	}
@@ -5517,5 +5514,38 @@ func TestSessionFailureFactsForwardMigration(t *testing.T) {
 	schemaTestExec(t, migrated, "UPDATE sessions SET last_error='container could not start' WHERE session_id='legacy-move-failure'")
 	if got := kindOf("legacy-move-failure"); got != "" {
 		t.Fatalf("an older build's new error kept the kind %q of the failure it replaced", got)
+	}
+}
+
+// A failure sentence made in pieces is stored in pieces, so a reader words it
+// in their own language; when anything replaces last_error alone, the pieces
+// of the sentence it replaced stop counting with its kind.
+func TestAFailureSentenceIsStoredInPiecesAndBelongsToItsText(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	record := session("worded-failure", "project")
+	record.SetLastFailureWords(core.SessionFailureMove, l10n.Msg("%s. %s The daemon log records the reason under reference %s",
+		core.SessionFailureMove.PrefixWords(), l10n.Msg("Source retained and still running. Retry Move when ready."), "op-1"))
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	load := func() *core.SessionRecord {
+		t.Helper()
+		state, err := LoadStateFrom(path)
+		schemaTestMust(t, err)
+		return state.Sessions.Index("worded-failure")
+	}
+	loaded := load()
+	words := loaded.LastErrorWords()
+	if words == nil || loaded.FailureKind() != core.SessionFailureMove {
+		t.Fatalf("the stored failure lost its kind or its words: %+v", loaded.LastFailure)
+	}
+	if english := words.English(); english != *loaded.LastError {
+		t.Fatalf("the words read %q, the stored text %q", english, *loaded.LastError)
+	}
+	if french := words.In(l10n.For("fr")); !strings.HasPrefix(french, "le déplacement ne s'est pas terminé. Source conservée") {
+		t.Fatalf("the sentence in French is %q", french)
+	}
+	schemaTestExec(t, connection, "UPDATE sessions SET last_error='container could not start' WHERE session_id='worded-failure'")
+	if replaced := load(); replaced.LastErrorWords() != nil || replaced.FailureKind() != "" {
+		t.Fatalf("a replaced error kept the facts of the sentence before it: %+v", replaced.LastFailure)
 	}
 }

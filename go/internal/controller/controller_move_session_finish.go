@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -214,44 +215,44 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	if session.LastError != nil {
 		lastError = moveFinishPtr(*session.LastError)
 	}
-	lastErrorKind := session.FailureKind()
+	lastFailure := session.LastFailureFact()
 	var releasedHandoffs []string
 	var status string
 	var errorText, recovery *string
 	if resultErr == nil {
 		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindCompleted})
-		if lastErrorKind == core.SessionFailureMove {
-			lastError, lastErrorKind = nil, ""
+		if lastFailure != nil && lastFailure.Kind == core.SessionFailureMove {
+			lastError, lastFailure = nil, nil
 		}
 		status = "completed"
 	} else if settledCancellation != nil {
 		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindSettledCancellation})
-		if lastErrorKind == core.SessionFailureMove {
-			lastError, lastErrorKind = nil, ""
+		if lastFailure != nil && lastFailure.Kind == core.SessionFailureMove {
+			lastError, lastFailure = nil, nil
 		}
 		status = "cancelled"
 		errorText = moveFinishPtr(*settledCancellation)
 	} else {
-		var phase string
+		var phase l10n.Message
 		switch operation.Phase {
 		case core.MovePhaseCapturing:
-			phase = "capturing the source snapshot"
+			phase = l10n.MsgC("move phase", "capturing the source snapshot")
 		case core.MovePhaseTransferring:
-			phase = "transferring the snapshot"
+			phase = l10n.MsgC("move phase", "transferring the snapshot")
 		case core.MovePhaseRestoring:
-			phase = "restoring the destination"
+			phase = l10n.MsgC("move phase", "restoring the destination")
 		case core.MovePhaseDestinationStarting:
-			phase = "starting the destination worker"
+			phase = l10n.MsgC("move phase", "starting the destination worker")
 		case core.MovePhaseDestinationOwns:
-			phase = "retiring the source"
+			phase = l10n.MsgC("move phase", "retiring the source")
 		case core.MovePhaseSourceRetired:
-			phase = "admitting the destination queue"
+			phase = l10n.MsgC("move phase", "admitting the destination queue")
 		case core.MovePhaseQueueAdmitted:
-			phase = "settling the move"
+			phase = l10n.MsgC("move phase", "settling the move")
 		case core.MovePhaseDispatchReleased:
-			phase = "releasing in-place dispatch"
+			phase = l10n.MsgC("move phase", "releasing in-place dispatch")
 		case core.MovePhaseCompleted, core.MovePhaseFailed, core.MovePhaseCancelled:
-			phase = "recovering the move"
+			phase = l10n.MsgC("move phase", "recovering the move")
 		}
 		cancelled := !settledReloadError &&
 			(executor.CancellationRequested() || operation.CancellationRequested)
@@ -268,18 +269,20 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		if err != nil {
 			return core.MoveOutcome{}, err
 		}
-		recoveryText := failedMoveRecovery(operation, &c.State, generation != nil)
+		recoveryWords := failedMoveRecovery(operation, &c.State, generation != nil)
+		recoveryText := recoveryWords.English()
 		errorMessage := alternateErrorText(resultErr)
 		slog.Warn("session move did not finish",
 			"session_id", sessionID,
 			"reference", operation.OperationID,
-			"phase", phase,
+			"phase", phase.English(),
 			"cancelled", cancelled,
 			"error", errorMessage,
 		)
 		if !settledReloadError {
-			lastError = moveFinishPtr(failedMoveMessage(&phase, cancelled, recoveryText, operation.OperationID))
-			lastErrorKind = core.SessionFailureMove
+			published := core.SessionRecord{}
+			published.SetLastFailureWords(core.SessionFailureMove, failedMoveMessage(&phase, cancelled, recoveryWords, operation.OperationID))
+			lastError, lastFailure = published.LastError, published.LastFailureFact()
 		}
 		operation.Error = moveFinishPtr(errorMessage)
 		if cancelled {
@@ -300,7 +303,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		(latest.State == core.SessionStateRunning || latest.State == core.SessionStateDisconnected) {
 		operation.QueueAdmissionFinished = true
 	}
-	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastErrorKind, failClosingSource)
+	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource)
 	if err != nil {
 		return core.MoveOutcome{}, err
 	}
@@ -324,10 +327,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	if record == nil {
 		return core.MoveOutcome{}, errors.New("Move outcome session")
 	}
-	record.LastError, record.LastFailure = nil, nil
-	if lastError != nil {
-		record.SetLastFailure(lastErrorKind, *lastError)
-	}
+	record.LastError, record.LastFailure = lastError, lastFailure
 	record.UpdatedAt = operation.UpdatedAt
 	if failedClosingSource {
 		record.State = core.SessionStateError
@@ -342,6 +342,9 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	// before the daemon records the failure notice. Raw worker diagnostics,
 	// such as a settled post-commit reload failure, are not published.
 	finished.PublicError = publicError
+	if publicError != nil {
+		finished.PublicWords = record.LastErrorWords()
+	}
 	return finished, nil
 }
 
@@ -564,12 +567,12 @@ func (c *Controller) saveInPlaceMoveOutcome(operation *core.MoveOperation) error
 		session != nil &&
 		session.State == core.SessionStateClosing
 	var lastError *string
-	var lastErrorKind core.SessionFailureKind
+	var lastFailure *core.KindedSessionFailure
 	if session != nil && session.LastError != nil {
 		lastError = moveFinishPtr(*session.LastError)
-		lastErrorKind = session.FailureKind()
+		lastFailure = session.LastFailureFact()
 	}
-	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastErrorKind, failClosingSource)
+	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource)
 	if err != nil {
 		return err
 	}

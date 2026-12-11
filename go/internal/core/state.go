@@ -3371,29 +3371,33 @@ func (k SessionFailureKind) Public() bool {
 	return false
 }
 
-// Prefix is how the published sentence of a public failure begins.
-func (k SessionFailureKind) Prefix() string {
+// PrefixWords is how the published sentence of a public failure begins.
+func (k SessionFailureKind) PrefixWords() l10n.Message {
 	switch k {
 	case SessionFailureClose:
-		return CloseFailurePrefix
+		return l10n.Msg(CloseFailurePrefix)
 	case SessionFailureRestart:
-		return RestartFailurePrefix
+		return l10n.Msg(RestartFailurePrefix)
 	case SessionFailureMove:
-		return MoveFailurePrefix
+		return l10n.Msg(MoveFailurePrefix)
 	case SessionFailureContainerUpgrade:
-		return ContainerUpgradeFailurePrefix
+		return l10n.Msg(ContainerUpgradeFailurePrefix)
 	case SessionFailureDestruction:
-		return DestructionFailurePrefix
+		return l10n.Msg(DestructionFailurePrefix)
 	case SessionFailureDeferredCleanup:
-		return ""
+		// Not published: its text is a raw error, with no sentence to begin.
+		return l10n.Message{}
 	}
-	return ""
+	return l10n.Message{}
 }
 
-// KindedSessionFailure is the kind of one recorded failure text.
+// KindedSessionFailure is the kind of one recorded failure text, and the
+// text in pieces when its writer made it in pieces: each reader words it in
+// their own language.
 type KindedSessionFailure struct {
-	Kind SessionFailureKind
-	Text string
+	Kind  SessionFailureKind
+	Text  string
+	Words *l10n.Message
 }
 
 // SetLastFailure records text as this session's failure of kind.
@@ -3405,21 +3409,56 @@ func (r *SessionRecord) SetLastFailure(kind SessionFailureKind, text string) {
 	}
 }
 
+// SetLastFailureWords records a sentence made in pieces as this session's
+// failure of kind. The English it reads as is the recorded text.
+func (r *SessionRecord) SetLastFailureWords(kind SessionFailureKind, words l10n.Message) {
+	text := words.English()
+	r.LastError = &text
+	r.LastFailure = &KindedSessionFailure{Kind: kind, Text: text, Words: &words}
+}
+
 // CopyLastFailure makes this session's failure the one source records.
 func (r *SessionRecord) CopyLastFailure(source *SessionRecord) {
 	r.LastError, r.LastFailure = nil, nil
-	if source.LastError != nil {
-		r.SetLastFailure(source.FailureKind(), *source.LastError)
+	if source.LastError == nil {
+		return
 	}
+	text := *source.LastError
+	r.LastError = &text
+	if fact := source.lastFailure(); fact != nil {
+		copied := *fact
+		r.LastFailure = &copied
+	}
+}
+
+// lastFailure is the fact that belongs to LastError, or nil.
+func (r *SessionRecord) lastFailure() *KindedSessionFailure {
+	if r.LastError == nil || r.LastFailure == nil || r.LastFailure.Text != *r.LastError {
+		return nil
+	}
+	return r.LastFailure
+}
+
+// LastFailureFact is the fact recorded with LastError, for the store and for
+// a writer that carries the failure to another record; nil when there is
+// none.
+func (r *SessionRecord) LastFailureFact() *KindedSessionFailure { return r.lastFailure() }
+
+// LastErrorWords is LastError in pieces, when its writer made it in pieces.
+func (r *SessionRecord) LastErrorWords() *l10n.Message {
+	if fact := r.lastFailure(); fact != nil {
+		return fact.Words
+	}
+	return nil
 }
 
 // FailureKind is the kind of the failure LastError records, or empty when
 // there is none or its writer named no kind.
 func (r *SessionRecord) FailureKind() SessionFailureKind {
-	if r.LastError == nil || r.LastFailure == nil || r.LastFailure.Text != *r.LastError {
-		return ""
+	if fact := r.lastFailure(); fact != nil {
+		return fact.Kind
 	}
-	return r.LastFailure.Kind
+	return ""
 }
 
 // TargetLabel is how a target is named beside a session, wherever a surface

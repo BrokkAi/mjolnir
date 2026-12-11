@@ -13,7 +13,7 @@ import {
   type ViewerProfile,
   type ViewerTarget,
 } from '../../api/types';
-import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
@@ -149,12 +149,13 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     return [live ?? row];
   });
   const visibleTotal = Math.max(0, page.total - (suspended.length - visibleSuspended.length));
-  const selected = useSessionStore(state => selectedId ? selectSessionRow(state, selectedId) : undefined) ?? suspended.find(row => row.id === selectedId);
+  const catalogRow = suspended.find(row => row.id === selectedId);
+  const selected = useSessionStore(state => (selectedId ? selectSessionRowOr(state, selectedId, catalogRow) : undefined));
   const detail = selected && !isSummaryRow(selected) ? selected : undefined;
   const detailLoading = useSessionStore(state =>
-    selectedId ? state.detailLoadingIds[selectedId] === true : false,
+    selectedId ? selectDetailLoading(state, selectedId) : false,
   );
-  const detailError = useSessionStore(state => (selectedId ? (state.detailErrors[selectedId] ?? '') : ''));
+  const detailError = useSessionStore(state => (selectedId ? (selectDetailError(state, selectedId) ?? '') : ''));
 
   useEffect(() => {
     if (!detail || initialized.current === detail.id) return;
@@ -400,7 +401,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
               <p className="text-sm text-danger">{detailError}</p>
               <button
                 type="button"
-                onClick={() => void ensureSessionDetail(selectedId).catch(() => {})}
+                onClick={() => void ensureSessionDetail(selectedId, { force: true }).catch(() => {})}
                 className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs text-fg hover:bg-raised"
               >
                 <RefreshCw className="size-3.5" aria-hidden />

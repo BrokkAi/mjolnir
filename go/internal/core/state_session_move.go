@@ -603,7 +603,9 @@ type MoveOutcome struct {
 	// cannot erase the notice. In-process only (serde-skipped): older clients
 	// reject unknown fields, so this must not join the wire shape.
 	PublicError *string `json:"-"`
-	Recovery    *string `json:"recovery"`
+	// PublicWords is PublicError in pieces, when it was made in pieces.
+	PublicWords *l10n.Message `json:"-"`
+	Recovery    *string       `json:"recovery"`
 	// RecoveryWords is Recovery in pieces, for the notice the daemon pushes
 	// to each client in its language. In-process only, as PublicError is.
 	RecoveryWords *l10n.Message `json:"-"`

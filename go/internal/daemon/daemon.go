@@ -460,12 +460,16 @@ func (l lifecycleKind) failureKind() core.SessionFailureKind {
 	}
 }
 
-func (l lifecycleKind) failurePrefix() string {
+// failurePrefixWords names this operation at the start of the sentence
+// published when it does not finish.
+func (l lifecycleKind) failurePrefixWords() l10n.Message {
 	if kind := l.failureKind(); kind != "" {
-		return kind.Prefix()
+		return kind.PrefixWords()
 	}
-	return l.label() + " failed"
+	return l10n.Msg("%s failed", l.label())
 }
+
+func (l lifecycleKind) failurePrefix() string { return l.failurePrefixWords().English() }
 
 // Whether this operation is a destroy's teardown of the session, which a
 // second destroy of the same session waits for instead of cancelling.
@@ -996,6 +1000,12 @@ func (l *lifecycleFailure) intoError() error {
 
 func (l *lifecycleFailure) publicMessage(prefix string, reference string) string {
 	return server.LifecycleFailureMessage(prefix, l.refusal, l.reason, reference)
+}
+
+// publicWords is the published sentence in pieces; prefix names the
+// operation.
+func (l *lifecycleFailure) publicWords(prefix l10n.Message, reference string) l10n.Message {
+	return server.LifecycleFailureWords(prefix, l.refusal, l.reason, reference)
 }
 
 // Error makes the failure the error a lifecycle result carries: `Err` of a

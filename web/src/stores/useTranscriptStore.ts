@@ -24,7 +24,7 @@ import type {
   SessionRow,
   TranscriptCursor,
 } from '../api/types';
-import { selectSessionRow, useSessionStore } from './useSessionStore';
+import { selectDetailEpoch, selectSessionRow, useSessionStore } from './useSessionStore';
 
 /** Sessions kept in memory. A phone holds a handful of open conversations; this bounds memory, not requests. */
 export const TRANSCRIPT_CACHE_CAPACITY = 16;
@@ -334,7 +334,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
   async function loadStoredHistory(id: string, epoch: number): Promise<boolean> {
     const startState = useSessionStore.getState();
     const startRow = selectSessionRow(startState, id);
-    const startDetailEpoch = startState.detailEpochs[id] ?? 0;
+    const startDetailEpoch = selectDetailEpoch(startState, id);
     const startOrdinal = rowOrdinal(startRow);
     // This read covers any history-only trigger queued before it started. A new
     // trigger during the read remains queued and runs after it finishes.
@@ -354,7 +354,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       }
       const endOrdinal = rowOrdinal(endRow);
       const stale =
-        (endState.detailEpochs[id] ?? 0) !== startDetailEpoch ||
+        (selectDetailEpoch(endState, id)) !== startDetailEpoch ||
         (endOrdinal !== null && startOrdinal !== null && endOrdinal > startOrdinal);
       patch(id, current => ({
         ...current,
@@ -648,13 +648,13 @@ export function startTranscriptSync(): () => void {
       if (!openSet.has(staleRemoved)) removedLiveIds.delete(staleRemoved);
     }
     const reconnected = state.catalogResetEpoch !== previous.catalogResetEpoch;
-    if (state.detailEpochs !== previous.detailEpochs || reconnected) {
+    if (state.details !== previous.details || reconnected) {
       const staleIds: string[] = [];
       for (const [cachedId, entry] of Object.entries(transcripts.entries)) {
         if (!entry.historyLoaded || entry.historyStale) continue;
         const liveRow = state.sessionsById[cachedId];
         const woke = Boolean(liveRow) && !isHistoryOnly(liveRow);
-        const epochMoved = (state.detailEpochs[cachedId] ?? 0) !== (previous.detailEpochs[cachedId] ?? 0);
+        const epochMoved = (selectDetailEpoch(state, cachedId)) !== (selectDetailEpoch(previous, cachedId));
         if (reconnected || woke || (!openSet.has(cachedId) && epochMoved)) staleIds.push(cachedId);
       }
       if (staleIds.length > 0) {

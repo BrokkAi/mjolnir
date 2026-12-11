@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -143,7 +144,7 @@ func TestInterruptedParkedSuspendWithRawExportRestoresParkedOnCancel(t *testing.
 	_, recordErr := controller.RecordFailedClose(
 		sessionID,
 		core.SessionFailureClose,
-		"Suspend was interrupted during capture startup.",
+		l10n.Msg("%s", "Suspend was interrupted during capture startup."),
 		lifecycleCReasonPointer(err),
 	)
 	requireNoError(t, recordErr)
@@ -604,7 +605,7 @@ func TestInterruptedSuspendHonorsDeadWorkersRefusalReceipt(t *testing.T) {
 	}
 	lifecycleCRequireReceiptError(t, lifecycleCReadReceipt(t, workerRoot, core.WorkerSuspendRestart), operation, "suspend was cancelled")
 	lifecycleCRequireAbsent(t, filepath.Join(workerRoot, core.WorkerSuspendRequest), "the suspend request")
-	_, err = controller.RecordFailedClose(sessionID, core.SessionFailureClose, "cancelled suspend is pending", reason)
+	_, err = controller.RecordFailedClose(sessionID, core.SessionFailureClose, l10n.Msg("%s", "cancelled suspend is pending"), reason)
 	requireNoError(t, err)
 	lifecycleCRequireDurableState(t, sessionID, core.SessionStateClosing, "")
 	closingConsent, err := store.LoadClosingConsent(sessionID)

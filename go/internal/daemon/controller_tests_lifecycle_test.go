@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -305,7 +306,7 @@ func TestFailedSuspensionReplacesStaleInternalErrorAndPreservesRecoveryData(t *t
 	}
 	target := core.DeepClone(record.Target)
 	reason := core.CloseFailurePrefix + "; see reference suspension-test"
-	recorded, err := ctl.RecordFailedClose(id, core.SessionFailureClose, reason, nil)
+	recorded, err := ctl.RecordFailedClose(id, core.SessionFailureClose, l10n.Msg("%s", reason), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
