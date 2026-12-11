@@ -128,8 +128,10 @@ type utilMCPService struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 
-	monitorsMu sync.Mutex
-	monitors   map[string]*utilMCPMonitor
+	monitorDiscoveryMu sync.Mutex
+	monitorDiscovery   sync.WaitGroup
+	monitorsMu         sync.Mutex
+	monitors           map[string]*utilMCPMonitor
 	// supervisors counts the monitor supervisors still running. A
 	// supervisor is added under monitorsMu while ctx is live, so Shutdown,
 	// which cancels ctx and then takes monitorsMu, waits for every one
@@ -447,6 +449,9 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 	g.once.Do(func() {
 		s := g.service
 		s.cancel()
+		s.monitorDiscoveryMu.Lock()
+		s.monitorDiscoveryMu.Unlock() //nolint:staticcheck // wait for discovery registrations already in progress
+		s.monitorDiscovery.Wait()
 		s.wakeupMu.Lock()
 		if task := s.wakeup; task != nil {
 			s.wakeup = nil

@@ -93,11 +93,6 @@ func utilMCPExitDebug(state *exec.ExitError, err error) string {
 }
 
 func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
-	guard := s.relay.mutationGate.tryEnter()
-	if guard == nil {
-		return nil, errors.New("relay session is quiescing")
-	}
-	defer guard.release()
 	description, err := utilMCPRequired(arguments, "description")
 	if err != nil {
 		return nil, err
@@ -113,22 +108,41 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			timeout = 300_000
 		}
 	}
-	// Resolve before registering or holding monitorsMu: Git discovery may block.
+	// Track discovery independently so shutdown cancels and joins its subprocess.
+	s.monitorDiscoveryMu.Lock()
+	if s.ctx.Err() != nil {
+		s.monitorDiscoveryMu.Unlock()
+		return nil, errors.New("service is shutting down")
+	}
+	s.monitorDiscovery.Add(1)
+	s.monitorDiscoveryMu.Unlock()
+	defer s.monitorDiscovery.Done()
+	// Resolve without holding the mutation admission or monitorsMu.
 	s.monitorBeforeResolveMu.Lock()
 	resolveGate := s.monitorBeforeResolve
 	s.monitorBeforeResolve = nil
 	s.monitorBeforeResolveMu.Unlock()
 	if resolveGate != nil {
 		close(resolveGate.reached)
-		if _, open := <-resolveGate.release; !open {
-			return nil, errors.New("monitor resolution test gate closed")
+		select {
+		case _, open := <-resolveGate.release:
+			if !open {
+				return nil, errors.New("monitor resolution test gate closed")
+			}
+		case <-s.ctx.Done():
+			return nil, s.ctx.Err()
 		}
 	}
-	child, err := utilMCPMonitorCommand(s.environmentSnapshot(), command)
+	child, err := utilMCPMonitorCommand(s.ctx, s.environmentSnapshot(), command)
 	if err != nil {
 		return nil, err
 	}
 	child.Dir = s.cwd
+	guard := s.relay.mutationGate.tryEnter()
+	if guard == nil {
+		return nil, errors.New("relay session is quiescing")
+	}
+	defer guard.release()
 	taskID := utilMCPID()
 	s.monitorsMu.Lock()
 	if s.ctx.Err() != nil {

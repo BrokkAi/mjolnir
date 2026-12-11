@@ -6,13 +6,14 @@
 package worker
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"syscall"
 )
 
 // utilMCPMonitorCommand retains the Unix monitor shell.
-func utilMCPMonitorCommand(environment map[string]string, text string) (*exec.Cmd, error) {
+func utilMCPMonitorCommand(_ context.Context, environment map[string]string, text string) (*exec.Cmd, error) {
 	child := exec.Command("sh", "-c", text)
 	child.Env = []string{}
 	for key, value := range environment {

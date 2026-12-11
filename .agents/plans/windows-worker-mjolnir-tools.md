@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Monitor discovery runs before mutation admission and is cancelled and joined during service shutdown; native tests cover blocked Git, checkpoint gate closure and process exit. Live acceptance remains pending.
+
 - [ ] (2026-12-11) After managed-harness M2, the monitor uses the shared session-PATH resolver; native tests cover large output, job termination, missing Git, session-only PATH and blocked resolution. Live acceptance remains pending.
 
 - [ ] (2026-12-11) Ported the real Git clone and linked-worktree sandbox target fixture to Windows; live harness enforcement remains pending.

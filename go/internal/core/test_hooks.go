@@ -377,12 +377,12 @@ func POSIXShell() (string, error) {
 	if runtime.GOOS != "windows" {
 		return exec.LookPath("sh")
 	}
-	return POSIXShellFromGit(exec.Command("git", "--exec-path"))
+	return POSIXShellFromGit(context.Background(), exec.Command("git", "--exec-path"))
 }
 
 // POSIXShellFromGit finds the shell belonging to a selected Git executable.
-func POSIXShellFromGit(git *exec.Cmd) (string, error) {
-	output, err := Capture(context.Background(), git)
+func POSIXShellFromGit(ctx context.Context, git *exec.Cmd) (string, error) {
+	output, err := Capture(ctx, git)
 	if err != nil {
 		return "", fmt.Errorf("ask git where it is installed: %w", err)
 	}

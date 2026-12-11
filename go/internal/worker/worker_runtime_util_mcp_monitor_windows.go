@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,12 +18,12 @@ import (
 
 // utilMCPMonitorCommand uses the Git for Windows bash that runs agent shell
 // commands, found beside the Git for Windows sh used by our fixtures.
-func utilMCPMonitorCommand(environment map[string]string, text string) (*exec.Cmd, error) {
+func utilMCPMonitorCommand(ctx context.Context, environment map[string]string, text string) (*exec.Cmd, error) {
 	git, err := resolveCommand("git.exe", environment)
 	if err != nil {
 		return nil, fmt.Errorf("find Git for Windows bash for monitor: %w", err)
 	}
-	shell, err := core.POSIXShellFromGit(childCommand(git, []string{"--exec-path"}, environment))
+	shell, err := core.POSIXShellFromGit(ctx, childCommand(git, []string{"--exec-path"}, environment))
 	if err != nil {
 		return nil, fmt.Errorf("find Git for Windows bash for monitor: %w", err)
 	}

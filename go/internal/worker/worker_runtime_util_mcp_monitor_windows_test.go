@@ -26,7 +26,7 @@ func TestWindowsMonitorRunsGitBashInOwnedJob(t *testing.T) {
 			environment[key] = value
 		}
 	}
-	command, err := utilMCPMonitorCommand(environment, `printf '%070000d' 0`)
+	command, err := utilMCPMonitorCommand(context.Background(), environment, `printf '%070000d' 0`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestWindowsMonitorStopsItsChildProcess(t *testing.T) {
 			environment[key] = value
 		}
 	}
-	command, err := utilMCPMonitorCommand(environment, `"$BASH" -c 'read -r pid < /proc/self/winpid; printf "%s\n" "$pid"; while :; do :; done' & wait`)
+	command, err := utilMCPMonitorCommand(context.Background(), environment, `"$BASH" -c 'read -r pid < /proc/self/winpid; printf "%s\n" "$pid"; while :; do :; done' & wait`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestWindowsMonitorStopsItsChildProcess(t *testing.T) {
 
 func TestWindowsMonitorReportsMissingGitBash(t *testing.T) {
 	t.Setenv("PATH", "")
-	_, err := utilMCPMonitorCommand(map[string]string{}, "echo hello")
+	_, err := utilMCPMonitorCommand(context.Background(), map[string]string{}, "echo hello")
 	if err == nil || !strings.Contains(err.Error(), "Git for Windows bash") {
 		t.Fatalf("missing Git Bash error = %v", err)
 	}
@@ -136,7 +136,7 @@ func TestWindowsGitBashFindsExecutableOnPath(t *testing.T) {
 		}
 	}
 	environment["PATH"] = directory + string(os.PathListSeparator) + os.Getenv("PATH")
-	command, err := utilMCPMonitorCommand(environment, `command -v gh; gh -test.list '^TestWindowsMonitorReportsMissingGitBash$'`)
+	command, err := utilMCPMonitorCommand(context.Background(), environment, `command -v gh; gh -test.list '^TestWindowsMonitorReportsMissingGitBash$'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,11 +155,11 @@ func TestWindowsMonitorUsesSessionPath(t *testing.T) {
 		t.Fatal("test worker has no Git PATH")
 	}
 	t.Setenv("PATH", "")
-	if _, err := utilMCPMonitorCommand(map[string]string{"PATH": path}, "echo ok"); err != nil {
+	if _, err := utilMCPMonitorCommand(context.Background(), map[string]string{"PATH": path}, "echo ok"); err != nil {
 		t.Fatalf("Git on session PATH was not found: %v", err)
 	}
 	t.Setenv("PATH", path)
-	if _, err := utilMCPMonitorCommand(map[string]string{"PATH": t.TempDir()}, "echo ok"); err == nil || !strings.Contains(err.Error(), "Git for Windows bash") {
+	if _, err := utilMCPMonitorCommand(context.Background(), map[string]string{"PATH": t.TempDir()}, "echo ok"); err == nil || !strings.Contains(err.Error(), "Git for Windows bash") {
 		t.Fatalf("Git outside session PATH was accepted: %v", err)
 	}
 }
@@ -208,5 +208,114 @@ func TestWindowsBlockedMonitorResolutionDoesNotBlockStop(t *testing.T) {
 	}
 	if startErr == nil {
 		t.Fatal("closed resolver gate unexpectedly started a monitor")
+	}
+}
+
+// The test executable becomes a blocking git.exe before testing.Main runs.
+func init() {
+	if marker := os.Getenv("MJ_TEST_BLOCKING_MONITOR_GIT"); marker != "" {
+		if err := os.WriteFile(marker, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			os.Exit(2)
+		}
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
+}
+
+func TestWindowsMonitorDiscoveryDoesNotHoldCheckpointAndShutdownKillsIt(t *testing.T) {
+	root := core.ShortTempDir(t)
+	gitDir := filepath.Join(root, "fake-git")
+	if err := os.Mkdir(gitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(self, filepath.Join(gitDir, "git.exe")); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "git-pid")
+	env := map[string]string{}
+	for _, item := range os.Environ() {
+		if key, value, ok := strings.Cut(item, "="); ok && !strings.EqualFold(key, "PATH") {
+			env[key] = value
+		}
+	}
+	env["PATH"] = gitDir
+	env["MJ_TEST_BLOCKING_MONITOR_GIT"] = marker
+	relay, err := openRelay(t, root, "monitor-discovery", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cell := NewRelayCell(relay)
+	guard, err := utilMCPStartService(root, root, env, core.HarnessKindCodex, false, nil, cell, newDispatchWakeChannel())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(guard.Shutdown)
+	started := make(chan error, 1)
+	go func() {
+		_, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{{Key: "description", Value: "blocked"}, {Key: "command", Value: "echo hello"}})
+		started <- err
+	}()
+	deadline := time.After(10 * time.Second)
+	var contents []byte
+	for {
+		contents, err = os.ReadFile(marker)
+		if err == nil {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("git discovery did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	pid, err := strconv.ParseUint(string(contents), 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := windows.CloseHandle(handle); err != nil {
+			t.Error(err)
+		}
+	}()
+	// Windows does not yet support managed checkout quiescence, so close
+	// the mutation gate directly as that transition does.
+	cell.mutationGate.mu.Lock()
+	inFlight := cell.mutationGate.inFlight
+	cell.mutationGate.quiesced = true
+	cell.mutationGate.mu.Unlock()
+	if inFlight != 0 {
+		t.Fatalf("Git discovery held %d checkpoint admissions", inFlight)
+	}
+	if admitted := cell.mutationGate.tryEnter(); admitted != nil {
+		admitted.release()
+		t.Fatal("closed checkpoint gate admitted a mutation")
+	}
+	stopped := make(chan struct{})
+	go func() { guard.Shutdown(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("shutdown blocked on Git discovery")
+	}
+	select {
+	case err := <-started:
+		if err == nil {
+			t.Fatal("cancelled discovery succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("discovery did not return")
+	}
+	status, err := windows.WaitForSingleObject(handle, 0)
+	if err != nil || status != windows.WAIT_OBJECT_0 {
+		t.Fatalf("Git survived shutdown: %d, %v", status, err)
 	}
 }
