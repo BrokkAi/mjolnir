@@ -3488,3 +3488,24 @@ func TestPriorityDecisionsNamesAnUnpublishedPermission(t *testing.T) {
 		}
 	}
 }
+
+// A suspended question card on a narrow pane keeps Go to Session, the way to
+// answer it, ahead of Resume and Skip in a row that draws what fits.
+func TestDecisionsNarrowSuspendedCardKeepsGoToSession(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := question("q1")
+	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "q1", nil, &request)
+	dashboard.state.Mut().Sessions.GetMut("q1").State = core.SessionStateStopped
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	newRatatuiTestTerminal(28, 30).drawPriority(dashboard, map[string]*chat.ActiveChat{})
+	if !dashboard.PaneSessionIsSuspended("q1") {
+		t.Fatal("the session is not suspended")
+	}
+	area, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "q1"})
+	if !ok || area.Dx() == 0 {
+		t.Fatal("Go to Session is not visible on the narrow suspended card")
+	}
+}

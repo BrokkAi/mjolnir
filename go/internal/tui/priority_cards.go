@@ -447,11 +447,13 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		c.addWrappedText(stream, index, entry.sessionID, c.notificationCardText(entry, active, false, formOpen, false))
 	}
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-		var buttons []streamButton
+		// Go to Session leads: the row draws only the buttons that fit, and it
+		// is the way to answer when the form itself does not fit.
+		buttons := []streamButton{{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true}}
 		if dashboard.PaneSessionIsSuspended(sessionID) {
 			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationResume), l10n.T("Resume"), true})
 		}
-		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true}, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
 		c.drawButtons(frame, row, entry, buttons)
 	})
 	return -1
