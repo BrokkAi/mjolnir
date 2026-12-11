@@ -107,11 +107,17 @@ export function ElicitationCard({
 
   // A failed Next or submit that stays on this step reports beside the actions,
   // just below the field errors. Focus that message so the browser brings both
-  // into view, even when the shortcut was pressed near the top of the card.
+  // into view, even when the shortcut was pressed near the top of the card. A
+  // rejected answer arrives after a round trip; if the user has moved on to
+  // another card by then, it keeps their focus and this card just shows the error.
+  const cardRef = useRef<HTMLElement>(null);
   const messageRef = useRef<HTMLParagraphElement>(null);
   const [failedAttempts, setFailedAttempts] = useState(0);
   useEffect(() => {
-    if (failedAttempts > 0) messageRef.current?.focus();
+    if (failedAttempts === 0) return;
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && !cardRef.current?.contains(focused)) return;
+    messageRef.current?.focus();
   }, [failedAttempts]);
 
   const setValue = (fieldId: string, value: string | boolean | string[] | undefined) => {
@@ -373,7 +379,7 @@ export function ElicitationCard({
   );
 
   return (
-    <ActionCardShell active={active} bounded={variant === 'conversation'} className={variant === 'conversation' ? '!p-0' : ''} aria-labelledby={titleId} data-testid={testId ?? 'elicitation-inline-card'} onKeyDown={handleKeyDown}>
+    <ActionCardShell ref={cardRef} active={active} bounded={variant === 'conversation'} className={variant === 'conversation' ? '!p-0' : ''} aria-labelledby={titleId} data-testid={testId ?? 'elicitation-inline-card'} onKeyDown={handleKeyDown}>
       {header}{body}{footer}
     </ActionCardShell>
   );

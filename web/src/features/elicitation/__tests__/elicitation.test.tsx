@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ElicitationField,
@@ -556,6 +556,24 @@ describe('permission draft safety and shortcuts', () => {
     fireEvent.keyDown(first, { key: 'Enter', ctrlKey: true });
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
     expect(actionCalls(fetchMock.calls)[0]).toMatchObject({ response: { action: 'accept', content: { choice: 'deny' } } });
+  });
+
+  it('leaves focus in another card when an earlier answer is rejected', async () => {
+    let finishSubmit: ((response: Response) => void) | undefined;
+    mockFetch({ '/api/v1/actions': () => new Promise<Response>(resolve => { finishSubmit = resolve; }) });
+    const name: ElicitationField = { id: 'name', title: 'Name', kind: 'text', required: false };
+    render(<>
+      <ElicitationHost session={liveRow('s1', { pending_elicitations: [request([name], { id: 'first' })] })} />
+      <ElicitationHost session={liveRow('s2', { pending_elicitations: [request([name], { id: 'second' })] })} />
+    </>);
+    const [firstCard, secondCard] = screen.getAllByTestId('elicitation-inline-card');
+    fireEvent.click(within(firstCard).getByRole('button', { name: 'Confirm selection' }));
+    await waitFor(() => expect(finishSubmit).toBeDefined());
+    const typing = within(secondCard).getByRole('textbox');
+    typing.focus();
+    await act(async () => { finishSubmit?.(new Response('boom', { status: 500 })); });
+    expect(await within(firstCard).findByRole('alert')).toBeInTheDocument();
+    expect(typing).toHaveFocus();
   });
 
   it('accepts keyboard selection and confirmation for permission', async () => {
