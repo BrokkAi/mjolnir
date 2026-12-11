@@ -3004,6 +3004,14 @@ type profileCapabilities struct {
 	reviewTools     bool
 }
 
+// Codex's Windows bridge has no direct hook yet, so wake at turn boundaries.
+func codexMailboxDeliveryMode(provider *core.CodexProvider) core.MailboxDeliveryMode {
+	if runtime.GOOS == "windows" {
+		return core.MailboxDeliveryModeTurnBoundary
+	}
+	return core.MailboxDeliveryModeForCodexProvider(provider)
+}
+
 // applyProfileConfiguration runs the profile configurators that write the
 // live harness home (Phase B of a staged reload, after the old bridge is
 // retired), then links the build cache configuration. baseEnvironment is
@@ -3117,7 +3125,7 @@ func applyProfileConfiguration(
 			if err != nil {
 				return codexProfile{}, fmt.Errorf("resolve the Codex provider for mailbox delivery: %w", err)
 			}
-			return codexProfile{registered, environment, core.MailboxDeliveryModeForCodexProvider(provider)}, nil
+			return codexProfile{registered, environment, codexMailboxDeliveryMode(provider)}, nil
 		})
 		if err != nil {
 			return false, false, nil, err
