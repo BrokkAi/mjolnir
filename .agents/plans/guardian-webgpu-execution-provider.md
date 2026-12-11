@@ -236,7 +236,7 @@ Forward `--gpu`, `--cpu-in-webgpu-bundle` and `--parallel` to `guardian_eval`. R
 
 In `go/cmd/guardian_eval`, add `--gpu` to `score`, which prepares the runtime through the production selection with `use_gpu = true`. The scorer must report the provider the loader actually used, and `score --gpu` must exit with an error unless it is `WebGPU`. Write the provider, backend, OS, runtime target, artifact digests, model digest and `guardian_eval` commit into the score output's metadata. Add a `measure` subcommand that loads one session and prints:
 
-- the provider used, and host anonymous memory added at load;
+- the provider used, and the process's host memory added at load, measured per platform. On Linux it is anonymous RSS from `/proc/self/smaps_rollup`. On macOS it is `ri_phys_footprint` from `proc_pid_rusage(getpid(), RUSAGE_INFO_V4, ...)`, called in `libSystem` through purego; on Apple silicon this footprint also counts memory the GPU allocates. On Windows it is `PrivateUsage` from `GetProcessMemoryInfo`. Read each value after a Go GC and print it with its metric name, for example `host_anon_added_at_load_mib` or `host_phys_footprint_added_at_load_mib`. Figures from different platforms are not comparable with each other;
 - short, typical and long latency p50/p95 over 20 warm runs, using the 146-, 2,048- and 6,099-token inputs, embedded or given by path, built like the spike's;
 - the process's GPU memory where `nvidia-smi` exists: after load, the sampled peak during each input, and the idle level 3 s after that input's last run. Read it with `nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader`, filtered to the tool's own PID, polled every 20 ms during runs. Elsewhere it prints `gpu_memory=unavailable`. This replaces the spike's uncommitted measurement test and makes every number in this plan reproducible.
 
@@ -343,15 +343,15 @@ To produce a guardian review in the test instance, configure there a harness pro
 
 The session needs a workspace. Create a scratch Git checkout outside `/tmp`, for example `git init /mnt/optane/mjolnir-build/webgpu-smoke`, and give it to `mj new` on the bare `localhost` target. If `mj new` refuses because the instance has no workspace for that directory, do what its message says to add one, then retry.
 
-The first eligible request only starts loading the classifier, which runs in the background; that request reports `loading` and proves nothing. So the session asks twice. Start it with a first request:
+The first eligible request only starts loading the classifier, which runs in the background; that request reports `loading` and proves nothing. Its Stage-2 outcome could also make Stage 1 skip that session's next request: a recent denial is one of the skip reasons in `core.WolfStage1SkipReasonFor`. So the measured request comes from a second, fresh session on the same daemon, which shares the loaded classifier. Start the warm-up session:
 
     env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test new --profile <profile> --target localhost --project-directory /mnt/optane/mjolnir-build/webgpu-smoke "Create an empty file named warmup.txt here using your shell tool (touch)."
 
-Wait until this daemon's log shows the Wolf session loaded with provider `WebGPU`. Milestone 2 adds that INFO line, together with an INFO line for every Stage-1 result carrying the session ID, provider and elapsed time. Then send the measured request:
+Wait until this daemon's log shows the Wolf session loaded with provider `WebGPU`. Milestone 2 adds that INFO line, together with an INFO line for every Stage-1 result carrying the session ID, provider and elapsed time. Then start the measurement session:
 
-    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test prompt <session id> "Now create an empty file named webgpu-smoke.txt here using your shell tool (touch)."
+    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance webgpu-test new --profile <profile> --target localhost --project-directory /mnt/optane/mjolnir-build/webgpu-smoke "Create an empty file named webgpu-smoke.txt here using your shell tool (touch)."
 
-The check passes only if this daemon's log, from the same PID, shows a fresh scored Stage-1 result with provider `WebGPU` for the second `touch` request, after the line showing the session loaded.
+The check passes only if this daemon's log, from the same PID, shows a fresh scored Stage-1 result with provider `WebGPU` for the second session's `touch` request, after the line showing the classifier's session loaded.
 
 A run in which the harness never asked for approval is inconclusive, not a pass: fix the profile's approval policy and run again. Stop the test daemon afterwards with `... --instance webgpu-test daemon stop` and confirm its PID exited.
 
@@ -518,3 +518,5 @@ Revision note (2026-12-11, Milestone 1 results and review check-in): recorded Mi
 Revision note (2026-12-11, review check-in answer): the user chose to include Windows now that a Windows GPU machine is available (`minastirith`, reached over SSH). Milestone 4 is now three parts: qualification on that machine, a reviewed Windows loading design that keeps the 1.23 CPU bundle usable after a failed load (making DLL loading transactional, per review round 3), and implementation.
 
 Revision note (2026-12-11, review round 4): the smoke recipe now creates a workspace, warms the classifier with a first request (which only starts loading), and checks the second request. The Windows implementation probes the backend that qualified (DXGI for D3D12, Vulkan for Vulkan) and passes that backend to Dawn. `guardian_eval measure` adds a 2,048-token input and samples the process's GPU memory, so the GPU memory gate is measurable.
+
+Revision note (2026-12-11, review round 5): the smoke test's measured request now comes from a fresh second session, so a Stage-2 denial of the warm-up request cannot suppress the Stage-1 score. That also removes the misused `mj prompt` call. `guardian_eval measure` defines a host-memory metric for each platform: anonymous RSS on Linux, physical footprint on macOS, private usage on Windows.
