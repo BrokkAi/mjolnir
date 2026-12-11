@@ -77,6 +77,9 @@ Concretely, a user sees:
 - Decision: The conversation card is one scrollport with its action footer in normal flow at the end, not pinned.
   Rationale: Rounds 10–12 each found pinned parts of the bounded card competing for height on short viewports (body squeezed to nothing, a negative height cap, a sticky footer covering the question). With nothing pinned, the footer shares the scrollport with the question and cannot cover it. Cost: on a long request the user scrolls the card to Confirm (Ctrl/Cmd+Enter still works anywhere in it). The composer's overridden keyboard padding is a separate, older defect (#2028).
   Date/Author: 2026-12-11 / User decision (`dec_d30dd9fbb50c3818f1598439c0def871`, `unpin_footer`).
+- Decision: Terminal permission prompts pick on purpose, through the existing `picksOnPurpose` rule: ↑/↓, Home/End and the wheel move only the cursor, Space or a click picks, Enter confirms. The mouse keeps working: a click picks, a double-click picks and confirms, the wheel moves through the options.
+  Rationale: Round 18 found the wheel (and the arrows) picking a permission, so Enter could approve an option the user only scrolled past ("don't ask again" in the test). The old preselected Allow had masked it. The short-pane layout limit found in the same round is #2029.
+  Date/Author: 2026-12-11 / User decision (`dec_3bca636cd95da39d6e3f5d8009f19572`, "but i want mouse to keep working").
 
 ## Outcomes & Retrospective
 

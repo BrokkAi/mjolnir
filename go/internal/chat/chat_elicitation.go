@@ -1375,10 +1375,9 @@ func (d *elicitationDialog) selectOption(selected int) {
 		return
 	}
 	d.optionCursors[display.field] = selected
-	// Beside its own text field, a pick is a deliberate act (Space, a click,
-	// or Enter with nothing picked): moving the cursor, on the way to the
-	// text row or back, never picks an option the user did not choose.
-	if display.alongside {
+	// Where a pick is deliberate (Space or a click), moving the cursor with
+	// the arrows or the wheel never picks an option the user did not choose.
+	if d.picksOnPurpose(display) {
 		return
 	}
 	value, ok := d.values[display.field].(*fieldValueSingle)
@@ -1521,12 +1520,13 @@ func (d *elicitationDialog) doubleClickOption(index, option int) *core.Elicitati
 	return d.answerAndNext()
 }
 
-// picksOnPurpose reports whether display is a single-select beside its own
-// text field, where a pick is deliberate: ↑/↓ move only the cursor, Space or
-// a click toggles the option under it, and Enter answers with what is there.
+// picksOnPurpose reports whether display is a single-select where a pick is
+// deliberate: a tool permission, or a choice beside its own text field. ↑/↓
+// and the wheel move only the cursor, Space or a click picks the option under
+// it, and Enter answers with what is there.
 func (d *elicitationDialog) picksOnPurpose(display displayField) bool {
 	_, single := d.values[display.field].(*fieldValueSingle)
-	return display.alongside && single
+	return single && (display.alongside || d.req.ToolPermission != nil)
 }
 
 func (d *elicitationDialog) toggleCurrent() {

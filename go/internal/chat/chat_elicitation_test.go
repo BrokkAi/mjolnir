@@ -837,10 +837,29 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			if defaultedDialog.error != nil {
 				defaultedError = *defaultedDialog.error
 			}
+			// The arrows and the wheel only move; a click picks.
+			moved := newElicitationDialog(request)
+			elKey(moved, tea.KeyDown, 0)
+			movedSubmit := elKey(moved, tea.KeyEnter, 0)
+			wheeled := newElicitationDialog(request)
+			column, row := elLabelCell(t, wheeled, "Yes, and don")
+			wheeled.handleMouse(tea.MouseWheelMsg{X: column, Y: row, Button: tea.MouseWheelDown})
+			wheeledSubmit := elKey(wheeled, tea.KeyEnter, 0)
+			clicked := newElicitationDialog(request)
+			elClickQuestionButton(t, clicked, "No")
+			clickedSubmit := elKey(clicked, tea.KeyEnter, 0)
+			kept := newElicitationDialog(request)
+			elKey(kept, ' ', 0)
+			elKey(kept, tea.KeyDown, 0)
+			keptSubmit := elKey(kept, tea.KeyEnter, 0)
 			steps := []string{
 				"Enter with nothing picked: response=" + elOptionResponseDebug(unpickedSubmit) + ", error=" + core.RustDebugString(errorText),
 				"Space then Enter: " + elOptionResponseDebug(pickedSubmit),
 				"Enter on a form that carries a default: response=" + elOptionResponseDebug(defaultedSubmit) + ", error=" + core.RustDebugString(defaultedError),
+				"Down then Enter: " + elOptionResponseDebug(movedSubmit),
+				"Wheel over the options then Enter: " + elOptionResponseDebug(wheeledSubmit),
+				"Click No then Enter: " + elOptionResponseDebug(clickedSubmit),
+				"Space, Down, Enter: " + elOptionResponseDebug(keptSubmit),
 			}
 			elAppendGoldenState(&output, "Claude permission requires a deliberate pick", elRenderedInPane(unpicked, 100, 14), steps)
 		}

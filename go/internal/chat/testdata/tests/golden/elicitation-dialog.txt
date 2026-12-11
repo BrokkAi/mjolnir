@@ -287,7 +287,7 @@ Space then Enter: Some(Accept { content: {"question_0": String("alpha")} })
 │                                                                                                  │
 │  Answer & Next     Previous     Cancel                                                           │
 │                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 skip: Ok(Decline)
 
@@ -309,6 +309,10 @@ skip: Ok(Decline)
 Enter with nothing picked: response=None, error="Permission is required"
 Space then Enter: Some(Accept { content: {"choice": String("allow-once")} })
 Enter on a form that carries a default: response=None, error="Permission is required"
+Down then Enter: None
+Wheel over the options then Enter: None
+Click No then Enter: Some(Accept { content: {"choice": String("reject")} })
+Space, Down, Enter: Some(Accept { content: {"choice": String("allow-once")} })
 
 === persistent permission form uses the same three actions (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
@@ -323,7 +327,7 @@ Enter on a form that carries a default: response=None, error="Permission is requ
 │                                                                                                  │
 │  Answer & Next     Previous     Cancel                                                           │
 │                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 skip: Err("this permission request offers no one-time rejection to skip with; choose one of its options, or cancel to stop the turn")
 
