@@ -221,8 +221,9 @@ func TestReusedPidCrashesKeepOnlyTheirLaunchLogsAndTimestamps(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := "mj-daemon-20261106T163501.626Z-42.log"
-	second := "mj-daemon-20261106T163502.626Z-42.log"
-	for name, seconds := range map[string]int64{first: 1_000, second: 2_000} {
+	earlierRotation := "mj-daemon-20261106T163502.000Z-42.log"
+	second := "mj-daemon-20261106T163503.626Z-42.log"
+	for name, seconds := range map[string]int64{first: 1_000, earlierRotation: 1_500, second: 2_000} {
 		path := filepath.Join(logs, name)
 		if err := os.WriteFile(path, nil, 0o666); err != nil {
 			t.Fatal(err)
@@ -241,7 +242,7 @@ func TestReusedPidCrashesKeepOnlyTheirLaunchLogsAndTimestamps(t *testing.T) {
 			Pid:      42,
 			LaunchID: &launchID,
 			LogFile:  entry.name,
-			ExitedAt: "",
+			ExitedAt: map[string]string{"a": "2026-11-06T16:35:01Z", "b": "2026-11-06T16:35:04Z"}[entry.id],
 			ExitCode: &exitCode,
 		}); err != nil {
 			t.Fatal(err)
@@ -265,10 +266,10 @@ func TestReusedPidCrashesKeepOnlyTheirLaunchLogsAndTimestamps(t *testing.T) {
 	if !(strings.Contains(one, "1970-01-01T00:16:40Z") && strings.Contains(one, "163501.626Z")) {
 		t.Fatalf("%s", warnings)
 	}
-	if strings.Contains(one, "163502.626Z") {
+	if strings.Contains(one, "163503.626Z") {
 		t.Fatalf("%s", warnings)
 	}
-	if !(strings.Contains(two, "1970-01-01T00:33:20Z") && strings.Contains(two, "163502.626Z")) {
+	if !(strings.Contains(two, "1970-01-01T00:33:20Z") && strings.Contains(two, "163503.626Z")) {
 		t.Fatalf("%s", warnings)
 	}
 	if !(strings.Contains(none, "last_seen=unknown") && strings.Contains(none, "kept_logs=[]")) {
@@ -283,6 +284,9 @@ func TestReusedPidCrashesKeepOnlyTheirLaunchLogsAndTimestamps(t *testing.T) {
 	}
 	if !previousDaemonIsFile(filepath.Join(logs, archived(second, "b"))) {
 		t.Fatal("the second launch's log was not archived under its launch")
+	}
+	if previousDaemonExists(filepath.Join(logs, archived(earlierRotation, "a"))) {
+		t.Fatal("later launch's earlier rotation was archived under the first launch")
 	}
 	if previousDaemonExists(filepath.Join(logs, first)) {
 		t.Fatal("the first launch's log was left in place")
@@ -546,7 +550,7 @@ func TestThePreviousDaemonKeepsItsLogUnderACrashedName(t *testing.T) {
 		}
 	}
 
-	kept := keepCrashedLogs(selectedLogs(dataDir, dead, nil, map[string]struct{}{}), nil)
+	kept := keepCrashedLogs(selectedLogs(dataDir, dead, nil, map[string]struct{}{}, nil), nil)
 
 	if len(kept) != 1 {
 		t.Fatalf("kept %v", kept)
@@ -572,7 +576,7 @@ func TestThePreviousDaemonKeepsItsLogUnderACrashedName(t *testing.T) {
 		t.Fatalf("present %v, expected %v", present, expected)
 	}
 	// A second report finds nothing left to rename.
-	if again := keepCrashedLogs(selectedLogs(dataDir, dead, nil, map[string]struct{}{}), nil); len(again) != 0 {
+	if again := keepCrashedLogs(selectedLogs(dataDir, dead, nil, map[string]struct{}{}, nil), nil); len(again) != 0 {
 		t.Fatalf("a second report renamed %v", again)
 	}
 }

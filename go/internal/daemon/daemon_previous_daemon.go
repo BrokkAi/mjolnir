@@ -102,7 +102,7 @@ type logName struct {
 
 // When the daemon with `pid` last wrote its tracing log, which the daemon
 // already keeps current: the cheapest record of when it was last alive.
-func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]struct{}) []string {
+func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]struct{}, exitedAt *time.Time) []string {
 	var anchor *core.DaemonLogName
 	var upper string
 	if name != nil {
@@ -127,6 +127,11 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]
 		path, parsed := log.V0, log.V1
 		if parsed.Pid == nil || *parsed.Pid != pid || parsed.Crashed {
 			continue
+		}
+		if exitedAt != nil {
+			if started, err := time.Parse(core.LogTimestampFormat, parsed.Started); err == nil && started.After(*exitedAt) {
+				continue
+			}
 		}
 		if anchor != nil {
 			if parsed.Started < anchor.Started || (upper != "" && parsed.Started >= upper) {
@@ -260,7 +265,7 @@ func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.
 			if previousLaunch != nil && previousLaunch.Pid == metadata.Pid && previousLaunch.LogFile != nil {
 				name = &logName{name: previousLaunch.LogFile}
 			}
-			paths := selectedLogs(dataDir, metadata.Pid, name, claimed)
+			paths := selectedLogs(dataDir, metadata.Pid, name, claimed, nil)
 			var lastSeen *time.Time
 			if at, ok := lastLoggedAt(paths); ok {
 				lastSeen = &at
@@ -378,7 +383,15 @@ func reportExitRecord(dataDir string, record *core.DaemonExitRecord, previous *s
 			name.name = matchedLaunch.LogFile
 		}
 	}
-	paths := selectedLogs(dataDir, previousPid, name, claimed)
+	var exitedAt *time.Time
+	if parsed, err := time.Parse(time.RFC3339Nano, record.ExitedAt); err == nil {
+		// Waiter exit timestamps have second precision. Keep the whole second.
+		if parsed.Format(time.RFC3339) == record.ExitedAt {
+			parsed = parsed.Add(time.Second - time.Nanosecond)
+		}
+		exitedAt = &parsed
+	}
+	paths := selectedLogs(dataDir, previousPid, name, claimed, exitedAt)
 	var lastSeen *time.Time
 	if at, ok := lastLoggedAt(paths); ok {
 		lastSeen = &at

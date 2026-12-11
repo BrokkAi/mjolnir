@@ -204,15 +204,24 @@ func writeLogMessages(file core.ResilientWriter, receiver *async.Unbounded[logMe
 	_ = file.Flush()
 }
 
-// panicLogWriter queues panic messages and waits for the worker to flush them.
-var panicLogWriter atomic.Pointer[reliableWriter]
+// panicLogWriter publishes the path independently of the worker queue.
+var panicLogWriter atomic.Pointer[rotatingLogFile]
 
 // PanicLog reports reason on stderr and appends it to this process's log.
 func PanicLog(reason string) {
 	core.DiagnosticStderr("%s", reason)
 	if writer := panicLogWriter.Load(); writer != nil {
-		_, _ = writer.Write([]byte(core.FormatChronoRFC3339(time.Now()) + " " + reason + "\n"))
-		_ = writer.Flush()
+		file, err := os.OpenFile(writer.currentPath(), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		if err != nil {
+			core.DiagnosticStderr("Mjolnir could not open panic log: %s", err)
+			return
+		}
+		if _, err := file.Write([]byte(core.FormatChronoRFC3339(time.Now()) + " " + reason + "\n")); err != nil {
+			core.DiagnosticStderr("Mjolnir could not write panic log: %s", err)
+		}
+		if err := file.Close(); err != nil {
+			core.DiagnosticStderr("Mjolnir could not close panic log: %s", err)
+		}
 	}
 }
 
@@ -233,7 +242,7 @@ func (f *deferredLogFile) Write(bytes []byte) (int, error) {
 				return 0, err
 			}
 		}
-		file, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		file, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 		if err != nil {
 			return 0, err
 		}
@@ -324,7 +333,7 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 	if err != nil {
 		return nil, err
 	}
-	panicLogWriter.CompareAndSwap(nil, &writer)
+	panicLogWriter.CompareAndSwap(nil, rotating)
 	filter, filterError := envFilter("info")
 	handler, err := logfmt.NewTracingHandler(filter, writer)
 	if err != nil {
