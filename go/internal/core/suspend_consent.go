@@ -19,8 +19,11 @@ import (
 const UnreadableIdentityPrefix = "unreadable:"
 
 // InterruptRefusalHint is the shared hint token for suspend refusals that
-// explicit interrupt consent bypasses.
-const InterruptRefusalHint = "pass --interrupt"
+// explicit interrupt consent bypasses: the flag the refusal names. The daemon
+// words a refusal in the language of the client that asked, and a flag stays
+// as it is in every language, which the words around it do not (see
+// TestEveryInterruptSuspendRefusalNamesTheFlagInEveryLanguage).
+const InterruptRefusalHint = "--interrupt"
 
 // IsInterruptSuspendRefusal reports whether a suspend refusal is one that
 // explicit interrupt consent bypasses.

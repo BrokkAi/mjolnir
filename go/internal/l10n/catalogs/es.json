@@ -3961,6 +3961,7 @@
     "conversation unavailable": "conversación no disponible",
     "conversation unavailable while the session is transitioning": "conversación no disponible mientras la sesión está en transición",
     "copy selection to the terminal clipboard: %w": "copiar la selección al portapapeles del terminal: %w",
+    "could not create conversation": "no se pudo crear la conversación",
     "could not inspect Git repo: %v": "no se pudo examinar el repositorio Git: %v",
     "could not open the attachment store": "no se pudo abrir el almacén de archivos adjuntos",
     "could not open the image attachment store": "no se pudo abrir el almacén de archivos adjuntos de imágenes",

@@ -18,9 +18,9 @@ Not done, in the order to do them:
 
 1. (Done 2026-12-10, second agent.) The forgotten-text checks.
 2. (Done 2026-12-10, second agent.) GitHub issue #1948, the cleanup found along the way: every item is done or answered in the issue; what the work found is listed there under "Found while doing the above". The owner considers new polish found while working to be scope creep: add it to #1948 (or a new issue) rather than widening the current step.
-3. Milestone 4, the `mj` command line.
-4. Milestone 6, the daemon's own messages.
-5. Milestone 7, automatic detection.
+3. (Done 2026-12-11, second agent.) Milestone 4, the `mj` command line.
+4. Milestone 6, the daemon's own messages: answers and broadcasts done; the stored formats (6d) in progress, see Progress.
+5. Milestone 7, automatic detection: switched on, acceptance pending.
 
 No questions are open for the owner. Documenting the MiniMax Code harness is out of scope here and tracked in issue #1949.
 
@@ -38,9 +38,10 @@ No questions are open for the owner. Documenting the MiniMax Code harness is out
 - [x] (2026-12-10) French catalogs (terminal and web) aligned with the glossary and with each other (2f83a89e7). Spanish and Portuguese not yet (Remaining work).
 - [x] (2026-12-10) Catch forgotten text. The Go check (`go/scripts/l10ncheck/drawing.go`, 456060129) and the web check (`collectUntranslated` in `web/scripts/l10ncheck.mjs`, 5e6d7dacc; its 23 findings were product names, commands, example paths and key names, each opted out with its reason) both pass on master. The pseudo-language `l10n.Pseudo` (`en-XA`, `go/internal/l10n/pseudo.go`) marks, accents and lengthens every message; `TestDashboardInPseudoLanguageGolden` (`go/internal/tui/pseudo_language_test.go`, golden `dashboard-pseudo.txt`) draws the dashboard, palette, a working session, the narrow screen, a resuming session, the welcome dialog and four settings pages in it, and `web/src/__tests__/pseudo-language.test.tsx` draws the five viewer screens in the web's equivalent (`web/src/l10n/__tests__/pseudo.ts`) and fails on any text outside the marks. Neither found forgotten text; what stays plain is data the fixtures supply and glyph or value names (`mic`, `scan`). `AGENTS.md` "Interface text" says how the checks fail and how to opt out.
 - [x] (2026-12-10) Cleanup from issue #1948, ticked in the issue with the commits: the docs and catalogs of Spanish and Portuguese aligned with the glossary (four workers, disjoint files), the three contexts (`%s (current)`, `Launch`, the web's `Straightforward subagents`), the open glossary choices decided, the typed reasons that code matched by their English (import scan, discovery blockers, quota provider placeholders), Localizer forms for theme and pull-policy labels, the English singulars, and the two wrong English docs sentences. The flaky web tests: the part that was a defect (first import of a lazy screen counted in a test's wait) is fixed; see Surprises & Discoveries.
-- [ ] Milestone 4: the `mj` command line (help text and runtime messages).
-- [ ] Milestone 6: text the daemon writes for a person (refusals, notices, setup checks, transcript system lines).
-- [ ] Milestone 7: turn on automatic detection for the finished languages; add further languages.
+- [x] (2026-12-11) Milestone 4: the `mj` command line. Help, usage errors and the runtime messages of every command are messages in the three languages; `cli.FollowConfiguredLanguage` reads the instance's `language` before parsing; `go -C go/scripts/l10ncheck run . -only internal/cli -strict ../..` and the full strict run find nothing unconverted; `TestCommandLineHelpAndUsageErrorsInFrenchGolden` pins a French help golden. Verified with the real binary in an isolated instance (`language = "fr"`). Conventions: "How the command line is converted".
+- [x] (2026-12-11) Milestone 6a to 6c: what the daemon answers and broadcasts. `l10n.Message` (with a JSON form), `Accept-Language` on every client request (`?language=` on the browser's live feed), `requestLocalizer`, refusals and API failures worded per request, `RuntimeNotice.Words` worded per connection (viewer snapshot, terminal runtime frames, session notices), the setup checks, about 400 daemon sites converted, and the places that matched the daemon's English now read a typed fact (`IsInterruptSuspendRefusal` matches the flag). Conventions: "How the daemon's answers are worded".
+- [ ] Milestone 6d: text the daemon stores (transcript system lines, recorded notices, `session_notices`, `last_error`). Foundation done 2026-12-11: relay protocol 118 (`RelayNoticeWordsProtocol`), `Words` beside the English on `RelayCommandRecordNotice`, `RelayObservationNotice` and `TranscriptBodySystem`, stripped for older workers at `RelayClient.Submit`. Producers and the `session_notices` column are converted by a separate worker; the renderers (terminal transcript, web system entries) word stored `Words` per reader. Rows written before stay in English.
+- [ ] Milestone 7: turn on automatic detection for the finished languages (switched on 2026-12-11; acceptance with the real build pending); add further languages.
 
 ## Surprises & Discoveries
 

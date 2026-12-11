@@ -18162,6 +18162,11 @@
         "internal/cli/terminal_guard.go"
       ]
     },
+    "could not create conversation": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "could not inspect Git repo: %v": {
       "in": [
         "internal/cli/import_dashboard.go"
