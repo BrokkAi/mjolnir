@@ -168,7 +168,7 @@ const inputRouting = " Otherwise send_message queues a turn. Before spawning, gi
 
 // serverInstructions: Mjolnir delivers reports through the always-present
 // mailbox.
-const decisionInstructions = " Use propose_decision for genuine decisions requiring the user, not optional offers with workable defaults. Write concrete situation-specific options with trade-offs in consequence. For review check-ins set review_checkin: true. Use append_decision_context for late evidence or Q&A. If the question or options change, withdraw_decision and propose a fresh card. Avoid repeating the card question as closing prose; continue disjoint work while waiting for the mailbox reply."
+const decisionInstructions = " You are one of dozens of sessions the user runs at once, and they are rarely watching this one, so a question left in your reply goes unseen. When you need something from the user, ask with an elicitation (your question tool) when you cannot continue without the answer, or with propose_decision when other work can continue meanwhile. Use propose_decision for genuine decisions requiring the user, not optional offers with workable defaults. Write concrete situation-specific options with trade-offs in consequence. For review check-ins set review_checkin: true. Use append_decision_context for late evidence or Q&A. If the question or options change, withdraw_decision and propose a fresh card. Avoid repeating the card question as closing prose; continue disjoint work while waiting for the mailbox reply."
 
 const serverInstructions = DelegationRouting + mailboxRouting + inputRouting + " Finished children are parked; send_message resumes one. Close unneeded children after reading errors." + decisionInstructions
 
