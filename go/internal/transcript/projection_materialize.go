@@ -483,7 +483,7 @@ func canonicalItemShared(item *core.TranscriptItem) core.CanonicalTranscriptItem
 	case core.TranscriptBodyPlanProposal:
 		body = core.CanonicalTranscriptBodyPlanProposal{ProposalID: source.ProposalID, Plan: source.Plan}
 	case core.TranscriptBodySystem:
-		body = core.CanonicalTranscriptBodySystem{Text: source.Text}
+		body = core.CanonicalTranscriptBodySystem{Text: source.Text, Words: source.Words}
 	}
 	return core.CanonicalTranscriptItem{
 		StableID:                  item.StableID,
@@ -573,7 +573,7 @@ func MaterializedTranscriptItemFromCanonical(item *core.CanonicalTranscriptItem)
 	case core.CanonicalTranscriptBodyPlanProposal:
 		body = core.TranscriptBodyPlanProposal{ProposalID: source.ProposalID, Plan: source.Plan}
 	case core.CanonicalTranscriptBodySystem:
-		body = core.TranscriptBodySystem{Text: source.Text}
+		body = core.TranscriptBodySystem{Text: source.Text, Words: source.Words}
 	}
 	return core.TranscriptItem{
 		StableID:                  item.StableID,

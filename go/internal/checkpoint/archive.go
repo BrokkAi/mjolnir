@@ -1049,6 +1049,8 @@ func prepareArchiveViewWithPartSize[T repositoryPayloadBody](input archiveInputV
 	}
 	var schemaVersion uint32
 	switch {
+	case carriesNoticeWords(input.canonicalSession):
+		schemaVersion = core.ArchiveSchemaVersionNoticeWords
 	case input.canonicalSession.UncertainSteering != nil:
 		schemaVersion = core.ArchiveSchemaVersionUncertainSteering
 	case input.canonicalSession.Mailbox != nil && !input.canonicalSession.Mailbox.QuotaInput.IsEmpty():
@@ -1311,6 +1313,17 @@ func digestPendingPayload(payload *pendingPayload, partBytes int) error {
 
 // carriesMessages is whether a canonical session's transcript holds a
 // mailbox message, which only schema 9 and later may carry.
+// carriesNoticeWords is whether any system line of the transcript holds its
+// words.
+func carriesNoticeWords(snapshot *core.CanonicalSessionSnapshot) bool {
+	for index := range snapshot.Transcript {
+		if system, ok := snapshot.Transcript[index].Body.(core.CanonicalTranscriptBodySystem); ok && system.Words != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func carriesMessages(snapshot *core.CanonicalSessionSnapshot) bool {
 	for index := range snapshot.Transcript {
 		if _, ok := snapshot.Transcript[index].Body.(core.CanonicalTranscriptBodyMessage); ok {
@@ -2233,6 +2246,14 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires uncertain steering",
 					core.ArchiveSchemaVersionUncertainSteering)
 			}
+			if manifest.SchemaVersion < core.ArchiveSchemaVersionNoticeWords && carriesNoticeWords(&snapshot) {
+				return verifiedZipContents{}, fmt.Errorf("a system line's words require archive schema %d",
+					core.ArchiveSchemaVersionNoticeWords)
+			}
+			if manifest.SchemaVersion == core.ArchiveSchemaVersionNoticeWords && !carriesNoticeWords(&snapshot) {
+				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires a system line with its words",
+					core.ArchiveSchemaVersionNoticeWords)
+			}
 			if canonicalSession != nil {
 				return verifiedZipContents{}, errors.New("archive contains duplicate canonical session payloads")
 			}
@@ -2410,7 +2431,8 @@ func parseArchiveManifest(manifestBytes []byte) (core.ArchiveManifest, error) {
 		core.ArchiveSchemaVersionNativeUse,
 		core.ArchiveSchemaVersionPromptContext,
 		core.ArchiveSchemaVersionQuotaInput,
-		core.ArchiveSchemaVersionUncertainSteering:
+		core.ArchiveSchemaVersionUncertainSteering,
+		core.ArchiveSchemaVersionNoticeWords:
 	default:
 		return core.ArchiveManifest{}, fmt.Errorf("incompatible Mjolnir archive schema %d; this build requires schema %d",
 			header.SchemaVersion, core.ArchiveSchemaVersion)
@@ -2522,6 +2544,7 @@ func validateManifest(manifest *core.ArchiveManifest) error {
 	if !(schema == expectedSchema ||
 		schema == core.ArchiveSchemaVersionQuotaInput ||
 		schema == core.ArchiveSchemaVersionUncertainSteering ||
+		schema == core.ArchiveSchemaVersionNoticeWords ||
 		schema == core.ArchiveSchemaVersionPromptContext ||
 		schema == core.ArchiveSchemaVersionNativeUse ||
 		schema == core.ArchiveSchemaVersionMailbox ||

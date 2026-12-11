@@ -19,6 +19,8 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ArchiveSchemaVersion is the baseline schema. Every payload occupies
@@ -110,6 +112,13 @@ const ArchiveSchemaVersionQuotaInput uint32 = 17
 // ArchiveSchemaVersionUncertainSteering carries an uncertain steer whose
 // prompt must remain held.
 const ArchiveSchemaVersionUncertainSteering uint32 = 18
+
+// ArchiveSchemaVersionNoticeWords: a transcript system line carries its
+// words, so a moved or restored conversation reads in each reader's
+// language. Older readers decode the canonical system body strictly and
+// reject the field, so an archive that carries any words declares this
+// schema whatever else it carries.
+const ArchiveSchemaVersionNoticeWords uint32 = 19
 
 // MjolnirRefNamespace holds Mjolnir's private Git refs: review baselines,
 // review points and reviewed trees. They are bookkeeping, never pushed, and
@@ -1079,6 +1088,9 @@ type CanonicalTranscriptBodyPlanProposal struct {
 
 type CanonicalTranscriptBodySystem struct {
 	Text string `json:"text"`
+	// Words is Text in pieces, as TranscriptBodySystem keeps it. An archive
+	// that holds any declares ArchiveSchemaVersionNoticeWords.
+	Words *l10n.Message `json:"words,omitempty"`
 }
 
 func (CanonicalTranscriptBodyMessage) isCanonicalTranscriptBody()        {}
