@@ -3,8 +3,12 @@
 package buildcache
 
 import (
-	"strings"
+	"encoding/binary"
+	"os"
+	"os/exec"
+	"runtime"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -24,7 +28,14 @@ func newHomeHost(t *testing.T, stdout string, os core.SshHostOs) *windowsHomeHos
 			return core.CommandOutput{}, err
 		}
 		host.seen = append(host.seen, *command)
-		return core.CommandOutput{Status: 0, Stdout: []byte(stdout), Stderr: []byte{}}, nil
+		data := []byte(stdout)
+		if os.IsWindows() {
+			data = nil
+			for _, u := range utf16.Encode([]rune(stdout + "\r\n")) {
+				data = binary.LittleEndian.AppendUint16(data, u)
+			}
+		}
+		return core.CommandOutput{Status: 0, Stdout: data, Stderr: []byte{}}, nil
 	}
 	return host
 }
@@ -33,9 +44,9 @@ func testSSHHost(destination string, os core.SshHostOs) CacheHost {
 	return CacheHost{SSH: &core.SshTarget{Destination: destination, SSHArgs: nil, Os: os}}
 }
 
-// A Windows login home is asked in PowerShell, as raw UTF-8, and expands `~`
+// A Windows login home is read as UTF-16LE, and expands `~`
 // paths the way the worker's relative paths resolve.
-func TestAWindowsHostsHomeIsReadAsUTF8AndExpandsTildePaths(t *testing.T) {
+func TestAWindowsHostsHomeIsReadAsUTF16AndExpandsTildePaths(t *testing.T) {
 	const windowsHome = `C:\Users\Jörg`
 	host := newHomeHost(t, windowsHome, core.SshHostOsWindows)
 	cacheHost := testSSHHost("win-home-test", core.SshHostOsWindows)
@@ -47,12 +58,8 @@ func TestAWindowsHostsHomeIsReadAsUTF8AndExpandsTildePaths(t *testing.T) {
 		t.Fatalf("home = %q", home)
 	}
 	last := host.seen[0].Args[len(host.seen[0].Args)-1]
-	script, err := core.DecodePowershellCommand(last)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(script, "$env:USERPROFILE") || !strings.Contains(script, "OpenStandardOutput()") {
-		t.Fatal(script)
+	if last != `cmd /d /u /c "echo %USERPROFILE%"` {
+		t.Fatal(last)
 	}
 	// Cached: a second ask runs nothing.
 	again, err := cacheHost.Home(host)
@@ -125,5 +132,21 @@ func TestTheSameDestinationWithOtherSSHArgumentsHasItsOwnHome(t *testing.T) {
 		if len(one.seen) != 1 || len(two.seen) != 1 {
 			t.Fatalf("%d %d", len(one.seen), len(two.seen))
 		}
+	}
+}
+
+func TestWindowsCmdHomeOutputPreservesUnicode(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows cmd")
+	}
+	command := exec.Command("cmd", "/d", "/u", "/c", "echo %USERPROFILE%")
+	command.Env = append(os.Environ(), `USERPROFILE=C:\Users\Jörg`)
+	output, err := core.RunCapturingStdout(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := parseHomeOutput(&core.CommandOutput{Status: 0, Stdout: output.Stdout}, core.SshHostOsWindows)
+	if err != nil || home != `C:\Users\Jörg` {
+		t.Fatalf("home = %q, err = %v", home, err)
 	}
 }

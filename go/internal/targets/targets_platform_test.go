@@ -37,9 +37,9 @@ func TestDetectsSupportedPlatformsAndRejectsUnknownResponses(t *testing.T) {
 	}
 }
 
-func TestAWindowsHostIsProbedInPowershellAndAPosixSettingForOneNamesTheFix(t *testing.T) {
+func TestAWindowsHostIsProbedAndAPosixSettingForOneNamesTheFix(t *testing.T) {
 	// A host that answers the way `cmd.exe` does: `uname` is not a command,
-	// and PowerShell reports the processor architecture Windows names.
+	// and cmd reports the processor architecture Windows names.
 	var commands []string
 	host := &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		line := ""
@@ -47,8 +47,8 @@ func TestAWindowsHostIsProbedInPowershellAndAPosixSettingForOneNamesTheFix(t *te
 			line = command.Args[len(command.Args)-1]
 		}
 		commands = append(commands, line)
-		if strings.HasPrefix(line, "powershell.exe ") {
-			return core.CommandOutput{Status: 0, Stdout: []byte("Windows AMD64"), Stderr: []byte{}}, nil
+		if line == "echo %PROCESSOR_ARCHITECTURE%" {
+			return core.CommandOutput{Status: 0, Stdout: []byte("AMD64\r\n"), Stderr: []byte{}}, nil
 		}
 		return core.CommandOutput{
 			Status: 1,
@@ -64,11 +64,11 @@ func TestAWindowsHostIsProbedInPowershellAndAPosixSettingForOneNamesTheFix(t *te
 	if want := (TargetPlatform{Os: TargetOsWindows, Architecture: "x86_64"}); platform != want {
 		t.Fatalf("%+v", platform)
 	}
-	if !strings.HasPrefix(commands[0], "powershell.exe ") {
+	if commands[0] != "echo %PROCESSOR_ARCHITECTURE%" {
 		t.Fatal(commands[0])
 	}
 
-	// Configured as POSIX, `uname` fails once, PowerShell answers once.
+	// Configured as POSIX, `uname` fails once, cmd answers once.
 	commands = nil
 	ssh.Os = core.SshHostOsPosix
 	_, err = ProbeSSHPlatform(host, &ssh)
@@ -80,5 +80,16 @@ func TestAWindowsHostIsProbedInPowershellAndAPosixSettingForOneNamesTheFix(t *te
 	}
 	if len(commands) != 2 {
 		t.Fatal(commands)
+	}
+}
+
+func TestWindowsPlatformProbeRefusesNonCmdShell(t *testing.T) {
+	host := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: 0, Stdout: []byte("%PROCESSOR_ARCHITECTURE%\n")}, nil
+	}}
+	ssh := core.SshTarget{Destination: "win", Os: core.SshHostOsWindows}
+	_, err := ProbeSSHPlatform(host, &ssh)
+	if err == nil || !strings.Contains(err.Error(), "reg delete") {
+		t.Fatalf("%v", err)
 	}
 }

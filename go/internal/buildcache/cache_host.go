@@ -13,12 +13,14 @@
 package buildcache
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -64,19 +66,24 @@ const homeScript = `printf '%s' "$HOME"`
 
 const homePurpose = "resolve remote home directory"
 
-// windowsHomeScript reads the login home of a Windows host as raw UTF-8
-// bytes so the console code page cannot change a non-ASCII profile
-// directory. It is the directory the worker's relative paths are anchored to
-// (`PowershellHomePath`).
-const windowsHomeScript = "$h = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }; " +
-	"$b = [Text.Encoding]::UTF8.GetBytes($h); $o = [Console]::OpenStandardOutput(); " +
-	"$o.Write($b, 0, $b.Length); $o.Flush()"
-
 func parseHomeOutput(output *core.CommandOutput, os core.SshHostOs) (string, error) {
 	if output.Status != 0 {
 		return "", fmt.Errorf("Could not resolve remote home: %s", trimmedLossy(output.Stderr))
 	}
-	home, err := fromUTF8(output.Stdout)
+	var home string
+	var err error
+	if os.IsWindows() {
+		if len(output.Stdout)%2 != 0 {
+			return "", errors.New("Remote home is not valid UTF-16LE")
+		}
+		units := make([]uint16, len(output.Stdout)/2)
+		for i := range units {
+			units[i] = binary.LittleEndian.Uint16(output.Stdout[i*2:])
+		}
+		home = strings.TrimSuffix(string(utf16.Decode(units)), "\r\n")
+	} else {
+		home, err = fromUTF8(output.Stdout)
+	}
 	if err != nil {
 		return "", fmt.Errorf("Remote home is not valid UTF-8: %w", err)
 	}
@@ -296,7 +303,7 @@ func (h CacheHost) Home(executor core.CommandExecutor) (string, error) {
 	}
 	var command core.CommandSpec
 	if h.SSH.Os.IsWindows() {
-		command = core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, h.SSH, windowsHomeScript, nil).
+		command = core.SSHWindowsEnvironmentProbe(core.SshTrafficClassControl, h.SSH, true).
 			WithPurpose(homePurpose)
 	} else {
 		command = h.ShellCommand(homeScript, homeLabel, nil, homePurpose)

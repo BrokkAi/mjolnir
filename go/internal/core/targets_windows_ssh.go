@@ -370,6 +370,15 @@ func SSHWindowsDirectCommand(class SshTrafficClass, ssh *SshTarget, args []strin
 	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
 }
 
+// SSHWindowsEnvironmentProbe runs one of the fixed cmd environment probes.
+func SSHWindowsEnvironmentProbe(class SshTrafficClass, ssh *SshTarget, home bool) CommandSpec {
+	line := `echo %PROCESSOR_ARCHITECTURE%`
+	if home {
+		line = `cmd /d /u /c "echo %USERPROFILE%"`
+	}
+	return windowsSSHCommand(class, ssh, windowsDirect(line, nil))
+}
+
 // SSHWindowsDirectCommandInHome is SSHWindowsDirectCommand for paths relative
 // to the user's profile directory. OpenSSH may start the shell elsewhere
 // (`C:\Windows`), so the line first changes into `%USERPROFILE%`, the base

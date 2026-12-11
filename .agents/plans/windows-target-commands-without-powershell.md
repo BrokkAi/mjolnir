@@ -13,12 +13,14 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 ## Progress
 
 - [x] (2026-12-11 00:30Z) Mapped every PowerShell use (report `.mj/agents/027f610d13f55814d32473816df6f2ec/powershell-map.md`, not checked in); plan written.
-- [ ] Milestone 1: platform probe and home lookup without PowerShell.
+- [x] Milestone 1: platform probe and home lookup without PowerShell.
 - [ ] Milestone 2: bare project validation and remote Git without PowerShell.
 - [ ] Milestone 3: after the other tracks have removed their uses, delete the PowerShell target builders and helpers; prove no target use remains.
 
 
 ## Surprises & Discoveries
+
+- The unquoted nested `cmd /d /u /c echo %USERPROFILE%` returned a trailing double quote through Windows OpenSSH; quoting the echo command produces the exact home. Native UTF-16 test with `USERPROFILE=C:\Users\Jörg` passed.
 
 - Observation: Windows OpenSSH starts a non-interactive command in the user's home directory with `cmd.exe` as the default shell, so relative paths resolve against `%USERPROFILE%` and `cmd.exe` expands `%VAR%` references, even inside double quotes.
   Evidence: `.agents/plans/native-windows-worker-mvp.md` ("Surprises & Discoveries").
@@ -26,6 +28,8 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 
 ## Decision Log
+
+- Quote `"echo %USERPROFILE%"` as the `/c` argument: this corrects OpenSSH/cmd quoting while preserving the chosen command and UTF-16 output. Windows architecture parsing is shared by both platform-probe callers.
 
 - Decision: no PowerShell in any command Mjolnir sends to a Windows target. The user's own shell and local controller features are out of scope.
   Rationale: repository owner, 2026-12-10, after PowerShell 5.1 defects in many review rounds.
@@ -94,7 +98,7 @@ All changes are code; native tests use scratch directories that can be deleted a
 
 ## Artifacts and Notes
 
-Record the probe outputs and test transcripts here.
+On minastirith, the architecture probe returned `AMD64` and the quoted home probe decoded to `C:\Users\jbell`. Native `TestWindowsPlatformProbeRefusesNonCmdShell`, `TestAWindowsHostsHomeIsReadAsUTF16AndExpandsTildePaths`, and `TestWindowsCmdHomeOutputPreservesUnicode` passed.
 
 
 ## Interfaces and Dependencies
