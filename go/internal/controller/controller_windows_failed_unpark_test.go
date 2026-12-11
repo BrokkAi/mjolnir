@@ -1,17 +1,21 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type failedWakeReadOnlyExecutor struct {
@@ -66,11 +70,17 @@ func failedUnparkWindowsEvidence(t *testing.T, present bool) {
 		return
 	}
 	installIsolatedWriter(t)
-	source := filepath.Join(t.TempDir(), "worker")
-	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MJ_WORKER_BINARY", source)
+	var downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downloads.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{URL: server.URL, SHA256: strings.Repeat("a", 64)}}}})
 	controller := wakingController(t, t.TempDir(), 0)
 	owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "failed wake evidence")
 	requireNoError(t, err)
@@ -84,8 +94,8 @@ func failedUnparkWindowsEvidence(t *testing.T, present bool) {
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	executor := &failedWakeReadOnlyExecutor{present: present, liveness: "dead"}
 	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, backend, "worker")
-	if err == nil || executor.reads != 1 {
-		t.Fatalf("error=%v reads=%d", err, executor.reads)
+	if err == nil || executor.reads != 1 || downloads.Load() != 0 || (!present && !strings.Contains(logs.String(), "could not read the failed wake's worker exit record")) {
+		t.Fatalf("error=%v reads=%d downloads=%d logs=%s", err, executor.reads, downloads.Load(), logs.String())
 	}
 	pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
 	requireNoError(t, err)

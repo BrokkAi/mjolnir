@@ -47,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: the daemon's startup pin is the sole build identity for locked recovery and failed-wake evidence. Remote pin digests and content-addressed local pin paths identify the host helper without a download; a missing pin is a configuration error, and missing host helpers remain unknown until preparation. Manual changes to builds after startup are unsupported.
+  Date/Author: 2026-12-11, repository owner after round 21 review.
+
 - Decision: failed Windows wake settlement probes liveness first and, only for a dead worker, reads exit evidence through the already published build without publishing or waiting for the store lock under the worker permit.
   Date/Author: 2026-12-11, parent after round 20 review.
 

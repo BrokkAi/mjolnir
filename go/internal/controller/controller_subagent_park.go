@@ -870,11 +870,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			}
 			// The wake has already established this build. Never publish while
 			// its permit is held; missing evidence leaves the diagnostic empty.
-			source, sourceErr := workerstaging.WorkerBinaryFor(backend, executor)
-			if sourceErr != nil {
-				return nil, sourceErr
-			}
-			output, err = workerstaging.RunWindowsWorkerProbeWithSource(executor, backend, source, workerRoot, "exit")
+			output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, "exit")
 			if err == nil && output.Status != 0 {
 				err = fmt.Errorf("read Windows worker exit: %s", output.Stderr)
 			}

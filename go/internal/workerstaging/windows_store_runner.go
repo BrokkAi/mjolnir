@@ -95,7 +95,11 @@ func NewWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator *core.
 	if err != nil {
 		return nil, err
 	}
-	return &WindowsStoreRunner{executor: executor, locator: locator, executable: windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe"), readOnly: true}, nil
+	return newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest), nil
+}
+
+func newWindowsStoreRunnerReadOnlyDigest(executor core.CommandExecutor, locator *core.TargetsTargetLocator, digest string) *WindowsStoreRunner {
+	return &WindowsStoreRunner{executor: executor, locator: locator, executable: windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe"), readOnly: true}
 }
 
 func (r *WindowsStoreRunner) Run(args []string) (core.CommandOutput, error) {

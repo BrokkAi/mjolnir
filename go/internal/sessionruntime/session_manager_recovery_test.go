@@ -626,9 +626,6 @@ func TestWindowsRecoveryUnknownLivenessOnFullStorage(t *testing.T) {
 				return fixture
 			})
 			wantProbes := 2
-			if answer == "unknown" {
-				wantProbes = 3
-			}
 			if fixture.probes != wantProbes {
 				t.Fatalf("probes=%d err=%v", fixture.probes, err)
 			}
@@ -673,7 +670,7 @@ func TestWindowsRecoveryReportsUnavailableExitEvidence(t *testing.T) {
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("test", nil).WithPurpose("restart test worker"))}
 	executor := &missingWindowsEvidenceExecutor{}
 	outcome, err := RecoverWorkerControlled(context.Background(), plan, false, nil, executor)
-	if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || executor.restarted {
+	if !strings.Contains(err.Error(), "host store evidence unavailable") || executor.restarted {
 		t.Fatalf("outcome=%+v restarted=%v err=%v", outcome, executor.restarted, err)
 	}
 }
@@ -777,11 +774,19 @@ func (e missingWindowsControlExecutor) ExecuteWithStdinWithoutDeadline(_ *core.C
 }
 
 func TestWindowsRecoveryPublishesMissingControlFallback(t *testing.T) {
+	const marker = "MJ_TEST_RECOVERY_MISSING_CONTROL_PIN"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+
 	source := filepath.Join(t.TempDir(), "worker")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("MJ_WORKER_BINARY", source)
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
+
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("test", nil).WithPurpose("test restart"))}
 	var published, staged, fallback, restarted bool

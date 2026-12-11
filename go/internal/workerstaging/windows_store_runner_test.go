@@ -1,6 +1,8 @@
 package workerstaging
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
@@ -96,7 +99,11 @@ func TestWindowsRecoveryProbeDistinguishesMissingFromFailedHelper(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return tc.output, tc.err }}
-			output, err := RunWindowsWorkerProbeForRecovery(executor, locator, source, "root", "exit")
+			runner, newErr := NewWindowsStoreRunnerReadOnly(executor, locator, source)
+			if newErr != nil {
+				t.Fatal(newErr)
+			}
+			output, err := runner.run([]string{"windows-probe", "--root", "root", "--mode", "exit"}, false, true)
 			if errors.Is(err, ErrWindowsWorkerNeedsPreparation) != tc.needsPreparation {
 				t.Fatalf("output=%+v err=%v", output, err)
 			}
@@ -108,9 +115,20 @@ func TestWindowsRecoveryProbeDistinguishesMissingFromFailedHelper(t *testing.T) 
 }
 
 func TestWindowsRecoveryLivenessPreservesPreparationError(t *testing.T) {
+	const marker = "MJ_TEST_STORE_RECOVERY_PIN"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityRemote{SHA256: strings.Repeat("a", 64)}}}})
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
-	executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{Status: 1}, nil }}
-	_, err := ProbeWorkerLivenessForRecovery(executor, locator, "session", "root", "")
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "detect target platform" {
+			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		}
+		return core.CommandOutput{Status: 1}, nil
+	}}
+	_, err := ProbeWorkerLivenessForRecovery(executor, locator, "session", "root")
 	if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
 		t.Fatalf("liveness error lost preparation sentinel: %v", err)
 	}
@@ -150,5 +168,42 @@ func TestWindowsLivenessRejectsFailedOrInvalidControl(t *testing.T) {
 		if (err != nil) != tc.wantError {
 			t.Fatalf("status=%d output=%q err=%v", tc.status, tc.output, err)
 		}
+	}
+}
+
+func TestWindowsProbeUsesStartupPinDigest(t *testing.T) {
+	const marker = "MJ_TEST_STARTUP_PIN_DIGEST"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	source := filepath.Join(t.TempDir(), "download")
+	data := []byte("the bytes of the downloaded worker")
+	if err := os.WriteFile(source, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	expected := hex.EncodeToString(sum[:])
+	actual, err := core.WorkerExecutableDigest(source)
+	if err != nil || actual != expected {
+		t.Fatalf("digest=%s expected=%s err=%v", actual, expected, err)
+	}
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/forbidden", SHA256: expected}}}})
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "detect target platform" {
+			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		}
+		if !strings.Contains(strings.Join(command.Args, " "), expected) {
+			t.Fatalf("wrong helper: %v", command.Args)
+		}
+		return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\nhel-run-exit: 0\n")}, nil
+	}}
+	output, err := RunWindowsWorkerProbeForRecovery(executor, locator, "root", "exit")
+	if err != nil || string(output.Stdout) != "null" {
+		t.Fatalf("output=%+v err=%v", output, err)
 	}
 }

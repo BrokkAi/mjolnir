@@ -90,7 +90,6 @@ type WorkerRecoveryPlan struct {
 	ExitRecord          *core.CommandSpec
 	WindowsProbeLocator *core.TargetsTargetLocator
 	WindowsProbeRoot    string
-	WindowsProbeSource  string
 	// BinaryRefresh refreshes a stale installed worker before restarting it.
 	// The digest is computed inside the recovery task so hashing a large
 	// binary never blocks a controller UI loop. Nil is Rust's None.

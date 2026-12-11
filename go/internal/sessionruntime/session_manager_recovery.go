@@ -92,7 +92,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	var output core.CommandOutput
 	var err error
 	if plan.WindowsProbeLocator != nil {
-		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeSource, plan.WindowsProbeRoot, "exit")
+		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit")
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
 		}
@@ -259,7 +259,6 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			if err == nil {
 				_, err = workerstaging.NewWindowsStoreRunner(executor, plan.WindowsProbeLocator, source)
 				if err == nil {
-					plan.WindowsProbeSource = source
 					if refresh, ok := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred); ok && workerstaging.WindowsHost(&refresh.Refresh.Locator) != nil {
 						staged, err = workerstaging.PrepareRecoveryWorkerBinary(executor, &refresh.Refresh)
 						if err == nil {
@@ -430,7 +429,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	var outputs []core.CommandOutput
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		output, err = workerstaging.ProbeWorkerLivenessForRecovery(executor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot, plan.WindowsProbeSource)
+		output, err = workerstaging.ProbeWorkerLivenessForRecovery(executor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot)
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows liveness failed: %s", output.Stderr)
 		}
@@ -476,7 +475,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		}
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedUnresponsive}, nil
 	case core.WorkerRestartMachineRecoveryDead:
-		if plan.WindowsProbeLocator != nil && plan.WindowsProbeSource == "" {
+		if plan.WindowsProbeLocator != nil && state == windowsRecoveryBinaryNotPrepared {
 			if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
 				return full, nil
 			}

@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -128,15 +128,15 @@ func stageControlWorker(caller core.CommandExecutor, locator *core.TargetsTarget
 // ProbeWorkerLiveness asks the installed control on Windows. POSIX may stage
 // a control worker if the root cannot serve the command.
 func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
-	return probeWorkerLiveness(executor, locator, sessionID, workerRoot, false, "")
+	return probeWorkerLiveness(executor, locator, sessionID, workerRoot, false)
 }
 
 // ProbeWorkerLivenessForRecovery requests preparation only for its fallback.
-func ProbeWorkerLivenessForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, source string) (core.CommandOutput, error) {
-	return probeWorkerLiveness(executor, locator, sessionID, workerRoot, true, source)
+func ProbeWorkerLivenessForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
+	return probeWorkerLiveness(executor, locator, sessionID, workerRoot, true)
 }
 
-func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, recovery bool, source string) (core.CommandOutput, error) {
+func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, recovery bool) (core.CommandOutput, error) {
 	command := WorkerLivenessCommand(locator, workerRoot).UnstagedCommand()
 	if WindowsHost(locator) != nil {
 		output, err := executor.Execute(&command)
@@ -144,7 +144,7 @@ func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 			var missing bool
 			var fallbackErr error
 			if recovery && err == nil && output.Status != 255 {
-				missing, fallbackErr = windowsMissingControlForRecovery(executor, locator, workerRoot, source)
+				missing, fallbackErr = windowsMissingControlForRecovery(executor, locator, workerRoot)
 			} else {
 				missing, fallbackErr = windowsMissingControl(executor, locator, workerRoot)
 			}
@@ -961,11 +961,7 @@ func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.Targets
 
 // windowsProbeEvidence returns one coherent ownership and record observation.
 func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (*WorkerProbe, error) {
-	source, err := WindowsWorkerSourceIfAvailable(executor, locator)
-	if err != nil {
-		return nil, err
-	}
-	output, err := RunWindowsStoreReadOnly(executor, locator, source, []string{"windows-probe", "--root", root, "--mode", "probe"})
+	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "probe")
 	if err != nil {
 		return nil, err
 	}
@@ -1004,8 +1000,8 @@ func windowsMissingControl(executor core.CommandExecutor, locator *core.TargetsT
 	return interpretWindowsMissingControl(output, err)
 }
 
-func windowsMissingControlForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, source string) (bool, error) {
-	output, err := RunWindowsWorkerProbeForRecovery(executor, locator, source, root, "missing-control")
+func windowsMissingControlForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (bool, error) {
+	output, err := runWindowsWorkerProbe(executor, locator, root, "missing-control", true)
 	return interpretWindowsMissingControl(output, err)
 }
 
@@ -1099,70 +1095,46 @@ func failureChain(err error) []string {
 	return causes
 }
 
-// RunWindowsWorkerProbeOperation runs a lock or record read from the daemon build.
+// RunWindowsWorkerProbeOperation reads evidence without publication or downloads.
 func RunWindowsWorkerProbeOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string) (core.CommandOutput, error) {
-	source, err := WindowsWorkerSourceIfAvailable(executor, locator)
-	if err != nil {
-		return core.CommandOutput{}, err
-	}
-	return RunWindowsStoreReadOnly(executor, locator, source, []string{"windows-probe", "--root", root, "--mode", mode})
+	return runWindowsWorkerProbe(executor, locator, root, mode, false)
 }
 
-// WindowsWorkerSourceIfAvailable selects only a locally available worker; it never downloads.
-func WindowsWorkerSourceIfAvailable(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (string, error) {
+// RunWindowsWorkerProbeForRecovery requests preparation only when the host helper is missing.
+func RunWindowsWorkerProbeForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string) (core.CommandOutput, error) {
+	return runWindowsWorkerProbe(executor, locator, root, mode, true)
+}
+
+func runWindowsWorkerProbe(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string, recovery bool) (core.CommandOutput, error) {
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
-		return "", err
-	}
-	requirement := WorkerBinaryRequirementForOs(platform.Os)
-	var available WorkerBinaryAvailability
-	if snapshot := PinnedWorkerBinarySources.Get(); snapshot != nil {
-		available = snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: requirement}].Availability
-	} else {
-		current, err := os.Executable()
-		if err != nil {
-			return "", err
-		}
-		available, err = WorkerBinaryPrerequisiteForCurrent(platform.Architecture, requirement, current, isFile)
-		if err != nil {
-			return "", err
-		}
-	}
-	switch source := available.(type) {
-	case WorkerBinaryAvailabilityLocal:
-		if isFile(source.Path) {
-			return source.Path, nil
-		}
-	case WorkerBinaryAvailabilityRemote:
-		if ValidateWorkerSHA256(source.SHA256) == nil {
-			path := pathJoin(core.CurrentDataLayout().PinnedWorkersDir(), strings.ToLower(source.SHA256), "hel")
-			if isFile(path) {
-				return path, nil
-			}
-		}
-	}
-	return "", errors.New("published Windows worker unavailable without download")
-}
-
-// RunWindowsWorkerProbeWithSource uses a preselected local source under admission.
-func RunWindowsWorkerProbeWithSource(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source, root, mode string) (core.CommandOutput, error) {
-	if source == "" {
-		return RunWindowsWorkerProbeOperation(executor, locator, root, mode)
-	}
-	return RunWindowsStoreReadOnly(executor, locator, source, []string{"windows-probe", "--root", root, "--mode", mode})
-}
-
-// RunWindowsWorkerProbeForRecovery may request preparation, but never uploads.
-func RunWindowsWorkerProbeForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source, root, mode string) (core.CommandOutput, error) {
-	if source == "" {
-		return core.CommandOutput{}, ErrWindowsWorkerNeedsPreparation
-	}
-	runner, err := NewWindowsStoreRunnerReadOnly(executor, locator, source)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return core.CommandOutput{}, fmt.Errorf("%w: %v", ErrWindowsWorkerNeedsPreparation, err)
-		}
 		return core.CommandOutput{}, err
 	}
-	return runner.run([]string{"windows-probe", "--root", root, "--mode", mode}, false, true)
+	snapshot := PinnedWorkerBinarySources.Get()
+	if snapshot == nil {
+		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
+	}
+	source := snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}].Availability
+	var digest string
+	switch value := source.(type) {
+	case WorkerBinaryAvailabilityRemote:
+		if err := ValidateWorkerSHA256(value.SHA256); err != nil {
+			return core.CommandOutput{}, err
+		}
+		digest = strings.ToLower(value.SHA256)
+	case WorkerBinaryAvailabilityLocal:
+		parent := filepath.Dir(value.Path)
+		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == "hel" && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
+			digest = strings.ToLower(filepath.Base(parent))
+		} else {
+			digest, err = core.WorkerExecutableDigest(value.Path)
+			if err != nil {
+				return core.CommandOutput{}, err
+			}
+		}
+	default:
+		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
+	}
+	runner := newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest)
+	return runner.run([]string{"windows-probe", "--root", root, "--mode", mode}, false, recovery)
 }
