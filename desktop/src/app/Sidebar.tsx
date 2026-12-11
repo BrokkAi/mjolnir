@@ -46,19 +46,20 @@ const ATTENTION_GROUPS: { key: string; label: () => string; match: (row: Session
   { key: 'suspended', label: () => tc('session group', 'Suspended'), match: (row, r) => r >= 5 && inStoppedGroup(row, r) },
 ];
 
+function matchesRow(tree: Tree, row: SessionRow, needle: string, serverMatched: ReadonlySet<string>): boolean {
+  if (!needle) return true;
+  if (isStoppedCatalogRow(row)) return serverMatched.has(row.id) || tree.childrenOf(row.id).some(child => matchesRow(tree, child, needle, serverMatched));
+  if (serverMatched.has(row.id)) return true;
+  return (
+    [row.title, projectOf(row), snippet(row), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
+    tree.childrenOf(row.id).some(child => matchesRow(tree, child, needle, serverMatched))
+  );
+}
+
 function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: SnapshotMetadata | null, serverMatched: ReadonlySet<string>): Group[] {
   const needle = filter.trim().toLowerCase();
-  const matches = (row: SessionRow): boolean => {
-    if (!needle) return true;
-    if (isStoppedCatalogRow(row)) return serverMatched.has(row.id) || tree.childrenOf(row.id).some(matches);
-    if (serverMatched.has(row.id)) return true;
-    return (
-      [row.title, projectOf(row), snippet(row), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
-      tree.childrenOf(row.id).some(matches)
-    );
-  };
   const roots = tree.roots
-    .filter(matches)
+    .filter(row => matchesRow(tree, row, needle, serverMatched))
     .sort(
       (a, b) =>
         rank(tree.treeAttention(a)) - rank(tree.treeAttention(b)) || lastActivityMs(b) - lastActivityMs(a),
@@ -92,8 +93,18 @@ function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: Snapsho
   return [...[...groups.values()].sort((a, b) => a.label.localeCompare(b.label)), { key: 'suspended', label: tc('session group', 'Suspended'), rows: stoppedRows }];
 }
 
-/** Whether a row's children are folded: the person's choice, else folded unless a child needs them. */
-function isFolded(tree: Tree, collapsed: Record<string, boolean>, row: SessionRow): boolean {
+/** Whether a row's children are folded: unfolded when a filter matches a descendant, else the person's choice, else folded unless a child needs them. */
+function isFolded(
+  tree: Tree,
+  collapsed: Record<string, boolean>,
+  row: SessionRow,
+  filter: string,
+  serverMatched: ReadonlySet<string>,
+): boolean {
+  const needle = filter.trim().toLowerCase();
+  if (needle && tree.childrenOf(row.id).some(child => matchesRow(tree, child, needle, serverMatched))) {
+    return false;
+  }
   const chosen = collapsed[row.id];
   if (chosen !== undefined) return chosen;
   return rank(tree.treeAttention(row)) > 2 || rank(row.attention) <= 2;
@@ -111,11 +122,11 @@ export function visibleSessionIds(): string[] {
   const matchedSuspended = mountedStoppedQuery === suspendedQuery ? mountedStoppedRows : [];
   const tree = buildTree({ ...Object.fromEntries(matchedSuspended.map(row => [row.id, row])), ...sessionsById });
   const ids: string[] = [];
+  const serverMatched = new Set(matchedSuspended.map(row => row.id));
   const walk = (row: SessionRow) => {
     ids.push(row.id);
-    if (!isFolded(tree, collapsed, row)) tree.childrenOf(row.id).forEach(walk);
+    if (!isFolded(tree, collapsed, row, filter, serverMatched)) tree.childrenOf(row.id).forEach(walk);
   };
-  const serverMatched = new Set(matchedSuspended.map(row => row.id));
   for (const group of buildGroups(tree, groupBy, filter, meta, serverMatched)) {
     if (!isGroupFolded(collapsed, group.key) || (group.key === 'suspended' && filter.trim())) group.rows.forEach(walk);
   }
@@ -128,10 +139,12 @@ interface RowProps {
   depth: number;
   now: number;
   meta: SnapshotMetadata | null;
+  serverMatched: ReadonlySet<string>;
 }
 
-function Row({ row, tree, depth, now, meta }: RowProps) {
+function Row({ row, tree, depth, now, meta, serverMatched }: RowProps) {
   const collapsed = useDesktop(state => state.collapsed);
+  const filter = useDesktop(state => state.filter);
   const groupBy = useDesktop(state => state.groupBy);
   const splitId = useDesktop(state => state.splitId);
   const menuOpen = useSessionMenuOpen(row.id, 'row');
@@ -139,7 +152,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
   const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));
   const { open, setCollapsed } = useDesktop.getState();
   const kids = tree.childrenOf(row.id);
-  const folded = isFolded(tree, collapsed, row);
+  const folded = isFolded(tree, collapsed, row, filter, serverMatched);
   const selected = focusedId === row.id;
   const shown = row.id === mainId || row.id === splitId;
   const urgent = rank(row.attention) <= 2;
@@ -238,7 +251,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
           <SessionMenuButton sessionId={row.id} row={row} from="row" size={13} tabStop={false} className="rounded p-0.5 hover:text-fg" />
         </div>
       </div>
-      {!folded && kids.map(kid => <Row key={kid.id} row={kid} tree={tree} depth={depth + 1} now={now} meta={meta} />)}
+      {!folded && kids.map(kid => <Row key={kid.id} row={kid} tree={tree} depth={depth + 1} now={now} meta={meta} serverMatched={serverMatched} />)}
     </>
   );
 }
@@ -356,7 +369,7 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
                 <span className="font-normal">{group.rows.length}</span>
                 {group.note && <span className="ml-auto font-normal normal-case tracking-normal">{group.note}</span>}
               </button>
-              {!folded && group.rows.map(row => <Row key={row.id} row={row} tree={tree} depth={0} now={now} meta={meta} />)}
+              {!folded && group.rows.map(row => <Row key={row.id} row={row} tree={tree} depth={0} now={now} meta={meta} serverMatched={serverMatched} />)}
               {group.key === 'suspended' && suspended.error && <button type="button" onClick={suspended.retry} className="px-3 text-danger" role="alert">{suspended.error}</button>}
               {group.key === 'suspended' && !folded && suspended.hasMore && <button type="button" disabled={suspended.loading} onClick={suspended.loadMore} className="px-3 py-2 text-accent">{t('Load more')}</button>}
             </section>
