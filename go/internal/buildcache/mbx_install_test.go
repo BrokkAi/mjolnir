@@ -437,7 +437,12 @@ func TestSshInstallBatchesDiscoveryCompressedStagingAndPublication(t *testing.T)
 		if result.ProfileChanged != expectedChanged {
 			t.Fatalf("profile changed %v, want %v", result.ProfileChanged, expectedChanged)
 		}
-		if installed, err := os.ReadFile(result.Program); err != nil || !bytes.Equal(installed, content) {
+		// The program's path as the stand-in host reports it, read here.
+		program, err := core.POSIXShellPathOnHost(result.Program)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if installed, err := os.ReadFile(program); err != nil || !bytes.Equal(installed, content) {
 			t.Fatalf("installed %s: %v", result.Program, err)
 		}
 		if _, err := os.Stat(filepath.Join(home, "setup-ran")); err != nil {
