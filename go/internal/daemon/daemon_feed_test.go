@@ -2169,4 +2169,119 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 			t.Fatalf("oneShotFloor retained after rollback install: %+v", b.oneShotFloor)
 		}
 	})
+
+	// Equal-ordinal digest repairs follow owner capture order even when renders
+	// finish in reverse or a later capture (A -> B -> A) joins an active flight.
+	release6()
+	repairA := core.MaterializedSessionEmpty(id)
+	repairA.AppliedEventOrdinal = 5
+	repairA.AppliedEventDigest = "a"
+	repairB := core.MaterializedSessionEmpty(id)
+	repairB.AppliedEventOrdinal = 5
+	repairB.AppliedEventDigest = "b"
+	afterRepair := core.MaterializedSessionEmpty(id)
+	afterRepair.AppliedEventOrdinal = 6
+	afterRepair.AppliedEventDigest = "c"
+	keyA := conversationProjectionKeyOf(&repairA)
+	keyB := conversationProjectionKeyOf(&repairB)
+	fkA := browserOneShotKey{sessionID: id, key: keyA}
+	fkB := browserOneShotKey{sessionID: id, key: keyB}
+	rawA := client.WebBrowserTranscript{LatestSeq: 5, PresentationKey: "raw-a"}
+	rawB := client.WebBrowserTranscript{LatestSeq: 5, PresentationKey: "raw-b"}
+
+	gen7, release7 := state.acquireBrowserConversations()
+	defer release7()
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&repairA, &core.ProjectionWindow{}, 20)
+	})
+	resA := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		resA <- projResult{tr, err}
+	}()
+	waitForOneShots(1, 1)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&repairB, &core.ProjectionWindow{}, 20)
+	})
+	resB := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		resB <- projResult{tr, err}
+	}()
+	waitForOneShots(2, 2)
+	state.browser.With(func(b *browserState) {
+		b.finishOneShot(fkB, b.oneShots[fkB], rawB, nil)
+		b.finishOneShot(fkA, b.oneShots[fkA], rawA, nil)
+	})
+	<-resB
+	<-resA
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&afterRepair, &core.ProjectionWindow{}, 20)
+	})
+	state.installBrowserConversation(id, keyA, rawA, gen7)
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got != nil {
+			t.Fatalf("pre-repair warmup A overwrote post-repair floor B: %+v", got)
+		}
+	})
+	state.installBrowserConversation(id, keyB, rawB, gen7)
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got == nil || b.oneShotFloor != nil {
+			t.Fatalf("post-repair warmup B = %+v, floor = %+v", got, b.oneShotFloor)
+		}
+	})
+	release7()
+
+	gen8, release8 := state.acquireBrowserConversations()
+	defer release8()
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&repairA, &core.ProjectionWindow{}, 20)
+	})
+	resA1 := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		resA1 <- projResult{tr, err}
+	}()
+	waitForOneShots(1, 1)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&repairB, &core.ProjectionWindow{}, 20)
+	})
+	resB2 := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		resB2 <- projResult{tr, err}
+	}()
+	waitForOneShots(2, 2)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&repairA, &core.ProjectionWindow{}, 20)
+	})
+	resA2 := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		resA2 <- projResult{tr, err}
+	}()
+	waitForOneShots(2, 3)
+	state.browser.With(func(b *browserState) {
+		b.finishOneShot(fkA, b.oneShots[fkA], rawA, nil)
+		b.finishOneShot(fkB, b.oneShots[fkB], rawB, nil)
+	})
+	<-resA1
+	<-resA2
+	<-resB2
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&afterRepair, &core.ProjectionWindow{}, 20)
+	})
+	state.installBrowserConversation(id, keyB, rawB, gen8)
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got != nil {
+			t.Fatalf("superseded warmup B installed after A -> B -> A rejoin: %+v", got)
+		}
+	})
+	state.installBrowserConversation(id, keyA, rawA, gen8)
+	state.browser.With(func(b *browserState) {
+		if got := b.transcripts.Borrow().GetShared(id); got == nil || b.oneShotFloor != nil {
+			t.Fatalf("latest warmup A = %+v, floor = %+v", got, b.oneShotFloor)
+		}
+	})
+	waitForGateQueues(0, 0)
 }
