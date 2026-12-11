@@ -16248,6 +16248,11 @@
         "internal/cli/daemon_choice.go"
       ]
     },
+    "This daemon has no usable pinned Windows worker for this host. Install the matching worker and restart the daemon, then retry destroy.": {
+      "in": [
+        "internal/workerstaging/windows_cleanup_prepare.go"
+      ]
+    },
     "This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `mj daemon restart` from this build.": {
       "in": [
         "internal/cli/main.go"

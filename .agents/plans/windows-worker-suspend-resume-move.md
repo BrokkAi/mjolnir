@@ -35,6 +35,11 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Decision Log
 
+- Decision: raw launch cleanup and its preparation use the durable environment placement, with the session's recorded target as the legacy fallback; neither uses the current template as the destination. This corrects both Windows and POSIX SSH cleanup. Missing or unusable pinned Windows workers carry the existing cleanup-required classification and restart guidance, so destroy retains the session. Create and failed-launch Resume preparation share the lifecycle control's cancellation with their subprocesses.
+  Date/Author: 2026-12-11, parent after round-7 review.
+
+- The existing raw-launch lifecycle fixture in `controller_lifecycle_tests_b2_test.go` now supplies its recorded local placement, matching the durable placement required by cleanup.
+
 - Decision: every cleanup preparation uses the store's ensure operation before admission. It verifies and refreshes an existing entry under the store lock, so ordinary collection cannot remove an aged, unlinked build between preparation and cleanup. Publication follows a confirmed miss; no new pin is introduced.
   Date/Author: 2026-12-11, parent after review.
 
@@ -202,6 +207,8 @@ Live tests use only the isolated instance and scratch directories under `%TEMP%`
 - Windows raw launch cleanup: a Go worker subcommand resolves Git common directory from bytes and removes the record with Go file operations. Native tests cover a long record path, non-ASCII common directory and a locked record. The Windows native owned-root and runner-marker tests pass on minastirith; live destroy over SSH remains pending. Startup recovery tests exercise a missing helper with a blocked fake-SSH upload, cleanup after startup, durable retry after handoff, and suspension refusing before any host command.
 
 - On minastirith, an aged, unlinked store entry survives actual store collection after preparation and runs the owned-root cleanup. A daemon-level destroy regression drives collection between preparation and cleanup and confirms the session is removed.
+
+- Native Windows tests and daemon inventory tests exercise recorded SSH placements after a target template is repointed or removed, for Windows and POSIX. A missing startup pin leaves a Windows session in Error with restart guidance; a cancelled phone create stops a blocked worker upload.
 
 - A missing helper during phone destroy leaves the affected session in Error with guidance to use desktop or CLI destroy; phone does not publish. Tests cover both a session and an owned Windows child, including the parent's settlement and a successful direct destroy. The phone action validator accepts destroy for any existing session record, the viewer gives those records the destroy capability, and the TUI resume list permits destroy for any row with a session ID, including Error.
 

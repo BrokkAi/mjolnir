@@ -763,7 +763,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	if template, ok := config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
-		if err := prepareWindowsCleanupHosts(ctx, []core.TargetsTargetLocator{locator}); err != nil {
+		if err := prepareWindowsCleanupHostsControlled(ctx, []core.TargetsTargetLocator{locator}, &control); err != nil {
 			return client.RegisteredSession{}, nil, nil, err
 		}
 	}
@@ -918,7 +918,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 // starting a second one.
 func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID string, control LifecycleControl, inputs createInputs, recoveryOperation *string) error {
 	if recoveryOperation != nil {
-		if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
+		if err := prepareWindowsCleanupTreeControlled(ctx, sessionID, &control); err != nil {
 			inputs.dropPublication()
 			return err
 		}

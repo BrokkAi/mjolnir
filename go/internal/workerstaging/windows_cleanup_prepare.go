@@ -48,8 +48,18 @@ func PrepareWindowsCleanupWorker(executor core.CommandExecutor, locator *core.Ta
 // WindowsCleanupPreparationFailure adds user guidance while preserving the
 // no-start sentinel for the caller.
 func WindowsCleanupPreparationFailure(err error) error {
+	if errors.Is(err, errWindowsWorkerPinUnavailable) {
+		return err
+	}
 	if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
 		return err
 	}
 	return core.RefusalPreconditionf("This Windows host needs the current worker build. Destroy the session from the desktop app or the command line, which prepare the host first.").Wrap(err)
+}
+
+var errWindowsWorkerPinUnavailable = fmt.Errorf("Windows worker pin unavailable: %w", ErrWindowsWorkerNeedsPreparation)
+
+func windowsWorkerPinFailure(cause error) error {
+	refusal := core.RefusalPreconditionf("This daemon has no usable pinned Windows worker for this host. Install the matching worker and restart the daemon, then retry destroy.").Wrap(errWindowsWorkerPinUnavailable)
+	return fmt.Errorf("%w: %w", cause, refusal)
 }

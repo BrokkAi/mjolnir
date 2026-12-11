@@ -11,12 +11,89 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+func TestCancelledPhoneCreateStopsWindowsCleanupPreparation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "upload-started")
+	t.Setenv("MJ_TEST_BLOCKED_UPLOAD", marker)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *tar.exe*) cat >/dev/null; : > "$MJ_TEST_BLOCKED_UPLOAD"; while :; do sleep 1; done;;
+ *--hel-run*) exit 1;;
+ *) exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(dir, "profile"))
+	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Cancelled Windows create")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	if !state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context())) {
+		t.Fatal("catalog already set")
+	}
+	project := t.TempDir()
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	managed := false
+	request := client.CreateSessionRequest{CreateManagedWorktree: &managed, Subagents: &policy, WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "winbox", AdditionalMounts: []core.AdditionalMount{}, Title: "cancel create"}
+	control := NewLifecycleControl()
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+	defer publisher.Drop()
+	result := make(chan error, 1)
+	go func() {
+		_, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication)
+		result <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "blocked Windows upload", func() bool { _, err := os.Stat(marker); return err == nil })
+	if !control.RequestCancel("phone cancelled") {
+		t.Fatal("create did not accept cancellation")
+	}
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "cancel") {
+			t.Fatalf("create result = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled create did not stop its upload promptly")
+	}
+}
 
 func TestDestroyRefreshesOldWorkerBeforeCollection(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
@@ -100,14 +177,18 @@ esac
 }
 
 func TestPhoneDestroyMissingWindowsWorkerRefusesAndDirectDestroyPrepares(t *testing.T) {
-	runPhoneDestroyMissingWindowsWorker(t, false)
+	runPhoneDestroyMissingWindowsWorker(t, false, false)
 }
 
 func TestPhoneDestroyMissingWindowsChildSettlesBothSessions(t *testing.T) {
-	runPhoneDestroyMissingWindowsWorker(t, true)
+	runPhoneDestroyMissingWindowsWorker(t, true, false)
 }
 
-func runPhoneDestroyMissingWindowsWorker(t *testing.T, withChild bool) {
+func TestPhoneDestroyMissingPinnedWindowsWorkerKeepsSession(t *testing.T) {
+	runPhoneDestroyMissingWindowsWorker(t, false, true)
+}
+
+func runPhoneDestroyMissingWindowsWorker(t *testing.T, withChild, missingPin bool) {
 	t.Helper()
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -141,9 +222,12 @@ esac
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
 	}
-	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
-		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
-	}})
+	key := workerstaging.WorkerBinarySourceKey{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}
+	pinned := workerstaging.WorkerBinarySourceResult{Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}
+	if missingPin {
+		pinned = workerstaging.WorkerBinarySourceResult{Error: "worker unavailable at startup"}
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{key: pinned}})
 	workspace, err := store.CreateWorkspace("Phone Windows destroy")
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +287,11 @@ esac
 			t.Fatalf("failed child destroy state: %+v, %v", messageRecord, err)
 		}
 	}
-	if messageRecord.LastError == nil || !strings.Contains(*messageRecord.LastError, "This Windows host needs the current worker build. Destroy the session from the desktop app or the command line, which prepare the host first.") {
+	message := "This Windows host needs the current worker build. Destroy the session from the desktop app or the command line, which prepare the host first."
+	if missingPin {
+		message = "This daemon has no usable pinned Windows worker for this host. Install the matching worker and restart the daemon, then retry destroy."
+	}
+	if messageRecord.LastError == nil || !strings.Contains(*messageRecord.LastError, message) {
 		t.Fatalf("missing cleanup guidance: %+v", messageRecord)
 	}
 	if _, err := os.Stat(upload); !os.IsNotExist(err) {
@@ -211,6 +299,9 @@ esac
 	}
 	if _, err := os.Stat(published); !os.IsNotExist(err) {
 		t.Fatalf("phone destroy ran publication: %v", err)
+	}
+	if missingPin {
+		return
 	}
 	if err := os.WriteFile(allow, nil, 0600); err != nil {
 		t.Fatal(err)

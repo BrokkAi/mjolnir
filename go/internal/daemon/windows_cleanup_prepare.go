@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -81,14 +82,8 @@ func windowsCleanupHosts(ctx context.Context, sessionID string) ([]core.TargetsT
 				}
 			}
 			session := loaded.State.Sessions.GetShared(id)
-			if session != nil && session.ProjectDirectory != nil {
-				if template, ok := loaded.Config.Targets[session.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
-					ssh := core.SshTargetFromSshConnection(&template.SSH)
-					collect(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh})
-				}
-			}
-			if session != nil && session.Target != nil {
-				locator, err := targets.BackendLocator(session.Target, session, &loaded.Config)
+			if session != nil && (session.Target != nil || session.ProjectDirectory != nil) {
+				locator, err := controller.RawLaunchRecordBackend(session, &loaded.Config)
 				if err != nil {
 					slog.Warn("could not resolve target for Windows cleanup preparation", "session_id", id, "error", err)
 				} else {
@@ -106,6 +101,26 @@ func prepareWindowsCleanupTree(ctx context.Context, sessionID string) error {
 		return err
 	}
 	return prepareWindowsCleanupHosts(ctx, locators)
+}
+
+func prepareWindowsCleanupTreeControlled(ctx context.Context, sessionID string, control *LifecycleControl) error {
+	locators, err := windowsCleanupHosts(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	return prepareWindowsCleanupHostsControlled(ctx, locators, control)
+}
+
+func prepareWindowsCleanupHostsControlled(ctx context.Context, locators []core.TargetsTargetLocator, control *LifecycleControl) error {
+	executor := control.executor().WithCancellation(ctx)
+	err := prepareWindowsCleanupHostsUsing(ctx, locators, executor)
+	if err != nil {
+		return err
+	}
+	if executor.CancellationRequested() {
+		return errors.New("operation cancelled while preparing Windows cleanup")
+	}
+	return nil
 }
 
 // Preparation is restartable and may wait for an upload or store lock. It
@@ -126,7 +141,7 @@ func prepareWindowsCleanupHostsUsing(ctx context.Context, locators []core.Target
 				// means. Preparation must not prevent destroying a lost target.
 				slog.Warn("could not prepare Windows cleanup worker", "error", err)
 			}
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || executor.CancellationRequested() {
 				break
 			}
 		}

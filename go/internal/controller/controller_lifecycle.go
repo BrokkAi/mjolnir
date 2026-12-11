@@ -4270,6 +4270,23 @@ const removeLaunchRecordScript = "dir=$1; id=$2; " +
 	"rm -f \"$common/mj/sessions/$id/launch\" || exit 1; " +
 	"rmdir \"$common/mj/sessions/$id\" 2>/dev/null || true"
 
+// RawLaunchRecordBackend resolves the same durable placement used by
+// environment retirement, even after the environment has been reclaimed.
+func RawLaunchRecordBackend(session *core.SessionRecord, config *core.Config) (core.TargetsTargetLocator, error) {
+	environment, err := store.SessionEnvironment(session.ID)
+	if err != nil {
+		return core.TargetsTargetLocator{}, err
+	}
+	if environment != nil && environment.Placement.Target != nil {
+		placement := environment.Placement
+		return targets.RecordedBackendLocator(placement.Target, environment.OwnerSessionID, placement.TargetTemplateID, placement.Runtime, placement.MachineID, config)
+	}
+	if session.Target == nil {
+		return core.TargetsTargetLocator{}, fmt.Errorf("session %s has no recorded placement for raw launch record cleanup", session.ID)
+	}
+	return targets.BackendLocator(session.Target, session, config)
+}
+
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {
 	if c.State.Subagents.ContainsKey(session.ID) ||
 		session.ManagedWorktree != nil ||
@@ -4280,12 +4297,12 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		return nil
 	}
 	projectDirectory := *session.ProjectDirectory
-	template, ok := c.Config.Targets[session.TargetTemplateID]
-	if !ok {
-		return nil
+	locator, err := RawLaunchRecordBackend(session, &c.Config)
+	if err != nil {
+		return err
 	}
-	switch template := template.(type) {
-	case core.TargetTemplateLocalBare:
+	switch locator.Kind {
+	case core.TargetsTargetLocatorLocalBare:
 		if info, err := os.Stat(projectDirectory); err != nil || !info.IsDir() {
 			return nil
 		}
@@ -4294,17 +4311,15 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		}
 		git := executorGitLocal(executor)
 		return checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
-	case core.TargetTemplateSshBare:
+	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
 			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))
 		})
 		if !valid {
 			return fmt.Errorf("invalid session id %s for remote raw launch record removal", core.RustDebugString(session.ID))
 		}
-		ssh := core.SshTargetFromSshConnection(&template.SSH)
-		locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
-		if _, windows := targets.WindowsTargetOf(locator); windows {
-			output, err := workerstaging.RunWindowsWorkerOperationForRecovery(executor, locator, []string{"remove-raw-launch-record", "--checkout", projectDirectory, "--session-id", session.ID})
+		if _, windows := targets.WindowsTargetOf(&locator); windows {
+			output, err := workerstaging.RunWindowsWorkerOperationForRecovery(executor, &locator, []string{"remove-raw-launch-record", "--checkout", projectDirectory, "--session-id", session.ID})
 			if err != nil {
 				return workerstaging.WindowsCleanupPreparationFailure(fmt.Errorf("remove remote raw launch record; retry destroy: %w", err))
 			}
@@ -4313,7 +4328,7 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 			}
 			return nil
 		}
-		spec := core.SSHCommandOwned(core.SshTrafficClassControl, &ssh, []string{
+		spec := core.SSHCommandOwned(core.SshTrafficClassControl, locator.SSH, []string{
 			"sh",
 			"-c",
 			removeLaunchRecordScript,

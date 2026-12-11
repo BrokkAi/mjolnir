@@ -25,6 +25,40 @@ type pausedWindowsCleanupProbe struct {
 	release chan struct{}
 }
 
+func TestWindowsCleanupInventoryUsesRecordedHost(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Recorded cleanup host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("recorded-cleanup-host", workspace.ID, core.SessionStateRunning)
+	session.TargetTemplateID = "winbox"
+	session.Target = core.TargetLocatorSshBare{Host: "original.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+	original := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "original.test", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces"}
+	runtime := core.TargetRuntimeSettingsFromTemplate(original)
+	session.TargetRuntime = &runtime
+	project := `C:\repo`
+	session.ProjectDirectory = &project
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	for _, removed := range []bool{false, true} {
+		config := core.DefaultConfig()
+		if !removed {
+			config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+		}
+		if err := config.Save(); err != nil {
+			t.Fatal(err)
+		}
+		hosts, err := windowsCleanupHosts(t.Context(), session.ID)
+		if err != nil || len(hosts) != 1 || hosts[0].SSH == nil || hosts[0].SSH.Destination != "original.test" {
+			t.Fatalf("removed=%v hosts=%+v err=%v", removed, hosts, err)
+		}
+	}
+}
+
 func (e *pausedWindowsCleanupProbe) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose == "detect target platform" {
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil

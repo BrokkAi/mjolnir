@@ -3569,6 +3569,7 @@
     "This changes the harness or model service; the transcript handoff is text-only.": "Cela change de harness ou de service de modèle ; la note de passation de la transcription se limite au texte.",
     "This client's build is newer; replacing the daemon.": "Le build de ce client est plus récent ; remplacement du démon.",
     "This computer will use the daemon on %s. To change that, edit [daemon] in %s.": "Cet ordinateur utilisera le démon sur %s. Pour changer cela, modifiez [daemon] dans %s.",
+    "This daemon has no usable pinned Windows worker for this host. Install the matching worker and restart the daemon, then retry destroy.": "Ce démon ne dispose pas d’un worker Windows épinglé utilisable pour cet hôte. Installez le worker correspondant et redémarrez le démon, puis réessayez de détruire la session.",
     "This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `mj daemon restart` from this build.": "Ce démon exécute le build %s, et non celui de ce client (%s) ; les commandes fonctionnent, mais le code que vous avez recompilé ne s'exécute pas. Exécutez `mj daemon restart` depuis ce build.",
     "This daemon runs this build.": "Ce démon exécute ce build.",
     "This draft has no associated session.": "Ce brouillon n'est associé à aucune session.",

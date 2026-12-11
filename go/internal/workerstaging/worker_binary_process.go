@@ -1178,19 +1178,19 @@ func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.Tar
 	}
 	snapshot := PinnedWorkerBinarySources.Get()
 	if snapshot == nil {
-		return nil, "", errors.New("this daemon has no pinned Windows worker build; restart the daemon to pin it")
+		return nil, "", windowsWorkerPinFailure(errors.New("worker sources were not pinned at startup"))
 	}
 	key := WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}
 	pinned, found := snapshot.Entries[key]
 	if !found || pinned.Availability == nil {
-		return nil, "", fmt.Errorf("Windows worker source unavailable at daemon startup: %s; restart the daemon to pin a Windows worker build", pinned.Error)
+		return nil, "", windowsWorkerPinFailure(fmt.Errorf("Windows worker source unavailable at daemon startup: %s", pinned.Error))
 	}
 	source := pinned.Availability
 	var digest string
 	switch value := source.(type) {
 	case WorkerBinaryAvailabilityRemote:
 		if err := ValidateWorkerSHA256(value.SHA256); err != nil {
-			return nil, "", err
+			return nil, "", windowsWorkerPinFailure(err)
 		}
 		digest = strings.ToLower(value.SHA256)
 	case WorkerBinaryAvailabilityLocal:
@@ -1200,11 +1200,11 @@ func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.Tar
 		} else {
 			digest, err = core.WorkerExecutableDigest(value.Path)
 			if err != nil {
-				return nil, "", err
+				return nil, "", windowsWorkerPinFailure(err)
 			}
 		}
 	default:
-		return nil, "", errors.New("this daemon has no pinned Windows worker build; restart the daemon to pin it")
+		return nil, "", windowsWorkerPinFailure(errors.New("unrecognized pinned worker source"))
 	}
 	return source, digest, nil
 }

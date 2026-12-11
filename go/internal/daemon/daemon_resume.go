@@ -284,7 +284,7 @@ func (r *RuntimeState) startResumeSession(ctx context.Context, request client.Re
 		return startedLifecycle{}, err
 	}
 	if failed != nil {
-		if err := prepareWindowsCleanupTree(ctx, request.SessionID); err != nil {
+		if err := prepareWindowsCleanupTreeControlled(ctx, request.SessionID, &control); err != nil {
 			return startedLifecycle{}, err
 		}
 	}
