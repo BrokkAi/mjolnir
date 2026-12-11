@@ -35,6 +35,19 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	if err != nil {
 		return core.ProfileConfig{}, err
 	}
+	if key, path, ok := core.LookupEnvironmentKey(environment, "PATH"); ok {
+		cwd, err := filepath.Abs(spec.Cwd)
+		if err != nil {
+			return core.ProfileConfig{}, err
+		}
+		path, err = resolveRelativePathEntries(path, cwd)
+		if err != nil {
+			return core.ProfileConfig{}, err
+		}
+		environment[key] = path
+	}
+	prepared := PreparedHarnessLaunch{harness: spec.Harness}
+	defer prepared.Release()
 	var managedNode *harnessinstall.ManagedNodeRuntime
 	if spec.HarnessRuntime.MayInstall() || spec.HarnessRuntime == core.HarnessRuntimePolicyImage {
 		needed, err := needsNodeRuntime(ctx, spec.Harness, environment)
@@ -42,16 +55,14 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 			return core.ProfileConfig{}, err
 		}
 		if needed {
-			managedNode, err = harnessinstall.SelectNodeRuntimeFor(ctx, spec.Harness, environment, spec.HarnessRuntime)
+			managedNode, err = harnessinstall.SelectNodeRuntimeFor(ctx, spec.Harness, environment, spec.HarnessRuntime, harnessinstall.NodeToolchain)
 			if err != nil {
 				return core.ProfileConfig{}, fmt.Errorf("prepare Node.js for %s discovery: %w", spec.Harness.DisplayName(), err)
 			}
 		}
 	}
-	// The installation leases last until the probe's harness has stopped.
-	if managedNode != nil {
-		defer managedNode.Release()
-	}
+	// The prepared launch owns leases acquired both here and after resolution.
+	prepared.managedNode = managedNode
 	// The probe runs from a staged copy of the profile, like a session, and
 	// starts the harness a local session would.
 	spec.Harness.ConfigureHomeEnvironment(spec.ProfileHome, environment)
@@ -63,7 +74,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	var leasePath *string
 	if located.Managed != nil {
 		leasePath = located.Managed.LeasePath
-		defer located.Managed.Release()
+		prepared.managed = located.Managed
 	}
 	maps.Copy(environment, located.Environment)
 	sessionEnvironment := maps.Clone(environment)
@@ -74,20 +85,29 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	supervisor := filepath.Join(spec.Cwd, "acp-supervisor.json")
 	// The installation leases stay with their defers above, which the probe
 	// outlives as Rust's `prepared` does.
-	prepared := PreparedHarnessLaunch{
-		managedNode: managedNode,
-		Spec: AcpSupervisorSpec{
-			Command:             located.Command,
-			Args:                located.Args,
-			Environment:         maps.Clone(environment),
-			ExcludedEnvironment: spec.ExcludedEnvironment,
-			Cwd:                 spec.Cwd,
-			HarnessLease:        leasePath,
-		},
-		environment: maps.Clone(environment),
+	prepared.Spec = AcpSupervisorSpec{
+		Command:             located.Command,
+		Args:                located.Args,
+		Environment:         maps.Clone(environment),
+		ExcludedEnvironment: spec.ExcludedEnvironment,
+		Cwd:                 spec.Cwd,
+		HarnessLease:        leasePath,
 	}
+	prepared.environment = maps.Clone(environment)
 	if managedNode != nil {
 		prepared.Spec.NodeLease = managedNode.LeasePath()
+	}
+	command := prepared.Spec.Command
+	if !filepath.IsAbs(command) && len(workerRuntimePathComponents(command)) > 1 {
+		command = filepath.Join(spec.Cwd, command)
+	}
+	command, err = resolveCommand(command, prepared.environment)
+	if err != nil {
+		return core.ProfileConfig{}, err
+	}
+	prepared.Spec.Command = command
+	if err := prepareNodeEntrypoints(ctx, &prepared, spec.HarnessRuntime); err != nil {
+		return core.ProfileConfig{}, err
 	}
 	setup, err := freezeDiscoveryEntrypoints(ctx, &prepared, sessionEnvironment)
 	if err != nil {

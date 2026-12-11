@@ -25,6 +25,7 @@ This plan is the critical path for three other plans running in parallel: their 
 - [x] (2026-12-11) Round 13: Windows repair and collection release the exclusive lease before unlinking under the install lock; native legacy-disposition and POSIX executable-decoy regressions pass.
 - [x] (2026-12-11) Round 14: a missing pinned cache entry uses a healthy baked runtime without creating a lock; a lockless read-only cache also falls back to baked content.
 - [x] (2026-12-11) Round 15: one toolchain decision carries exact absolute executable paths and any cache lease through selection, installation, launch, login, quota and discovery. Relative PATH, inaccessible baked content, source ordering and image-only behavior pass on Linux; Windows repair, deletion and concurrent lease tests pass natively on minastirith.
+- [x] (2026-12-11) Round 16: Node shims resolve once to the real interpreter for installation and bridge launch, native JavaScript entrypoints acquire an interpreter during preparation, and cached hits collect obsolete installs once their lease is released. Focused Linux and native Windows regressions pass.
 - [ ] Milestone 2 (including Windows session-creation preparation; Windows storage tracking is #1967): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
 - [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
 - [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
@@ -57,6 +58,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: retain one Node selection while resolving version-manager shims to `process.execPath`, choosing npm and npx beside that interpreter, and acquiring any interpreter needed by a resolved JavaScript entrypoint during preparation. The prepared launch owns late leases; cache hits collect obsolete siblings under the installer lock. Repository owner via review check-in, 2026-12-10.
 
 - Decision: one Node toolchain selection owns the source, absolute Node/npm/npx paths and managed lease. Selection prefers a usable locked cache, then healthy baked content, then compatible supplied-PATH tools, then installation; inaccessible optional sources do not prevent fallback. Image policy selects only its own PATH toolchain, without cache or installation. The worker launch and profile-discovery paths reuse the same selection, including `worker_runtime_discovery.go` as a supporting change. Standalone `Locate` callers retain and release the same selected lease in `accounts/harness_login_acp_login.go`, `accounts/quota_harness.go`, `accounts/antigravity_usage.go`, and `mjimport/claude_compaction.go`. Parent, 2026-12-11, after round 14.
 - Decision: after round 12, Windows repair and collection acquire the exclusive lease, release and close it, remove its marker, then remove the tree while retaining the install lock; this replaces the earlier hold-through-publication decision. Ambient Node and companion probes resolve executable paths from the supplied PATH once and execute those paths. User, 2026-12-11.
