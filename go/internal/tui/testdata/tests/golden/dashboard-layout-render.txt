@@ -2,17 +2,17 @@
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────╮
 │ default ?1                         ≡ ││ Activity (2)   Decisions (1)         │
 ╰──────────────────────────────────────╯│                                      │
-╭ Sessions ───────────────────── ▁   ▄ ╮│┃ ? Newest que 2 of 2 Previous  Next  │
-│ Create   Open   Filter: _____________││┃ Loading form…                       │
-│› ? Priority                 1 session││┃ Which approach should we take?      │
-│  <age>       Newest question  1 open ││┃ The question stays here until you   │
-│                                      ││┃ answer or clear it.                 │
-│hel ──────────────────────────────────││┃  Go to Session                      │
-│  ! Important update                ⋯ ││                                      │
-│  Idle  podman [1]  codex-1           │││ ! Important update · hel · a 1 of 1 │
-│  │ No messages yet                   │││ Important update                    │
-│  │                                   │││ Quick reply:                  Send  │
-│                                      │││  Go to Session                      │
+╭ Sessions ───────────────────── ▁   ▄ ╮││ ! Important update · hel · a 1 of 1 │
+│ Create   Open   Filter: _____________│││ Important update                    │
+│› ? Priority                 1 session│││ Quick reply:                  Send  │
+│  <age>       Newest question  1 open │││  Go to Session                      │
+│                                      ││                                      │
+│hel ──────────────────────────────────││┃ ? Newest que 2 of 2 Previous  Next  │
+│  ! Important update                ⋯ ││┃ Loading form…                       │
+│  Idle  podman [1]  codex-1           ││┃ Which approach should we take?      │
+│  │ No messages yet                   ││┃ The question stays here until you   │
+│  │                                   ││┃ answer or clear it.                 │
+│                                      ││┃  Go to Session                      │
 │  ? Newest question                 ⋯ ││                                      │
 │  Question  podman [2]  codex-1       ││                                      │
 │  │ No messages yet                   ││                                      │
@@ -47,16 +47,16 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? 
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ?1                         ≡ ││ Activity (2)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
-│ Create   Open   Filter: _____________││┃ Loading form…                                                               │
-│› ? Priority                 1 session││┃ Which approach should we take?                                              │
-│  <age>       Newest question  1 open ││┃ The question stays here until you answer or clear it.                       │
-│                                      ││┃  Go to Session                                                              │
-│hel ──────────────────────────────────││                                                                              │
-│  ! Important update                ⋯ │││ ! Important update · hel · age unknown                               1 of 1 │
-│  Idle  podman [1]  codex-1           │││ Important update                                                            │
-│  │ No messages yet                   │││ Quick reply:                                                          Send  │
-│  │                                   │││  Go to Session                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                               1 of 1 │
+│ Create   Open   Filter: _____________│││ Important update                                                            │
+│› ? Priority                 1 session│││ Quick reply:                                                          Send  │
+│  <age>       Newest question  1 open │││  Go to Session                                                              │
+│                                      ││                                                                              │
+│hel ──────────────────────────────────││┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
+│  ! Important update                ⋯ ││┃ Loading form…                                                               │
+│  Idle  podman [1]  codex-1           ││┃ Which approach should we take?                                              │
+│  │ No messages yet                   ││┃ The question stays here until you answer or clear it.                       │
+│  │                                   ││┃  Go to Session                                                              │
 │                                      ││                                                                              │
 │  ? Newest question                 ⋯ ││                                                                              │
 │  Question  podman [2]  codex-1       ││                                                                              │
