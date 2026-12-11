@@ -100,7 +100,7 @@ async function onnxRuntimeNotice() {
     text: [
       `ONNX Runtime ${auditedOnnxRuntime} is MIT licensed. Its LICENSE and ThirdPartyNotices.txt accompany the verified native library in the Mjolnir data-directory cache.`,
       `GPU-eligible Windows hosts additionally download Microsoft.ML.OnnxRuntime.DirectML ${auditedOnnxRuntime} and Microsoft.AI.DirectML 1.15.4. Their LICENSE, ThirdPartyNotices.txt, DirectML-LICENSE.txt and DirectML-LICENSE-CODE.txt accompany the cached DLLs.`,
-      "Linux WebGPU hosts download ONNX Runtime 1.32.0 and onnxruntime-ep-webgpu 0.6.0; both packages’ LICENSE and ThirdPartyNotices.txt accompany the cached libraries under distinct names.",
+      "Linux and macOS WebGPU hosts download ONNX Runtime 1.32.0 and onnxruntime-ep-webgpu 0.6.0; both packages’ LICENSE and ThirdPartyNotices.txt accompany the cached libraries under distinct names.",
       "Only the official URL, size and SHA-256 pinned in runtime.json are accepted. The ORT main library is never selected from the system or PATH.",
     ].join("\n"),
   };

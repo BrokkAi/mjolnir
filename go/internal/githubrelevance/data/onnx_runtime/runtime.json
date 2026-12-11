@@ -273,6 +273,63 @@
           ]
         }
       ]
+    },
+    "aarch64-apple-darwin-webgpu": {
+      "version": "1.32.0",
+      "library": "libonnxruntime.1.32.0.dylib",
+      "provider_library": "libonnxruntime_providers_webgpu.dylib",
+      "archives": [
+        {
+          "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-osx-arm64-1.32.0.tgz",
+          "bytes": 38721388,
+          "sha256": "8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043",
+          "files": [
+            {
+              "source": "onnxruntime-osx-arm64-1.32.0/lib/libonnxruntime.1.32.0.dylib",
+              "name": "libonnxruntime.1.32.0.dylib",
+              "bytes": 47589736,
+              "sha256": "51c5a25a3dfafd74f62f403e6e0dc7881d97c0e627c703a4d9548c5677abc8fd"
+            },
+            {
+              "source": "onnxruntime-osx-arm64-1.32.0/LICENSE",
+              "name": "LICENSE",
+              "bytes": 1073,
+              "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+            },
+            {
+              "source": "onnxruntime-osx-arm64-1.32.0/ThirdPartyNotices.txt",
+              "name": "ThirdPartyNotices.txt",
+              "bytes": 334795,
+              "sha256": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270"
+            }
+          ]
+        },
+        {
+          "url": "https://files.pythonhosted.org/packages/b7/36/87398c782af00f7f49efbff0b2e17f650b22788939e9b440a3e576ff73db/onnxruntime_ep_webgpu-0.6.0-py3-none-macosx_14_0_universal2.whl",
+          "bytes": 5069045,
+          "sha256": "a4cb7f57f74dcebf6b420413dbc6c7624fa8153ff546dbff2a21109935274cc5",
+          "files": [
+            {
+              "source": "onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.dylib",
+              "name": "libonnxruntime_providers_webgpu.dylib",
+              "bytes": 15024432,
+              "sha256": "5a52ebaa356ccee1e3ce115793466839571ea906b4b37cbc68aef579f4464792"
+            },
+            {
+              "source": "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/LICENSE",
+              "name": "webgpu-LICENSE",
+              "bytes": 1073,
+              "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+            },
+            {
+              "source": "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/ThirdPartyNotices.txt",
+              "name": "webgpu-ThirdPartyNotices.txt",
+              "bytes": 334795,
+              "sha256": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270"
+            }
+          ]
+        }
+      ]
     }
   }
 }

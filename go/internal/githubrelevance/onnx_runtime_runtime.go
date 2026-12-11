@@ -225,10 +225,10 @@ func selectRuntime(useGPU bool, gpuDevice ...*uint32) (selection, error) {
 	if !useGPU {
 		return selected, nil
 	}
-	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+	if (runtime.GOOS == "linux" && runtime.GOARCH == "amd64") || (runtime.GOOS == "darwin" && runtime.GOARCH == "arm64") {
 		if len(gpuDevice) > 0 && gpuDevice[0] != nil {
 			slog.Warn("gpu_device cannot select a GPU under WebGPU; clear it to let Stage 1 use the GPU automatically")
-		} else if _, err := probeHardwareAdapters(); err != nil {
+		} else if err := webGPUAvailable(); err != nil {
 			slog.Info("WebGPU not selected", "reason", err.Error())
 		} else {
 			selected.target += "-webgpu"
