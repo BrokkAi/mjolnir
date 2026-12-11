@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,8 +37,11 @@ func exportErrorOf(err error) error {
 	return server.ExportErrorFailed{Err: err}
 }
 
-// The SSH host a locator's commands run on; `None` for a local target.
-func remoteSSH(locator *core.TargetsTargetLocator) *core.SshTarget {
+// The same-host pipeline requires a POSIX SSH host; Windows uses daemon streams.
+func sameHostPipelineSSH(locator *core.TargetsTargetLocator) *core.SshTarget {
+	if _, windows := targets.WindowsTargetOf(locator); windows {
+		return nil
+	}
 	switch locator.Kind {
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		return locator.SSH
@@ -49,14 +53,17 @@ func remoteSSH(locator *core.TargetsTargetLocator) *core.SshTarget {
 	}
 }
 
-// `worker fetch` on the source. A remote payload crosses the wire compressed;
-// the gzip is a no-op for a local target.
+// `worker fetch` on the source. Windows SSH uses direct commands and cannot
+// wrap them in the POSIX gzip pipeline.
 func readCommand(layout controller.SessionExportLayout, session string, binaryArg string, arguments []string) (core.CommandSpec, error) {
 	command, err := workerCommandSpecFor(&layout, session, binaryArg, arguments, "session file fetch")
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
-	return command.GzipSSHStdout(), nil
+	if _, windows := targets.WindowsTargetOf(&layout.Backend); !windows {
+		command = command.GzipSSHStdout()
+	}
+	return command, nil
 }
 
 // `worker store-fetch` arguments up to, not including, the payload's `--source`.
@@ -64,12 +71,38 @@ func storeBaseArguments(session string) []string {
 	return []string{"store-fetch", "--session", session}
 }
 
+// fetchSourceForStore maps the Windows drive (such as C:) to the first POSIX
+// component. UNC sources remain unsupported by #2046. The original source
+// stays with the daemon; same-OS paths pass through unchanged.
+func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) (string, error) {
+	if sourceOS != core.SshHostOsWindows || destinationOS != core.SshHostOsPosix {
+		return source, nil
+	}
+	windowsPath := core.TextForSSH(core.SshHostOsWindows, source)
+	// A verbatim drive path names the same drive component; verbatim UNC and
+	// device namespaces do not pass the drive-root check below.
+	windowsPath = strings.TrimPrefix(windowsPath, `\\?\`)
+	if !core.IsAbsoluteForSSH(core.SshHostOsWindows, windowsPath) {
+		return "", fmt.Errorf("Windows fetch source is not a drive-rooted path: %s", source)
+	}
+	return strings.ReplaceAll(windowsPath, `\`, "/"), nil
+}
+
+func restoreFetchSource(body []byte, source string) ([]byte, error) {
+	var saved checkpoint.SavedFetch
+	if err := json.Unmarshal(body, &saved); err != nil {
+		return nil, fmt.Errorf("decode the saved fetch: %w", err)
+	}
+	saved.Source = source
+	return json.Marshal(saved)
+}
+
 // `worker store-fetch` on the parent. A file payload crosses the wire
 // compressed; a directory is already a Deflate zip, so gzip would only cost
 // CPU.
-func storeCommand(layout controller.SessionExportLayout, parent string, session string, fetched *checkpoint.FetchedPath) (core.CommandSpec, error) {
+func storeCommand(layout controller.SessionExportLayout, parent string, session string, fetched *checkpoint.FetchedPath, source string) (core.CommandSpec, error) {
 	arguments := storeBaseArguments(session)
-	arguments = append(arguments, "--source", fetched.Path, "--length", strconv.FormatUint(fetched.Len(), 10))
+	arguments = append(arguments, "--source", source, "--length", strconv.FormatUint(fetched.Len(), 10))
 	if fetched.Kind == checkpoint.FetchedKindDirectory {
 		arguments = append(arguments, "--directory")
 	}
@@ -77,7 +110,7 @@ func storeCommand(layout controller.SessionExportLayout, parent string, session 
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
-	if fetched.Kind == checkpoint.FetchedKindFile {
+	if _, windows := targets.WindowsTargetOf(&layout.Backend); !windows && fetched.Kind == checkpoint.FetchedKindFile {
 		return command.GzipSSHStdin(), nil
 	}
 	return command, nil
@@ -215,6 +248,7 @@ func readWithStager(ctx context.Context, session string, path string, mode check
 			return async.Result[checkpoint.FetchedPath]{Err: exportErrorOf(err)}, nil
 		}
 		fetched, err := fetchWithStager(&layout, session, arguments, executor, stager)
+		fetched.SourceOS = layout.Backend.HostOS()
 		return async.Result[checkpoint.FetchedPath]{Value: fetched, Err: err}, nil
 	})
 	if err != nil {
@@ -234,7 +268,11 @@ func fetchTransferStore(ctx context.Context, parent string, session string, fetc
 		if err != nil {
 			return async.Result[[]byte]{}, err
 		}
-		command, err := storeCommand(layout, parent, session, &fetched)
+		source, err := fetchSourceForStore(fetched.Path, fetched.SourceOS, layout.Backend.HostOS())
+		if err != nil {
+			return async.Result[[]byte]{}, err
+		}
+		command, err := storeCommand(layout, parent, session, &fetched, source)
 		if err != nil {
 			return async.Result[[]byte]{}, err
 		}
@@ -243,6 +281,10 @@ func fetchTransferStore(ctx context.Context, parent string, session string, fetc
 			return async.Result[[]byte]{}, err
 		}
 		body, err := workerOutput(output, "session fetched file storage")
+		if err != nil || source == fetched.Path {
+			return async.Result[[]byte]{Value: body, Err: err}, nil
+		}
+		body, err = restoreFetchSource(body, fetched.Path)
 		return async.Result[[]byte]{Value: body, Err: err}, nil
 	})
 	if err != nil {
@@ -279,7 +321,7 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 		if err != nil {
 			return async.Result[sameHostTransfer]{}, err
 		}
-		sourceSSH, destinationSSH := remoteSSH(&source.Backend), remoteSSH(&destination.Backend)
+		sourceSSH, destinationSSH := sameHostPipelineSSH(&source.Backend), sameHostPipelineSSH(&destination.Backend)
 		if sourceSSH == nil || destinationSSH == nil {
 			return async.Result[sameHostTransfer]{}, nil
 		}

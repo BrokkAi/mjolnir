@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [x] Merge tools staging with the shared pinned read-only runner; retain both message integration and the raw launch baseline.
+
 - [x] Merge integration: the upstream startup-cleanup logging test passes the recovery cancellation context to the extended cleanup entry point.
 
 - [x] Fresh Create pins only the prepared Windows target; POSIX registration reloads after capacity, and a POSIX-to-Windows change returns to preparation. Fresh Create, Retry Launch, and interrupted-create replay read the current profile and other configuration through the same target overlay.

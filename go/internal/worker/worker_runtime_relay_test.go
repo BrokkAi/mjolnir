@@ -5899,7 +5899,7 @@ func TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel(t *testing.T) {
 
 // Hard-won: ac93f8ce9: the managed-child marker was re-read after the environment filter removed it, so no override applied
 func TestAWorkerLaunchAppliesProfileOverridesOnlyToManagedSubagents(t *testing.T) {
-	skipOnWindows(t, windowsLacksWorkerIntegrations)
+	skipOnWindows(t, windowsPosixIntegrationFixture)
 	codexFeatures := []string{
 		"apps",
 		"plugins",

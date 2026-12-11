@@ -1188,12 +1188,21 @@ func RunWindowsWorkerOperationForRecovery(executor core.CommandExecutor, locator
 }
 
 func runWindowsWorkerOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string, recovery bool) (core.CommandOutput, error) {
-	_, digest, err := windowsPinnedCleanupSource(executor, locator)
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
-	runner := newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest)
 	return runner.run(args, false, recovery)
+}
+
+// NewPinnedWindowsStoreRunnerReadOnly uses the daemon's pinned digest without
+// downloading, publishing or waiting on the target store lock.
+func NewPinnedWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (*WindowsStoreRunner, error) {
+	_, digest, err := windowsPinnedCleanupSource(executor, locator)
+	if err != nil {
+		return nil, err
+	}
+	return newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest), nil
 }
 
 // windowsPinnedCleanupSource chooses the same startup-pinned source and digest

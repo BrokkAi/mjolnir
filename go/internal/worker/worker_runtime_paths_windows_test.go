@@ -97,18 +97,15 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 
 }
 
-func TestWindowsIntegrationRegistrationsStayDisabled(t *testing.T) {
-	if workerIntegrationRegistrationsReady() {
-		t.Fatal("Windows integrations must stay gated until staging is ready")
-	}
-	if got := launchUtilMcpSocket(`C:\worker`, core.HarnessKindKimi, true, false); got != nil {
+func TestWindowsIntegrationRegistrationsAreAvailable(t *testing.T) {
+	if got := launchUtilMcpSocket(`C:\worker`, core.HarnessKindKimi, true, false); got == nil {
 		t.Fatalf("utility socket = %#v", got)
 	}
 	role := core.SubagentMcpRoleChild
-	if got := launchSubagentMcpSocket(`C:\worker`, &core.WorkerLaunchConfig{}, &role, false); got != nil {
+	if got := launchSubagentMcpSocket(`C:\worker`, &core.WorkerLaunchConfig{}, &role, false); got == nil {
 		t.Fatalf("subagent socket = %#v", got)
 	}
-	if got := projectHistoryMCP(&LaunchSpec{ProjectMemory: &core.ProjectMemoryLaunchConfig{}}); got != nil {
+	if got := projectHistoryMCP(&LaunchSpec{ProjectMemory: &core.ProjectMemoryLaunchConfig{}}); len(got) == 0 {
 		t.Fatalf("history MCP = %#v", got)
 	}
 }

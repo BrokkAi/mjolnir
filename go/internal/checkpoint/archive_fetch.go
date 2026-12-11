@@ -130,10 +130,12 @@ func (k *ListedKind) UnmarshalJSON(data []byte) error {
 type FetchedPath struct {
 	Kind FetchedKind
 	// Path is the path on the target after symlinks were resolved.
-	Path    string
-	payload *os.File
-	length  uint64
-	offset  uint64
+	Path string
+	// SourceOS is set by the daemon from the layout used for the fetch.
+	SourceOS core.SshHostOs
+	payload  *os.File
+	length   uint64
+	offset   uint64
 }
 
 // SavedFetch is a fetched copy on the calling machine, without its content
