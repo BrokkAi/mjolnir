@@ -1980,9 +1980,9 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			break
 		}
 		table := sessionTableFor(inner.Dx(), report.Sessions, report.AgentUsage)
-		// The column header is pinned above the list; only the session and
-		// model and role rows scroll under it. A one-row area keeps the row and drops
-		// the header.
+		// The column header is pinned above the list; only the role, session
+		// and model rows scroll under it. A one-row area keeps the row and
+		// drops the header.
 		listArea := rowsArea
 		if rowsArea.Dy() >= 2 {
 			frame.RenderWidget(
@@ -2003,6 +2003,9 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			index := len(dialog.rowKeys)
 			rowMap = append(rowMap, &index)
 			dialog.rowKeys = append(dialog.rowKeys, *key)
+		}
+		if len(report.AgentUsage) > 0 {
+			roleUsageLines(report.AgentUsage, &table, pushRow)
 		}
 		for index := range report.Sessions {
 			session := &report.Sessions[index]
@@ -2082,9 +2085,6 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 					coverage:  unreported,
 				}), &key)
 			}
-		}
-		if len(report.AgentUsage) > 0 {
-			roleUsageLines(report.AgentUsage, &table, pushRow)
 		}
 		selected := -1
 		if dialog.selectedKey != nil {
