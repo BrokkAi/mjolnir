@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [x] (2026-12-11) Windows review preparation uses the shared Git long-path arguments; native gate-startup tests cover long session-start refs.
+
 - [ ] (2026-12-11) Windows-to-POSIX fetch translates the source path at the daemon boundary, retains the original in the response, and uses the existing worker arguments.
 
 - [ ] (2026-12-11) Windows export of a missing installed worker fails visibly; the target-operations owner plan replaces that fallback. Before enabling Windows Move, port the parked Move rollback receipt inspection to Windows target operations.
@@ -131,6 +133,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (2026-12-11): review preparation uses checkpoint.HostGitArguments like other host Git operations. Native Windows startup tests found that Git cannot create the long session-start refs under an ordinary profile path unless core.longpaths is enabled. The shared helper owns that setting; checkpoint/archive_git.go and its test helper are supporting changes not assigned to another Windows track.
 
 - Decision (parent, 2026-12-11): use the existing store-fetch protocol for Windows-to-POSIX transfers: map the Windows drive to the first POSIX component and retain the original source for the response; UNC is deferred to #2046. Record the source OS in the in-memory fetched path from the layout used to read it, so a later session move cannot change its interpretation. This adds the needed field to checkpoint/archive_fetch.go, which no parallel plan owns.
 

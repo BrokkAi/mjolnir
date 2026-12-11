@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 // host, and returns its raw standard output. It panics when Git cannot run
 // or fails, as the Rust fixture's unwrap and assert do.
 func git(repository string, arguments ...string) []byte {
-	command := exec.Command("git", hostGitArguments(arguments)...)
+	command := exec.Command("git", HostGitArguments(arguments)...)
 	command.Dir = repository
 	command.Env = hostGitEnvironment()
 	output, err := core.RunWithInput(command, nil)
@@ -64,7 +64,7 @@ func gitLine(repository string, arguments ...string) string {
 // changed; one Git reports unchanged it checks out, as a clone does.
 func checkedOut(t testing.TB, repository, path string, content []byte) string {
 	t.Helper()
-	command := exec.Command("git", hostGitArguments([]string{"hash-object", "-w", "--no-filters", "--stdin"})...)
+	command := exec.Command("git", HostGitArguments([]string{"hash-object", "-w", "--no-filters", "--stdin"})...)
 	command.Dir = repository
 	command.Env = hostGitEnvironment()
 	output, err := core.RunWithInput(command, content)

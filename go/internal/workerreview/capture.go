@@ -1662,7 +1662,7 @@ func (g *BoundedGit) CancellationGuard() *core.ProcessCancellationGuard {
 }
 
 func (g *BoundedGit) Run(repository string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
-	spec := core.NewCommandSpec("git", command.Arguments).WithPurpose("prepare push review")
+	spec := core.NewCommandSpec("git", checkpoint.HostGitArguments(command.Arguments)).WithPurpose("prepare push review")
 	cwd := repository
 	spec.Cwd = &cwd
 	for _, pair := range checkpoint.NonInteractiveGitEnv {
