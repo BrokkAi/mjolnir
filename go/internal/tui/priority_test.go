@@ -3174,26 +3174,38 @@ func TestPriorityFollowsBottomOnlyWhileAtBottom(t *testing.T) {
 	d := priorityDashboard()
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35)})
 	terminal := newRatatuiTestTerminal(100, 14)
+	state := d.notifications.priority.current()
+	active := func() string { return d.priorityDeck()[d.priorityActiveIndex(d.priorityDeck())].decisionID() }
+	// A card taller than the window that ends a fresh stream opens at its
+	// top, so its question is read before its answer controls.
 	terminal.drawPriority(d, nil)
-	before, ok := d.notifications.scrollbar.Geometry()
-	if !ok || before.MaxScroll == 0 || d.notifications.priority.current().scroll != before.MaxScroll {
-		t.Fatal("fresh stream did not start at bottom")
+	fresh, ok := d.notifications.scrollbar.Geometry()
+	if !ok || fresh.MaxScroll == 0 || state.scroll >= fresh.MaxScroll || active() != "dec_1" {
+		t.Fatalf("fresh stream: scroll %d of %d, active %q", state.scroll, fresh.MaxScroll, active())
 	}
+	// Scrolling down to the end stays there: following the end keeps its
+	// bottom in view instead of returning to its top.
+	d.scrollNotification(1000)
+	terminal.drawPriority(d, nil)
+	terminal.drawPriority(d, nil)
+	if state.scroll != fresh.MaxScroll {
+		t.Fatalf("the end did not hold: scroll %d of %d", state.scroll, fresh.MaxScroll)
+	}
+	// A tall card arriving at the end while the window follows it opens at
+	// its top and becomes the active card.
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35), decisionAt("dec_3", "d1", 50)})
 	terminal.drawPriority(d, nil)
-	after, _ := d.notifications.scrollbar.Geometry()
-	if got := d.priorityDeck()[d.priorityActiveIndex(d.priorityDeck())].decisionID(); got != "dec_3" {
-		t.Fatalf("arrival selected %q, want dec_3", got)
+	arrived, _ := d.notifications.scrollbar.Geometry()
+	if active() != "dec_3" || arrived.MaxScroll <= fresh.MaxScroll || state.scroll <= fresh.MaxScroll || state.scroll >= arrived.MaxScroll {
+		t.Fatalf("arrival: scroll %d of %d (was end %d), active %q", state.scroll, arrived.MaxScroll, fresh.MaxScroll, active())
 	}
-	if after.MaxScroll <= before.MaxScroll || d.notifications.priority.current().scroll != after.MaxScroll {
-		t.Fatal("stream did not follow arrival")
-	}
+	// A window the person scrolled up stays put when a card arrives.
 	d.scrollNotification(-5)
 	terminal.drawPriority(d, nil)
-	scrolled := d.notifications.priority.current().scroll
+	scrolled := state.scroll
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35), decisionAt("dec_3", "d1", 50), decisionAt("dec_4", "d2", 60)})
 	terminal.drawPriority(d, nil)
-	if got := d.notifications.priority.current().scroll; got != scrolled {
+	if got := state.scroll; got != scrolled {
 		t.Fatalf("arrival moved scrolled-up view from %d to %d", scrolled, got)
 	}
 }

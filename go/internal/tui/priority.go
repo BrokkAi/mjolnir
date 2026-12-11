@@ -84,6 +84,9 @@ type priorityTabState struct {
 	// stream's end. While it is false the viewport follows the end, so a new
 	// card arriving at the bottom shows.
 	scrolledUp bool
+	// bottom is the card that ended the stream at the last frame, so that
+	// following the end can tell a card that just arrived there.
+	bottom priorityCardKey
 }
 
 // priorityScrollAnchor is a position in the stream that survives the stream

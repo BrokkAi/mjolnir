@@ -1046,7 +1046,7 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 		detail.lastAgentMessage = &message
 	}
 	drawn(dashboard, 140, 50)
-	dashboard.scrollNotification(-5)
+	dashboard.scrollNotification(5)
 	drawn(dashboard, 140, 50)
 	scroll := dashboard.notifications.priority.current().scroll
 	// The same session publishes a new question while staying the top card.
@@ -1069,6 +1069,8 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 		message := text
 		detail.lastAgentMessage = &message
 	}
+	drawn(following, 140, 50)
+	following.scrollNotification(1000)
 	drawn(following, 140, 50)
 	last := following.priorityDeck()[len(following.priorityDeck())-1]
 	bottom := following.notifications.priority.current().scroll

@@ -139,19 +139,19 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 27 }; transcript=Rect { x
 ╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ───────────────────────────────────────────────────────────────────────────────────────────────╮
 │ default ?1                                      ≡ ││ Activity (1)   Decisions (0)                                                                            │
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
-╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│┃ Question line 2                                                                                        │
-│ Create   Open   Filter: ________________________  ││┃ Question line 3                                                                                        │
-│› ? Priority                              1 session││┃ Question line 4                                                                                        ▐
-│  <age>     ACP pretty name                        ││┃ Question line 5                                                                                        ▐
-│                                                   ││┃ Question line 6                                                                                        ▐
-│hel ───────────────────────────────────────────────││┃ Question line 7                                                                                        ▐
-│  ? ACP pretty name                              ⋯ ││┃ Question line 8                                                                                        ▐
-│  Question  podman  codex-1                        ││┃ Question line 9                                                                                        ▐
-│  │ No messages yet                                ││┃ Question line 10                                                                                       ▐
-│  │                                                ││┃ Question line 11                                                                                       ▐
-│                                                   ││┃ Question line 12                                                                                       ▐
-│                                                   ││┃ Quick reply:                                                                                     Send  ▐
-│                                                   ││┃  Go to Session                                                                                         ▐
+╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                                                        ▐
+│ Create   Open   Filter: ________________________  ││┃ Question line 1                                                                                        ▐
+│› ? Priority                              1 session││┃ Question line 2                                                                                        ▐
+│  <age>     ACP pretty name                        ││┃ Question line 3                                                                                        ▐
+│                                                   ││┃ Question line 4                                                                                        ▐
+│hel ───────────────────────────────────────────────││┃ Question line 5                                                                                        ▐
+│  ? ACP pretty name                              ⋯ ││┃ Question line 6                                                                                        ▐
+│  Question  podman  codex-1                        ││┃ Question line 7                                                                                        ▐
+│  │ No messages yet                                ││┃ Question line 8                                                                                        ▐
+│  │                                                ││┃ Question line 9                                                                                        ▐
+│                                                   ││┃ Question line 10                                                                                       ▐
+│                                                   ││┃ Question line 11                                                                                       │
+│                                                   ││┃ Question line 12                                                                                       │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                   │╭ Targets ▾ ─────────────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                   ││  Host / fleet  Targets     CPU          RAM                                                 Add machine ▐

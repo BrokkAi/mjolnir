@@ -153,7 +153,7 @@ func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 
 	// Scrolling and drawing never submit.
 	for range 3 {
-		dashboard.scrollNotification(-1)
+		dashboard.scrollNotification(1)
 		drawn(dashboard, 120, 40)
 	}
 	requireDashboardAction(t, dashboard.HandleKey(altKey('2')), DashboardActionNone{}, "choosing is not submitting")
@@ -571,7 +571,7 @@ func TestDecisionEvidenceTableScrollRevealsValues(t *testing.T) {
 	for range 80 {
 		screens.WriteString(strings.Join(drawn(d, 80, 24), "\n"))
 		screens.WriteByte('\n')
-		d.scrollNotification(-1)
+		d.scrollNotification(1)
 	}
 	got := screens.String()
 	for _, word := range []string{"alphaunique", "bravounique", "charlieunique", "deltaunique", "echounique"} {

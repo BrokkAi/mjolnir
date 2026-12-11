@@ -292,7 +292,8 @@ func (d *DashboardState) settlePriorityView(
 	// else keep what the person was reading under the window, whatever above
 	// it grew or went away; then keep the window inside the stream.
 	revealed := state.reveal
-	toEnd := state.scrollToEnd || (!state.scrollPending && !revealed && !state.scrolledUp)
+	following := !state.scrollToEnd && !state.scrollPending && !revealed && !state.scrolledUp
+	toEnd := state.scrollToEnd || following
 	switch {
 	case revealed:
 		span := stream.spans[active]
@@ -326,11 +327,20 @@ func (d *DashboardState) settlePriorityView(
 	}
 	state.reveal, state.revealInput, state.scrollPending, state.scrollToEnd = false, false, false, false
 	maxScroll := max(len(stream.rows)-height, 0)
+	last := deck[len(deck)-1].key()
 	if toEnd {
 		state.scroll = maxScroll
+		// A card that has just arrived at the end, or ends a stream shown
+		// for the first time, opens at its top when it is taller than the
+		// window: its question is read before its answer controls. Once it
+		// is the end, following it keeps the bottom in view.
+		if span := stream.spans[len(deck)-1]; following && last != state.bottom && span.end-span.reveal > height {
+			state.scroll = span.reveal
+		}
 	} else {
 		state.scroll = min(max(state.scroll, 0), maxScroll)
 	}
+	state.bottom = last
 
 	// The keyboard acts on the active card, so it must be one the person can
 	// see: when the window has left it, the topmost card in view takes over.
