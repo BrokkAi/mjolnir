@@ -561,6 +561,12 @@ func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
 		{"dd", "/bin/dd"},
 		{"mkdir", "/bin/mkdir"},
 	} {
+		if runtime.GOOS == "windows" {
+			// The tools are in the namespace of Git's MSYS shell, which plays
+			// the host here; a Windows symbolic link cannot name them.
+			writeExecutable(t, filepath.Join(tools, link[0]), "#!/bin/sh\nexec "+link[1]+" \"$@\"\n")
+			continue
+		}
 		symlink(t, link[1], filepath.Join(tools, link[0]))
 	}
 	target := filepath.Join(root, "profile-target")
@@ -570,8 +576,11 @@ func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	symlink(t, target, profile)
-	binaryDir := filepath.Join(home, ".local/bin")
-	shimDir := filepath.Join(home, "data/mbx/bin")
+	// The host's paths, as its shell spells them.
+	hostHome := installShellPath(t, home)
+	hostProfile := hostHome + "/.profile"
+	binaryDir := hostHome + "/.local/bin"
+	shimDir := hostHome + "/data/mbx/bin"
 	block := posixProfileBlock(binaryDir, shimDir)
 	fish := fishProfileBlock(binaryDir, shimDir)
 	executor := core.ProcessExecutor{}
@@ -580,35 +589,46 @@ func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.release()
-	appendCommand := core.NewCommandSpec("/bin/sh", []string{"-c", profileScript, "mj-profile", "update", binaryDir, block, fish, ""})
-	appendCommand.Env = map[string]string{
-		"HOME":          home,
+	appendCommand := profileHostCommand(t, installShellPath(t, tools), map[string]string{
+		"HOME":          hostHome,
 		"SHELL":         "/bin/sh",
-		"PATH":          tools,
-		"XDG_DATA_HOME": filepath.Join(home, "data"),
-	}
-	limited := appendCommand
-	limited.Args = append([]string{
-		"-c",
-		"import os,resource,signal,sys; resource.setrlimit(resource.RLIMIT_FSIZE,(int(sys.argv[1]),int(sys.argv[1]))); signal.signal(signal.SIGXFSZ,signal.SIG_IGN); os.execv(sys.argv[2],sys.argv[2:])",
-		strconv.Itoa(len(original) + 70),
-		limited.Program,
-	}, appendCommand.Args...)
-	limited.Program = "/usr/bin/python3"
-	failed := mustRun(t, limited)
-	if failed.Status == 0 {
-		t.Fatal("the limited append succeeded")
-	}
-	failure := string(failed.Stderr)
-	if !strings.Contains(failure, profile) || !strings.Contains(failure, "I/O error") {
-		t.Fatal(failure)
-	}
-	partial, err := os.ReadFile(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(partial) != len(original)+70 {
-		t.Fatalf("partial length = %d", len(partial))
+		"XDG_DATA_HOME": hostHome + "/data",
+	}, "update", binaryDir, block, fish, "")
+	// The update appends its block in one write; a short write leaves the
+	// first 70 bytes of it.
+	partial := append(slices.Clone(original), ("\n" + block + "\n")[:70]...)
+	if runtime.GOOS == "windows" {
+		// Windows has no per-process file size limit (RLIMIT_FSIZE; Python
+		// has no resource module there) to cut the write short. The profile
+		// is left as the Unix run below proves a short write leaves it.
+		if err := os.WriteFile(target, partial, 0o666); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		python := lookPath(t, "python3")
+		limited := appendCommand
+		limited.Args = append([]string{
+			"-c",
+			"import os,resource,signal,sys; resource.setrlimit(resource.RLIMIT_FSIZE,(int(sys.argv[1]),int(sys.argv[1]))); signal.signal(signal.SIGXFSZ,signal.SIG_IGN); os.execv(sys.argv[2],sys.argv[2:])",
+			strconv.Itoa(len(original) + 70),
+			limited.Program,
+		}, appendCommand.Args...)
+		limited.Program = python
+		failed := mustRun(t, limited)
+		if failed.Status == 0 {
+			t.Fatal("the limited append succeeded")
+		}
+		failure := string(failed.Stderr)
+		if !strings.Contains(failure, hostProfile) || !strings.Contains(failure, "I/O error") {
+			t.Fatal(failure)
+		}
+		written, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(written, partial) {
+			t.Fatalf("the short write left %q, want %q", written, partial)
+		}
 	}
 	repaired := mustRun(t, appendCommand)
 	if repaired.Status != 0 {
@@ -627,7 +647,11 @@ func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
 	if !strings.Contains(body, block) {
 		t.Fatal(body)
 	}
-	syntax := mustRun(t, core.NewCommandSpec("/bin/sh", []string{"-n", profile}))
+	shell, err := core.POSIXShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	syntax := mustRun(t, core.NewCommandSpec(shell, []string{"-n", hostProfile}))
 	if syntax.Status != 0 {
 		t.Fatal(lossy(syntax.Stderr))
 	}
@@ -646,7 +670,7 @@ func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
 		t.Fatal("an incomplete block followed by other content was rewritten")
 	}
 	refusal := string(refused.Stderr)
-	if !strings.Contains(refusal, profile) || !strings.Contains(refusal, "line 3") || !strings.Contains(refusal, "Delete only bytes") {
+	if !strings.Contains(refusal, hostProfile) || !strings.Contains(refusal, "line 3") || !strings.Contains(refusal, "Delete only bytes") {
 		t.Fatal(refusal)
 	}
 	if readText(t, target) != string(external) {
@@ -821,20 +845,32 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 		tools := filepath.Join(temp, "tools")
 		xdgConfig := filepath.Join(temp, "xdg config")
 		xdgData := filepath.Join(temp, "xdg data with ' quote")
-		binaryDir := filepath.Join(home, ".local/bin")
+		// The host's paths, as its shell spells them.
+		hostHome := installShellPath(t, home)
+		hostXdgConfig := installShellPath(t, xdgConfig)
+		hostXdgData := installShellPath(t, xdgData)
+		binaryDir := hostHome + "/.local/bin"
 		mkdirAll(t, home, tools)
 		core.InstallFakeCommand(tools, "id", "#!/bin/sh\nprintf 'profile-test-user\\n'\n")
+		// The login shell is written into the fake rather than handed it in
+		// the environment, where Git's MSYS shell would respell a value that
+		// looks like a path for the Windows program that runs the fake.
 		core.InstallFakeCommand(tools, "getent",
-			"#!/bin/sh\nprintf 'profile-test-user:x:1000:1000::/tmp:%s\\n' \"$PROFILE_TEST_LOGIN_SHELL\"\n")
+			"#!/bin/sh\nprintf 'profile-test-user:x:1000:1000::/tmp:%s\\n' '"+check.loginShell+"'\n")
 		// A concurrent fork can keep fixture writers open past setup. Only
-		// the dispatcher is executed; these files are read by sh.
-		var writers []*os.File
+		// the dispatcher is executed; these files are read by sh. They close
+		// before the temporary directory is removed, which Windows refuses
+		// while a file in it is open.
 		for _, name := range []string{"id", "getent"} {
 			writer, err := os.OpenFile(filepath.Join(tools, name+".script"), os.O_WRONLY, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			writers = append(writers, writer)
+			t.Cleanup(func() {
+				if err := writer.Close(); err != nil {
+					t.Error(err)
+				}
+			})
 		}
 		for _, name := range check.existing {
 			if err := os.WriteFile(filepath.Join(home, name), []byte("export EXISTING_PROFILE=yes"), 0o666); err != nil {
@@ -842,15 +878,14 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 			}
 		}
 		executor := core.CancellableProcessExecutorWithTimeout(5 * time.Second)
-		command := core.NewCommandSpec("/bin/sh", []string{"-c", profileScript, "mj-profile", "preview", binaryDir})
-		command.Env = map[string]string{
-			"HOME":                     home,
-			"PATH":                     tools + ":/usr/bin:/bin",
-			"PROFILE_TEST_LOGIN_SHELL": check.loginShell,
-			"SHELL":                    "/bin/sh",
-			"XDG_CONFIG_HOME":          xdgConfig,
-			"XDG_DATA_HOME":            xdgData,
+		path := installShellPath(t, tools) + ":/usr/bin:/bin"
+		environment := map[string]string{
+			"HOME":            hostHome,
+			"SHELL":           "/bin/sh",
+			"XDG_CONFIG_HOME": hostXdgConfig,
+			"XDG_DATA_HOME":   hostXdgData,
 		}
+		command := profileHostCommand(t, path, environment, "preview", binaryDir)
 		preview, err := executor.Execute(&command)
 		if err != nil {
 			t.Fatal(err)
@@ -859,21 +894,21 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 		if err != nil {
 			t.Fatalf("%s: %v (%s)", check.name, err, preview.Stderr)
 		}
-		selected := filepath.Join(xdgConfig, "fish/conf.d/mbx.fish")
+		selected := hostXdgConfig + "/fish/conf.d/mbx.fish"
+		profilePath := filepath.Join(xdgConfig, "fish", "conf.d", "mbx.fish")
 		if check.selected != nil {
 			selected = *check.selected
+			profilePath = filepath.Join(home, strings.TrimPrefix(selected, "~/"))
 		}
-		if selection.file != selected || selection.shellKind != check.shellKind || selection.shimDir != filepath.Join(xdgData, "mbx/bin") {
+		if selection.file != selected || selection.shellKind != check.shellKind || selection.shimDir != hostXdgData+"/mbx/bin" {
 			t.Fatalf("%s: %#v", check.name, selection)
 		}
 
 		posixBlock := posixProfileBlock(binaryDir, selection.shimDir)
 		fishBlock := fishProfileBlock(binaryDir, selection.shimDir)
-		update := core.NewCommandSpec("/bin/sh", []string{
-			"-c", profileScript, "mj-profile", "update", binaryDir, posixBlock, fishBlock,
+		update := profileHostCommand(t, path, environment, "update", binaryDir, posixBlock, fishBlock,
 			"", // The local test caller owns the host lock below.
-		})
-		update.Env = maps.Clone(command.Env)
+		)
 		profileLock, err := lockLocalMbx(home, executor)
 		if err != nil {
 			t.Fatal(err)
@@ -891,10 +926,6 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 		}
 		if got, want := string(secondUpdate.Stdout), "unchanged\n"+selected+"\n"+check.shellKind+"\n"+selection.shimDir; got != want {
 			t.Fatalf("%s: got %q, want %q", check.name, got, want)
-		}
-		profilePath := selected
-		if relative, ok := strings.CutPrefix(selected, "~/"); ok {
-			profilePath = filepath.Join(home, relative)
 		}
 		profile := readText(t, profilePath)
 		if slices.ContainsFunc(check.existing, func(name string) bool { return selected == "~/"+name }) &&
@@ -925,9 +956,6 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 			}
 		}
 		profileLock.release()
-		for _, writer := range writers {
-			writer.Close()
-		}
 	}
 }
 
@@ -942,14 +970,12 @@ func TestProfileSelectionFallsBackToShellThenSh(t *testing.T) {
 	writeExecutable(t, filepath.Join(tools, "getent"), "#!/bin/sh\nexit 2\n")
 	executor := core.CancellableProcessExecutorWithTimeout(5 * time.Second)
 	binaryDir := filepath.Join(home, ".local/bin")
-	command := core.NewCommandSpec("/bin/sh", []string{"-c", profileScript, "mj-profile", "preview", binaryDir})
-	command.Env = map[string]string{
-		"HOME":            home,
-		"PATH":            tools + ":/usr/bin:/bin",
+	command := profileHostCommand(t, installShellPath(t, tools)+":/usr/bin:/bin", map[string]string{
+		"HOME":            installShellPath(t, home),
 		"SHELL":           "/usr/bin/zsh",
-		"XDG_CONFIG_HOME": xdgConfig,
-		"XDG_DATA_HOME":   xdgData,
-	}
+		"XDG_CONFIG_HOME": installShellPath(t, xdgConfig),
+		"XDG_DATA_HOME":   installShellPath(t, xdgData),
+	}, "preview", installShellPath(t, binaryDir))
 	selectedFile := func() string {
 		t.Helper()
 		result, err := executor.Execute(&command)
@@ -1053,6 +1079,32 @@ func TestInstallerScriptsCoverAbsoluteCandidatesAndMarkedProfilePaths(t *testing
 			t.Fatalf("missing %q", expected)
 		}
 	}
+}
+
+// profileHostCommand runs profileScript with args as an install runs it on a
+// POSIX host, played here by a POSIX shell (on Windows Git's MSYS shell). PATH
+// is set in the script. Paths in path, environment and args must be spelled
+// as that shell spells them (installShellPath). The script and its arguments
+// travel in the environment, since the MSYS shell parses its own command
+// line and would mangle their quoting.
+func profileHostCommand(t *testing.T, path string, environment map[string]string, args ...string) core.CommandSpec {
+	t.Helper()
+	shell, err := core.POSIXShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := maps.Clone(environment)
+	env["MJ_PROFILE_PATH"] = path
+	env["MJ_PROFILE_SCRIPT"] = profileScript
+	script := `export PATH="$MJ_PROFILE_PATH"; set --`
+	for index, arg := range args {
+		name := fmt.Sprintf("MJ_PROFILE_ARG_%d", index+1)
+		env[name] = arg
+		script += ` "$` + name + `"`
+	}
+	command := core.NewCommandSpec(shell, []string{"-c", script + `; eval "$MJ_PROFILE_SCRIPT"`, "mj-profile"})
+	command.Env = env
+	return command
 }
 
 // installShellPath is path as the POSIX shell that plays an install host

@@ -213,6 +213,18 @@ func newShellHost(t *testing.T, stubs ...[2]string) *shellHost {
 			t.Fatal(err)
 		}
 	}
+	// The host's shell is a POSIX shell here (on Windows Git's MSYS shell),
+	// handed the stubs as it spells them. The remote line travels in the
+	// environment: the MSYS shell parses its own command line and would
+	// mangle the line's quoting.
+	shell, err := core.POSIXShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shellStubs, err := core.POSIXShellPath(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
 	host := &shellHost{stubs: directory}
 	host.run = func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Program != "ssh" {
@@ -220,8 +232,8 @@ func newShellHost(t *testing.T, stubs ...[2]string) *shellHost {
 		}
 		host.sshCalls.Add(1)
 		remote := command.Args[len(command.Args)-1]
-		local := core.NewCommandSpec("/bin/sh", []string{"-c", remote})
-		local.Env = map[string]string{"PATH": host.stubs + ":/usr/bin:/bin"}
+		local := core.NewCommandSpec(shell, []string{"-c", `export PATH="$MJ_STUBS:/usr/bin:/bin" && eval "$MJ_REMOTE_LINE"`})
+		local.Env = map[string]string{"MJ_STUBS": shellStubs, "MJ_REMOTE_LINE": remote}
 		return core.ProcessExecutor{}.Execute(&local)
 	}
 	return host
@@ -305,10 +317,15 @@ echo '{"ServerVersion":"27.3.1","OSType":"linux"}'`},
 func TestALinuxMachineIsNeverAskedForAppleContainer(t *testing.T) {
 	asked := t.TempDir()
 	marker := filepath.Join(asked, "asked")
+	// The stubs run in the host's shell, which spells the marker its way.
+	shellMarker, err := core.POSIXShellPath(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
 	linux := newShellHost(t,
 		[2]string{"uname", "echo 'Linux x86_64'"},
-		[2]string{"container", fmt.Sprintf("touch '%s'", marker)},
-		[2]string{"sw_vers", fmt.Sprintf("touch '%s'", marker)},
+		[2]string{"container", fmt.Sprintf("touch '%s'", shellMarker)},
+		[2]string{"sw_vers", fmt.Sprintf("touch '%s'", shellMarker)},
 	)
 	probe, ok := ProbeMachine(mustMachineID(t, "builder"), sshMachine("builder.example.test"), linux)
 	if !ok {
