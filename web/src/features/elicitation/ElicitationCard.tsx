@@ -1,6 +1,7 @@
 import { ActionCardBadge, ActionCardShell } from '../../components/ActionCard';
-// In a conversation the whole card is one scrollport and its actions stick to
-// the bottom edge, so even a short viewport reaches every control.
+// In a conversation the whole card is one scrollport with its actions at the
+// end, so nothing covers the question and a short viewport still reaches every
+// control by scrolling.
 import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import type { ElicitationRequest, ElicitationResponse, ViewerSession } from '../../api/types';
@@ -287,7 +288,7 @@ export function ElicitationCard({
   ) : null;
 
   const footer = (
-    <footer className={variant === 'inline' ? 'mt-3' : 'sticky bottom-0 border-t border-line bg-surface px-4 pt-3 pb-3'}>
+    <footer className={variant === 'inline' ? 'mt-3' : 'border-t border-line bg-surface px-4 pt-3 pb-3'}>
       <div className={variant === 'inline' ? 'w-full' : 'mx-auto w-full max-w-2xl'}>
         {message}
         <div className="flex flex-wrap items-center gap-2">

@@ -32,7 +32,7 @@ function markdownSelectRequest(overrides = {}) {
         description: 'This decides **everything** downstream.',
         required: true,
         options: [
-          { value: 'fast', title: 'Fast path', description: 'Uses the `cache` aggressively' },
+          { value: 'fast', title: 'Fast path via verify_every_step_twice_before_merging_into_release', description: 'Uses the `cache` aggressively' },
           {
             value: 'safe',
             title: 'Safe path (Recommended)',
@@ -121,9 +121,11 @@ test('the card is one scroll container with rendered Markdown, previews and wide
     await expectNoHorizontalOverflow(page);
 
     // A zoomed-in browser or a short pane leaves the card little height; it
-    // takes what the conversation has left and keeps its actions on screen.
+    // takes what the conversation has left, and scrolling it reaches the actions.
     await page.setViewportSize({ width: 844, height: 200 });
-    await expect(dialog.getByRole('button', { name: 'Confirm selection' })).toBeInViewport({ ratio: 1 });
+    const confirm = dialog.getByRole('button', { name: 'Confirm selection' });
+    await confirm.scrollIntoViewIfNeeded();
+    await expect(confirm).toBeInViewport({ ratio: 1 });
     await guards.assertClean();
   } finally {
     await context.close();

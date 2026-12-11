@@ -118,7 +118,7 @@ describe('elicitation rendering', () => {
     }
   });
 
-  it('bounds the conversation card into one scrollport with its actions pinned', () => {
+  it('bounds the conversation card into one scrollport', () => {
     const options = Array.from({ length: 40 }, (_, index) => ({
       value: `o${index}`,
       title: `Option ${index}`,
@@ -132,7 +132,6 @@ describe('elicitation rendering', () => {
     const card = screen.getByTestId('elicitation-inline-card');
     expect(card.className).toContain('max-h-[70dvh] min-h-0');
     expect(card.className).toContain('overflow-y-auto');
-    expect(card.querySelector('footer')?.className).toContain('sticky bottom-0');
   });
 
   it('retains a phone draft after remounting', () => {

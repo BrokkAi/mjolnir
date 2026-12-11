@@ -26,10 +26,10 @@ export function ActionCardOption({ index, label, recommended, description, markd
     {showShortcut && index < 9 && <span className="float-right text-xs text-muted">⌘{index + 1} / Ctrl+{index + 1}</span> /* l10n-ignore: key names */}
   </>;
   return <div onClick={event => { if (!disabled && !(event.target as HTMLElement).closest('a,button,pre,code,label,input')) onSelect(); }} className={`rounded-lg border focus-within:ring-2 focus-within:ring-accent ${selected ? 'border-accent bg-accent/10' : 'border-line'}`}>
-    {!multiple && radioName ? <label className={`block w-full cursor-pointer p-3 text-left ${disabled ? 'opacity-50' : ''}`}>
+    {!multiple && radioName ? <label className={`block w-full cursor-pointer p-3 text-left [overflow-wrap:anywhere] ${disabled ? 'opacity-50' : ''}`}>
       <input type="radio" autoFocus={autoFocus} name={radioName} checked={selected} onChange={onSelect} disabled={disabled} aria-describedby={description ? descId : undefined} className="sr-only" />
       {header}
-    </label> : <button type="button" autoFocus={autoFocus} role={multiple ? 'checkbox' : undefined} aria-checked={multiple ? selected : undefined} aria-pressed={multiple ? undefined : selected} aria-describedby={description ? descId : undefined} disabled={disabled} onClick={onSelect} className="block w-full p-3 text-left disabled:opacity-50">{header}</button>}
+    </label> : <button type="button" autoFocus={autoFocus} role={multiple ? 'checkbox' : undefined} aria-checked={multiple ? selected : undefined} aria-pressed={multiple ? undefined : selected} aria-describedby={description ? descId : undefined} disabled={disabled} onClick={onSelect} className="block w-full p-3 text-left [overflow-wrap:anywhere] disabled:opacity-50">{header}</button>}
     {description && <div id={descId} className="px-3 pb-3">{markdownDescription ? <MarkdownContent text={description} compact className="mt-1 text-sm text-muted [&_p]:text-muted [&_li]:text-muted" /> : <span className="block text-sm text-muted">{description}</span>}</div>}
     {preview && <div className="px-3 pb-3"><div className={long && !expanded ? 'max-h-[7.5rem] overflow-hidden' : ''}><pre className="overflow-x-auto rounded-md border border-line bg-bg p-2 text-xs"><code>{preview}</code></pre></div>{long && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="mt-1 text-xs text-accent">{expanded ? t('Collapse preview') : t('Expand preview')}</button>}</div>}
   </div>;

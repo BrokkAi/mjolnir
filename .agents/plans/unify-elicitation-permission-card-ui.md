@@ -74,6 +74,9 @@ Concretely, a user sees:
 - Decision: Go chat ignores a `single_select` default on a tool permission form, as the Web card's `initialValues` does.
   Rationale: A permission is always picked on purpose. Workers before 6fefea316 still send every permission form a synthesized default, which would otherwise start the terminal prompt on "Allow".
   Date/Author: 2026-12-11 / Parent orchestrator (Round 9 finding).
+- Decision: The conversation card is one scrollport with its action footer in normal flow at the end, not pinned.
+  Rationale: Rounds 10–12 each found pinned parts of the bounded card competing for height on short viewports (body squeezed to nothing, a negative height cap, a sticky footer covering the question). With nothing pinned, the footer shares the scrollport with the question and cannot cover it. Cost: on a long request the user scrolls the card to Confirm (Ctrl/Cmd+Enter still works anywhere in it). The composer's overridden keyboard padding is a separate, older defect (#2028).
+  Date/Author: 2026-12-11 / User decision (`dec_d30dd9fbb50c3818f1598439c0def871`, `unpin_footer`).
 
 ## Outcomes & Retrospective
 
@@ -126,7 +129,7 @@ To be updated at the completion of each milestone and at task completion.
    - Keep `buildQuestions`, companion roles (`alternative`, `alongside`, `detail`), `validateQuestion`, `validateRequest`, `buildContent`, `acceptResponse`, and `splitRecommended` intact.
 
 4. **Replace `ElicitationSheet.tsx` with unified `web/src/features/elicitation/ElicitationCard.tsx`:**
-   - Render inside `ActionCardShell` (for `variant="inline"` inside Priority → Decisions without bounded inner height; and for `variant="conversation"` inside Conversation as one scrollport, `max-h-[70dvh] min-h-0 overflow-y-auto` with a sticky footer, shrinking with the conversation's flex column on short viewports). The full-screen `variant="modal"` was removed on 2026-12-11 (see Decision Log).
+   - Render inside `ActionCardShell` (for `variant="inline"` inside Priority → Decisions without bounded inner height; and for `variant="conversation"` inside Conversation as one scrollport, `max-h-[70dvh] min-h-0 overflow-y-auto` with the actions at the end of the content, shrinking with the conversation's flex column on short viewports). The full-screen `variant="modal"` was removed on 2026-12-11 (see Decision Log).
    - **Header strip:**
      - `ActionCardBadge` with `Permission` (`warn`) when `request.tool_permission != null`, or `Question` (`accent`) when `request.tool_permission == null`.
      - Optional `headerMeta` (supplied by `InlineElicitationCard` in Priority → Decisions: workspace name, session title, relative age, live working/idle/suspended status) so Priority → Decisions has **one** header strip on **one** card shell.
