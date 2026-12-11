@@ -1,7 +1,7 @@
 // Port of the cfg(unix) tests in mj-worker/src/relay/checkpoint_hold_tests.rs.
 // Runtime events reach the relay only through the Unix worker runtime.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

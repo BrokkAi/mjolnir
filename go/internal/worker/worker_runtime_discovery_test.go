@@ -1,4 +1,9 @@
 // Port of the tests in mj-worker/src/worker_runtime/discovery.rs.
+//
+// Unix only: a Windows worker does not discover profiles. Its
+// DiscoverProfileConfig refuses (worker_runtime_windows.go), and the
+// controller probes a profile through a Unix worker (#1232); discovery also
+// runs the managed Node.js and harness installs, which Windows lacks (#1792).
 
 //go:build unix
 
