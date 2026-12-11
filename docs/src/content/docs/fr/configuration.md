@@ -1,7 +1,7 @@
 ---
 title: "Référence de configuration"
 description: "Référence complète du fichier config.toml de Mjolnir, y compris les profils, les secrets, les bundles, les machines, les environnements d'exécution, la relecture, la visionneuse, les chemins et les surcharges d'environnement."
-sourceHash: "cde0532b59e5"
+sourceHash: "44ac988cc1f8"
 ---
 
 Mjolnir conserve la configuration propre à chaque utilisateur dans `config.toml`.
@@ -97,7 +97,7 @@ Les clés de premier niveau sont listées ci-dessous. L'ancien interrupteur
 | --- | --- | --- | --- | --- |
 | `version` | entier | oui | aucune | Version du schéma de configuration ; utilisez `25`. |
 | `sidebar_size` | énumération de chaînes | non | `"standard"` | Taille de la barre latérale partagée Sessions : `minimized`, `standard` ou `maximized`. |
-| `language` | énumération de chaînes | non | `"auto"` | Langue de l'interface du terminal : `auto`, `en`, `fr`, `es` ou `pt-BR`. La traduction est en cours : le texte pas encore traduit reste en anglais, et `auto` affiche l'anglais tant qu'une langue n'est pas complète ; indiquez donc une langue pour l'utiliser dès maintenant. |
+| `language` | énumération de chaînes | non | `"auto"` | Langue de l'interface (terminal, visionneuse web et application de bureau) : `auto`, `en`, `fr`, `es` ou `pt-BR`. `auto` suit les paramètres régionaux de l'ordinateur ou du navigateur (`LC_ALL`, `LC_MESSAGES`, `LANG` ou `LANGUAGE`, ou le réglage de langue du système sous Windows et macOS) lorsque Mjolnir y est traduit, et affiche l'anglais sinon. |
 | `sessions_side` | énumération de chaînes | non | `"left"` | Place la barre latérale Sessions à gauche (`left`) ou à droite (`right`). |
 | `show_stopped_sessions` | booléen | non | ignorée | Retirée. Elle est acceptée à la lecture des fichiers de configuration, mais n'a aucun effet et est omise au prochain enregistrement. Les sessions suspendues sont listées dans la boîte de dialogue de reprise. Une session arrêtée dont l'échec nécessite votre intervention reste aussi dans Sessions jusqu'à ce qu'elle soit fermée, reprise ou détruite. |
 | `spinner` | énumération de chaînes | non | `"scan"` | Animation d'activité : `scan`, `pulse`, `wave`, `bars`, `shimmer` ou `globe`. |

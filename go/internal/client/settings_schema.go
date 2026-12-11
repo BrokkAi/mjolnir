@@ -1266,7 +1266,7 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	case last == "prefix" && first == "interface":
 		return s.loc.T("Key pressed before global shortcuts. Use ctrl, alt, or cmd/super with a key, or use a function key."), true
 	case last == "language" && len(path) <= 2:
-		return s.loc.T("Language of the dashboard. Translation is in progress: text not yet translated stays English, and Follow the system shows English until a language is complete."), true
+		return s.loc.T("Language of the dashboard. Follow the system uses the language of this computer's locale when Mjolnir is translated into it, and English otherwise."), true
 	case last == "theme":
 		return s.loc.T("Auto matches the terminal's background. Terminal Dark and Light use its own colors. Applies after saving."), true
 	case last == "profiles":

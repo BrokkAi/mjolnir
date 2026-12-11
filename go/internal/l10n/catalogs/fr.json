@@ -2054,7 +2054,7 @@
     "Kimi Code subscription": "Abonnement Kimi Code",
     "LAST ACTIVE": "DERNIÈRE ACTIVITÉ",
     "Language": "Langue",
-    "Language of the dashboard. Translation is in progress: text not yet translated stays English, and Follow the system shows English until a language is complete.": "Langue du tableau de bord. La traduction est en cours : le texte pas encore traduit reste en anglais, et Suivre le système affiche l'anglais tant qu'une langue n'est pas complète.",
+    "Language of the dashboard. Follow the system uses the language of this computer's locale when Mjolnir is translated into it, and English otherwise.": "Langue du tableau de bord. Suivre le système utilise la langue des paramètres régionaux de cet ordinateur lorsque Mjolnir y est traduit, et l'anglais sinon.",
     "Last completed probe failed: %s": "La dernière sonde terminée a échoué : %s",
     "Last-Event-ID must be an unsigned integer": "Last-Event-ID doit être un entier non signé",
     "Launch %s": "Lancement %s",
