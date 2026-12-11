@@ -1,4 +1,4 @@
-liveness: cd /d "%USERPROFILE%" && if exist ".local\share\hel\workers\contract\hel.exe" (".local\share\hel\workers\contract\hel.exe" "worker" "liveness" "--root" ".local\share\hel\workers\contract") else (exit /b 1)
+liveness: cd /d "%USERPROFILE%" && if exist ".local\share\hel\workers\contract\hel.exe" (".local\share\hel\workers\contract\hel.exe" "worker" "liveness" "--root" ".local\share\hel\workers\contract") else (echo dead)
 holder: cd /d "%USERPROFILE%" && if exist ".local\share\hel\workers\contract\hel.exe" (".local\share\hel\workers\contract\hel.exe" "worker" "holder" "--root" ".local\share\hel\workers\contract") else (exit /b 0)
 stop: cd /d "%USERPROFILE%" && if exist ".local\share\hel\workers\contract\hel.exe" (".local\share\hel\workers\contract\hel.exe" "worker" "stop" "--root" ".local\share\hel\workers\contract") else (exit /b 0)
 stop --kill: cd /d "%USERPROFILE%" && if exist ".local\share\hel\workers\contract\hel.exe" (".local\share\hel\workers\contract\hel.exe" "worker" "stop" "--kill" "--root" ".local\share\hel\workers\contract") else (exit /b 0)

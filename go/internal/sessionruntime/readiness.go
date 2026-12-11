@@ -576,12 +576,11 @@ type startingWorkerProbe[Relay any] interface {
 // startingWorkerConnection is a startingWorkerProbe made of a connect function
 // and the target the worker runs on.
 type startingWorkerConnection[Relay any] struct {
-	connect       func(ctx context.Context, spec core.CommandSpec, sessionID string) (Relay, error)
-	spec          *core.CommandSpec
-	sessionID     string
-	locator       *core.TargetsTargetLocator
-	workerRoot    string
-	windowsRunner *workerstaging.WindowsStoreRunner
+	connect    func(ctx context.Context, spec core.CommandSpec, sessionID string) (Relay, error)
+	spec       *core.CommandSpec
+	sessionID  string
+	locator    *core.TargetsTargetLocator
+	workerRoot string
 }
 
 func (c *startingWorkerConnection[Relay]) connectAttempt(ctx context.Context) (Relay, error) {
@@ -595,22 +594,7 @@ func (c *startingWorkerConnection[Relay]) inspect(ctx context.Context, cancelled
 	// its own node routing and no lifecycle stage, so only the daemon's
 	// per-command log line is lost.
 	executor := core.NewCancellableProcessExecutor(cancelled)
-	var probe *workerstaging.WorkerProbe
-	var err error
-	if workerstaging.WindowsHost(c.locator) != nil {
-		if c.windowsRunner == nil {
-			var source string
-			source, err = workerstaging.WindowsWorkerSourceIfAvailable(executor, c.locator)
-			if err == nil {
-				c.windowsRunner, err = workerstaging.NewWindowsStoreRunnerReadOnly(executor, c.locator, source)
-			}
-		}
-		if err == nil {
-			probe, err = workerstaging.ProbeWindowsWorker(c.windowsRunner, c.workerRoot)
-		}
-	} else {
-		probe, err = workerstaging.ProbeWorker(executor, c.locator, c.sessionID, c.workerRoot)
-	}
+	probe, err := workerstaging.ProbeWorker(executor, c.locator, c.sessionID, c.workerRoot)
 	if err != nil {
 		return workerstaging.WorkerProbe{}, err
 	}
@@ -988,6 +972,9 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 			if inspected.err == nil {
 				found := inspected.found
 				probeError = nil
+				if found.EvidenceError != "" {
+					probeError = fmt.Errorf("worker records unavailable: %s", found.EvidenceError)
+				}
 				began := probeBegan
 				lastProbeBegan = &began
 				accepting = accepting || found.Accepting()

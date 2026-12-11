@@ -42,15 +42,6 @@ func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
 	})
 }
 
-func TestWindowsWorkerUnknownRetainsRecords(t *testing.T) {
-	out := core.CommandOutput{Stdout: []byte(`{"startup":{"step":"boot"},"exit":{"reason":"previous"},"pids":[],"holder":"unknown","holder_error":"access denied"}`)}
-	probe, err := parseWorkerProbe(&out)
-	var unknown *WorkerHolderUnknown
-	if !errors.As(err, &unknown) || probe == nil || probe.Startup == nil || probe.Exit == nil || !probe.Alive() {
-		t.Fatalf("probe=%+v err=%v", probe, err)
-	}
-}
-
 func TestWindowsStoreRunnerPreservesOutput(t *testing.T) {
 	output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
 		return core.CommandOutput{Status: 1, Stdout: []byte("raw\x00bytes"), Stderr: []byte("hel-run-start\ndetail\nhel-run-exit: 1\n")}, nil
@@ -81,5 +72,52 @@ func TestWindowsReadOnlyRunnerDoesNotPublishMissingBuild(t *testing.T) {
 	_, err = runner.Run([]string{"windows-probe", "--root", "root", "--mode", "liveness"})
 	if err == nil || !strings.Contains(err.Error(), "unavailable") || calls != 1 {
 		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+}
+
+func TestWindowsProbeUsesInstalledHolderForDecision(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	for _, tc := range []struct {
+		name             string
+		status           int
+		output           string
+		alive, wantError bool
+	}{
+		{"held", 0, "123\n", true, false}, {"absent", 0, "", false, false}, {"unloadable", 1, "", false, true}, {"invalid", 0, "not a pid", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if command.Purpose == "probe worker holder" {
+					return core.CommandOutput{Status: tc.status, Stdout: []byte(tc.output)}, nil
+				}
+				// The independent host-store evidence is absent. It cannot change the
+				// installed worker's holder decision.
+				return core.CommandOutput{Status: 1, Stderr: []byte("evidence unavailable")}, nil
+			}}
+			probe, err := ProbeWorker(executor, locator, "session", `worker`)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("probe=%+v err=%v", probe, err)
+			}
+			if err == nil && (probe.Alive() != tc.alive || probe.EvidenceError == "") {
+				t.Fatalf("probe=%+v", probe)
+			}
+		})
+	}
+}
+
+func TestWindowsLivenessRejectsFailedOrInvalidControl(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	for _, tc := range []struct {
+		status    int
+		output    string
+		wantError bool
+	}{{0, "dead\n", false}, {0, "starting\n", false}, {1, "dead\n", true}, {0, "", true}, {0, "unrecognized\n", true}} {
+		executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{Status: tc.status, Stdout: []byte(tc.output)}, nil
+		}}
+		_, err := ProbeWorkerLiveness(executor, locator, "session", "root")
+		if (err != nil) != tc.wantError {
+			t.Fatalf("status=%d output=%q err=%v", tc.status, tc.output, err)
+		}
 	}
 }

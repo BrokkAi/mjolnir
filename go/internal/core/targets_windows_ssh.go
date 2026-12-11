@@ -390,16 +390,16 @@ func SSHWindowsDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args [
 }
 
 // SSHWindowsOptionalDirectCommandInHome runs args only when its program exists.
-// Missing liveness is unknown; other missing controls succeed silently.
-func SSHWindowsOptionalDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args []string, missingIsError bool) CommandSpec {
+// A missing executable means no worker can have started from the root.
+func SSHWindowsOptionalDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args []string, missingDead bool) CommandSpec {
 	direct, err := WindowsDirectCommandLine(args)
 	var program string
 	if err == nil {
 		program, err = WindowsDirectCommandLine(args[:1])
 	}
 	absent := "exit /b 0"
-	if missingIsError {
-		absent = "exit /b 1"
+	if missingDead {
+		absent = "echo dead"
 	}
 	line := `cd /d "%USERPROFILE%" && if exist ` + program + " (" + direct + ") else (" + absent + ")"
 	if err == nil && utf8.RuneCountInString(line) > WindowsCmdMaxChars {

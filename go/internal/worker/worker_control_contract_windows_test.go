@@ -64,20 +64,33 @@ func TestWindowsOlderWorkerControl(t *testing.T) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	relay, err := DurableRelayOpen(root, session, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	relay.Shutdown()
 	config := filepath.Join(scratch, "launch.json")
-	body, err := json.Marshal(map[string]any{"run_mode": "checkpoint_only", "session_id": session, "harness": "codex", "bridge_command": "missing", "bridge_args": []string{}, "environment": map[string]string{"CODEX_HOME": filepath.Join(scratch, "profile")}, "target_environment": map[string]string{"MJ_INSTANCE": "win-upgrade-compat"}, "cwd": scratch, "execution_policy": "configured_approvals"})
+	body, err := json.Marshal(map[string]any{"run_mode": "harness", "session_id": session, "harness": "codex", "bridge_command": "cmd.exe", "bridge_args": []string{"/d", "/c", "ping -n 1000 127.0.0.1 >nul"}, "environment": map[string]string{"CODEX_HOME": filepath.Join(scratch, "profile")}, "target_environment": map[string]string{"MJ_INSTANCE": "win-upgrade-compat"}, "cwd": scratch, "execution_policy": "configured_approvals"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(config, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(old, "worker", "run", "--root", root, "--config", config)
+	rootExe := filepath.Join(root, "hel.exe")
+	if err := os.Link(old, rootExe); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(rootExe, "worker", "run", "--root", root, "--config", config)
+	diagnostic, err := os.Create(filepath.Join(scratch, "old-worker.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer diagnostic.Close()
+	cmd.Stdout, cmd.Stderr = diagnostic, diagnostic
+	defer func() {
+		if t.Failed() {
+			for _, path := range []string{filepath.Join(root, core.WorkerStartupFile), filepath.Join(root, core.WorkerExitFile), diagnostic.Name()} {
+				data, err := os.ReadFile(path)
+				t.Logf("%s: %s (%v)", path, data, err)
+			}
+		}
+	}()
 	cmd.Env = append(os.Environ(), "MJ_INSTANCE=win-upgrade-compat")
 	if err := core.SpawnChild(cmd); err != nil {
 		t.Fatal(err)
@@ -98,38 +111,16 @@ func TestWindowsOlderWorkerControl(t *testing.T) {
 	if got := strings.TrimSpace(string(output)); err != nil || (got != "starting" && got != "alive") {
 		t.Fatalf("liveness: %s %v", output, err)
 	}
-	probe := func(path string) struct {
-		Holder string   `json:"holder"`
-		Pids   []uint32 `json:"pids"`
-		Error  string   `json:"holder_error"`
-	} {
-		t.Helper()
-		output, err := exec.Command(current, "worker", "windows-probe", "--root", path, "--mode", "probe").Output()
-		if err != nil {
-			t.Fatalf("probe: %v", err)
-		}
-		var result struct {
-			Holder string   `json:"holder"`
-			Pids   []uint32 `json:"pids"`
-			Error  string   `json:"holder_error"`
-		}
-		if err := json.Unmarshal(output, &result); err != nil {
-			t.Fatalf("probe %q: %v", output, err)
-		}
-		return result
+	// The new executable reads evidence without modifying the old relay.
+	evidence, err := exec.Command(current, "worker", "windows-probe", "--root", root, "--mode", "probe").Output()
+	if err != nil {
+		t.Fatalf("read old worker evidence: %s %v", evidence, err)
 	}
-	observed := probe(root)
-	if observed.Holder != "held" || len(observed.Pids) != 1 || observed.Pids[0] != uint32(cmd.Process.Pid) {
-		t.Fatalf("old worker probe: %+v", observed)
+	var records struct {
+		Startup json.RawMessage `json:"startup"`
 	}
-	// The running image is outside root. A missing or unloadable root executable
-	// cannot change the lock owner reported by the daemon build.
-	if err := os.WriteFile(filepath.Join(root, "hel.exe"), []byte("invalid"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	observed = probe(root)
-	if observed.Holder != "held" || len(observed.Pids) != 1 || observed.Pids[0] != uint32(cmd.Process.Pid) {
-		t.Fatalf("invalid root image probe: %+v", observed)
+	if err := json.Unmarshal(evidence, &records); err != nil || len(records.Startup) == 0 || string(records.Startup) == "null" {
+		t.Fatalf("old worker evidence: %s %v", evidence, err)
 	}
 	output, err = exec.Command(current, "worker", "stop", "--root", root).CombinedOutput()
 	if err != nil {
@@ -137,10 +128,6 @@ func TestWindowsOlderWorkerControl(t *testing.T) {
 	}
 	if err := cmd.Wait(); err == nil {
 		t.Fatal("old worker unexpectedly exited successfully")
-	}
-	observed = probe(root)
-	if observed.Holder != "free" || len(observed.Pids) != 0 {
-		t.Fatalf("stopped probe: %+v", observed)
 	}
 	// Exit-only mode must not parse a damaged startup record.
 	if err := os.WriteFile(filepath.Join(root, core.WorkerStartupFile), []byte("bad"), 0600); err != nil {
@@ -160,11 +147,11 @@ func TestWindowsOlderWorkerControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Release()
-	observed = probe(unknownRoot)
-	if observed.Holder != "unknown" || observed.Error == "" {
-		t.Fatalf("unidentified lock probe: %+v", observed)
+	unknownOutput, unknownErr := exec.Command(current, "worker", "holder", "--root", unknownRoot).CombinedOutput()
+	if unknownErr == nil {
+		t.Fatalf("unidentified holder was accepted: %s", unknownOutput)
 	}
-	heldOutput, heldErr := exec.Command(current, "worker", "windows-probe", "--root", unknownRoot, "--mode", "liveness").Output()
+	heldOutput, heldErr := exec.Command(current, "worker", "liveness", "--root", unknownRoot).Output()
 	if heldErr != nil || strings.TrimSpace(string(heldOutput)) != "starting" {
 		t.Fatalf("unidentified holder liveness: %q %v", heldOutput, heldErr)
 	}

@@ -103,6 +103,10 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 		}
 	}
 	if err != nil {
+		if plan.WindowsProbeLocator != nil {
+			slog.Warn("Windows worker exit evidence unavailable", "host", host, "error", err.Error())
+			return nil, nil
+		}
 		return nil, fmt.Errorf("read the dead worker's exit record on %s: %w", host, err)
 	}
 	record, err := workerstaging.ReadWorkerExitRecord(output.Stdout)
@@ -230,11 +234,11 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				}
 			}
 			stop()
-			if err != nil {
-				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery probe: %w", err)
+			if cancelled := ctx.Err(); cancelled != nil {
+				return WorkerRecoveryOutcome{}, cancelled
 			}
-			if err := ctx.Err(); err != nil {
-				return WorkerRecoveryOutcome{}, err
+			if err != nil {
+				slog.Warn("Windows worker evidence preparation failed", "error", err.Error())
 			}
 		}
 		var attempt *core.RecoveryAttempt
@@ -331,7 +335,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	var outputs []core.CommandOutput
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		output, err = workerstaging.RunWindowsWorkerProbeWithSource(executor, plan.WindowsProbeLocator, plan.WindowsProbeSource, plan.WindowsProbeRoot, "liveness")
+		output, err = workerstaging.ProbeWorkerLiveness(executor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot)
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows liveness failed: %s", output.Stderr)
 		}

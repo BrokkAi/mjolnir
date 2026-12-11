@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -100,13 +101,25 @@ func stageControlWorker(caller core.CommandExecutor, locator *core.TargetsTarget
 	return nil
 }
 
-// ProbeWorkerLiveness probes worker liveness, staging the control worker if
-// the root needs it.
+// ProbeWorkerLiveness asks the installed control on Windows. POSIX may stage
+// a control worker if the root cannot serve the command.
 func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
-	if WindowsHost(locator) != nil {
-		return RunWindowsWorkerProbeOperation(executor, locator, workerRoot, "liveness")
-	}
 	command := WorkerLivenessCommand(locator, workerRoot).UnstagedCommand()
+	if WindowsHost(locator) != nil {
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return output, fmt.Errorf("worker liveness unavailable: %w", err)
+		}
+		if output.Status != 0 {
+			return output, fmt.Errorf("worker liveness exited %d: %s", output.Status, output.Stderr)
+		}
+		switch strings.TrimSpace(lossyText(output.Stdout)) {
+		case "alive", "starting", "dead":
+			return output, nil
+		default:
+			return output, fmt.Errorf("invalid worker liveness %q", output.Stdout)
+		}
+	}
 	return RunControlCommand(executor, locator, sessionID, &command)
 }
 
@@ -669,9 +682,10 @@ type WorkerProbe struct {
 	Exit *WorkerExitRecord `json:"exit"`
 	// Pids are the live worker processes for this root, the recorded one
 	// first.
-	Pids        []uint32 `json:"pids"`
-	Holder      string   `json:"holder,omitempty"`
-	HolderError string   `json:"holder_error,omitempty"`
+	Pids          []uint32 `json:"pids"`
+	Holder        string   `json:"holder,omitempty"`
+	HolderError   string   `json:"holder_error,omitempty"`
+	EvidenceError string   `json:"-"`
 }
 
 // UnmarshalJSON decodes as serde's derived Deserialize does: `pids` is
@@ -863,21 +877,21 @@ func (p *WorkerProbe) String() string {
 // error: the caller must not mistake it for a worker with nothing to
 // report.
 //
-// For decisions (the readiness wait). The probe reads the lock holder
-// through the control worker, so like every command that embeds it, it is a
-// targets.WorkerControlPlan and installs that worker first. A diagnosis that
-// only reports uses DiagnoseWorkerReadOnly.
+// Windows decisions come from the installed worker control; store records are
+// independent evidence. POSIX probes may stage a control worker.
 func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
 	if WindowsHost(locator) != nil {
-		source, err := WindowsWorkerSourceIfAvailable(executor, locator)
+		probe, err := windowsControlHolder(executor, locator, workerRoot)
 		if err != nil {
 			return nil, err
 		}
-		runner, err := NewWindowsStoreRunnerReadOnly(executor, locator, source)
-		if err != nil {
-			return nil, err
+		evidence, evidenceErr := windowsProbeEvidence(executor, locator, workerRoot)
+		if evidenceErr != nil {
+			probe.EvidenceError = evidenceErr.Error()
+		} else {
+			probe.Startup, probe.Exit = evidence.Startup, evidence.Exit
 		}
-		return ProbeWindowsWorker(runner, workerRoot)
+		return probe, nil
 	}
 	plan, err := targets.NewWorkerControlPlan("probe worker state",
 		[]targets.ControlCommand{workerProbeCommand(locator, workerRoot)}, locator, sessionID)
@@ -899,15 +913,16 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 // the root serves the probe, the diagnosis says so as its finding.
 func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (*WorkerProbe, error) {
 	if WindowsHost(locator) != nil {
-		source, err := WindowsWorkerSourceIfAvailable(executor, locator)
+		probe, err := windowsControlHolder(executor, locator, workerRoot)
 		if err != nil {
 			return nil, err
 		}
-		output, err := RunWindowsStoreReadOnly(executor, locator, source, []string{"windows-probe", "--root", workerRoot, "--mode", "probe"})
+		evidence, err := windowsProbeEvidence(executor, locator, workerRoot)
 		if err != nil {
 			return nil, err
 		}
-		return parseWorkerProbe(&output)
+		probe.Startup, probe.Exit = evidence.Startup, evidence.Exit
+		return probe, nil
 	}
 	command := workerProbeCommand(locator, workerRoot).UnstagedCommand()
 	output, err := executor.Execute(&command)
@@ -923,6 +938,50 @@ func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.Targets
 	return parseWorkerProbe(&output)
 }
 
+// windowsControlHolder uses the installed worker's frozen control contract.
+// An unavailable or failed command is unknown and cannot prove death.
+func windowsControlHolder(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (*WorkerProbe, error) {
+	command := targets.WorkerDaemonHolderScript(root).IntoLocatorCommand(core.SshTrafficClassControl, locator, "probe worker holder").UnstagedCommand()
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, fmt.Errorf("worker holder unavailable: %w", err)
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("worker holder exited %d: %s", output.Status, output.Stderr)
+	}
+	text := strings.TrimSpace(lossyText(output.Stdout))
+	probe := &WorkerProbe{Pids: []uint32{}, Holder: "free"}
+	if text != "" {
+		pid, err := strconv.ParseUint(text, 10, 32)
+		if err != nil || pid == 0 {
+			return nil, fmt.Errorf("invalid worker holder %q", text)
+		}
+		probe.Holder = "held"
+		probe.Pids = append(probe.Pids, uint32(pid))
+	}
+	return probe, nil
+}
+
+// windowsProbeEvidence reads records only; the store build cannot decide ownership.
+func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (*WorkerProbe, error) {
+	source, err := WindowsWorkerSourceIfAvailable(executor, locator)
+	if err != nil {
+		return nil, err
+	}
+	output, err := RunWindowsStoreReadOnly(executor, locator, source, []string{"windows-probe", "--root", root, "--mode", "probe"})
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("worker evidence exited %d: %s", output.Status, output.Stderr)
+	}
+	var evidence WorkerProbe
+	if err := json.Unmarshal(output.Stdout, &evidence); err != nil {
+		return nil, fmt.Errorf("decode worker evidence: %w", err)
+	}
+	return &evidence, nil
+}
+
 func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string) targets.ControlCommand {
 
 	return workerProbeScript(workerRoot).IntoCommand(func(script string) core.CommandSpec {
@@ -936,42 +995,7 @@ func parseWorkerProbe(output *core.CommandOutput) (*WorkerProbe, error) {
 	if err := json.Unmarshal(output.Stdout, &probe); err != nil {
 		return nil, fmt.Errorf("read the worker probe: %s: %w", strings.TrimSpace(lossyText(output.Stdout)), err)
 	}
-	if probe.Holder == "unknown" {
-		return &probe, &WorkerHolderUnknown{Probe: probe}
-	}
 	return &probe, nil
-}
-
-// WorkerHolderUnknown retains record evidence when ownership cannot be established.
-type WorkerHolderUnknown struct{ Probe WorkerProbe }
-
-func (e *WorkerHolderUnknown) Error() string {
-	return fmt.Sprintf("worker holder unknown: %s; startup=%v exit=%v", e.Probe.HolderError, e.Probe.Startup, e.Probe.Exit)
-}
-
-// ProbeWindowsWorker queries a reusable host-store runner.
-func ProbeWindowsWorker(runner *WindowsStoreRunner, root string) (*WorkerProbe, error) {
-	output, err := runner.Run([]string{"windows-probe", "--root", root, "--mode", "probe"})
-	if err != nil {
-		return nil, err
-	}
-	if output.Status != 0 {
-		return nil, fmt.Errorf("worker probe failed: %s", output.Stderr)
-	}
-	probe, err := parseWorkerProbe(&output)
-	if err != nil {
-		return probe, err
-	}
-	if probe.Holder != "held" && probe.Holder != "free" {
-		return nil, fmt.Errorf("invalid worker holder state %q", probe.Holder)
-	}
-	if probe.Holder == "held" && len(probe.Pids) == 0 {
-		return nil, errors.New("held worker has no identified pid")
-	}
-	if probe.Holder == "free" && len(probe.Pids) != 0 {
-		return nil, errors.New("free worker has pids")
-	}
-	return probe, nil
 }
 
 // workerProbeScript is the shell half of ProbeWorker and

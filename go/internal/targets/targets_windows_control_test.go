@@ -22,7 +22,7 @@ func TestWindowsMissingWorkerControlIsAlreadyStopped(t *testing.T) {
 		want   string
 	}{
 		{"stop", StopWorkerDaemonScript(root), ""}, {"kill", KillWorkerDaemonScript(root), ""},
-		{"holder", WorkerDaemonHolderScript(root), ""},
+		{"holder", WorkerDaemonHolderScript(root), ""}, {"liveness", WorkerDaemonLivenessScript(root), "dead"},
 	} {
 		command := item.script.IntoLocatorCommand(core.SshTrafficClassControl, locator, "control").UnstagedCommand()
 		line := command.Args[len(command.Args)-1]
@@ -31,6 +31,21 @@ func TestWindowsMissingWorkerControlIsAlreadyStopped(t *testing.T) {
 		output, err := cmd.CombinedOutput()
 		if err != nil || strings.TrimSpace(string(output)) != item.want {
 			t.Errorf("%s: %q %v", item.name, output, err)
+		}
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "hel.exe"), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, script := range []ControlScript{WorkerDaemonHolderScript(root), WorkerDaemonLivenessScript(root)} {
+		command := script.IntoLocatorCommand(core.SshTrafficClassControl, locator, "control").UnstagedCommand()
+		line := command.Args[len(command.Args)-1]
+		cmd := exec.Command("cmd.exe")
+		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: "cmd.exe /d /c " + line}
+		if output, err := cmd.CombinedOutput(); err == nil {
+			t.Fatalf("invalid worker was accepted: %s", output)
 		}
 	}
 }

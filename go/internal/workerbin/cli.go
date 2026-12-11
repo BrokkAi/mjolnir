@@ -657,7 +657,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("liveness", "Print `alive`, `starting` or `dead` for the worker that owns a root, decided by the lock on its `worker.lock`", true,
 			func(flags *pflag.FlagSet) { path(flags, &liveness.root, "root", "") },
 			func() workerCommand { return liveness }),
-		leaf("windows-probe", "Read Windows worker records and ownership", true,
+		leaf("windows-probe", "Read Windows worker records", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &windowsProbe.root, "root", "")
 				text(flags, &windowsProbe.mode, "mode", "")

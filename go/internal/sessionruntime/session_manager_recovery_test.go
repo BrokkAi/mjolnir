@@ -510,8 +510,10 @@ func TestWindowsRecoveryUploadDoesNotHoldAdmission(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	result := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	go func() {
-		_, err := recoverWorkerForSession(context.Background(), gate, plan, false, &session, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		_, err := recoverWorkerForSession(ctx, gate, plan, false, &session, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 			return blockedWindowsRecoveryUpload{executor, started, release}
 		})
 		result <- err
@@ -529,8 +531,37 @@ func TestWindowsRecoveryUploadDoesNotHoldAdmission(t *testing.T) {
 		t.Fatalf("upload held recovery admission: %+v", refusal)
 	}
 	attempt.Release()
+	cancel()
 	unblock()
-	if err := <-result; err == nil || !strings.Contains(err.Error(), "test upload stopped") {
+	if err := <-result; err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("upload result: %v", err)
+	}
+}
+
+type missingWindowsEvidenceExecutor struct {
+	core.ProcessExecutor
+	restarted bool
+}
+
+func (e *missingWindowsEvidenceExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "probe Mjolnir worker daemon liveness":
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	case "detect target platform":
+		return core.CommandOutput{}, errors.New("host store evidence unavailable")
+	case "restart test worker":
+		e.restarted = true
+		return core.CommandOutput{}, nil
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
+	}
+}
+func TestWindowsRecoveryDecisionDoesNotRequireHostStoreEvidence(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("test", nil).WithPurpose("restart test worker"))}
+	executor := &missingWindowsEvidenceExecutor{}
+	outcome, err := RecoverWorkerControlled(context.Background(), plan, false, nil, executor)
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !executor.restarted {
+		t.Fatalf("outcome=%+v restarted=%v err=%v", outcome, executor.restarted, err)
 	}
 }
