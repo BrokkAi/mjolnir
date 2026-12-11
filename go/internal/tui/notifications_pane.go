@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -1465,6 +1466,26 @@ func (d *DashboardState) HandleNotificationFormEvent(
 	}
 	if !active.HasElicitation() {
 		return none, false
+	}
+	if mouseEvent, isMouse := event.(tea.MouseMsg); isMouse && !d.priorityScrollUnseen() && !d.notificationPresentationChanged() {
+		position := mouseEvent.Mouse()
+		_, press := mouseEvent.(tea.MouseClickMsg)
+		_, release := mouseEvent.(tea.MouseReleaseMsg)
+		outside := d.notifications.formArea == nil || !rectContains(*d.notifications.formArea, position.X, position.Y)
+		if outside && (press || release) && position.Button == tea.MouseLeft {
+			entries := d.notificationEntries()
+			if len(entries) > 0 {
+				for _, gesture := range d.notifications.controls {
+					if !entries[0].matches(&gesture.identity) {
+						continue
+					}
+					area, exists := d.surfaceForm.ControlArea(gesture.control())
+					if exists && rectContains(area, position.X, position.Y) && active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
+						return chat.EventResultHandled[chat.ChatEventOutcome](), true
+					}
+				}
+			}
+		}
 	}
 	var routed bool
 	if surface, captured := active.ElicitationPointerSurface(); mouse && captured {

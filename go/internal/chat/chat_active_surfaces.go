@@ -5,6 +5,7 @@ package chat
 import (
 	"log/slog"
 	"slices"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -70,6 +71,15 @@ func (c *ActiveChat) ElicitationHandlesWheelIn(surface ElicitationSurface, wheel
 
 func (c *ActiveChat) ElicitationComponentHandlesMouseIn(surface ElicitationSurface, mouse tea.Mouse) bool {
 	return c.elicitation != nil && c.elicitation.componentHandlesMouseIn(surface, mouse.X, mouse.Y)
+}
+
+// AbsorbsElicitationCardClick keeps a nearby click burst with the
+// notification form that owned the original option click.
+func (c *ActiveChat) AbsorbsElicitationCardClick(x, y int, now time.Time) bool {
+	if c.elicitation == nil {
+		return false
+	}
+	return c.elicitation.viewFor(ElicitationSurfaceNotification).absorbsNearbyAction(x, y, now)
 }
 
 // CancelElicitationPointerIn releases a presentation that navigation stopped

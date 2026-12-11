@@ -652,6 +652,18 @@ type optionClick struct {
 	at     time.Time
 }
 
+// absorbsNearbyAction extends the guarded burst when reflow places an action
+// under or beside the option's last click.
+func (v *elicitationView) absorbsNearbyAction(x, y int, now time.Time) bool {
+	first := v.lastOptionClick
+	if first == nil || now.Sub(first.at) > DoubleClickInterval ||
+		max(x-first.column, first.column-x) > 1 || max(y-first.row, first.row-y) > 1 {
+		return false
+	}
+	first.at = now
+	return true
+}
+
 func (v *elicitationView) viewport(page elicitationPage) elicitationViewport {
 	// An inactive presentation can still describe the previous page. Its
 	// geometry would be reset on selection; its saved viewport must follow
@@ -1164,8 +1176,7 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 				return nil
 			}
 			if action, ok := result.Action.(InteractionActivate[elicitationControl]); ok && action.ID.kind != elicitationControlKindField &&
-				max(event.X-first.column, first.column-event.X) <= 1 && max(event.Y-first.row, first.row-event.Y) <= 1 {
-				first.at = now
+				d.view.absorbsNearbyAction(event.X, event.Y, now) {
 				return nil
 			}
 		}

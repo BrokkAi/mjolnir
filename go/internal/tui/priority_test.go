@@ -941,6 +941,70 @@ func TestPriorityDecisionsDrawsAnInlinePermissionWithoutAnInnerFrame(t *testing.
 	}
 }
 
+func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	request := question("session-1")
+	preview := strings.Repeat("preview content ", 18)
+	request.Fields[0].Required = true
+	request.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "first", Title: "First", Preview: &preview}, {Value: "second", Title: "Second"}}}
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "session-1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("session-1", request)
+	chats := map[string]*chat.ActiveChat{"session-1": active}
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("form is not shown")
+	}
+	form := *dashboard.notifications.formArea
+	label := point(lines[form.Min.Y:form.Max.Y], "Second")
+	openArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "session-1"})
+	if !ok {
+		t.Fatal("no Go to Session button")
+	}
+	clickAt := uv.Pos(openArea.Min.X+1, form.Min.Y+label.Y)
+	route := func(kind tea.MouseMsg, at uv.Position) {
+		event := mouseAt(kind, at)
+		if _, routed := dashboard.HandleNotificationFormEvent(chats, event); !routed {
+			if _, skipped := dashboard.HandleMouse(event).(DashboardActionNotificationSkip); skipped {
+				t.Fatal("nearby click skipped the unanswered request")
+			}
+		}
+	}
+	route(leftButtonDown, clickAt)
+	route(leftButtonUp, clickAt)
+	lines = terminal.drawCombined(dashboard, chats)
+	openArea, ok = dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "session-1"})
+	if !ok {
+		t.Fatal("no Go to Session button after reflow")
+	}
+	target := uv.Pos(openArea.Min.X+1, openArea.Min.Y)
+	if target != clickAt {
+		t.Fatalf("button did not move beside click %v -> %v:\n%s", clickAt, target, strings.Join(lines, "\n"))
+	}
+	if !anyLineContains(lines, "›  2  Second") {
+		t.Fatalf("the option was not picked:\n%s", strings.Join(lines, "\n"))
+	}
+	for range 2 {
+		route(leftButtonDown, target)
+		route(leftButtonUp, target)
+		terminal.drawCombined(dashboard, chats)
+	}
+	if !dashboard.ViewingPriority() || !active.HasElicitation() {
+		t.Fatal("nearby clicks left the pending card")
+	}
+	noAnswer(t, answers)
+	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	route(leftButtonDown, target)
+	route(leftButtonUp, target)
+	if dashboard.ViewingPriority() {
+		t.Fatal("later Go to Session click did not open the session")
+	}
+}
+
 func TestDecisionsFormFallsBackBelowItsMinimumAndKeepsDraft(t *testing.T) {
 	dashboard := priorityDashboard()
 	request := question("q1")
