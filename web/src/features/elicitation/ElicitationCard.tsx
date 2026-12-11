@@ -8,7 +8,7 @@ import { ActionCardBadge, ActionCardShell } from '../../components/ActionCard';
 // saved for the next mount.
 
 import { Check, ChevronLeft, ChevronRight, ChevronUp, Eye } from 'lucide-react';
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { ElicitationRequest, ElicitationResponse, ViewerSession } from '../../api/types';
 import { t, tf, tn } from '../../l10n';
@@ -61,7 +61,7 @@ function initialDraft(sessionId: string, request: ElicitationRequest) {
   const questions = buildQuestions(request);
   const maxStep = Math.max(0, questions.length - 1);
   const step = Math.min(Math.max(0, stored?.step ?? 0), maxStep);
-  return { values: mergeDraftValues(request, stored?.values), step };
+  return { values: mergeDraftValues(request, stored?.values, { explicit: stored?.explicit === true }), step };
 }
 
 function actionErrorText(error: unknown): string {
@@ -83,6 +83,7 @@ export function ElicitationCard({
   const submissionKey = elicitationSubmissionKey(session.id, request.id);
   const submission = useUiStore(state => state.elicitationSubmissions[submissionKey]);
   const titleId = useId();
+  const dialogRef = useRef<HTMLElement>(null);
   const [draft, setDraft] = useState(() => initialDraft(session.id, request));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [actionError, setActionError] = useState<string | null>(null);
@@ -104,8 +105,13 @@ export function ElicitationCard({
   useEffect(() => {
     if (sent) return;
     const secretFieldIds = new Set(request.fields.filter(field => field.secret).map(field => field.id));
-    saveElicitationDraft(session.id, request.id, draft, secretFieldIds);
+    saveElicitationDraft(session.id, request.id, { ...draft, explicit: true }, secretFieldIds);
   }, [draft, request.fields, request.id, session.id, sent]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (variant === 'modal' && dialog && !dialog.contains(document.activeElement)) dialog.focus();
+  }, [variant]);
 
   const setValue = (fieldId: string, value: string | boolean | string[] | undefined) => {
     setDraft(state => ({
@@ -253,6 +259,7 @@ export function ElicitationCard({
     <div className="min-w-0 space-y-3" data-testid="elicitation-question">
       <ElicitationFieldControl
         field={current.field}
+        autoFocus={variant === 'modal'}
         value={draft.values[current.field.id]}
         onChange={value => setValue(current.field.id, value)}
         error={errors[current.field.id]}
@@ -398,12 +405,15 @@ export function ElicitationCard({
         className="absolute inset-0 bg-black/60"
       />
       <section
+        ref={dialogRef}
+        tabIndex={-1}
+        onKeyDown={handleKeyDown}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         className="relative flex h-[92dvh] max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-line bg-surface shadow-2xl sm:h-auto sm:max-h-[90dvh] sm:w-[min(720px,94vw)] sm:rounded-2xl"
       >
-        <div onKeyDown={handleKeyDown} className="flex min-h-0 flex-1 flex-col">{header}{body}{footer}</div>
+        <div className="flex min-h-0 flex-1 flex-col">{header}{body}{footer}</div>
       </section>
     </div>,
     document.body,

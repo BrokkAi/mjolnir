@@ -10,6 +10,7 @@ import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { liveRow, mockFetch } from '../../../test-utils';
 import { ElicitationHost } from '../ElicitationHost';
+import { clearAllElicitationDrafts, elicitationDraftKey } from '../elicitationDrafts';
 
 const originalMatchMedia = window.matchMedia;
 
@@ -571,5 +572,74 @@ describe('request queue', () => {
     expect(screen.getByRole('radio', { name: /Alpha/ })).toBeChecked();
     fireEvent.keyDown(screen.getByRole('radio', { name: /Alpha/ }), { key: 'Enter', ctrlKey: true });
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+  });
+});
+
+describe('permission draft safety and modal focus', () => {
+  const field: ElicitationField = { id: 'choice', title: 'Permission', kind: 'single_select', required: true, default: 'allow_once', options: [{ value: 'allow_once', title: 'Allow once' }, { value: 'deny', title: 'Deny' }] };
+  const permission = request([field], { id: 'perm', tool_permission: { skip: true } });
+  const reloadDraft = () => {
+    const key = elicitationDraftKey('s1', 'perm');
+    const saved = sessionStorage.getItem(key) as string;
+    clearAllElicitationDrafts();
+    sessionStorage.setItem(key, saved);
+  };
+
+  it('ignores legacy permission selections but retains deliberate choices after reopening and reload', () => {
+    mockFetch({});
+    sessionStorage.setItem(elicitationDraftKey('s1', 'perm'), JSON.stringify({ values: { choice: 'allow_once' }, step: 0 }));
+    const view = render(<ElicitationHost session={sessionFor(permission)} />);
+    expect(screen.getByRole('radio', { name: /Allow once/ })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Confirm selection' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('radio', { name: /Allow once/ }));
+    expect(JSON.parse(sessionStorage.getItem(elicitationDraftKey('s1', 'perm')) as string)).toMatchObject({ explicit: true, values: { choice: 'allow_once' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+    expect(screen.getByRole('radio', { name: /Allow once/ })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Peek transcript' }));
+    expect(screen.getByRole('radio', { name: /Allow once/ })).toBeChecked();
+    view.unmount();
+    reloadDraft();
+    render(<ElicitationHost session={sessionFor(permission)} />);
+    expect(screen.getByRole('radio', { name: /Allow once/ })).toBeChecked();
+  });
+
+  it('retains a legacy non-permission question draft', () => {
+    mockFetch({});
+    sessionStorage.setItem(elicitationDraftKey('s1', 'question'), JSON.stringify({ values: { choice: 'deny' }, step: 0 }));
+    render(<ElicitationHost session={sessionFor(request([field], { id: 'question' }))} />);
+    expect(screen.getByRole('radio', { name: /Deny/ })).toBeChecked();
+  });
+
+  it('focuses the selected radio in a modal and immediately accepts keyboard input', async () => {
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    render(<ElicitationHost session={sessionFor(request([field]))} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+    const first = screen.getByRole('radio', { name: /Allow once/ });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first, { key: '2', metaKey: true });
+    expect(screen.getByRole('radio', { name: /Deny/ })).toBeChecked();
+    fireEvent.keyDown(first, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+    expect(actionCalls(fetchMock.calls)[0]).toMatchObject({ response: { action: 'accept', content: { choice: 'deny' } } });
+  });
+
+  it('focuses an unchecked permission option and accepts keyboard selection and confirmation', async () => {
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    render(<ElicitationHost session={sessionFor(permission)} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+    const first = screen.getByRole('radio', { name: /Allow once/ });
+    expect(first).toHaveFocus();
+    expect(first).not.toBeChecked();
+    fireEvent.keyDown(first, { key: '1', ctrlKey: true });
+    expect(first).toBeChecked();
+    fireEvent.keyDown(first, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+  });
+
+  it('focuses the dialog when there are no fields', () => {
+    mockFetch({});
+    render(<ElicitationHost session={sessionFor(request([]))} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+    expect(screen.getByRole('dialog')).toHaveFocus();
   });
 });

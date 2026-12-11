@@ -113,12 +113,13 @@ export function initialValues(request: ElicitationRequest): DraftValues {
 export function mergeDraftValues(
   request: ElicitationRequest,
   stored: DraftValues | undefined,
+  options?: { explicit?: boolean },
 ): DraftValues {
   const values = initialValues(request);
   if (!stored) return values;
   const known = new Set<string>();
   for (const question of buildQuestions(request)) {
-    known.add(question.field.id);
+    if (!(request.tool_permission != null && !options?.explicit && question.field.kind === 'single_select')) known.add(question.field.id);
     if (question.companion) known.add(question.companion.id);
   }
   for (const [id, value] of Object.entries(stored)) {

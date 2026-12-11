@@ -264,6 +264,7 @@ function ChoiceControl({
   error,
   disabled,
   customChoiceTitle,
+  autoFocus,
 }: {
   field: Extract<ElicitationField, { kind: 'single_select' | 'multi_select' }>;
   value: DraftValue | undefined;
@@ -277,6 +278,7 @@ function ChoiceControl({
   const multiple = field.kind === 'multi_select';
   const selectedList = listValue(value);
   const selectedSingle = textValue(value);
+  const firstSelectedIndex = field.options.findIndex(option => selectedList.includes(option.value));
   const multiField = field.kind === 'multi_select' ? field : null;
   const minimum = multiField
     ? multiField.required
@@ -322,9 +324,9 @@ function ChoiceControl({
         {field.options.map((option, index) => {
           const selected = multiple ? selectedList.includes(option.value) : selectedSingle === option.value;
           const { title, recommended } = splitRecommended(option.title);
-          return <ActionCardOption key={option.value} index={index} label={title || option.value} recommended={recommended} description={option.description} markdownDescription preview={option.preview} selected={selected} multiple={multiple} radioName={multiple ? undefined : id} disabled={disabled} onSelect={() => toggle(option.value)} />;
+          return <ActionCardOption key={option.value} index={index} label={title || option.value} recommended={recommended} description={option.description} markdownDescription preview={option.preview} selected={selected} multiple={multiple} radioName={multiple ? undefined : id} autoFocus={autoFocus && (multiple ? (firstSelectedIndex >= 0 ? index === firstSelectedIndex : index === 0) : (selectedSingle ? selected : index === 0))} disabled={disabled} onSelect={() => toggle(option.value)} />;
         })}
-        {showCustomChoice && <ActionCardOption index={field.options.length} label={customChoiceTitle || t('Other / Custom answer')} selected={selectedSingle === FREE_TEXT_CHOICE} radioName={id} disabled={disabled} onSelect={() => onChange(FREE_TEXT_CHOICE)} />}
+        {showCustomChoice && <ActionCardOption index={field.options.length} label={customChoiceTitle || t('Other / Custom answer')} selected={selectedSingle === FREE_TEXT_CHOICE} radioName={id} autoFocus={autoFocus && selectedSingle === FREE_TEXT_CHOICE} disabled={disabled} onSelect={() => onChange(FREE_TEXT_CHOICE)} />}
 
       </div>
       <FieldError id={`${id}-error`} message={error} />
