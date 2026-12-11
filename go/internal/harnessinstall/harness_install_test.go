@@ -280,6 +280,11 @@ func harnessTestFakeNodeArchive(t *testing.T, root string, filler int) (string, 
 				t.Fatal(err)
 			}
 		}
+		for index := range filler {
+			if _, err := z.Create(fmt.Sprintf("%s/lib/filler/%d", folder, index)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := z.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -2940,6 +2945,45 @@ func TestWindowsRepairMissingManagedNode(t *testing.T) {
 	defer repaired.Release()
 	if _, err := os.Stat(filepath.Join(repaired.Path(), "node.exe")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWindowsMissingLeaseRepublishesPartialNode(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows publication semantics")
+	}
+	temp := t.TempDir()
+	archive, metadata := harnessTestFakeNodeArchive(t, temp, 1)
+	_, environment := harnessTestFakeNodeServer(t, archive, temp)
+	root := filepath.Join(temp, "node")
+	first, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := first.Path()
+	first.Release()
+	for _, name := range []string{core.LeaseFile, "lib/filler/0"} {
+		if err := os.Remove(filepath.Join(install, filepath.FromSlash(name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := filepath.Join(install, "partial-marker")
+	if err := os.WriteFile(stale, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repaired.Release()
+	if _, err := os.Stat(filepath.Join(install, "lib", "filler", "0")); err != nil {
+		t.Fatalf("fresh install did not restore archive file: %v", err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("partial tree survived publication: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(install, core.LeaseFile)); err != nil {
+		t.Fatalf("fresh install missing lease: %v", err)
 	}
 }
 

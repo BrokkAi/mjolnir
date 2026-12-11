@@ -775,7 +775,7 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 	}()
 	selected := core.Pin(harness)
 	install := core.ManagedHarnessInstallDir(root, harness)
-	cachedComplete, err := completeInstall(install, harness, selected)
+	cachedComplete, err := completePublishedInstall(install, harness, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -805,7 +805,7 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 		return nil, err
 	}
 
-	complete, err := completeInstall(install, harness, selected)
+	complete, err := completePublishedInstall(install, harness, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -825,7 +825,9 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 			if err != nil {
 				return nil, err
 			}
-			defer oldLease.Drop()
+			if oldLease != nil {
+				defer oldLease.Drop()
+			}
 		}
 		if err := installInto(ctx, harnessRoot, install, harness, selected, environment, managedNode); err != nil {
 			return nil, err
@@ -836,7 +838,7 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 	}
 
 	leasePath := filepath.Join(install, core.LeaseFile)
-	leaseFile, err := openLock(leasePath)
+	leaseFile, err := openPublishedLease(leasePath)
 	if err != nil {
 		return nil, err
 	}
@@ -967,7 +969,13 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 // repairLocked takes the exclusive lease of the unusable installation at
 // install and sets it aside; busy explains a lease another process holds.
 func repairLocked(install, parent, what string, busy func() error, lockFailure string) (*core.FileLock, error) {
-	leaseFile, err := openLock(filepath.Join(install, core.LeaseFile))
+	leaseFile, err := openPublishedLease(filepath.Join(install, core.LeaseFile))
+	if runtime.GOOS == "windows" && errors.Is(err, fs.ErrNotExist) {
+		if err := core.RemoveDirAllChecked(install); err != nil {
+			return nil, fmt.Errorf("remove unpublished %s %s: %w", what, install, err)
+		}
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1163,7 +1171,7 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	if _, err := os.Lstat(finalPath); err == nil {
 		outcome, err := core.RemoveDirAll(staging)
 		warnLeftoverTree(staging, "losing harness staging", outcome, err)
-		complete, err := completeInstall(finalPath, harness, selected)
+		complete, err := completePublishedInstall(finalPath, harness, selected)
 		if err != nil {
 			return err
 		}
@@ -2014,7 +2022,7 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 		return nil, cacheErr
 	}
 	if hasBaked {
-		cached, err := managedNodeHealth(ctx, filepath.Join(root, filepath.Base(baked)), environment, minimumVersion)
+		cached, err := managedNodePublishedHealth(ctx, filepath.Join(root, filepath.Base(baked)), environment, minimumVersion)
 		if err != nil {
 			return nil, err
 		}
@@ -2068,7 +2076,7 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 		return nil, err
 	}
 
-	cached, err := managedNodeHealth(ctx, install, environment, minimumVersion)
+	cached, err := managedNodePublishedHealth(ctx, install, environment, minimumVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -2097,14 +2105,16 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 			if err != nil {
 				return nil, err
 			}
-			defer oldLease.Drop()
+			if oldLease != nil {
+				defer oldLease.Drop()
+			}
 		}
 		if err := publishManagedNode(ctx, root, install, folder, artifact, environment, minimumVersion); err != nil {
 			return nil, err
 		}
 	}
 	leasePath := filepath.Join(install, core.LeaseFile)
-	leaseFile, err := openLock(leasePath)
+	leaseFile, err := openPublishedLease(leasePath)
 	if err != nil {
 		return nil, err
 	}
@@ -2172,7 +2182,7 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 		return nil
 	}
 	if _, err := os.Lstat(install); err == nil {
-		health, err := managedNodeHealth(ctx, install, environment, minimumVersion)
+		health, err := managedNodePublishedHealth(ctx, install, environment, minimumVersion)
 		if err != nil {
 			return err
 		}
@@ -2204,7 +2214,12 @@ func gcLeasedDirectories(root, keep, what string) error {
 			continue
 		}
 		path := filepath.Join(root, name)
-		leaseFile, err := openLock(filepath.Join(path, core.LeaseFile))
+		leaseFile, err := openPublishedLease(filepath.Join(path, core.LeaseFile))
+		if runtime.GOOS == "windows" && errors.Is(err, fs.ErrNotExist) {
+			outcome, removeErr := core.RemoveDirAll(path)
+			warnLeftoverTree(path, "unpublished "+what, outcome, removeErr)
+			continue
+		}
 		if err != nil {
 			slog.Warn("could not inspect obsolete "+what, "error", err, "path", path)
 			continue
@@ -2340,6 +2355,19 @@ func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[stri
 		}
 	}
 	return true
+}
+
+func managedNodePublishedHealth(ctx context.Context, install string, environment map[string]string, minimumVersion string) (ManagedNodeHealth, error) {
+	if runtime.GOOS == "windows" {
+		published, err := hasPublishedLease(install)
+		if err != nil {
+			return ManagedNodeHealth{}, err
+		}
+		if !published {
+			return ManagedNodeHealth{Kind: ManagedNodeHealthMissing}, nil
+		}
+	}
+	return managedNodeHealth(ctx, install, environment, minimumVersion)
 }
 
 func managedNodeHealth(ctx context.Context, install string, environment map[string]string, minimumVersion string) (ManagedNodeHealth, error) {
@@ -2933,6 +2961,29 @@ func completeInstall(path string, harness core.HarnessKind, selected core.Harnes
 	return validateEntrypoint(path, selected, harness) == nil, nil
 }
 
+// On Windows the lease name is the publication marker. A failed deletion
+// leaves no marker, so a later resolver repairs instead of using partial files.
+func hasPublishedLease(install string) (bool, error) {
+	info, err := os.Stat(filepath.Join(install, core.LeaseFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular(), nil
+}
+
+func completePublishedInstall(path string, harness core.HarnessKind, selected core.HarnessPin) (bool, error) {
+	if runtime.GOOS == "windows" {
+		published, err := hasPublishedLease(path)
+		if err != nil || !published {
+			return false, err
+		}
+	}
+	return completeInstall(path, harness, selected)
+}
+
 func validateEntrypoint(path string, selected core.HarnessPin, harness core.HarnessKind) error {
 	entries := []string{selected.Entrypoint}
 	if selected.CLIEntrypoint != selected.Entrypoint {
@@ -2962,6 +3013,13 @@ func openLock(path string) (*os.File, error) {
 		return nil, fmt.Errorf("open managed harness lock %s: %w", path, err)
 	}
 	return file, nil
+}
+
+func openPublishedLease(path string) (*os.File, error) {
+	if runtime.GOOS == "windows" {
+		return harnessOpenExistingLock(path)
+	}
+	return openLock(path)
 }
 
 // collectObsoleteInstalls collects the obsolete installations in harnessRoot
