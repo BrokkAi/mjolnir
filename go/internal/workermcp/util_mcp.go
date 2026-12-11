@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 
@@ -81,9 +80,6 @@ func utilMCPServe(socket string, harness core.HarnessKind, githubSubscribe bool,
 }
 
 func utilMCPRequest(socket, tool string, arguments any) (*core.UtilMcpRpcResponse, error) {
-	if runtime.GOOS == "windows" {
-		return nil, errors.New("mj-util worker sockets require Unix")
-	}
 	// Web fetch has a 30s HTTP deadline; the GitHub subscription tools share
 	// the sub-agent worker/daemon reply budget (120s) so the worker's own
 	// deadline fires first. Local control calls answer immediately.
