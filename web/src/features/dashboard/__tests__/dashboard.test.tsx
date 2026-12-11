@@ -427,12 +427,33 @@ describe('Workspaces dashboard', () => {
     expect(screen.queryByText('Loading sessions…')).not.toBeInTheDocument();
     view.unmount();
 
+    let attempts = 0;
     mockFetch({
-      '/api/v1/sessions/p-missing/row': () => jsonResponse({ error: 'session not found' }, { status: 404 }),
-      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [], total: 0, has_more: false }),
+      '/api/v1/sessions/p-missing/row': () => {
+        attempts += 1;
+        if (attempts === 1) return jsonResponse({ error: 'session not found' }, { status: 404 });
+        return jsonResponse({
+          row: liveRow('p-missing', {
+            title: 'Recovered parent',
+            workspace_id: 'w1',
+            lifecycle: 'suspended',
+            subagent_session_ids: ['c2'],
+          }),
+        });
+      },
+      '/api/v1/viewer/sessions': () =>
+        jsonResponse({
+          sessions: [liveRow('c2', { title: 'Recovered child', workspace_id: 'w1', subagent_parent_id: 'p-missing' })],
+          total: 1,
+          has_more: false,
+        }),
     });
     render(<DashboardView subagentParentId="p-missing" />);
     expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the parent session:.*session not found/);
     expect(screen.queryByText('No sub-agents yet')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: /Recovered parent/ })).toBeInTheDocument();
+    expect(screen.getByText('Recovered child')).toBeInTheDocument();
+    expect(attempts).toBe(2);
   });
 });

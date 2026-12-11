@@ -152,6 +152,7 @@ type browserFeedScope struct {
 	launchFailureCounts map[string]int
 	directHolders       map[string][]string
 	holderCounts        map[string]int
+	heldBy              map[string]map[string]struct{}
 }
 
 func (s browserFeedScope) includes(id string) bool {
@@ -163,18 +164,79 @@ func isDirectlyIncludedInBrowserFeed(s *ViewerSession, decisions, launchFailures
 	exceptional := s.Operation != nil || s.Transitioning || s.MoveRecovery != nil || len(s.PendingElicitations) > 0 || s.NotificationCard != nil || decision || (!s.NotificationsIgnored && s.Verdict.NeedsPerson && (s.Attention == core.SessionAttentionNeedsInput || s.Attention == core.SessionAttentionImportant || s.Attention == core.SessionAttentionFailed || s.Attention == core.SessionAttentionUnreachable))
 	return exceptional || !isBrowserFeedStopped(s)
 }
-func browserFeedHolders(s *ViewerSession) []string {
+
+// browserFeedHolders returns the FormHolder and SubagentParentID ancestor chain
+// needed to keep every live/exceptional session attached to its hierarchy in
+// the browser feed. Missing intermediate IDs are still recorded so advance()
+// re-evaluates the chain if that ancestor later appears.
+func browserFeedHolders(snapshot *ViewerSnapshot, s *ViewerSession) []string {
+	if s.FormHolder == nil && s.SubagentParentID == nil {
+		return nil
+	}
 	var holders []string
-	if s.FormHolder != nil {
-		holders = append(holders, *s.FormHolder)
+	seen := map[string]struct{}{s.ID: {}}
+	addChain := func(start *string) {
+		for curr := start; curr != nil && *curr != ""; {
+			id := *curr
+			if _, ok := seen[id]; ok {
+				break
+			}
+			seen[id] = struct{}{}
+			holders = append(holders, id)
+			row := snapshot.Sessions.getShared(id)
+			if row == nil {
+				break
+			}
+			curr = row.SubagentParentID
+		}
 	}
-	if len(s.PendingElicitations) > 0 && s.SubagentParentID != nil && !slices.Contains(holders, *s.SubagentParentID) {
-		holders = append(holders, *s.SubagentParentID)
-	}
+	addChain(s.FormHolder)
+	addChain(s.SubagentParentID)
 	return holders
 }
+
+func (s *browserFeedScope) addHolders(sourceID string, holders []string) {
+	if len(holders) == 0 {
+		return
+	}
+	s.directHolders[sourceID] = holders
+	for _, holder := range holders {
+		s.holderCounts[holder]++
+		by := s.heldBy[holder]
+		if by == nil {
+			by = map[string]struct{}{}
+			s.heldBy[holder] = by
+		}
+		by[sourceID] = struct{}{}
+	}
+}
+
+func (s *browserFeedScope) removeHolders(sourceID string) {
+	for _, holder := range s.directHolders[sourceID] {
+		s.holderCounts[holder]--
+		if s.holderCounts[holder] == 0 {
+			delete(s.holderCounts, holder)
+		}
+		if by := s.heldBy[holder]; by != nil {
+			delete(by, sourceID)
+			if len(by) == 0 {
+				delete(s.heldBy, holder)
+			}
+		}
+	}
+	delete(s.directHolders, sourceID)
+}
+
 func browserFeedScopeOf(snapshot *ViewerSnapshot) browserFeedScope {
-	scope := browserFeedScope{snapshot: snapshot, direct: map[string]struct{}{}, openDecisionCounts: map[string]int{}, launchFailureCounts: map[string]int{}, directHolders: map[string][]string{}, holderCounts: map[string]int{}}
+	scope := browserFeedScope{
+		snapshot:            snapshot,
+		direct:              map[string]struct{}{},
+		openDecisionCounts:  map[string]int{},
+		launchFailureCounts: map[string]int{},
+		directHolders:       map[string][]string{},
+		holderCounts:        map[string]int{},
+		heldBy:              map[string]map[string]struct{}{},
+	}
 	for card := range snapshot.DecisionCards.Values() {
 		if card.Status == core.DecisionCardStatusOpen {
 			scope.openDecisionCounts[card.SessionID]++
@@ -190,13 +252,7 @@ func browserFeedScopeOf(snapshot *ViewerSnapshot) browserFeedScope {
 			continue
 		}
 		scope.direct[session.ID] = struct{}{}
-		holders := browserFeedHolders(session)
-		if len(holders) > 0 {
-			scope.directHolders[session.ID] = holders
-		}
-		for _, id := range holders {
-			scope.holderCounts[id]++
-		}
+		scope.addHolders(session.ID, browserFeedHolders(snapshot, session))
 	}
 	return scope
 }
@@ -204,9 +260,9 @@ func browserFeedScopeOf(snapshot *ViewerSnapshot) browserFeedScope {
 // advance updates membership from persistent-map changes and returns the old
 // membership of every row whose projection or membership may have changed.
 func (s *browserFeedScope) advance(previous, current *ViewerSnapshot) map[string]bool {
-	directCandidates := map[string]struct{}{}
+	rowChanged := map[string]struct{}{}
 	for id := range previous.Sessions.Rows.Changes(current.Sessions.Rows, (*ViewerSession).Equal) {
-		directCandidates[id] = struct{}{}
+		rowChanged[id] = struct{}{}
 	}
 	for id, card := range previous.DecisionCards.Changes(current.DecisionCards, DecisionCardWireEqual) {
 		if old := previous.DecisionCards.GetShared(id); old != nil && old.Status == core.DecisionCardStatusOpen {
@@ -214,11 +270,11 @@ func (s *browserFeedScope) advance(previous, current *ViewerSnapshot) map[string
 			if s.openDecisionCounts[old.SessionID] == 0 {
 				delete(s.openDecisionCounts, old.SessionID)
 			}
-			directCandidates[old.SessionID] = struct{}{}
+			rowChanged[old.SessionID] = struct{}{}
 		}
 		if card != nil && card.Status == core.DecisionCardStatusOpen {
 			s.openDecisionCounts[card.SessionID]++
-			directCandidates[card.SessionID] = struct{}{}
+			rowChanged[card.SessionID] = struct{}{}
 		}
 	}
 	nextLaunchFailures := map[string]int{}
@@ -229,50 +285,47 @@ func (s *browserFeedScope) advance(previous, current *ViewerSnapshot) map[string
 	}
 	for id, count := range s.launchFailureCounts {
 		if nextLaunchFailures[id] != count {
-			directCandidates[id] = struct{}{}
+			rowChanged[id] = struct{}{}
 		}
 	}
 	for id, count := range nextLaunchFailures {
 		if s.launchFailureCounts[id] != count {
-			directCandidates[id] = struct{}{}
+			rowChanged[id] = struct{}{}
 		}
 	}
 	s.launchFailureCounts = nextLaunchFailures
+
+	recompute := maps.Clone(rowChanged)
+	for id := range rowChanged {
+		for sourceID := range s.heldBy[id] {
+			recompute[sourceID] = struct{}{}
+		}
+	}
 	candidates := map[string]bool{}
-	for id := range directCandidates {
+	for id := range rowChanged {
 		candidates[id] = s.includes(id)
+	}
+	for id := range recompute {
 		for _, holder := range s.directHolders[id] {
 			candidates[holder] = s.includes(holder)
 		}
 		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts, s.launchFailureCounts) {
-			for _, holder := range browserFeedHolders(row) {
+			for _, holder := range browserFeedHolders(current, row) {
 				candidates[holder] = s.includes(holder)
 			}
 		}
 	}
-	for id := range directCandidates {
-		for _, holder := range s.directHolders[id] {
-			s.holderCounts[holder]--
-			if s.holderCounts[holder] == 0 {
-				delete(s.holderCounts, holder)
-			}
-		}
-		delete(s.directHolders, id)
+	for id := range recompute {
+		s.removeHolders(id)
 		delete(s.direct, id)
 		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts, s.launchFailureCounts) {
 			s.direct[id] = struct{}{}
-			holders := browserFeedHolders(row)
-			if len(holders) > 0 {
-				s.directHolders[id] = holders
-			}
-			for _, holder := range holders {
-				s.holderCounts[holder]++
-			}
+			s.addHolders(id, browserFeedHolders(current, row))
 		}
 	}
 	s.snapshot = current
 	for id, wasIn := range candidates {
-		if _, direct := directCandidates[id]; !direct && wasIn == s.includes(id) {
+		if _, changed := rowChanged[id]; !changed && wasIn == s.includes(id) {
 			delete(candidates, id)
 		}
 	}

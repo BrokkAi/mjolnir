@@ -250,13 +250,25 @@ func TestIncrementalScopeMatchesFreshScope(t *testing.T) {
 			t.Fatalf("%s membership differs", id)
 		}
 	}
-	for _, id := range []string{"parent", "child", "other"} {
+	// parent stayed included (transferred from child's ancestor closure to other's FormHolder).
+	for _, id := range []string{"child", "other"} {
 		if _, ok := candidates[id]; !ok {
 			t.Fatalf("missing candidate %s", id)
 		}
 	}
-	if !reflect.DeepEqual(scope.direct, fresh.direct) || !reflect.DeepEqual(scope.holderCounts, fresh.holderCounts) || !reflect.DeepEqual(scope.openDecisionCounts, fresh.openDecisionCounts) {
+	if _, spurious := candidates["parent"]; spurious {
+		t.Fatalf("parent membership did not change, should not be a candidate: %v", candidates)
+	}
+	if !reflect.DeepEqual(scope.direct, fresh.direct) || !reflect.DeepEqual(scope.holderCounts, fresh.holderCounts) || !reflect.DeepEqual(scope.openDecisionCounts, fresh.openDecisionCounts) || !reflect.DeepEqual(scope.heldBy, fresh.heldBy) {
 		t.Fatalf("incremental scope differs: %#v vs %#v", scope, fresh)
+	}
+
+	// Clearing other's operation removes both other and its now-unreferenced parent.
+	third := feedSnapshot(3, parent, child, other)
+	candidates = scope.advance(&second, &third)
+	fresh = browserFeedScopeOf(&third)
+	if !candidates["parent"] || scope.includes("parent") || fresh.includes("parent") {
+		t.Fatalf("parent should leave feed once last holder clears: candidates=%v includes=%v", candidates, scope.includes("parent"))
 	}
 }
 
@@ -264,19 +276,33 @@ func TestIncrementalScopeTracksMissingHolder(t *testing.T) {
 	live := feedRow(t, "live", "running")
 	holderID := "holder"
 	live.FormHolder = &holderID
-	first := feedSnapshot(1, live)
+	gp := feedRow(t, "gp", "suspended")
+	gp.State = "suspended"
+	first := feedSnapshot(1, live, gp)
 	scope := browserFeedScopeOf(&first)
+	if scope.includes(holderID) || scope.includes("gp") {
+		t.Fatal("missing holder or unlinked grandparent should not be included yet")
+	}
 	holder := feedRow(t, holderID, "suspended")
 	holder.State = "suspended"
-	second := feedSnapshot(2, live, holder)
+	holder.SubagentParentID = &gp.ID
+	second := feedSnapshot(2, live, holder, gp)
 	candidates := scope.advance(&first, &second)
-	if candidates[holderID] || !scope.includes(holderID) {
-		t.Fatal("holder insertion was not detected")
+	fresh := browserFeedScopeOf(&second)
+	if candidates[holderID] || !scope.includes(holderID) || candidates["gp"] || !scope.includes("gp") {
+		t.Fatalf("holder + transitive ancestor insertion was not detected: candidates=%v", candidates)
 	}
-	third := feedSnapshot(3, live)
+	if !reflect.DeepEqual(scope.holderCounts, fresh.holderCounts) || !reflect.DeepEqual(scope.heldBy, fresh.heldBy) {
+		t.Fatalf("incremental scope differs after insertion: %#v vs %#v", scope, fresh)
+	}
+	third := feedSnapshot(3, live, gp)
 	candidates = scope.advance(&second, &third)
-	if !candidates[holderID] || scope.includes(holderID) {
-		t.Fatal("holder deletion was not detected")
+	fresh = browserFeedScopeOf(&third)
+	if !candidates[holderID] || scope.includes(holderID) || !candidates["gp"] || scope.includes("gp") {
+		t.Fatalf("holder + transitive ancestor deletion was not detected: candidates=%v", candidates)
+	}
+	if !reflect.DeepEqual(scope.holderCounts, fresh.holderCounts) || !reflect.DeepEqual(scope.heldBy, fresh.heldBy) {
+		t.Fatalf("incremental scope differs after deletion: %#v vs %#v", scope, fresh)
 	}
 }
 
@@ -822,7 +848,7 @@ func TestViewerSessionsStoppedFilterPaginatesDirectMatchesWithAncestorContext(t 
 		}
 	})
 
-	t.Run("walks_through_live_intermediate_and_stops_at_workspace_gap", func(t *testing.T) {
+	t.Run("live_child_retains_stopped_ancestor_in_feed_and_excluded_chain_attaches_ancestors", func(t *testing.T) {
 		grandparent := feedRow(t, "stopped-gp", "suspended")
 		grandparent.State = "suspended"
 		grandparent.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
@@ -832,7 +858,7 @@ func TestViewerSessionsStoppedFilterPaginatesDirectMatchesWithAncestorContext(t 
 
 		liveMid := feedRow(t, "live-mid", "running")
 		liveMid.SubagentParentID = &grandparent.ID
-		liveMid.Title = "Live intermediate"
+		liveMid.Title = "Blazing live child"
 		liveMid.WorkspaceID = "w1"
 		liveMid.UpdatedAt = "2026-12-10T02:00:00Z"
 
@@ -842,6 +868,27 @@ func TestViewerSessionsStoppedFilterPaginatesDirectMatchesWithAncestorContext(t 
 		grandchild.Title = "Marigold grandchild"
 		grandchild.WorkspaceID = "w1"
 		grandchild.UpdatedAt = "2026-12-10T03:00:00Z"
+
+		stoppedRoot := feedRow(t, "stopped-chain-root", "suspended")
+		stoppedRoot.State = "suspended"
+		stoppedRoot.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+		stoppedRoot.Title = "Stopped chain root"
+		stoppedRoot.WorkspaceID = "w1"
+		stoppedRoot.UpdatedAt = "2026-12-10T01:00:00Z"
+
+		parkedMid := feedRow(t, "parked-chain-mid", "suspended")
+		parkedMid.State = core.SessionStateParked.AsStr()
+		parkedMid.SubagentParentID = &stoppedRoot.ID
+		parkedMid.Title = "Parked chain mid"
+		parkedMid.WorkspaceID = "w1"
+		parkedMid.UpdatedAt = "2026-12-10T02:00:00Z"
+
+		parkedLeaf := feedRow(t, "parked-chain-leaf", "suspended")
+		parkedLeaf.State = core.SessionStateParked.AsStr()
+		parkedLeaf.SubagentParentID = &parkedMid.ID
+		parkedLeaf.Title = "Dahlia deep leaf"
+		parkedLeaf.WorkspaceID = "w1"
+		parkedLeaf.UpdatedAt = "2026-12-10T03:00:00Z"
 
 		gapRoot := feedRow(t, "gap-root", "suspended")
 		gapRoot.State = "suspended"
@@ -861,11 +908,26 @@ func TestViewerSessionsStoppedFilterPaginatesDirectMatchesWithAncestorContext(t 
 		gapChild.Title = "Lotus bridged gap"
 		gapChild.WorkspaceID = "w1"
 
+		snap := feedSnapshot(1, grandparent, liveMid, grandchild, stoppedRoot, parkedMid, parkedLeaf, gapRoot, gapMid, gapChild)
+		feedScope := browserFeedScopeOf(&snap)
+		// Live child keeps its stopped ancestor in the live feed so filtered and unfiltered sidebars keep the hierarchy attached.
+		if !feedScope.includes("live-mid") || !feedScope.includes("stopped-gp") || feedScope.includes("parked-gc") {
+			t.Fatalf("unexpected feed membership: live-mid=%v stopped-gp=%v parked-gc=%v", feedScope.includes("live-mid"), feedScope.includes("stopped-gp"), feedScope.includes("parked-gc"))
+		}
+		parkedMidCopy := liveMid
+		parkedMidCopy.State = core.SessionStateParked.AsStr()
+		afterPark := feedSnapshot(2, grandparent, parkedMidCopy, grandchild, stoppedRoot, parkedMid, parkedLeaf, gapRoot, gapMid, gapChild)
+		parkCandidates := feedScope.advance(&snap, &afterPark)
+		if !parkCandidates["live-mid"] || feedScope.includes("live-mid") || !parkCandidates["stopped-gp"] || feedScope.includes("stopped-gp") {
+			t.Fatalf("expected live-mid and stopped-gp to leave feed once live-mid parks: candidates=%v live=%v gp=%v", parkCandidates, feedScope.includes("live-mid"), feedScope.includes("stopped-gp"))
+		}
+
 		app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
-			s.Sessions = ViewerSessionsFromRows([]ViewerSession{grandparent, liveMid, grandchild, gapRoot, gapMid, gapChild})
+			s.Sessions = snap.Sessions
 		}, nil)
 		cookie := loginCookie(t, app.handler)
 
+		// Both live-mid and stopped-gp are already in the live feed, so scope=stopped only emits parked-gc.
 		resp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&workspace_id=w1&q=marigold", cookieHeader(cookie), "")
 		if resp.Code != http.StatusOK {
 			t.Fatalf("marigold: %d %s", resp.Code, resp.Body.String())
@@ -874,8 +936,21 @@ func TestViewerSessionsStoppedFilterPaginatesDirectMatchesWithAncestorContext(t 
 		for _, raw := range jsonBody(t, resp)["sessions"].([]any) {
 			ids = append(ids, raw.(map[string]any)["id"].(string))
 		}
-		if !reflect.DeepEqual(ids, []string{"parked-gc", "stopped-gp"}) {
-			t.Fatalf("live intermediate ids = %v, want [parked-gc stopped-gp]", ids)
+		if !reflect.DeepEqual(ids, []string{"parked-gc"}) {
+			t.Fatalf("marigold ids = %v, want [parked-gc]", ids)
+		}
+
+		// Multi-level all-excluded chain attaches every excluded ancestor in order.
+		chainResp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&workspace_id=w1&q=dahlia", cookieHeader(cookie), "")
+		if chainResp.Code != http.StatusOK {
+			t.Fatalf("dahlia: %d %s", chainResp.Code, chainResp.Body.String())
+		}
+		var chainIDs []string
+		for _, raw := range jsonBody(t, chainResp)["sessions"].([]any) {
+			chainIDs = append(chainIDs, raw.(map[string]any)["id"].(string))
+		}
+		if !reflect.DeepEqual(chainIDs, []string{"parked-chain-leaf", "parked-chain-mid", "stopped-chain-root"}) {
+			t.Fatalf("dahlia ids = %v, want [parked-chain-leaf parked-chain-mid stopped-chain-root]", chainIDs)
 		}
 
 		gapResp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&workspace_id=w1&q=lotus", cookieHeader(cookie), "")

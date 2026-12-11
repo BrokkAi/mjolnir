@@ -314,13 +314,27 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
       )}
 
       {parentFailed ? (
-        <p role="alert" className="rounded-xl border border-danger/50 bg-danger/10 p-3 text-sm text-danger">
-          {tf('Could not load the parent session: %s', detailError ?? '')}
-        </p>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/50 bg-danger/10 p-3 text-sm text-danger">
+          <p>{tf('Could not load the parent session: %s', detailError ?? '')}</p>
+          <button
+            type="button"
+            onClick={() => void useSessionStore.getState().ensureSessionDetail(subagentParentId!, { force: true }).catch(() => {})}
+            className="rounded-md border border-danger/40 px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10"
+          >
+            {t('Retry')}
+          </button>
+        </div>
       ) : subagentParentId && parent && detailError && !detailLoading && visibleSessions.length === 0 ? (
-        <p role="alert" className="text-sm text-danger">
-          {tf('Could not load the parent session: %s', detailError)}
-        </p>
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
+          <p>{tf('Could not load the parent session: %s', detailError)}</p>
+          <button
+            type="button"
+            onClick={() => void useSessionStore.getState().ensureSessionDetail(subagentParentId, { force: true }).catch(() => {})}
+            className="rounded-md border border-danger/40 px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10"
+          >
+            {t('Retry')}
+          </button>
+        </div>
       ) : (parentPending || (subagentParentId && visibleSessions.length === 0 && (detailLoading || page.loading))) && (
         <p role="status" className="text-sm text-muted">
           {t('Loading sessions…')}
