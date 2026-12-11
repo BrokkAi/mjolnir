@@ -47,6 +47,36 @@ it('retries a failed second page and deduplicates rows by id', async () => {
   expect(pageTwoAttempts).toBe(2);
 });
 
+it('keeps a failed Load more reported when an unrelated 404 refreshes the list', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  let pageTwoAttempts = 0;
+  let firstPageReads = 0;
+  mockFetch({
+    '/api/v1/viewer/sessions': url => {
+      if (!new URL(url, 'http://localhost').searchParams.get('cursor')) {
+        firstPageReads += 1;
+        return jsonResponse({ sessions: [liveRow('a')], total: 2, has_more: true, next_cursor: 'next' });
+      }
+      if (++pageTwoAttempts === 1) return jsonResponse({ error: 'failed' }, { status: 500 });
+      return jsonResponse({ sessions: [liveRow('b')], total: 2, has_more: false });
+    },
+    '/api/v1/sessions/other/row': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'suspended' }));
+  await waitFor(() => expect(result.current.hasMore).toBe(true));
+  act(() => result.current.loadMore());
+  await waitFor(() => expect(result.current.error).toBe('failed'));
+  // Another session going missing refreshes every list, but only pages that loaded are re-read:
+  // the page that failed stays reported, with Retry.
+  await act(async () => { await useSessionStore.getState().ensureSessionDetail('other').catch(() => {}); });
+  await waitFor(() => expect(firstPageReads).toBe(2));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(result.current.error).toBe('failed');
+  act(() => result.current.retry());
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['a', 'b']));
+  expect(result.current.error).toBe('');
+});
+
 it.each(['suspended', 'stopped', 'children'] as const)('ignores unrelated child invalidations during %s pagination and replays loaded pages for its own change', async scope => {
   useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
   let releaseSecond!: (response: Response) => void;

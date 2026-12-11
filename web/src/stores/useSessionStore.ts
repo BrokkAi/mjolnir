@@ -889,9 +889,15 @@ function clearMissing(missing: Record<string, true>, ids: string[]): Record<stri
   return next;
 }
 
-/** Drop the session's cached row and revoke its request; lists are not this helper's business. */
+/**
+ * Drop the session's cached row and revoke its request; lists are not this helper's business.
+ * A live row the stream still holds keeps its stale flag: failing to read newer detail does not
+ * make the detail it has current.
+ */
 function dropSessionDetail(state: SessionState, id: string) {
   const details = { ...state.details };
-  putDetail(details, id, { epoch: ++lastDetailEpoch, pins: details[id]?.pins }, Boolean(state.sessionsById[id]));
+  const live = Boolean(state.sessionsById[id]);
+  const stale = live && details[id]?.stale ? { stale: true } : {};
+  putDetail(details, id, { epoch: ++lastDetailEpoch, pins: details[id]?.pins, ...stale }, live);
   return { details, onDemandOrder: state.onDemandOrder.filter(key => key !== id) };
 }

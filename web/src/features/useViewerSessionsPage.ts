@@ -71,7 +71,11 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
   const fetchPage = useCallback((cursor: string | undefined, request: AbortController, currentGeneration: number, replay = false) => {
     if (!params) return;
     active.current = true;
-    setPage(previous => ({ ...(previous.queryKey === key ? previous : emptyPage(key)), loading: true, error: '' }));
+    setPage(previous => {
+      const base = previous.queryKey === key ? previous : emptyPage(key);
+      // A refresh keeps a failed Load more on screen; any other read starts clean.
+      return { ...base, loading: true, error: replay && base.failedCursor !== undefined ? base.error : '' };
+    });
     const run = async () => {
       let next = cursor;
       let result;
@@ -95,7 +99,14 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
           seen.add(row.id);
           return true;
         });
-        return { queryKey: key, rows, total: result.total, loading: false, error: '', hasMore: result.has_more, nextCursor: result.next_cursor };
+        // A refresh re-reads only pages that loaded; a Load more that failed stays reported, with
+        // its cursor for Retry, until it is retried or the query changes.
+        const keepFailure = replay && previous.queryKey === key && previous.failedCursor !== undefined;
+        return {
+          queryKey: key, rows, total: result.total, loading: false, hasMore: result.has_more, nextCursor: result.next_cursor,
+          error: keepFailure ? previous.error : '',
+          failedCursor: keepFailure ? previous.failedCursor : undefined,
+        };
       });
     };
     void run().catch(error => {

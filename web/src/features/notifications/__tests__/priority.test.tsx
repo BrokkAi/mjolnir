@@ -789,6 +789,33 @@ describe('Decisions tab', () => {
     expect(requests).toBe(2);
   });
 
+  it('keeps the lookup failure of a stale live holder visible when its detail answers 404', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    // The stream's detail row advertises a question its cached detail does not contain yet.
+    const staleRow = liveRow('s1', {
+      title: 'Stale holder',
+      pending_elicitations: [],
+      notification_card: {
+        since_ms: NOW - 500,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 's1',
+        form: { source: 'elicitation', request_id: 'e2', message: 'Fresh question?', raised_at_ms: NOW - 500 },
+      },
+      last_message_at_ms: NOW - 500,
+    });
+    hydrate([staleRow], []);
+    useSessionStore.setState(state => ({ details: { ...state.details, s1: { ...state.details.s1, epoch: state.details.s1?.epoch ?? 1, stale: true } } }));
+    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }) });
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-s1');
+    expect(await within(card).findByRole('alert')).toHaveTextContent(/Could not load the question/);
+    expect(within(card).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(within(card).queryByText('This question is no longer waiting.')).not.toBeInTheDocument();
+  });
+
   it('refreshes a cached detail holder marked stale when a new elicitation arrives', async () => {
     useUiStore.setState({ priorityTab: 'decisions' });
     // Cached detail row has an empty pending_elicitations list, while a newer
