@@ -3553,7 +3553,7 @@ func TestStoredTurnReviewReadsAsPushAndIsNeverWritten(t *testing.T) {
 // Hard-won: 060306642: startup discovery duplicated a home containing `..`.
 func TestSetupAdditionsRecognizesEquivalentProfileHomes(t *testing.T) {
 	directory := t.TempDir()
-	root, err := filepath.EvalSymlinks(directory)
+	root, err := EvalSymlinks(directory)
 	if err != nil {
 		t.Fatal(err)
 	}

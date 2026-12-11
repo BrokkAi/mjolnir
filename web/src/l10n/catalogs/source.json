@@ -3388,6 +3388,16 @@
         "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
+    "Load more": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/SidePanel.tsx",
+        "desktop/src/app/Sidebar.tsx",
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
     "Load-balanced across configured primary models.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -3512,8 +3522,13 @@
     },
     "Loading…": {
       "in": [
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/SessionMenu.tsx",
+        "desktop/src/app/Sidebar.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx",
         "web/src/features/usage/UsageView.tsx"
       ]
     },
@@ -5100,7 +5115,10 @@
     "Retry": {
       "in": [
         "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationView.tsx",
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx",
@@ -6335,11 +6353,6 @@
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
-    "This parent session is no longer available.": {
-      "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
-      ]
-    },
     "This question is no longer waiting.": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
@@ -6427,11 +6440,6 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
-    "This session is no longer in the snapshot.": {
-      "in": [
-        "web/src/features/resume/SuspendedSessions.tsx"
-      ]
-    },
     "This session is not accepting messages right now.": {
       "in": [
         "desktop/src/app/Conversation.tsx",
@@ -6490,11 +6498,6 @@
     "This session needs a person.": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
-      ]
-    },
-    "This session no longer exists.": {
-      "in": [
-        "desktop/src/app/Conversation.tsx"
       ]
     },
     "This target allows at most %d CPU per container.": {
@@ -7135,11 +7138,6 @@
     "next check %s": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
-      ]
-    },
-    "not loaded": {
-      "in": [
-        "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
     "now": {

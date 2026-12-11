@@ -47,7 +47,7 @@ func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 	contents, err := os.ReadFile(fixture)
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(executable, contents, 0o777))
-	executable, err = filepath.EvalSymlinks(executable)
+	executable, err = core.EvalSymlinks(executable)
 	requireNoError(t, err)
 
 	archive := releaseZip(t, []releaseEntry{{"release/mj.exe", []byte("replacement executable")}})

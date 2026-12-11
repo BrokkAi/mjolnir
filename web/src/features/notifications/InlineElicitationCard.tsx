@@ -9,7 +9,7 @@
 import { useEffect, useState } from 'react';
 import { isSummaryRow, type ElicitationRequest, type SessionRow, type ViewerSession } from '../../api/types';
 import { t, tf } from '../../l10n';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { parseReviewerQuestionId, useUiStore } from '../../stores/useUiStore';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
 import { elicitationTimestamp, openRouteFor, relativeTime } from './notificationsLogic';
@@ -56,7 +56,7 @@ export function InlineElicitationCard({
   const parsedReviewer = parseReviewerQuestionId(publishedRequestId);
   const holderId = row.notification_card?.holder ?? row.form_holder ?? row.id;
   const holderRow =
-    useSessionStore(state => state.sessionsById[holderId]) ??
+    useSessionStore(state => selectSessionRow(state, holderId)) ??
     (holderId === row.id ? row : undefined);
   // A nested reviewer under a muted orchestrator bubbles onto an unmuted
   // ancestor (`row`), while the prefixed `review.<child>.<inner>` request
@@ -66,7 +66,7 @@ export function InlineElicitationCard({
       ? holderRow.subagent_parent_id
       : row.id;
   const reviewedParentRow =
-    useSessionStore(state => state.sessionsById[reviewedParentId]) ??
+    useSessionStore(state => selectSessionRow(state, reviewedParentId)) ??
     (reviewedParentId === row.id ? row : undefined);
   const holderStale = useSessionStore(state => state.staleDetailIds[holderId] === true);
   const parentStale = useSessionStore(state => state.staleDetailIds[reviewedParentId] === true);
@@ -90,13 +90,12 @@ export function InlineElicitationCard({
   const activeRequest = holderAnswerable ? holderMatch : parentMatch ?? holderMatch;
 
   const holderNeedsDetail =
-    holderRow !== undefined ? isSummaryRow(holderRow) || holderStale : holderId === row.id;
+    holderRow !== undefined ? isSummaryRow(holderRow) || holderStale : true;
   const parentNeedsDetail =
     parsedReviewer !== null &&
     reviewedParentId !== holderId &&
     !holderAnswerable &&
-    reviewedParentRow !== undefined &&
-    (isSummaryRow(reviewedParentRow) || parentStale);
+    (!reviewedParentRow || isSummaryRow(reviewedParentRow) || parentStale);
   const fetchSessionId = holderNeedsDetail ? holderId : parentNeedsDetail ? reviewedParentId : null;
   const needsDetail = fetchSessionId !== null;
   const [attempt, setAttempt] = useState(0);

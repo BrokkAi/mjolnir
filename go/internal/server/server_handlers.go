@@ -8,7 +8,9 @@
 package server
 
 import (
+	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -149,6 +152,349 @@ func valueResponse(status int, value jsonvalue.Object) (*Response, error) {
 		return nil, err
 	}
 	return BytesResponse(status, "application/json", body), nil
+}
+
+// rowUpdatedAt is the instant of a row's updated_at. The store writes it both
+// as whole seconds with `Z` and with chrono's variable fractional precision and
+// `+00:00`, so the text does not sort chronologically. An unreadable value
+// reads as the zero time.
+func rowUpdatedAt(row *ViewerSession) time.Time {
+	at, _ := core.ParseChronoDateTime(row.UpdatedAt)
+	return at
+}
+
+type suspendedCursor struct {
+	Scope       string `json:"scope"`
+	UpdatedAtNs int64  `json:"updated_at_ns"`
+	ID          string `json:"id"`
+}
+
+func suspendedKey(scope string, row *ViewerSession) suspendedCursor {
+	var updated int64
+	if at := rowUpdatedAt(row); !at.IsZero() {
+		updated = at.UnixNano()
+	}
+	return suspendedCursor{Scope: scope, UpdatedAtNs: updated, ID: row.ID}
+}
+func compareSuspendedKey(a, b suspendedCursor) int {
+	if c := cmp.Compare(b.UpdatedAtNs, a.UpdatedAtNs); c != 0 {
+		return c
+	}
+	return strings.Compare(a.ID, b.ID)
+}
+
+type childCursor struct {
+	Scope string `json:"scope"`
+	Rank  int    `json:"rank"`
+	Stamp int64  `json:"stamp"`
+	Title string `json:"title"`
+	ID    string `json:"id"`
+}
+
+func childKey(scope string, row *ViewerSession) childCursor {
+	rank := 7
+	switch row.Attention {
+	case core.SessionAttentionNeedsInput:
+		rank = 0
+	case core.SessionAttentionImportant:
+		rank = 1
+	case core.SessionAttentionFailed, core.SessionAttentionUnreachable:
+		rank = 2
+	case core.SessionAttentionUnread:
+		rank = 3
+	case core.SessionAttentionWorking:
+		rank = 4
+	case core.SessionAttentionIdle:
+		rank = 5
+	case core.SessionAttentionInactive:
+		rank = 6
+	case core.SessionAttentionUnknown:
+		// Ranked last, like a value this build does not recognize.
+	}
+	var stamp int64
+	if row.LastMessageAtMs != nil {
+		stamp = *row.LastMessageAtMs
+	} else if row.LastActivityAtMs != nil {
+		stamp = *row.LastActivityAtMs
+	} else if at := rowUpdatedAt(row); !at.IsZero() {
+		stamp = at.UnixMilli()
+	}
+	return childCursor{Scope: scope, Rank: rank, Stamp: stamp, Title: row.Title, ID: row.ID}
+}
+func compareChildKey(a, b childCursor) int {
+	if a.Rank < b.Rank {
+		return -1
+	}
+	if a.Rank > b.Rank {
+		return 1
+	}
+	if a.Stamp > b.Stamp {
+		return -1
+	}
+	if a.Stamp < b.Stamp {
+		return 1
+	}
+	if c := strings.Compare(a.Title, b.Title); c != 0 {
+		return c
+	}
+	return strings.Compare(a.ID, b.ID)
+}
+
+func viewerSuspendedMatchesSearch(row *ViewerSession, needle string) bool {
+	matches := func(value string) bool { return strings.Contains(strings.ToLower(value), needle) }
+	for _, value := range []string{row.Title, row.ID, row.ProjectLabel, row.DisplayLocation, row.TargetID, string(row.Lifecycle), row.State, row.Activity} {
+		if matches(value) {
+			return true
+		}
+	}
+	for _, value := range []*string{row.QuestionMessage, row.LaunchError, row.StorageProblem} {
+		if value != nil && matches(*value) {
+			return true
+		}
+	}
+	if row.MoveRecovery != nil && row.MoveRecovery.FailureNotice != nil && matches(*row.MoveRecovery.FailureNotice) {
+		return true
+	}
+	if row.NotificationCard != nil {
+		for _, entry := range row.NotificationCard.Entries {
+			if found, ok := entry.Message.(core.EntryMessageFound); ok && matches(found.Value) {
+				return true
+			}
+		}
+	}
+	if row.Operation != nil {
+		if matches(string(row.Operation.Kind)) {
+			return true
+		}
+		for _, stage := range row.Operation.Stages {
+			if matches(stage.Label) {
+				return true
+			}
+		}
+	}
+	for _, line := range row.Preview {
+		if matches(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func viewerSearchMatches(row *ViewerSession, needle string) bool {
+	matches := func(value string) bool { return strings.Contains(strings.ToLower(value), needle) }
+	label := row.Title
+	if label == "" {
+		label = row.ID
+	}
+	project := row.ProjectLabel
+	if project == "" {
+		project = row.DisplayLocation
+	}
+	for _, value := range []string{row.Title, row.ID, row.ProjectLabel, row.DisplayLocation, row.TargetID, label + " " + project + " · " + row.TargetID} {
+		if matches(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// viewerSessions returns a page from the complete browser view.
+func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	q := r.URL.Query()
+	for key, values := range q {
+		if !slices.Contains([]string{"scope", "workspace_id", "parent_id", "child_kind", "q", "limit", "cursor"}, key) || len(values) != 1 {
+			return nil, newApiError(http.StatusBadRequest, "invalid query parameter") //l10n:ignore internal API query or server failure
+		}
+	}
+	scope, parentID, kind := q.Get("scope"), q.Get("parent_id"), q.Get("child_kind")
+	isRootCatalog := scope == "suspended" || scope == "stopped"
+	isSearch := scope == "search"
+	trimmedSearch := strings.TrimSpace(q.Get("q"))
+	if (!isRootCatalog && !isSearch && scope != "children") || (scope == "children" && parentID == "") || (kind != "" && kind != "subagent" && kind != "reviewer") || ((isRootCatalog || isSearch) && (parentID != "" || kind != "")) || (isSearch && trimmedSearch == "") || (scope == "children" && (q.Get("workspace_id") != "" || q.Get("q") != "")) {
+		return nil, newApiError(http.StatusBadRequest, "invalid viewer sessions query") //l10n:ignore internal API query or server failure
+	}
+	if scope == "children" {
+		if err := validatePublicID(parentID); err != nil {
+			return nil, err
+		}
+	}
+	workspaceID := q.Get("workspace_id")
+	limit := 50
+	if q.Has("limit") {
+		n, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || n <= 0 {
+			return nil, newApiError(http.StatusBadRequest, "invalid pagination") //l10n:ignore internal API query or server failure
+		}
+		limit = min(n, 200)
+	}
+	var suspendedAfter suspendedCursor
+	var childAfter childCursor
+	hasCursor := q.Has("cursor")
+	if hasCursor {
+		decoded, err := base64.RawURLEncoding.DecodeString(q.Get("cursor"))
+		if err != nil {
+			return nil, newApiError(http.StatusBadRequest, "invalid pagination") //l10n:ignore internal API query or server failure
+		}
+		if isRootCatalog {
+			err = json.Unmarshal(decoded, &suspendedAfter)
+			if err != nil || suspendedAfter.Scope != scope || suspendedAfter.ID == "" {
+				return nil, newApiError(http.StatusBadRequest, "invalid pagination") //l10n:ignore internal API query or server failure
+			}
+		} else {
+			err = json.Unmarshal(decoded, &childAfter)
+			if err != nil || childAfter.Scope != scope || childAfter.ID == "" {
+				return nil, newApiError(http.StatusBadRequest, "invalid pagination") //l10n:ignore internal API query or server failure
+			}
+		}
+	}
+	views, err := state.browser.Views(nil)
+	if err != nil {
+		return nil, newApiError(http.StatusInternalServerError, "could not read viewer sessions") //l10n:ignore internal API query or server failure
+	}
+	snapshot := views.Current
+	rows := []*ViewerSession{}
+	var feedScope browserFeedScope
+	includeExcludedChildren := false
+	if isRootCatalog {
+		search := strings.ToLower(q.Get("q"))
+		includeExcludedChildren = scope == "stopped" && search != ""
+		if includeExcludedChildren {
+			feedScope = browserFeedScopeOf(snapshot)
+		}
+		for row := range snapshot.Sessions.Iter() {
+			if workspaceID != "" && row.WorkspaceID != workspaceID {
+				continue
+			}
+			include := viewerSuspendedRow(row)
+			if scope == "stopped" {
+				include = viewerStoppedRoot(row)
+			}
+			if include {
+				if search == "" || viewerSuspendedMatchesSearch(row, search) {
+					rows = append(rows, row)
+				}
+				continue
+			}
+			if includeExcludedChildren && row.SubagentParentID != nil && !feedScope.includes(row.ID) && viewerSuspendedMatchesSearch(row, search) {
+				rows = append(rows, row)
+			}
+		}
+		slices.SortFunc(rows, func(a, b *ViewerSession) int {
+			return compareSuspendedKey(suspendedKey(scope, a), suspendedKey(scope, b))
+		})
+	} else if isSearch {
+		search := strings.ToLower(trimmedSearch)
+		feedScope := browserFeedScopeOf(snapshot)
+		for row := range snapshot.Sessions.Iter() {
+			if feedScope.includes(row.ID) || (workspaceID != "" && row.WorkspaceID != workspaceID) || !viewerSearchMatches(row, search) {
+				continue
+			}
+			rows = append(rows, row)
+		}
+		slices.SortFunc(rows, func(a, b *ViewerSession) int { return compareChildKey(childKey(scope, a), childKey(scope, b)) })
+	} else {
+		parent, ok := snapshot.Sessions.Get(parentID)
+		if !ok {
+			return nil, apiErrorNotFound(requestLocalizer(ctx).T("Session not found"))
+		}
+		reviewerSet := make(map[string]struct{}, len(parent.ReviewerSessionIDs))
+		for _, id := range parent.ReviewerSessionIDs {
+			reviewerSet[id] = struct{}{}
+		}
+		// Clients render the children the live feed carries; like scope=search,
+		// return only the ones it omits so no page is spent on duplicates.
+		feedScope := browserFeedScopeOf(snapshot)
+		for _, id := range parent.SubagentSessionIDs {
+			_, reviewer := reviewerSet[id]
+			if (kind == "reviewer" && !reviewer) || (kind == "subagent" && reviewer) || feedScope.includes(id) {
+				continue
+			}
+			if row, ok := snapshot.Sessions.Get(id); ok {
+				rows = append(rows, row)
+			}
+		}
+		slices.SortFunc(rows, func(a, b *ViewerSession) int { return compareChildKey(childKey(scope, a), childKey(scope, b)) })
+	}
+	total := len(rows)
+	if hasCursor {
+		rows = slices.DeleteFunc(rows, func(row *ViewerSession) bool {
+			if isRootCatalog {
+				return compareSuspendedKey(suspendedKey(scope, row), suspendedAfter) <= 0
+			}
+			return compareChildKey(childKey(scope, row), childAfter) <= 0
+		})
+	}
+	hasMore := len(rows) > limit
+	page := rows[:min(limit, len(rows))]
+	// `total`, `has_more`, and `next_cursor` describe direct matches only. For
+	// filtered `scope=stopped`, append each selected hit's connected excluded
+	// ancestor chain as context on the same page so matching children never
+	// render as orphans while keeping expansion bounded by limit * depth.
+	emit := page
+	if includeExcludedChildren {
+		emitted := make(map[string]struct{}, len(page))
+		for _, row := range page {
+			emitted[row.ID] = struct{}{}
+		}
+		emit = make([]*ViewerSession, len(page))
+		copy(emit, page)
+		for _, row := range page {
+			if row.SubagentParentID == nil {
+				continue
+			}
+			visited := map[string]struct{}{row.ID: {}}
+			parentID := row.SubagentParentID
+			for parentID != nil {
+				if _, cycle := visited[*parentID]; cycle {
+					break
+				}
+				visited[*parentID] = struct{}{}
+				parent, ok := snapshot.Sessions.Get(*parentID)
+				if !ok || (workspaceID != "" && parent.WorkspaceID != workspaceID) {
+					break
+				}
+				if !feedScope.includes(parent.ID) {
+					if _, dup := emitted[parent.ID]; !dup {
+						emitted[parent.ID] = struct{}{}
+						emit = append(emit, parent)
+					}
+				}
+				parentID = parent.SubagentParentID
+			}
+		}
+	}
+	projected := make([]any, 0, len(emit))
+	interned := map[string]any{}
+	for _, row := range emit {
+		wire, err := WireRowOf(row)
+		if err != nil {
+			return nil, err
+		}
+		projected = append(projected, wire.Row)
+		for key, value := range wire.Interned {
+			interned[key] = value
+		}
+	}
+	body := jsonvalue.Object{{Key: "sessions", Value: projected}, {Key: "interned", Value: jsonvalue.ObjectOf(interned)}, {Key: "total", Value: total}, {Key: "has_more", Value: hasMore}}
+	if hasMore {
+		var key any
+		if isRootCatalog {
+			key = suspendedKey(scope, page[len(page)-1])
+		} else {
+			key = childKey(scope, page[len(page)-1])
+		}
+		encoded, err := json.Marshal(key)
+		if err != nil {
+			return nil, err
+		}
+		body.Set("next_cursor", base64.RawURLEncoding.EncodeToString(encoded))
+	}
+	response, err := valueResponse(http.StatusOK, body)
+	if err != nil {
+		return nil, err
+	}
+	response.Header.Set("Cache-Control", "no-store")
+	return response, nil
 }
 
 // sessionRow is `GET /api/v1/sessions/{session_id}/row`: one session's detail row.

@@ -805,7 +805,16 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 	assertParentOnly()
 
 	checkpointTestsMust(t, os.RemoveAll(module))
-	checkpointTestsMust(t, os.Symlink(repo, module))
+	// A module that is a link to a repository. Git for Windows walks into a
+	// junction, so one that led back to this repository would never end;
+	// there the link leads to a directory outside that looks like one.
+	linked := repo
+	if runtime.GOOS == "windows" {
+		linked = filepath.Join(temp, "elsewhere")
+		checkpointTestsMust(t, os.MkdirAll(linked, 0o777))
+		checkpointTestsMust(t, os.WriteFile(filepath.Join(linked, ".git"), []byte("gitdir: missing\n"), 0o666))
+	}
+	checkpointTestsMust(t, core.InstallDirectoryLink(linked, module))
 	assertParentOnly()
 }
 

@@ -2650,7 +2650,7 @@ func TestSafeSuspendRemediationSkipsWorktreesWhenManagedDestinationEscapes(t *te
 	for _, symlinkDotMj := range []bool{false, true} {
 		repo := newSnapRepo(t)
 		// Git reports canonical worktree paths, including macOS /private/var.
-		fixtureRoot := snapMust(filepath.EvalSymlinks(repo.temp))
+		fixtureRoot := snapMust(core.EvalSymlinks(repo.temp))
 		outside := filepath.Join(fixtureRoot, "outside-target")
 		snapMustDo(os.Mkdir(outside, 0o777))
 		external := filepath.Join(fixtureRoot, "external/lane")
@@ -2727,7 +2727,7 @@ func TestSafeSuspendRemediationPreservesNonUTF8PathBytes(t *testing.T) {
 func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *testing.T) {
 	t.Parallel()
 	root := newSnapRepo(t)
-	fixtureRoot := snapMust(filepath.EvalSymlinks(root.temp))
+	fixtureRoot := snapMust(core.EvalSymlinks(root.temp))
 	module := newSnapRepo(t)
 	sub := addSubmodule(root, module)
 	inside := filepath.Join(root.checkout, ".mj/worktrees/inside")

@@ -4,6 +4,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"sync"
 	"testing"
@@ -88,7 +89,7 @@ func TestWiderHistoryScopesListSmallerScopesFirstAndDedupeAtTheSmallest(t *testi
 	var after *core.HistoryCursor
 	resent := false
 	for {
-		page := dtMust(searchPromptPageFrom(database, "session-1", "project-1", core.HistoryScopeAll, "alpha", after, 2))
+		page := dtMust(searchPromptPageFrom(context.Background(), database, "session-1", "project-1", core.HistoryScopeAll, "alpha", after, 2))
 		dtTrue(t, len(page.Entries) <= 2)
 		paged = append(paged, dtPromptTexts(page.Entries)...)
 		if !resent {
@@ -139,7 +140,7 @@ func TestAbandonedPromptDeduplicationUsesTheLatestRowAndKeepsDeliveredDedupe(t *
 	for _, prompt := range [][2]string{{"cmd-1", "first"}, {"cmd-2", "second"}, {"cmd-1", "first"}} {
 		dtOK(t, recordUserPromptTo(database, "session-3", prompt[0], prompt[1]))
 	}
-	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-3"))), []string{"second", "first"},
+	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(context.Background(), database, "session-3"))), []string{"second", "first"},
 		"the retry is the same prompt, not a newer one")
 	dtOK(t, recordPromptTo(database, "session-1", "project-1", 7, dtPtr("2026-08-12T00:00:00Z"), "submitted prompt"))
 	dtOK(t, recordPromptTextTo(database, "session-1", "project-1", nil, "submitted prompt"))
@@ -176,7 +177,7 @@ func TestAbandonedPromptDeduplicationUsesTheLatestRowAndKeepsDeliveredDedupe(t *
 	})
 
 	dtOK(t, recordPromptTextTo(database, "session-2", "project-1", nil, " \n\t "))
-	dtEqual(t, len(dtMust(sessionPromptsFrom(database, "session-2"))), 0)
+	dtEqual(t, len(dtMust(sessionPromptsFrom(context.Background(), database, "session-2"))), 0)
 }
 
 func TestRebindingASessionMovesItsPromptHistoryToTheNewBundle(t *testing.T) {

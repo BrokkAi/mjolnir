@@ -305,11 +305,12 @@ func TestCanonicalWriteRefusesASymlinkedDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, "auth.json")
-	if err := os.Symlink(elsewhere, path); err != nil {
+	refusable, err := InstallFileLink(elsewhere, path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	err := WriteCredentialFile(HarnessKindCodex, path, codexCredentials(t, "2026-01-01T00:00:00Z"))
-	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	err = WriteCredentialFile(HarnessKindCodex, path, codexCredentials(t, "2026-01-01T00:00:00Z"))
+	if refusable && (err == nil || !strings.Contains(err.Error(), "symbolic link")) {
 		t.Fatalf("error %v", err)
 	}
 	if body, _ := os.ReadFile(elsewhere); string(body) != "{}" {
@@ -649,13 +650,14 @@ func TestClaudeSetupTokenReadsAndWritesRefuseSymlinkDestinations(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "claude-oauth-token")
-	if err := os.Symlink(elsewhere, path); err != nil {
+	refusable, err := InstallFileLink(elsewhere, path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if WriteClaudeOauthToken(path, []byte("sk-ant-oat01-example")) == nil {
+	if err := WriteClaudeOauthToken(path, []byte("sk-ant-oat01-example")); refusable && err == nil {
 		t.Fatal("write through a symlink")
 	}
-	if _, _, err := ReadClaudeOauthToken(path); err == nil {
+	if _, _, err := ReadClaudeOauthToken(path); refusable && err == nil {
 		t.Fatal("read through a symlink")
 	}
 	if body, _ := os.ReadFile(elsewhere); string(body) != "keep" {
@@ -680,13 +682,14 @@ func TestGithubTokenInstallAndRemoveRefuseSymlinkDestinations(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "github-token")
-	if err := os.Symlink(elsewhere, path); err != nil {
+	refusable, err := InstallFileLink(elsewhere, path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteGithubToken(path, []byte("controller-token")); err == nil {
+	if _, err := WriteGithubToken(path, []byte("controller-token")); refusable && err == nil {
 		t.Fatal("write through a symlink")
 	}
-	if RemoveGithubToken(path) == nil {
+	if err := RemoveGithubToken(path); refusable && err == nil {
 		t.Fatal("remove through a symlink")
 	}
 	if body, _ := os.ReadFile(elsewhere); string(body) != "keep" {

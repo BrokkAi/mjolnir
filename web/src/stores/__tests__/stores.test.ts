@@ -12,8 +12,8 @@ import {
   summaryRow,
   transcript,
 } from '../../test-utils';
-import { attentionSessions, effectiveRoute } from '../selectors';
-import { DETAIL_RETRY_BACKOFF_MS, useSessionStore } from '../useSessionStore';
+import { attentionCount, attentionSessions, effectiveRoute } from '../selectors';
+import { DETAIL_RETRY_BACKOFF_MS, retainSessionDetail, useSessionStore } from '../useSessionStore';
 import {
   TRANSCRIPT_CACHE_CAPACITY,
   applyTranscriptResponse,
@@ -47,6 +47,8 @@ function delta(
 
 function resetStores() {
   sessions().handleSignedOut();
+  // No pane stays mounted between tests.
+  useTranscriptStore.setState({ watchedIds: [] });
   useUiStore.setState({ layers: [], toasts: [], drawerOpen: false });
   location.hash = '';
 }
@@ -63,6 +65,242 @@ afterEach(() => {
 });
 
 describe('session store: snapshot and stream frames', () => {
+  it('preserves maps on metadata-only deltas and maintains the attention count', () => {
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+    const before = sessions();
+    sessions().applyFrame(delta(1, 2));
+    expect(sessions().sessionsById).toBe(before.sessionsById);
+    expect(sessions().staleDetailIds).toBe(before.staleDetailIds);
+    expect(sessions().detailEpochs).toBe(before.detailEpochs);
+    expect(sessions().conversationVersions).toBe(before.conversationVersions);
+    expect(sessions().attentionCount).toBe(attentionCount(Object.values(sessions().sessionsById), sessions().meta?.launch_failures, sessions().decisionCards));
+  });
+
+  it('hydrates absent rows separately and removes them on live entry', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ row: liveRow('s1') }) });
+    await sessions().ensureSessionDetail('s1');
+    expect(sessions().onDemandSessionsById.s1).toBeDefined();
+    expect(sessions().sessionsById.s1).toBeUndefined();
+    sessions().applyFrame(delta(1, 2, { sessions: [['s1', liveRow('s1')]] }));
+    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    expect(sessions().sessionsById.s1).toBeDefined();
+  });
+
+  it('evicts least recently used stopped rows and force refreshes', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    const routes = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [
+      `/api/v1/sessions/s${i}/row`, () => jsonResponse({ row: liveRow(`s${i}`) }),
+    ]));
+    const { calls } = mockFetch(routes);
+    for (let i = 0; i < 64; i++) await sessions().ensureSessionDetail(`s${i}`);
+    await sessions().ensureSessionDetail('s0');
+    await sessions().ensureSessionDetail('s64');
+    expect(Object.keys(sessions().onDemandSessionsById)).toHaveLength(64);
+    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    expect(sessions().onDemandSessionsById.s0).toBeDefined();
+    await sessions().ensureSessionDetail('s0', { force: true });
+    expect(calls.filter(call => call.url.endsWith('/s0/row'))).toHaveLength(3);
+  });
+
+  it('never evicts a retained on-demand session row until released', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    const routes = Object.fromEntries(Array.from({ length: 67 }, (_, i) => [
+      `/api/v1/sessions/s${i}/row`, () => jsonResponse({ row: liveRow(`s${i}`) }),
+    ]));
+    mockFetch(routes);
+    const release = retainSessionDetail('s0');
+    await sessions().ensureSessionDetail('s0');
+    for (let i = 1; i <= 65; i++) await sessions().ensureSessionDetail(`s${i}`);
+    expect(sessions().onDemandSessionsById.s0).toBeDefined();
+    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    release();
+    await sessions().ensureSessionDetail('s66');
+    expect(sessions().onDemandSessionsById.s0).toBeUndefined();
+  });
+
+  it('revalidates cached stopped rows and evicts them on 404', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    let request = 0;
+    mockFetch({ '/api/v1/sessions/s1/row': () => {
+      request++;
+      return request === 3 ? new Response(JSON.stringify({ error: 'Not found' }), { status: 404 }) : jsonResponse({ row: liveRow('s1', { title: `Version ${request}` }) });
+    } });
+    await sessions().ensureSessionDetail('s1');
+    await sessions().ensureSessionDetail('s1');
+    expect(sessions().onDemandSessionsById.s1.title).toBe('Version 2');
+    await expect(sessions().ensureSessionDetail('s1')).rejects.toThrow();
+    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    expect(sessions().onDemandOrder).not.toContain('s1');
+    expect(sessions().detailErrors.s1).toBeTruthy();
+  });
+
+  it('fetches a removed live row into the stopped cache and records missing rows', async () => {
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+    mockFetch({
+      '/api/v1/sessions/s1/row': () => jsonResponse({ row: liveRow('s1', { lifecycle: 'suspended' }) }),
+      '/api/v1/sessions/missing/row': () => new Response(JSON.stringify({ error: 'Not found' }), { status: 404 }),
+    });
+    sessions().applyFrame(delta(1, 2, { sessions: [['s1', null]] }));
+    expect(sessions().sessionRemovalEpoch).toBe(1);
+    await sessions().ensureSessionDetail('s1', { force: true });
+    expect(sessions().onDemandSessionsById.s1.lifecycle).toBe('suspended');
+    await expect(sessions().ensureSessionDetail('missing')).rejects.toThrow();
+    expect(sessions().detailErrors.missing).toBeTruthy();
+  });
+
+  it('keeps the count equal to the shared selector through row changes', () => {
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+    const verify = () => expect(sessions().attentionCount).toBe(attentionCount(Object.values(sessions().sessionsById), sessions().meta?.launch_failures, sessions().decisionCards));
+    verify();
+    const row = liveRow('s2', { attention: 'failed', verdict: { ...liveRow('s2').verdict, needs_person: true } });
+    sessions().applyFrame(delta(1, 2, { sessions: [['s2', row]] }));
+    verify();
+    sessions().applyFrame(delta(2, 3, { sessions: [['s2', null]] }));
+    verify();
+  });
+
+  it('invalidates only affected suspended and child catalogs', () => {
+    sessions().applySnapshot(snapshot([liveRow('root'), liveRow('child', { subagent_parent_id: 'other-parent' })], { sequence: 1 }));
+    const start = sessions();
+    sessions().applyFrame(delta(1, 2, { sessions: [['child', null]], children_changed_parents: ['other-parent'] }));
+    expect(sessions().suspendedCatalogEpoch).toBe(start.suspendedCatalogEpoch);
+    expect(sessions().childCatalogEpochs['other-parent']).toBe((start.childCatalogEpochs['other-parent'] ?? 0) + 1);
+    expect(sessions().childCatalogEpochs['my-parent']).toBeUndefined();
+    sessions().applyFrame(delta(2, 3, { suspended_sessions_changed: true }));
+    expect(sessions().suspendedCatalogEpoch).toBe(start.suspendedCatalogEpoch + 1);
+    // Creating an unrelated live top-level session must not invalidate the suspended catalog.
+    sessions().applyFrame(delta(3, 4, { sessions: [['new-live', liveRow('new-live')]] }));
+    expect(sessions().suspendedCatalogEpoch).toBe(start.suspendedCatalogEpoch + 1);
+    sessions().applySnapshot(snapshot([], { sequence: 5 }));
+    expect(sessions().suspendedCatalogEpoch).toBe(start.suspendedCatalogEpoch + 2);
+  });
+
+  it('invalidates the appropriate catalog when a cached session is destroyed', () => {
+    useSessionStore.setState({ onDemandSessionsById: { child: liveRow('child', { subagent_parent_id: 'parent' }), root: liveRow('root') }, onDemandOrder: ['child', 'root'] });
+    const before = sessions().suspendedCatalogEpoch;
+    sessions().forgetDestroyedSession('child');
+    expect(sessions().suspendedCatalogEpoch).toBe(before);
+    expect(sessions().childCatalogEpochs.parent).toBe(1);
+    sessions().forgetDestroyedSession('root');
+    sessions().forgetDestroyedSession('unknown');
+    expect(sessions().suspendedCatalogEpoch).toBe(before + 2);
+  });
+
+  it('invalidates only tracked on-demand details and refreshes or evicts them', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    let missing = false;
+    mockFetch({ '/api/v1/sessions/stopped-1/row': () => missing
+      ? jsonResponse({ error: 'gone' }, { status: 404 })
+      : jsonResponse({ row: liveRow('stopped-1', { title: 'Updated' }) }) });
+    useSessionStore.setState({ onDemandSessionsById: { 'stopped-1': liveRow('stopped-1') }, onDemandOrder: ['stopped-1'] });
+    const before = sessions();
+    sessions().applyFrame(delta(1, 2, { detail_changed: ['stopped-1', 'unknown-stopped'] }));
+    expect(sessions().sessionsById).toBe(before.sessionsById);
+    expect(sessions().staleDetailIds['stopped-1']).toBe(true);
+    expect(sessions().detailEpochs['stopped-1']).toBeDefined();
+    expect(sessions().detailEpochs['unknown-stopped']).toBeUndefined();
+    expect(sessions().staleDetailIds['unknown-stopped']).toBeUndefined();
+    await sessions().ensureSessionDetail('stopped-1');
+    expect(sessions().onDemandSessionsById['stopped-1'].title).toBe('Updated');
+    expect(sessions().staleDetailIds['stopped-1']).toBeUndefined();
+    missing = true;
+    sessions().applyFrame(delta(2, 3, { detail_changed: ['stopped-1'] }));
+    await expect(sessions().ensureSessionDetail('stopped-1')).rejects.toThrow();
+    expect(sessions().onDemandSessionsById['stopped-1']).toBeUndefined();
+    expect(sessions().staleDetailIds['stopped-1']).toBeUndefined();
+    expect(sessions().detailErrors['stopped-1']).toBeTruthy();
+    const current = sessions();
+    sessions().applyFrame(delta(3, 4, { detail_changed: ['unrelated'] }));
+    expect(sessions().sessionsById).toBe(current.sessionsById);
+    expect(sessions().staleDetailIds).toBe(current.staleDetailIds);
+    expect(sessions().detailEpochs).toBe(current.detailEpochs);
+  });
+
+  it('keeps detail epochs only for sessions still held, cached or being fetched', async () => {
+    sessions().applySnapshot(snapshot([liveRow('a'), liveRow('b')], { sequence: 1 }));
+    let release!: (response: Response) => void;
+    mockFetch({
+      '/api/v1/sessions/b/row': () => new Promise<Response>(resolve => { release = resolve; }),
+      '/api/v1/sessions/gone/row': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+      '/api/v1/sessions/new/row': () => jsonResponse({ row: liveRow('new') }),
+    });
+    const pending = sessions().ensureSessionDetail('b', { force: true });
+    // Both leave the feed: only the one with a request in flight keeps an epoch,
+    // and that request still sees that its session changed.
+    sessions().applyFrame(delta(1, 2, { sessions: [['a', null], ['b', null]] }));
+    expect(Object.keys(sessions().detailEpochs)).toEqual(['b']);
+    release(jsonResponse({ row: liveRow('b', { title: 'Old' }) }));
+    await pending;
+    expect(sessions().staleDetailIds.b).toBe(true);
+
+    // Every way out of the cache releases the epoch too: a 404 once its request ends,
+    // eviction, and forgetting a destroyed session.
+    const old = Array.from({ length: 64 }, (_, index) => `old-${index}`);
+    useSessionStore.setState(state => ({
+      onDemandSessionsById: { ...state.onDemandSessionsById, gone: liveRow('gone'), ...Object.fromEntries(old.map(id => [id, liveRow(id)])) },
+      onDemandOrder: [...old, ...state.onDemandOrder, 'gone'],
+    }));
+    sessions().applyFrame(delta(2, 3, { detail_changed: ['gone', 'old-0'] }));
+    expect(sessions().detailEpochs.gone).toBeDefined();
+    expect(sessions().detailEpochs['old-0']).toBeDefined();
+    await expect(sessions().ensureSessionDetail('gone')).rejects.toThrow();
+    expect(sessions().detailEpochs.gone).toBeUndefined();
+    await sessions().ensureSessionDetail('new');
+    expect(sessions().onDemandSessionsById['old-0']).toBeUndefined();
+    expect(sessions().detailEpochs['old-0']).toBeUndefined();
+    sessions().forgetDestroyedSession('b');
+    expect(sessions().detailEpochs.b).toBeUndefined();
+
+    // A replacement snapshot keeps epochs for its rows and the cached detail, not for history.
+    sessions().applySnapshot(snapshot([liveRow('c')], { sequence: 4 }));
+    expect(Object.keys(sessions().detailEpochs).sort()).toEqual(['c', ...Object.keys(sessions().onDemandSessionsById)].sort());
+  });
+
+  it('keeps on-demand detail stale when it changes during an in-flight fetch', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    let release!: (response: Response) => void;
+    let count = 0;
+    mockFetch({ '/api/v1/sessions/stopped/row': () => ++count === 1
+      ? new Promise<Response>(resolve => { release = resolve; })
+      : jsonResponse({ row: liveRow('stopped', { title: 'Fresh' }) }) });
+    const pending = sessions().ensureSessionDetail('stopped');
+    sessions().applyFrame(delta(1, 2, { detail_changed: ['stopped'] }));
+    expect(sessions().detailEpochs.stopped).toBeDefined();
+    release(jsonResponse({ row: liveRow('stopped', { title: 'Old' }) }));
+    await pending;
+    expect(sessions().staleDetailIds.stopped).toBe(true);
+    await sessions().ensureSessionDetail('stopped');
+    expect(sessions().onDemandSessionsById.stopped.title).toBe('Fresh');
+    expect(sessions().staleDetailIds.stopped).toBeUndefined();
+  });
+
+  it('does not clear reconnect staleness with an older in-flight response', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    useSessionStore.setState({ onDemandSessionsById: { stopped: liveRow('stopped') }, onDemandOrder: ['stopped'] });
+    let release!: (response: Response) => void;
+    let count = 0;
+    mockFetch({ '/api/v1/sessions/stopped/row': () => ++count === 1
+      ? new Promise<Response>(resolve => { release = resolve; })
+      : jsonResponse({ row: liveRow('stopped', { title: 'Fresh' }) }) });
+    const pending = sessions().ensureSessionDetail('stopped');
+    sessions().applySnapshot(snapshot([], { sequence: 2 }));
+    release(jsonResponse({ row: liveRow('stopped', { title: 'Old' }) }));
+    await pending;
+    expect(sessions().staleDetailIds.stopped).toBe(true);
+    await sessions().ensureSessionDetail('stopped');
+    expect(sessions().onDemandSessionsById.stopped.title).toBe('Fresh');
+    expect(sessions().staleDetailIds.stopped).toBeUndefined();
+  });
+
+  it('marks remaining on-demand rows stale after reconnect but not initial boot', () => {
+    useSessionStore.setState({ onDemandSessionsById: { stopped: liveRow('stopped') }, onDemandOrder: ['stopped'] });
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    expect(sessions().staleDetailIds.stopped).toBeUndefined();
+    sessions().applySnapshot(snapshot([], { sequence: 2 }));
+    expect(sessions().staleDetailIds.stopped).toBe(true);
+  });
+
   it('installs a snapshot, expanding interned fields, and merges deltas without touching other rows', () => {
     const { capabilities, ...rest } = liveRow('s1');
     const wire = { ...rest, capabilities_ref: '1111111111111111' } as unknown as WireSessionRow;
@@ -234,6 +472,30 @@ describe('session store: snapshot and stream frames', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps a detail request from before sign-out from ending its replacement', async () => {
+    sessions().applySnapshot(snapshot([summaryRow('s1')], { sequence: 1 }));
+    const releases: (() => void)[] = [];
+    mockFetch({
+      '/api/v1/sessions/s1/row': () =>
+        new Promise<Response>(resolve => releases.push(() => resolve(jsonResponse({ revision: 1, row: liveRow('s1') })))),
+    });
+    const old = sessions().ensureSessionDetail('s1');
+    await flush();
+    sessions().handleSignedOut();
+    sessions().applySnapshot(snapshot([summaryRow('s1')], { sequence: 1 }));
+    const replacement = sessions().ensureSessionDetail('s1');
+    await flush();
+    expect(releases).toHaveLength(2);
+
+    releases[0]();
+    await old;
+    expect(sessions().detailLoadingIds.s1).toBe(true);
+    releases[1]();
+    await replacement;
+    expect(sessions().detailLoadingIds.s1).toBeUndefined();
+    expect(sessions().sessionsById.s1.detail).not.toBe(false);
+  });
 });
 
 describe('boot', () => {
@@ -251,6 +513,83 @@ describe('boot', () => {
     expect(transcripts().entries.s1.latestSeq).toBe(3);
     // The conversation fetch recorded its sequence so a return visit needs no request.
     expect(sessions().conversationVersions.s1).toEqual(v(3));
+  });
+
+  it('reopens a watched pane that stayed mounted across signing out and back in', async () => {
+    location.hash = '#/conversation/s1';
+    const net = mockFetch({
+      '/api/v1/snapshot': () => jsonResponse(snapshot([liveRow('s1'), liveRow('split')])),
+      '/api/v1/conversations/s1': () => jsonResponse(transcript()),
+      '/api/v1/conversations/split': () => jsonResponse(transcript()),
+    });
+    sessions().boot();
+    await flush();
+    await transcripts().watchConversation('split');
+    sessions().handleSignedOut();
+    expect(transcripts().entries.split).toBeUndefined();
+
+    sessions().boot();
+    await flush();
+    expect(net.urls().filter(url => url === '/api/v1/conversations/split')).toHaveLength(2);
+    expect(transcripts().entries.split?.hasLoaded).toBe(true);
+  });
+
+  it('keeps a request from before sign-out from clearing or consuming the bookkeeping of its replacement', async () => {
+    location.hash = '#/conversation/s1';
+    const releases: ((response: Response) => void)[] = [];
+    const net = mockFetch({
+      '/api/v1/snapshot': () => jsonResponse(snapshot([liveRow('s1')])),
+      '/api/v1/conversations/s1': () => new Promise<Response>(resolve => releases.push(resolve)),
+    });
+    const s1Calls = () => net.urls().filter(url => url.startsWith('/api/v1/conversations/s1'));
+    sessions().boot();
+    await flush();
+    expect(s1Calls()).toHaveLength(1);
+    sessions().handleSignedOut();
+    sessions().boot();
+    await flush();
+    expect(s1Calls()).toHaveLength(2);
+    void transcripts().syncConversation('s1', { force: true });
+
+    // The old request finishing must neither start the replacement's queued
+    // refresh nor free the slot, so nothing overlaps the replacement.
+    releases[0](jsonResponse(transcript()));
+    await flush();
+    expect(s1Calls()).toHaveLength(2);
+    void transcripts().syncConversation('s1', { force: true });
+    await flush();
+    expect(s1Calls()).toHaveLength(2);
+
+    // The replacement runs the queued refresh exactly once.
+    releases[1](jsonResponse(transcript()));
+    await flush();
+    expect(s1Calls()).toHaveLength(3);
+    releases[2](jsonResponse(transcript()));
+    await flush();
+    expect(s1Calls()).toHaveLength(3);
+    expect(transcripts().entries.s1?.hasLoaded).toBe(true);
+  });
+
+  it('keeps a new sign-in when a request from the previous one answers 401 late', async () => {
+    location.hash = '#/conversation/s1';
+    const releases: ((response: Response) => void)[] = [];
+    mockFetch({
+      '/api/v1/snapshot': () => jsonResponse(snapshot([liveRow('s1')])),
+      '/api/v1/conversations/s1': () => new Promise<Response>(resolve => releases.push(resolve)),
+    });
+    sessions().boot();
+    await flush();
+    sessions().handleSignedOut();
+    sessions().boot();
+    await flush();
+    expect(sessions().auth).toBe('signed_in');
+
+    releases[0](new Response('', { status: 401 }));
+    await flush();
+    expect(sessions().auth).toBe('signed_in');
+    releases[1](jsonResponse(transcript()));
+    await flush();
+    expect(transcripts().entries.s1?.hasLoaded).toBe(true);
   });
 
   it('shows signed_out on a 401 snapshot and clears state', async () => {
@@ -348,6 +687,96 @@ describe('conversation fetch gating', () => {
       };
     };
 
+    it('loads history when stopped detail arrives after the conversation 404', async () => {
+      net = mockFetch({
+        '/api/v1/conversations/c1': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: stopped('c1') }),
+        '/api/v1/sessions/c1/history': () => jsonResponse(page()),
+      });
+      await open('c1');
+      expect(transcripts().entries.c1.blocked).toBe('unavailable');
+      await sessions().ensureSessionDetail('c1');
+      await flush();
+      expect(net.urls()).toContain('/api/v1/sessions/c1/history');
+      expect(transcripts().entries.c1.blocked).toBeNull();
+      expect(transcripts().entries.c1.olderItems).toHaveLength(2);
+    });
+
+    it('does not overwrite history when stopped detail arrives before an in-flight 404', async () => {
+      let release!: (response: Response) => void;
+      net = mockFetch({
+        '/api/v1/conversations/c1': () => new Promise<Response>(resolve => { release = resolve; }),
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: stopped('c1') }),
+        '/api/v1/sessions/c1/history': () => jsonResponse(page()),
+      });
+      const opening = transcripts().openConversation('c1');
+      await sessions().ensureSessionDetail('c1');
+      release(jsonResponse({ error: 'gone' }, { status: 404 }));
+      await opening;
+      await flush();
+      expect(net.urls().filter(url => url === '/api/v1/conversations/c1')).toHaveLength(1);
+      expect(net.urls().filter(url => url === '/api/v1/sessions/c1/history')).toHaveLength(1);
+      expect(transcripts().entries.c1.blocked).toBeNull();
+      expect(transcripts().entries.c1.olderItems).toHaveLength(2);
+    });
+
+    it('replaces a loaded live transcript with complete stored history after stopping', async () => {
+      const live = liveRow('c1');
+      sessions().applySnapshot(snapshot([live], { sequence: 1 }));
+      net = mockFetch({
+        '/api/v1/conversations/c1': () => jsonResponse(transcript()),
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: stopped('c1') }),
+        '/api/v1/sessions/c1/history': () => jsonResponse(page()),
+      });
+      await open('c1');
+      expect(transcripts().entries.c1.orderedIds).toHaveLength(3);
+      sessions().applyFrame(delta(1, 2, { sessions: [['c1', null]] }));
+      await sessions().ensureSessionDetail('c1');
+      await flush();
+      expect(net.urls()).toContain('/api/v1/sessions/c1/history');
+      expect(transcripts().entries.c1.orderedIds).toEqual([]);
+      expect(transcripts().entries.c1.entriesById).toEqual({});
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2']);
+      expect(transcripts().entries.c1.blocked).toBeNull();
+      await transcripts().syncConversation('c1', { force: true });
+      expect(net.urls().filter(url => url === '/api/v1/sessions/c1/history')).toHaveLength(2);
+    });
+
+    it('loads stored history when a cached live session stops while inactive and is reopened', async () => {
+      sessions().applySnapshot(snapshot([liveRow('s1'), liveRow('c1')], { sequence: 1 }));
+      net = mockFetch({
+        '/api/v1/conversations/c1': () => jsonResponse(transcript({ latest_seq: 1, entries: [entry(1)] })),
+        '/api/v1/conversations/s1': () => jsonResponse(transcript({ latest_seq: 1, entries: [entry(1)] })),
+        '/api/v1/sessions/c1/history': () => jsonResponse(page()),
+      });
+      await open('c1');
+      expect(transcripts().entries.c1.historyLoaded).toBe(false);
+      await open('s1');
+      sessions().applyFrame(delta(1, 2, { sessions: [['c1', stopped('c1')]] }));
+      await flush();
+      expect(net.urls().filter(url => url === '/api/v1/sessions/c1/history')).toHaveLength(0);
+
+      await open('c1');
+      expect(transcripts().entries.c1.historyLoaded).toBe(true);
+      expect(transcripts().entries.c1.orderedIds).toEqual([]);
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2']);
+      expect(net.urls().filter(url => url === '/api/v1/sessions/c1/history')).toHaveLength(1);
+    });
+
+    it('loads stored history when an open live session transitions to history-only in place', async () => {
+      sessions().applySnapshot(snapshot([liveRow('c1')], { sequence: 1 }));
+      net = mockFetch({
+        '/api/v1/conversations/c1': () => jsonResponse(transcript({ latest_seq: 1, entries: [entry(1)] })),
+        '/api/v1/sessions/c1/history': () => jsonResponse(page()),
+      });
+      await open('c1');
+      sessions().applyFrame(delta(1, 2, { sessions: [['c1', stopped('c1')]] }));
+      await flush();
+      expect(transcripts().entries.c1.historyLoaded).toBe(true);
+      expect(transcripts().entries.c1.orderedIds).toEqual([]);
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2']);
+    });
+
     it('reads GET /sessions/{id}/history once and never asks for a live conversation', async () => {
       sessions().applySnapshot(snapshot([liveRow('s1'), stopped('c1')], { sequence: 1 }));
       net = mockFetch({ '/api/v1/sessions/c1/history': () => jsonResponse(page()) });
@@ -361,6 +790,186 @@ describe('conversation fetch gating', () => {
 
       await open('c1');
       expect(net.urls()).toEqual(['/api/v1/sessions/c1/history']);
+    });
+
+    it('refreshes cached history when a parked child wakes, runs, and parks again while inactive', async () => {
+      sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+      let historyCalls = 0;
+      net = mockFetch({
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: stopped('c1') }),
+        '/api/v1/sessions/c1/history': () => {
+          historyCalls += 1;
+          return jsonResponse(
+            historyCalls === 1
+              ? page()
+              : {
+                  items: [
+                    { stable_id: 'user:1', position: 1, role: 'user', text: 'do it' },
+                    { stable_id: 'agent:2', position: 2, role: 'agent', text: 'done' },
+                    { stable_id: 'agent:3', position: 3, role: 'agent', text: 'second turn' },
+                  ],
+                  before: null,
+                  frontier: 3,
+                },
+          );
+        },
+        '/api/v1/conversations/s1': () => jsonResponse(transcript()),
+      });
+      await sessions().ensureSessionDetail('c1');
+      await open('c1');
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2']);
+
+      // Navigate away to parent; child runs again and parks again.
+      await open('s1');
+      sessions().applyFrame(delta(1, 2, { sessions: [['c1', liveRow('c1', { subagent_parent_id: 's1' })]] }));
+      sessions().applyFrame(delta(2, 3, { sessions: [['c1', null]] }));
+      await flush();
+
+      // Reopening c1 must fetch the updated stored history.
+      await sessions().ensureSessionDetail('c1');
+      await open('c1');
+      expect(historyCalls).toBe(2);
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2', 'agent:3']);
+    });
+
+    it('refreshes cached history when a stopped session row arrives with a newer event ordinal', async () => {
+      sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+      let ordinal = 2;
+      let historyCalls = 0;
+      net = mockFetch({
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: { ...stopped('c1'), latest_event_ordinal: ordinal } }),
+        '/api/v1/sessions/c1/history': () => {
+          historyCalls += 1;
+          return jsonResponse({
+            items: [{ stable_id: `agent:${ordinal}`, position: ordinal, role: 'agent', text: `turn ${ordinal}` }],
+            before: null,
+            frontier: ordinal,
+          });
+        },
+      });
+      await sessions().ensureSessionDetail('c1');
+      await open('c1');
+      expect(historyCalls).toBe(1);
+
+      ordinal = 5;
+      await sessions().ensureSessionDetail('c1', { force: true });
+      await flush();
+      expect(historyCalls).toBe(2);
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['agent:5']);
+    });
+
+    it('keeps a watched split conversation cached and refreshes its stored history on reconnect snapshot', async () => {
+      sessions().applySnapshot(snapshot([liveRow('main')], { sequence: 1 }));
+      let historyCalls = 0;
+      net = mockFetch({
+        '/api/v1/sessions/split/row': () => jsonResponse({ row: { ...stopped('split'), latest_event_ordinal: 2 } }),
+        '/api/v1/sessions/split/history': () => {
+          historyCalls += 1;
+          return jsonResponse({
+            items: [{ stable_id: `split:${historyCalls}`, position: historyCalls, role: 'agent', text: `v${historyCalls}` }],
+            before: null,
+            frontier: historyCalls,
+          });
+        },
+        '/api/v1/conversations/main': () => jsonResponse(transcript()),
+      });
+      await open('main');
+      await sessions().ensureSessionDetail('split');
+      await transcripts().watchConversation('split');
+      expect(historyCalls).toBe(1);
+      expect(transcripts().entries.split.olderItems.map(item => item.stable_id)).toEqual(['split:1']);
+
+      // Reconnect snapshot leaves the stopped split row's ordinal unchanged, yet marks history stale and refreshes.
+      sessions().applySnapshot(snapshot([liveRow('main')], { sequence: 5 }));
+      await flush();
+      expect(historyCalls).toBe(2);
+      expect(transcripts().entries.split.olderItems.map(item => item.stable_id)).toEqual(['split:2']);
+      transcripts().unwatchConversation('split');
+    });
+
+    it('immediately retries stored history when the session updates while the initial history read is in flight', async () => {
+      sessions().applySnapshot(snapshot([liveRow('main')], { sequence: 1 }));
+      let ordinal = 2;
+      let historyCalls = 0;
+      let releaseFirst!: (response: Response) => void;
+      net = mockFetch({
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: { ...stopped('c1'), latest_event_ordinal: ordinal } }),
+        '/api/v1/sessions/c1/history': () => {
+          historyCalls += 1;
+          if (historyCalls === 1) {
+            return new Promise<Response>(resolve => {
+              releaseFirst = resolve;
+            });
+          }
+          return jsonResponse({
+            items: [{ stable_id: 'agent:5', position: 5, role: 'agent', text: 'latest turn' }],
+            before: null,
+            frontier: 5,
+          });
+        },
+      });
+      await sessions().ensureSessionDetail('c1');
+      const opening = transcripts().openConversation('c1');
+      expect(historyCalls).toBe(1);
+
+      // While the first history request is still in flight, c1 changes and its detail refreshes first.
+      ordinal = 5;
+      sessions().applyFrame(delta(1, 2, { detail_changed: ['c1'] }));
+      await sessions().ensureSessionDetail('c1');
+
+      // When the initial history response arrives, it must queue and run the replacement read.
+      releaseFirst(
+        jsonResponse({
+          items: [{ stable_id: 'agent:2', position: 2, role: 'agent', text: 'older turn' }],
+          before: null,
+          frontier: 2,
+        }),
+      );
+      await opening;
+      await flush();
+      expect(historyCalls).toBe(2);
+      expect(transcripts().entries.c1.historyStale).toBe(false);
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['agent:5']);
+    });
+
+    it('discards an in-flight history response if the session resumes live and discards a live response if it stops', async () => {
+      sessions().applySnapshot(snapshot([stopped('c1')], { sequence: 1 }));
+      let releaseHistory!: (response: Response) => void;
+      net = mockFetch({
+        '/api/v1/sessions/c1/history': () =>
+          new Promise<Response>(resolve => {
+            releaseHistory = resolve;
+          }),
+        '/api/v1/conversations/c1': () => new Response('temporary outage', { status: 500 }),
+      });
+      const opening = transcripts().openConversation('c1');
+      // Session resumes while stored history is in flight, and the queued live fetch fails.
+      sessions().applyFrame(delta(1, 2, { sessions: [['c1', liveRow('c1')]] }));
+      releaseHistory(jsonResponse(page()));
+      await opening;
+      await flush();
+      expect(transcripts().entries.c1.historyLoaded).toBe(false);
+      expect(transcripts().entries.c1.olderItems).toEqual([]);
+      expect(transcripts().entries.c1.error).toBe('temporary outage');
+
+      // Reverse: live request in flight when session stops -> late live response is discarded and stored history loads.
+      sessions().applySnapshot(snapshot([liveRow('c2')], { sequence: 3 }));
+      let releaseLive!: (response: Response) => void;
+      net = mockFetch({
+        '/api/v1/conversations/c2': () =>
+          new Promise<Response>(resolve => {
+            releaseLive = resolve;
+          }),
+        '/api/v1/sessions/c2/history': () => jsonResponse(page()),
+      });
+      const openingLive = transcripts().openConversation('c2');
+      sessions().applyFrame(delta(3, 4, { sessions: [['c2', stopped('c2')]] }));
+      releaseLive(jsonResponse(transcript({ latest_seq: 9, entries: [entry(9, { stable_id: 'stale-live:9' })] })));
+      await openingLive;
+      await flush();
+      expect(transcripts().entries.c2.historyLoaded).toBe(true);
+      expect(transcripts().entries.c2.orderedIds).toEqual([]);
+      expect(transcripts().entries.c2.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2']);
     });
 
     it('falls back to stored history when the live conversation answers 404', async () => {
@@ -590,6 +1199,33 @@ describe('conversation fetch gating', () => {
     expect(net.urls()).toEqual(['/api/v1/conversations/c0']);
   });
 
+  it('fetches an evicted in-flight conversation again at once when it is reopened, ignoring the old answer', async () => {
+    const releases: ((response: Response) => void)[] = [];
+    const routes: Parameters<typeof mockFetch>[0] = {
+      '/api/v1/conversations/c0': () => new Promise<Response>(resolve => releases.push(resolve)),
+    };
+    for (let i = 1; i <= TRANSCRIPT_CACHE_CAPACITY; i += 1) {
+      routes[`/api/v1/conversations/c${i}`] = () => jsonResponse(transcript());
+    }
+    net = mockFetch(routes);
+    const c0Calls = () => net.urls().filter(url => url.startsWith('/api/v1/conversations/c0'));
+    void open('c0');
+    await flush();
+    for (let i = 1; i <= TRANSCRIPT_CACHE_CAPACITY; i += 1) await open(`c${i}`);
+    expect(transcripts().entries.c0).toBeUndefined();
+
+    void open('c0');
+    await flush();
+    expect(c0Calls()).toHaveLength(2);
+    releases[0](jsonResponse(transcript({ latest_seq: 1, entries: [entry(1)] })));
+    await flush();
+    expect(transcripts().entries.c0.hasLoaded).toBe(false);
+    releases[1](jsonResponse(transcript({ latest_seq: 7, entries: [entry(7)] })));
+    await flush();
+    expect(transcripts().entries.c0.latestSeq).toBe(7);
+    expect(c0Calls()).toHaveLength(2);
+  });
+
   it('drops a pending local prompt once the server row with its command_id arrives', async () => {
     await open('s1');
     transcripts().addOptimisticPrompt('s1', 'cmd-1', 'hello');
@@ -622,6 +1258,267 @@ describe('conversation fetch gating', () => {
     const cached = transcripts().entries.s1;
     expect(cached.hasMoreHistory).toBe(false);
     expect(visibleOlderItems(cached).map(item => item.stable_id)).toEqual(['a']);
+    expect(cached.olderPrepends).toBe(1);
+  });
+
+  it('discards an in-flight loadEarlierHistory page after a stopped session resumes live', async () => {
+    sessions().applySnapshot(
+      snapshot(
+        [
+          {
+            ...liveRow('c1'),
+            lifecycle: 'suspended',
+            capabilities: { ...liveRow('c1').capabilities, open: false, read_history: true },
+          },
+        ],
+        { sequence: 1 },
+      ),
+    );
+    let releaseEarlier!: (response: Response) => void;
+    let historyCalls = 0;
+    net = mockFetch({
+      '/api/v1/sessions/c1/history': () => {
+        historyCalls += 1;
+        if (historyCalls === 1) {
+          return jsonResponse({
+            items: [{ stable_id: 'h20', position: 20, role: 'agent', text: 'stopped page' }],
+            before: { position: 20, stable_id: 'h20' },
+            frontier: 21,
+          });
+        }
+        return new Promise<Response>(resolve => {
+          releaseEarlier = resolve;
+        });
+      },
+      '/api/v1/conversations/c1': () =>
+        jsonResponse(transcript({ latest_seq: 30, entries: [entry(30, { stable_id: 'live:30' })] })),
+    });
+    await open('c1');
+    expect(transcripts().entries.c1.historyLoaded).toBe(true);
+    const earlierPromise = transcripts().loadEarlierHistory('c1');
+    expect(transcripts().entries.c1.loadingOlder).toBe(true);
+
+    // Session resumes while loadEarlierHistory is still in flight.
+    sessions().applyFrame(delta(1, 2, { sessions: [['c1', liveRow('c1')]] }));
+    await flush();
+    expect(transcripts().entries.c1.historyLoaded).toBe(false);
+    expect(transcripts().entries.c1.olderItems).toEqual([]);
+    expect(transcripts().entries.c1.historyCursor).toBeNull();
+    expect(transcripts().entries.c1.loadingOlder).toBe(false);
+
+    // The pre-resume page resolves late and must not clobber the live window's cursor.
+    releaseEarlier(
+      jsonResponse({
+        items: [{ stable_id: 'h10', position: 10, role: 'user', text: 'stale older' }],
+        before: { position: 10, stable_id: 'h10' },
+        frontier: 21,
+      }),
+    );
+    await earlierPromise;
+    expect(transcripts().entries.c1.olderItems).toEqual([]);
+    expect(transcripts().entries.c1.historyCursor).toBeNull();
+    expect(transcripts().entries.c1.hasMoreHistory).toBe(true);
+  });
+
+  it('discards an in-flight loadEarlierHistory error after a live session becomes history-only', async () => {
+    await open('s1');
+    let releaseEarlier!: (response: Response) => void;
+    let historyCalls = 0;
+    net = mockFetch({
+      '/api/v1/sessions/s1/history': () => {
+        historyCalls += 1;
+        if (historyCalls === 1) {
+          return new Promise<Response>(resolve => {
+            releaseEarlier = resolve;
+          });
+        }
+        return jsonResponse({
+          items: [{ stable_id: 'final:4', position: 4, role: 'agent', text: 'final history' }],
+          before: null,
+          frontier: 5,
+        });
+      },
+    });
+    const earlierPromise = transcripts().loadEarlierHistory('s1');
+    sessions().applyFrame(
+      delta(1, 2, {
+        sessions: [
+          [
+            's1',
+            {
+              ...liveRow('s1'),
+              lifecycle: 'suspended',
+              capabilities: { ...liveRow('s1').capabilities, open: false, read_history: true },
+            },
+          ],
+        ],
+      }),
+    );
+    await flush();
+    expect(transcripts().entries.s1.historyLoaded).toBe(true);
+    expect(transcripts().entries.s1.olderItems.map(item => item.stable_id)).toEqual(['final:4']);
+
+    releaseEarlier(new Response('stale failure', { status: 500 }));
+    await earlierPromise;
+    expect(transcripts().entries.s1.error).toBeNull();
+    expect(transcripts().entries.s1.olderItems.map(item => item.stable_id)).toEqual(['final:4']);
+  });
+
+  it('preserves loaded earlier history pages and cursor across a contiguous reconnect refresh', async () => {
+    const parked = {
+      ...liveRow('p1'),
+      lifecycle: 'suspended' as const,
+      state: 'parked',
+      capabilities: { ...liveRow('p1').capabilities, open: false, read_history: true },
+    };
+    sessions().applySnapshot(snapshot([parked], { sequence: 1 }));
+    let latestCalls = 0;
+    net = mockFetch({
+      '/api/v1/sessions/p1/history': url => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        if (params.get('before_position') === '11') {
+          return jsonResponse({
+            items: [
+              { stable_id: 'h1', position: 1, role: 'user', text: 'oldest' },
+              { stable_id: 'h10', position: 10, role: 'agent', text: 'page 2 tail' },
+            ],
+            before: { position: 1, stable_id: 'h1' },
+            frontier: 21,
+          });
+        }
+        latestCalls += 1;
+        if (latestCalls === 1) {
+          return jsonResponse({
+            items: [
+              { stable_id: 'h11', position: 11, role: 'user', text: 'page 1 head' },
+              { stable_id: 'h20', position: 20, role: 'agent', text: 'page 1 tail' },
+            ],
+            before: { position: 11, stable_id: 'h11' },
+            frontier: 21,
+          });
+        }
+        // Reconnect returns an overlapping latest page with one newly appended item.
+        return jsonResponse({
+          items: [
+            { stable_id: 'h11', position: 11, role: 'user', text: 'page 1 head' },
+            { stable_id: 'h20', position: 20, role: 'agent', text: 'page 1 tail updated' },
+            { stable_id: 'h21', position: 21, role: 'agent', text: 'after reconnect' },
+          ],
+          before: { position: 11, stable_id: 'h11' },
+          frontier: 22,
+        });
+      },
+    });
+    await open('p1');
+    await transcripts().loadEarlierHistory('p1');
+    expect(transcripts().entries.p1.olderItems.map(item => item.stable_id)).toEqual(['h1', 'h10', 'h11', 'h20']);
+    expect(transcripts().entries.p1.historyCursor).toEqual({ position: 1, stable_id: 'h1' });
+
+    // Replacement snapshot marks history stale and triggers same-mode refresh.
+    sessions().applySnapshot(snapshot([parked], { sequence: 2 }));
+    await flush();
+    const refreshed = transcripts().entries.p1;
+    expect(latestCalls).toBe(2);
+    expect(refreshed.olderItems.map(item => item.stable_id)).toEqual(['h1', 'h10', 'h11', 'h20', 'h21']);
+    expect(refreshed.olderItems.find(item => item.stable_id === 'h20')?.text).toBe('page 1 tail updated');
+    expect(refreshed.historyCursor).toEqual({ position: 1, stable_id: 'h1' });
+    expect(refreshed.hasMoreHistory).toBe(true);
+  });
+
+  it('replaces the history window without a gap when a reconnect refresh is disjoint', async () => {
+    const parked = {
+      ...liveRow('p2'),
+      lifecycle: 'suspended' as const,
+      state: 'parked',
+      capabilities: { ...liveRow('p2').capabilities, open: false, read_history: true },
+    };
+    sessions().applySnapshot(snapshot([parked], { sequence: 1 }));
+    let latestCalls = 0;
+    net = mockFetch({
+      '/api/v1/sessions/p2/history': url => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        if (params.get('before_position') === '11') {
+          return jsonResponse({
+            items: [{ stable_id: 'h1', position: 1, role: 'user', text: 'oldest' }],
+            before: { position: 1, stable_id: 'h1' },
+            frontier: 21,
+          });
+        }
+        latestCalls += 1;
+        if (latestCalls === 1) {
+          return jsonResponse({
+            items: [{ stable_id: 'h11', position: 11, role: 'agent', text: 'page 1' }],
+            before: { position: 11, stable_id: 'h11' },
+            frontier: 21,
+          });
+        }
+        // More than one full page arrived while disconnected: no overlap with cached items.
+        return jsonResponse({
+          items: [{ stable_id: 'h50', position: 50, role: 'agent', text: 'much newer' }],
+          before: { position: 50, stable_id: 'h50' },
+          frontier: 51,
+        });
+      },
+    });
+    await open('p2');
+    await transcripts().loadEarlierHistory('p2');
+    expect(transcripts().entries.p2.olderItems.map(item => item.stable_id)).toEqual(['h1', 'h11']);
+    expect(transcripts().entries.p2.olderPrepends).toBe(1);
+
+    sessions().applySnapshot(snapshot([parked], { sequence: 2 }));
+    await flush();
+    const refreshed = transcripts().entries.p2;
+    expect(refreshed.olderItems.map(item => item.stable_id)).toEqual(['h50']);
+    expect(refreshed.historyCursor).toEqual({ position: 50, stable_id: 'h50' });
+    expect(refreshed.hasMoreHistory).toBe(true);
+    // Replacing the window is not a prepend: the scroll view must not anchor.
+    expect(refreshed.olderPrepends).toBe(1);
+  });
+
+  it('uses SQLite UTF-8 binary cursor order when refreshing a page split across equal positions', async () => {
+    const parked = {
+      ...liveRow('p3'),
+      lifecycle: 'suspended' as const,
+      state: 'parked',
+      capabilities: { ...liveRow('p3').capabilities, open: false, read_history: true },
+    };
+    sessions().applySnapshot(snapshot([parked], { sequence: 1 }));
+    // In SQLite BINARY collation, 'B' (0x42) < '_' (0x5F) < 'a' (0x61), whereas localeCompare orders 'a' before 'B'.
+    net = mockFetch({
+      '/api/v1/sessions/p3/history': url => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        if (params.get('before_position') === '10' && params.get('before_id') === 'a') {
+          return jsonResponse({
+            items: [
+              { stable_id: 'B', position: 10, role: 'user', text: 'upper comes first in binary order' },
+              { stable_id: '_', position: 10, role: 'agent', text: 'underscore before lower' },
+            ],
+            before: null,
+            frontier: 20,
+          });
+        }
+        return jsonResponse({
+          items: [
+            { stable_id: 'a', position: 10, role: 'user', text: 'lower comes after upper in binary order' },
+            { stable_id: 'z', position: 20, role: 'agent', text: 'newest' },
+          ],
+          before: { position: 10, stable_id: 'a' },
+          frontier: 20,
+        });
+      },
+    });
+    await open('p3');
+    await transcripts().loadEarlierHistory('p3');
+    expect(transcripts().entries.p3.olderItems.map(item => item.stable_id)).toEqual(['B', '_', 'a', 'z']);
+    expect(transcripts().entries.p3.hasMoreHistory).toBe(false);
+
+    // Reconnect refreshes page 1 starting at (10, 'a'); 'B' and '_' must remain preserved in binary order.
+    sessions().applySnapshot(snapshot([parked], { sequence: 2 }));
+    await flush();
+    const refreshed = transcripts().entries.p3;
+    expect(refreshed.olderItems.map(item => item.stable_id)).toEqual(['B', '_', 'a', 'z']);
+    expect(refreshed.hasMoreHistory).toBe(false);
+    expect(refreshed.historyCursor).toBeNull();
   });
 });
 
@@ -788,5 +1685,17 @@ describe('applyTranscriptResponse keeps the server row order', () => {
     );
     expect(next.orderedIds).toEqual(['thought:5', 'tool:2', 'tool:8', 'thought:7']);
     expect(next.entriesById['thought:5'].lines).toEqual(['edited']);
+    // Neither the first load nor an increment starts a new window.
+    expect([loaded.historyEpoch, next.historyEpoch]).toEqual([0, 0]);
+
+    // A live reset (compaction, regrouping) replaces the rows on screen: a new
+    // window, so an earlier page requested against the old one is dropped and
+    // the scroll view does not anchor across it.
+    const reset = applyTranscriptResponse(
+      { ...next, loadingOlder: true },
+      transcript({ latest_seq: 10, reset: true, entries: [entry(9, { stable_id: 'thought:9' })] }),
+    );
+    expect(reset.historyEpoch).toBe(1);
+    expect(reset.loadingOlder).toBe(false);
   });
 });

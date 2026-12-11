@@ -3135,6 +3135,7 @@
     "Session must be running (idle) or parked to fix suspend blockers (current state: %s).": "La session doit être en cours d'exécution (inactive) ou en veille pour corriger les blocages de suspension (état actuel : %s).",
     "Session name cannot be empty.": "Le nom de la session ne peut pas être vide.",
     "Session no longer exists": "La session n'existe plus",
+    "Session not found": "Session introuvable",
     "Session opening cancelled. Press Enter in Sessions to retry.": "Ouverture de la session annulée. Appuyez sur Enter dans Sessions pour réessayer.",
     "Session opening did not respond within %d seconds": "L'ouverture de la session n'a pas répondu en %d secondes",
     "Session order": "Ordre des sessions",

@@ -7,7 +7,7 @@ import type { ViewerWorkspace } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
 import { tf } from '@/l10n';
 import { selectedWorkspaceId } from '@/stores/selectors';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 
 // The name the terminal dashboard falls back to when the directory it runs in
@@ -34,8 +34,9 @@ function createFirstWorkspace(): Promise<string> {
 /** Open the New session or Resume screen in the workspace the person is working in, making the first workspace when there is none. */
 export function openNewSession(screen: 'new' | 'resume'): void {
   const { route } = useUiStore.getState();
-  const { meta, sessionsById } = useSessionStore.getState();
-  const workspaceId = selectedWorkspaceId(route, meta?.workspaces ?? [], id => sessionsById[id]);
+  const state = useSessionStore.getState();
+  const { meta } = state;
+  const workspaceId = selectedWorkspaceId(route, meta?.workspaces ?? [], id => selectSessionRow(state, id));
   if (workspaceId) {
     useUiStore.getState().navigate({ name: screen, workspaceId });
     return;

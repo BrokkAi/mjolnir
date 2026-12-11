@@ -195,6 +195,39 @@ describe('ConversationView', () => {
     expect(fetchMock.urls().some(url => url.startsWith('/api/v1/conversations/s1'))).toBe(true);
   });
 
+  it.each(['updated', 'destroyed'])('refreshes an open stopped session when detail changes: %s', async outcome => {
+    useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+    useSessionStore.setState({ onDemandSessionsById: { s1: liveRow('s1', { title: 'Cached' }) }, onDemandOrder: ['s1'] });
+    useUiStore.setState({ route: { name: 'conversation', sessionId: 's1' }, implicitRoute: false });
+    let rowRequests = 0;
+    mockFetch({
+      '/api/v1/conversations/s1': () => jsonResponse({ latest_seq: 1, entries: [] }),
+      '/api/v1/sessions/s1/row': () => {
+        rowRequests++;
+        if (rowRequests > 1 && outcome === 'destroyed') return jsonResponse({ error: 'gone' }, { status: 404 });
+        return jsonResponse({ row: liveRow('s1', { title: rowRequests === 1 ? 'Cached' : 'Updated' }) });
+      },
+    });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    function Harness() { useConversationRoute(); return null; }
+    render(<Harness />);
+    await waitFor(() => expect(rowRequests).toBe(1));
+    await waitFor(() => expect(useSessionStore.getState().detailLoadingIds.s1).toBeUndefined());
+    act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' }, sessions: [], detail_changed: ['s1'], interned: {} }));
+    await waitFor(() => expect(rowRequests).toBe(2));
+    await waitFor(() => expect(useSessionStore.getState().detailLoadingIds.s1).toBeUndefined());
+    const state = useSessionStore.getState();
+    expect(state.staleDetailIds.s1).toBeUndefined();
+    if (outcome === 'destroyed') {
+      expect(state.onDemandSessionsById.s1).toBeUndefined();
+      expect(state.detailErrors.s1).toBeTruthy();
+    } else {
+      expect(state.onDemandSessionsById.s1.title).toBe('Updated');
+      expect(state.detailErrors.s1).toBeUndefined();
+    }
+    warning.mockRestore();
+  });
+
   it('keeps the conversation, composer and focus mounted while detail refreshes after detail_changed', async () => {
     useSessionStore.getState().applyFrame({
       kind: 'snapshot',
@@ -281,6 +314,81 @@ describe('ConversationView', () => {
 
     queued([]);
     expect(pending()).toEqual(['cmd-2']);
+  });
+
+  it('retries stale stopped-session detail on a later invalidation and on manual Refresh', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    useSessionStore.getState().applyFrame({
+      kind: 'snapshot',
+      cursor: cursor(1),
+      snapshot: snapshot([], { sequence: 1 }),
+    });
+    let rowAttempts = 0;
+    mockFetch({
+      '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
+      '/api/v1/conversations/s1': () => jsonResponse({ error: 'not live' }, { status: 404 }),
+      '/api/v1/sessions/s1/history': () => jsonResponse({ entries: [], before: null }),
+      '/api/v1/sessions/s1/row': () => {
+        rowAttempts += 1;
+        if (rowAttempts === 1) {
+          return jsonResponse({ revision: 1, row: liveRow('s1', { title: 'Initial stopped', lifecycle: 'suspended' }) });
+        }
+        if (rowAttempts === 2) {
+          return jsonResponse({ error: 'temporary outage' }, { status: 503 });
+        }
+        if (rowAttempts === 3) {
+          return jsonResponse({ revision: 3, row: liveRow('s1', { title: 'Recovered stopped', lifecycle: 'suspended' }) });
+        }
+        return jsonResponse({ revision: 4, row: liveRow('s1', { title: 'Manually refreshed', lifecycle: 'suspended' }) });
+      },
+    });
+    useUiStore.setState({ route: { name: 'conversation', sessionId: 's1' }, implicitRoute: false });
+    function Harness() {
+      useConversationRoute();
+      return <ConversationView sessionId="s1" />;
+    }
+    render(<Harness />);
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Initial stopped'));
+    expect(rowAttempts).toBe(1);
+
+    // First invalidation fails transiently, leaving the cached row stale.
+    act(() => {
+      useSessionStore.getState().applyFrame({
+        kind: 'delta',
+        from: cursor(1),
+        cursor: cursor(2),
+        metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' },
+        sessions: [],
+        detail_changed: ['s1'],
+        interned: {},
+      });
+    });
+    await waitFor(() => expect(rowAttempts).toBe(2));
+    await waitFor(() => expect(useSessionStore.getState().detailLoadingIds.s1).toBeUndefined());
+    expect(useSessionStore.getState().staleDetailIds.s1).toBe(true);
+
+    // A subsequent invalidation advances detailEpochs and retries even though staleDetailIds stayed true.
+    act(() => {
+      useSessionStore.getState().applyFrame({
+        kind: 'delta',
+        from: cursor(2),
+        cursor: cursor(3),
+        metadata: { revision: 3, server_time_ms: 3, generated_at: 't3' },
+        sessions: [],
+        detail_changed: ['s1'],
+        interned: {},
+      });
+    });
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Recovered stopped'));
+    expect(rowAttempts).toBe(3);
+    expect(useSessionStore.getState().staleDetailIds.s1).toBeUndefined();
+
+    // Clicking Refresh re-fetches the stopped session row even when a full row is cached and clean.
+    fireEvent.click(screen.getAllByRole('button', { name: 'More actions' })[0]);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Manually refreshed'));
+    expect(rowAttempts).toBe(4);
+    warning.mockRestore();
   });
 
   it('offers Unmute and Mute in the conversation actions menu', async () => {

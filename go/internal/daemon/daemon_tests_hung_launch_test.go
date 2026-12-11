@@ -139,7 +139,7 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err = filepath.EvalSymlinks(project)
+	project, err = core.EvalSymlinks(project)
 	if err != nil {
 		t.Fatal(err)
 	}

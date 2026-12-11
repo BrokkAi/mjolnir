@@ -9,8 +9,8 @@ import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion }
 import { describeError } from '@/features/conversation/format';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
-import { useSessionStore } from '@/stores/useSessionStore';
-import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '@/stores/useTranscriptStore';
+import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
@@ -96,14 +96,17 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
 }
 
 export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'main' | 'split' }) {
-  const session = useSessionStore(state => state.sessionsById[sessionId]);
-  const parent = useSessionStore(state => (session?.subagent_parent_id ? state.sessionsById[session.subagent_parent_id] : undefined));
+  const session = useSessionStore(state => selectSessionRow(state, sessionId));
+  const parent = useSessionStore(state => (session?.subagent_parent_id ? selectSessionRow(state, session.subagent_parent_id) : undefined));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
   const detailError = useSessionStore(state => state.detailErrors[sessionId]);
   const split = useDesktop(state => state.splitId !== null);
   const focused = useDesktop(state => state.focused === pane);
   const { focus, open } = useDesktop.getState();
   const detail = session && !isSummaryRow(session) ? session : undefined;
+
+  useRetainedSessionDetail(sessionId);
+  useRetainedSessionDetail(session?.subagent_parent_id);
 
   // A prompt the session accepted into its queue is shown in the queue; its
   // optimistic transcript row must not linger as "Sending…".
@@ -118,7 +121,8 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     enabled: Boolean(detail && cached?.hasLoaded),
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
-    olderCount: cached ? visibleOlderItems(cached).length : 0,
+    prependVersion: cached?.olderPrepends ?? 0,
+    historyEpoch: cached?.historyEpoch ?? 0,
     latestSeq: cached?.latestSeq ?? 0,
     streaming: streamingKey,
     canMarkRead: sessionCanMarkRead(session),
@@ -127,8 +131,9 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const retry = useCallback(() => {
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
     const store = useSessionStore.getState();
-    if (store.sessionsById[sessionId]?.detail === false) {
-      void store.ensureSessionDetail(sessionId).catch(error => console.warn('Could not load session detail', describeError(error)));
+    const row = selectSessionRow(store, sessionId);
+    if (!row || !store.sessionsById[sessionId] || row.detail === false || store.staleDetailIds[sessionId]) {
+      void store.ensureSessionDetail(sessionId, { force: true }).catch(error => console.warn('Could not load session detail', describeError(error)));
     }
   }, [sessionId]);
 
@@ -140,7 +145,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     </Centered>
   );
   if (!session) {
-    body = <Centered><p>{t('This session no longer exists.')}</p></Centered>;
+    body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
   } else if (isSummaryRow(session)) {
     body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
   } else if (!cached) {
@@ -215,35 +220,15 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
 }
 
 /**
- * Keeps the second pane's conversation loaded and current. The web transcript
- * store follows one "active" conversation (the route's); this does the same
- * job for the split pane: create its cache entry, fetch detail for a summary
- * row, and fetch again whenever the stream reports a newer transcript.
+ * Keeps the second pane's detail row retained and registers it with the shared
+ * transcript store (`startTranscriptSync`) so live updates, mode changes, and
+ * stale-history refreshes follow one code path for both panes.
  */
 export function useSplitConversation(id: string | null): void {
-  const needsDetail = useSessionStore(state =>
-    id ? state.sessionsById[id]?.detail === false || state.staleDetailIds[id] === true : false,
-  );
-  const version = useSessionStore(state => (id ? state.conversationVersions[id] : undefined));
-  const live = useSessionStore(state => state.streamStatus === 'live');
-  const hasEntry = useTranscriptStore(state => (id ? Boolean(state.entries[id]) : false));
-
+  useRetainedSessionDetail(id, error => console.warn('Could not load session detail', error));
   useEffect(() => {
-    if (!id || hasEntry) return;
-    // openConversation is the only way to create a cache entry, and it also
-    // makes the conversation the active one; hand that role straight back.
-    const transcripts = useTranscriptStore.getState();
-    const active = transcripts.activeId;
-    void transcripts.openConversation(id);
-    if (active && active !== id) void transcripts.openConversation(active);
-  }, [id, hasEntry]);
-
-  useEffect(() => {
-    if (!id || !needsDetail) return;
-    useSessionStore.getState().ensureSessionDetail(id).catch(error => console.warn('Could not load session detail', error));
-  }, [id, needsDetail]);
-
-  useEffect(() => {
-    if (id && hasEntry && live) void useTranscriptStore.getState().syncConversation(id);
-  }, [id, hasEntry, version, live]);
+    if (!id) return;
+    void useTranscriptStore.getState().watchConversation(id);
+    return () => useTranscriptStore.getState().unwatchConversation(id);
+  }, [id]);
 }

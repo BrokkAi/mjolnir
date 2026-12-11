@@ -59,7 +59,11 @@ func TestCancellingAUserShellStopsTheProgramsItStarted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the shell's child: %v", err)
 	}
-	defer windows.CloseHandle(handle)
+	defer func() {
+		if err := windows.CloseHandle(handle); err != nil {
+			t.Errorf("close process handle: %v", err)
+		}
+	}()
 	if outcome := shells.Cancel("cancelled"); outcome != UserShellCancelOutcomeRequested {
 		t.Fatalf("cancel = %s", outcome)
 	}

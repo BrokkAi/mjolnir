@@ -14150,6 +14150,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "Session not found": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "Session opening cancelled. Press Enter in Sessions to retry.": {
       "in": [
         "internal/cli/dashboard_run.go"
