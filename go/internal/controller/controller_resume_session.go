@@ -1924,12 +1924,12 @@ func restoreProjectionAfterFailedResume(sessionID string, canonicalSession *core
 	previousProjection, err := transcript.MaterializedSessionFromCanonical(sessionID, canonicalSession)
 	if err != nil {
 		slog.Error("could not rebuild the durable projection after a failed resume",
-			"session_id", sessionID, "error", alternateErrorText(err))
+			"session_id", sessionID, "operation", "resume", "error", alternateErrorText(err))
 		return
 	}
 	if err := store.SaveRestoredMaterializedSession(&previousProjection, false, cut); err != nil {
 		slog.Error("could not restore the durable projection after a failed resume",
-			"session_id", sessionID, "error", alternateErrorText(err))
+			"session_id", sessionID, "operation", "resume", "error", alternateErrorText(err))
 	}
 }
 
