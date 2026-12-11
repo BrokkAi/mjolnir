@@ -47,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: permit-held Windows staging tries per-session and per-digest gates without waiting; contention requests preparation outside admission. Full storage blocks publication but establishes no liveness, so an unknown first probe proceeds to the admitted observation and is never labeled a dead worker on that evidence alone.
+  Date/Author: 2026-12-10, parent after round 16 review.
+
 - Decision: admitted recovery alone may request one preparation when its exit read or frozen-liveness fallback needs the host-store helper. Preparation releases admission and the worker permit, checks storage, and retries the complete observation; a helper that ran and reported an access, I/O or ownership error remains unknown. Other read-only consumers and stop/start recovery do not acquire this retry.
   Date/Author: 2026-12-10, repository owner after round 15 review.
 

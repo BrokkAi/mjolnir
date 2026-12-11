@@ -558,6 +558,62 @@ func TestWindowsRecoveryFullStorageSkipsPublication(t *testing.T) {
 	}
 }
 
+type unknownFullStorageExecutor struct {
+	core.CancellableProcessExecutor
+	answer string
+	probes int
+}
+
+func (e *unknownFullStorageExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "probe Mjolnir worker daemon liveness":
+		e.probes++
+		if e.probes == 1 || e.answer == "unknown" {
+			return core.CommandOutput{Status: 1}, nil
+		}
+		return core.CommandOutput{Stdout: []byte(e.answer + "\n")}, nil
+	case "detect target platform":
+		return core.CommandOutput{}, errors.New("SSH unavailable")
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected publication or command %q", command.Purpose)
+	}
+}
+
+func TestWindowsRecoveryUnknownLivenessOnFullStorage(t *testing.T) {
+	for _, answer := range []string{"alive", "unknown", "dead"} {
+		t.Run(answer, func(t *testing.T) {
+			host := "unknown-full-" + answer
+			target := core.TargetLocatorSshBare{Host: host, Workspace: "workspace/test"}
+			paths := core.SessionStoragePathsOf(target, "", nil)
+			targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
+			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
+			fixture := &unknownFullStorageExecutor{answer: answer}
+			outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+				fixture.CancellableProcessExecutor = executor
+				return fixture
+			})
+			if fixture.probes != 2 {
+				t.Fatalf("probes=%d err=%v", fixture.probes, err)
+			}
+			switch answer {
+			case "alive":
+				if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindAlive {
+					t.Fatalf("outcome=%+v err=%v", outcome, err)
+				}
+			case "unknown":
+				if err == nil || outcome.Kind == WorkerRecoveryOutcomeKindStorageFull {
+					t.Fatalf("outcome=%+v err=%v", outcome, err)
+				}
+			case "dead":
+				if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindStorageFull {
+					t.Fatalf("outcome=%+v err=%v", outcome, err)
+				}
+			}
+		})
+	}
+}
+
 type refusedRecoverySwapExecutor struct {
 	core.ProcessExecutor
 	image, pin string

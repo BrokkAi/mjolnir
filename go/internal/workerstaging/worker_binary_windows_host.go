@@ -86,6 +86,7 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 
 // ErrWindowsWorkerNeedsPreparation means publication must run without a permit.
 var ErrWindowsWorkerNeedsPreparation = errors.New("Windows worker build needs preparation")
+var errWindowsStoreGateBusy = errors.New("Windows worker store gate is busy")
 
 func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination string, allowUpload bool, sweep ...windowsStagingSweep) error {
 	digest, err := core.WorkerExecutableDigest(source)
@@ -105,9 +106,18 @@ func installWindowsWorkerBinaryMode(executor core.CommandExecutor, ssh *core.Ssh
 	if gateOwner == "" {
 		gateOwner = "host action"
 	}
-	guard, err := LockGate(executor, StoreGateFor(locator, entry), gateOwner, "publish a worker build")
-	if err != nil {
-		return err
+	gate := StoreGateFor(locator, entry)
+	var guard *GateGuard
+	if !allowUpload {
+		guard = gate.TryLock(gateOwner, "link a prepared worker build")
+		if guard == nil {
+			return fmt.Errorf("%w: %w", ErrWindowsWorkerNeedsPreparation, errWindowsStoreGateBusy)
+		}
+	} else {
+		guard, err = LockGate(executor, gate, gateOwner, "publish a worker build")
+		if err != nil {
+			return err
+		}
 	}
 	defer guard.Release()
 	var sweepArgs []string

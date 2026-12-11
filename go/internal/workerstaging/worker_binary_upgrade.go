@@ -85,12 +85,25 @@ var liveStagings struct {
 // LiveStagingRegisterAndSweep is Rust's `LiveStaging::register_and_sweep`:
 // register name and remove every other private staging file in root.
 func LiveStagingRegisterAndSweep(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, root, name string) (*LiveStaging, error) {
+	return liveStagingRegisterAndSweep(executor, locator, sessionID, root, name, true)
+}
+
+func liveStagingRegisterAndSweep(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, root, name string, wait bool) (*LiveStaging, error) {
 	// A snapshot must remain current until its sweep finishes. Other
 	// registrations wait here before creating their first directory entry.
 	gate := StoreGateFor(locator, root+"/staging")
-	owner, err := LockGate(executor, gate, sessionID, "register and sweep private worker staging")
-	if err != nil {
-		return nil, err
+	var owner *GateGuard
+	if !wait {
+		owner = gate.TryLock(sessionID, "register private worker staging")
+		if owner == nil {
+			return nil, ErrWindowsWorkerNeedsPreparation
+		}
+	} else {
+		var err error
+		owner, err = LockGate(executor, gate, sessionID, "register and sweep private worker staging")
+		if err != nil {
+			return nil, err
+		}
 	}
 	defer owner.Release()
 	live, names := liveStagingRegister(sessionID, name)
@@ -267,7 +280,7 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 	if err != nil {
 		return nil, err
 	}
-	live, err := LiveStagingRegisterAndSweep(executor, locator, sessionID, root, staging)
+	live, err := liveStagingRegisterAndSweep(executor, locator, sessionID, root, staging, allowUpload)
 	if err != nil {
 		return nil, err
 	}
@@ -304,14 +317,27 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		prepared.cleanup = targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, stagedPath, []string{"windows-store", "--operation", "remove-pin", "--store", windowsText(storeRoot), "--root", stagedPath}).WithPurpose("discard private worker staging")
 		prepared.cleanupNeeded = true
 		gate := StoreGateFor(locator, root+"/staging")
-		guard, err := LockGate(executor, gate, sessionID, "stage and sweep private worker binary")
-		if err != nil {
-			prepared.Close()
-			return nil, err
+		var guard *GateGuard
+		if !allowUpload {
+			guard = gate.TryLock(sessionID, "stage private worker binary")
+			if guard == nil {
+				prepared.cleanupNeeded = false
+				prepared.Close()
+				return nil, ErrWindowsWorkerNeedsPreparation
+			}
+		} else {
+			guard, err = LockGate(executor, gate, sessionID, "stage and sweep private worker binary")
+			if err != nil {
+				prepared.Close()
+				return nil, err
+			}
 		}
 		err = installWindowsWorkerBinaryMode(executor, ssh, locator, sessionID, source, stagedPath, allowUpload, windowsStagingSweep{root: root, live: liveStagingNames(sessionID)})
 		guard.Release()
 		if err != nil {
+			if errors.Is(err, errWindowsStoreGateBusy) {
+				prepared.cleanupNeeded = false
+			}
 			prepared.Close()
 			return nil, err
 		}

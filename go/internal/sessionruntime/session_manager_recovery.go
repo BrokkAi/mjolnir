@@ -207,6 +207,11 @@ func RefreshWorkerLaunchIfStale(executor core.CommandExecutor, plan *sessiontype
 // that has no session.
 var allowRecoveryWithoutSession bool
 
+type recoveryUnknownLiveness struct{ err error }
+
+func (e recoveryUnknownLiveness) Error() string { return e.err.Error() }
+func (e recoveryUnknownLiveness) Unwrap() error { return e.err }
+
 func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string) (WorkerRecoveryOutcome, error) {
 	return recoverWorkerForSession(ctx, gate, plan, restartUnresponsive, sessionID, func(executor core.CancellableProcessExecutor) core.CommandExecutor { return executor })
 }
@@ -243,8 +248,13 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				var blocked bool
 				outcome, blocked, err = prepare(executor)
 				if blocked {
-					stop()
-					return outcome, nil
+					if !probeFailed {
+						stop()
+						return outcome, nil
+					}
+					// Full storage prevents publication; it says nothing
+					// about whether an unreachable worker is running.
+					err = nil
 				}
 			}
 			stop()
@@ -293,6 +303,10 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				return WorkerRecoveryOutcome{}, err
 			}
 			if blocked {
+				var unknown recoveryUnknownLiveness
+				if errors.As(err, &unknown) {
+					return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness unknown; preparation blocked by full storage: %w", err)
+				}
 				return full, nil
 			}
 			if prepareErr != nil {
@@ -381,6 +395,9 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		outputs, err = plan.LivenessProbe.Execute(executor, workerstaging.ControlWorker{})
 	}
 	if err != nil {
+		if errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+			return WorkerRecoveryOutcome{}, recoveryUnknownLiveness{err: err}
+		}
 		return WorkerRecoveryOutcome{}, fmt.Errorf("probe relay worker liveness: %w", err)
 	}
 	if len(outputs) == 0 {
