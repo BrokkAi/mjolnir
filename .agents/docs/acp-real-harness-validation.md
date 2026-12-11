@@ -5,17 +5,14 @@ Issue: <https://github.com/BrokkAi/mjolnir/issues/1129>.
 `tests/e2e/acp_real_harness.py` exercises `mj acp` over JSON-RPC stdio with a
 real daemon, a real harness, and a Docker or Podman worker. This is an opt-in
 acceptance test: it needs a signed-in profile and makes model calls. It is not
-part of the offline Cargo suite. Run it on a POSIX host with Python 3.11 or later.
+part of the offline test suite. Run it on a Linux host with Python 3.11 or later.
 
-Build the CLI and a portable worker from the same checkout, using the dev
-profile (choose `aarch64-unknown-linux-musl` on an ARM host):
+Build the CLI and Linux worker from the same checkout:
 
 ```sh
-cargo build --bin mj
-cargo build --target-dir target/worker --target x86_64-unknown-linux-musl \
-  -p brokk-mj-worker --bin mj-worker
+go/scripts/build.sh
 python3 tests/e2e/acp_real_harness.py \
-  --worker target/worker/x86_64-unknown-linux-musl/debug/mj-worker \
+  --mj go/bin/mj --worker go/bin/mj-worker \
   --profile-home "$HOME/.codex" \
   --engine docker \
   --artifacts /tmp/mj-acp-real-validation

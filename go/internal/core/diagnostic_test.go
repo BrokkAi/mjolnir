@@ -31,7 +31,7 @@ func diagnosticParse(t *testing.T, text string) any {
 // diagnostic's message.
 // Hard-won: cd2f1b6d: Codex quota failures appeared as raw JSON and repeated warnings
 func TestACodexUsageLimitErrorIsAUsageLimit(t *testing.T) {
-	diagnostic := TurnDiagnosticFromACP(diagnosticInternalError(`{
+	diagnostic := TurnDiagnosticFromACP(HarnessKindCodex, diagnosticInternalError(`{
 		"message": "You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Sep 29th, 2026 10:20 PM.",
 		"codexErrorInfo": "usageLimitExceeded"
 	}`))
@@ -45,7 +45,7 @@ func TestACodexUsageLimitErrorIsAUsageLimit(t *testing.T) {
 		t.Fatalf("code %v", diagnostic.Code)
 	}
 
-	other := TurnDiagnosticFromACP(diagnosticInternalError(`{
+	other := TurnDiagnosticFromACP(HarnessKindCodex, diagnosticInternalError(`{
 		"message": "stream disconnected before completion",
 		"codexErrorInfo": "responseStreamDisconnected"
 	}`))
