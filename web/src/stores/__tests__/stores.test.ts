@@ -431,6 +431,30 @@ describe('session store: snapshot and stream frames', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps a detail request from before sign-out from ending its replacement', async () => {
+    sessions().applySnapshot(snapshot([summaryRow('s1')], { sequence: 1 }));
+    const releases: (() => void)[] = [];
+    mockFetch({
+      '/api/v1/sessions/s1/row': () =>
+        new Promise<Response>(resolve => releases.push(() => resolve(jsonResponse({ revision: 1, row: liveRow('s1') })))),
+    });
+    const old = sessions().ensureSessionDetail('s1');
+    await flush();
+    sessions().handleSignedOut();
+    sessions().applySnapshot(snapshot([summaryRow('s1')], { sequence: 1 }));
+    const replacement = sessions().ensureSessionDetail('s1');
+    await flush();
+    expect(releases).toHaveLength(2);
+
+    releases[0]();
+    await old;
+    expect(sessions().detailLoadingIds.s1).toBe(true);
+    releases[1]();
+    await replacement;
+    expect(sessions().detailLoadingIds.s1).toBeUndefined();
+    expect(sessions().sessionsById.s1.detail).not.toBe(false);
+  });
 });
 
 describe('boot', () => {

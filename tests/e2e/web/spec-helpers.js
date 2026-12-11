@@ -49,10 +49,10 @@ function installCommonRoutes(server, { transcripts = {}, extra } = {}) {
     });
     const ranks = { needs_input: 0, important: 1, failed: 2, unreachable: 2, unread: 3, working: 4, idle: 5, inactive: 6 };
     const key = row => scope === 'suspended' || scope === 'stopped'
-      ? { scope, updated_at: row.updated_at || '', id: row.id }
+      ? { scope, updated_at_ms: Date.parse(row.updated_at) || 0, id: row.id }
       : { scope, rank: ranks[row.attention] ?? 7, stamp: row.last_message_at_ms ?? row.last_activity_at_ms ?? (Date.parse(row.updated_at) || 0), title: row.title || '', id: row.id };
     const cmp = (a, b) => scope === 'suspended' || scope === 'stopped'
-      ? b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id)
+      ? b.updated_at_ms - a.updated_at_ms || a.id.localeCompare(b.id)
       : a.rank - b.rank || b.stamp - a.stamp || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
     selected.sort((a, b) => cmp(key(a), key(b)));
     const total = selected.length;

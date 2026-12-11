@@ -8,6 +8,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -153,17 +154,30 @@ func valueResponse(status int, value jsonvalue.Object) (*Response, error) {
 	return BytesResponse(status, "application/json", body), nil
 }
 
+// rowUpdatedAt is the instant of a row's updated_at. The store writes it both
+// as whole seconds with `Z` and with chrono's variable fractional precision and
+// `+00:00`, so the text does not sort chronologically. An unreadable value
+// reads as the zero time.
+func rowUpdatedAt(row *ViewerSession) time.Time {
+	at, _ := core.ParseChronoDateTime(row.UpdatedAt)
+	return at
+}
+
 type suspendedCursor struct {
-	Scope     string `json:"scope"`
-	UpdatedAt string `json:"updated_at"`
-	ID        string `json:"id"`
+	Scope       string `json:"scope"`
+	UpdatedAtNs int64  `json:"updated_at_ns"`
+	ID          string `json:"id"`
 }
 
 func suspendedKey(scope string, row *ViewerSession) suspendedCursor {
-	return suspendedCursor{Scope: scope, UpdatedAt: row.UpdatedAt, ID: row.ID}
+	var updated int64
+	if at := rowUpdatedAt(row); !at.IsZero() {
+		updated = at.UnixNano()
+	}
+	return suspendedCursor{Scope: scope, UpdatedAtNs: updated, ID: row.ID}
 }
 func compareSuspendedKey(a, b suspendedCursor) int {
-	if c := strings.Compare(b.UpdatedAt, a.UpdatedAt); c != 0 {
+	if c := cmp.Compare(b.UpdatedAtNs, a.UpdatedAtNs); c != 0 {
 		return c
 	}
 	return strings.Compare(a.ID, b.ID)
@@ -202,8 +216,8 @@ func childKey(scope string, row *ViewerSession) childCursor {
 		stamp = *row.LastMessageAtMs
 	} else if row.LastActivityAtMs != nil {
 		stamp = *row.LastActivityAtMs
-	} else if t, err := time.Parse(time.RFC3339Nano, row.UpdatedAt); err == nil {
-		stamp = t.UnixMilli()
+	} else if at := rowUpdatedAt(row); !at.IsZero() {
+		stamp = at.UnixMilli()
 	}
 	return childCursor{Scope: scope, Rank: rank, Stamp: stamp, Title: row.Title, ID: row.ID}
 }

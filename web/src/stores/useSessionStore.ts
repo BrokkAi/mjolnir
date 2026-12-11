@@ -640,7 +640,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const epoch = get().detailEpochs[id] ?? 0;
     const generation = bootGeneration;
     const request = (async () => {
-      set(state => ({ detailLoadingIds: { ...state.detailLoadingIds, [id]: true } }));
       try {
         const result = await getSessionRow(id);
         if (!result?.row || result.row.id !== id) {
@@ -705,18 +704,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           return { detailErrors: { ...state.detailErrors, [id]: describe(error) } };
         });
         throw error;
-      } finally {
+      }
+    })();
+    // The loading flag mirrors this request's slot: only the request that still
+    // holds the slot ends it, so one from before a sign-out cannot end its replacement.
+    detailRequests.set(id, request);
+    set(state => ({ detailLoadingIds: { ...state.detailLoadingIds, [id]: true } }));
+    try {
+      await request;
+    } finally {
+      if (detailRequests.get(id) === request) {
+        detailRequests.delete(id);
         set(state => {
           const { [id]: _done, ...detailLoadingIds } = state.detailLoadingIds;
           return { detailLoadingIds };
         });
       }
-    })();
-    detailRequests.set(id, request);
-    try {
-      await request;
-    } finally {
-      if (detailRequests.get(id) === request) detailRequests.delete(id);
     }
     return selectSessionRow(get(), id);
   },

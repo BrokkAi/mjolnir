@@ -139,10 +139,10 @@ func TestViewerSessionsFiltersAndChildren(t *testing.T) {
 		a.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
 		a.WorkspaceID = "w"
 		a.Title = "Find Me"
-		a.UpdatedAt = "2026-01-02"
+		a.UpdatedAt = "2026-01-02T00:00:00Z"
 		b := a
 		b.ID = "b"
-		b.UpdatedAt = "2026-01-01"
+		b.UpdatedAt = "2026-01-01T00:00:00Z"
 		s.Sessions = ViewerSessionsFromRows([]ViewerSession{parent, liveWorker, worker, reviewer, a, b})
 	}, nil)
 	cookie := loginCookie(t, app.handler)
@@ -362,11 +362,18 @@ func TestViewerSessionsCursorPagination(t *testing.T) {
 		parent := feedRow(t, "parent", "running")
 		parent.SubagentSessionIDs = []string{"c1", "c2", "c3", "c4"}
 		rows := []ViewerSession{parent}
-		for _, id := range []string{"a", "b", "c", "d"} {
+		// The store writes whole-second `Z` and fractional `+00:00` forms, whose
+		// text order differs from their time order ("…:00Z" sorts after "…:00.500+00:00").
+		for id, updated := range map[string]string{
+			"a": "2026-12-11T12:00:00.500+00:00",
+			"b": "2026-12-11T12:00:00Z",
+			"c": "2026-12-11T11:59:59.25+00:00",
+			"d": "2026-12-11T11:00:00Z",
+		} {
 			row := feedRow(t, id, "suspended")
 			row.State = "suspended"
 			row.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
-			row.UpdatedAt = "2026-01-01"
+			row.UpdatedAt = updated
 			rows = append(rows, row)
 		}
 		for _, id := range parent.SubagentSessionIDs {
