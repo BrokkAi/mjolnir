@@ -63,17 +63,6 @@ func TestAcquiredWorkerRootIsOwnerOnly(t *testing.T) {
 // rootOwnerPlatformChild runs the re-exec modes of TestWorkerRootProcessChild.
 func rootOwnerPlatformChild(t *testing.T, root, mode string) {
 	switch mode {
-	case "prepare-startup":
-		owner, err := WorkerRootOwnerAcquire(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer owner.Release()
-		if err := owner.PrepareStartup(false); err != nil {
-			t.Fatal(err)
-		}
-		_, _ = os.Stderr.WriteString("new run\n")
-
 	case "reexec":
 		owner, err := WorkerRootOwnerAcquire(root)
 		if err != nil {
@@ -139,23 +128,4 @@ func TestRootOwnershipSurvivesReexecAndIsReleasedWhenTheProcessExits(t *testing.
 		t.Fatal(err)
 	}
 	owner.Release()
-}
-
-func TestFreshStartPreservesPreviousWorkerLog(t *testing.T) {
-	root := t.TempDir()
-	for name, body := range map[string]string{"worker.log": "panic trace\n", "worker.previous.log": "older run\n"} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rootOwnerChild(t, root, "prepare-startup")
-	for name, want := range map[string]string{"worker.log": "new run\n", "worker.previous.log": "panic trace\n"} {
-		got, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != want {
-			t.Fatalf("%s = %q, want %q", name, got, want)
-		}
-	}
 }
