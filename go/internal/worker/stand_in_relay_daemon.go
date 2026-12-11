@@ -108,7 +108,7 @@ func runLatchRelayDaemon(root string) {
 			peers.mu.Lock()
 			if peers.shuttingDown {
 				peers.mu.Unlock()
-				pending.Close()
+				pending.Close() //nolint:errcheck // unaccepted socket connection: nothing was written
 				return
 			}
 			peers.active++
@@ -207,7 +207,7 @@ func runLatchRelayDaemon(root string) {
 		state.relay = nil
 	}
 	stateMu.Unlock()
-	lock.Close()
+	lock.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	os.Exit(0)
 }
 

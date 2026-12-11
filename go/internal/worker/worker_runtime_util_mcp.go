@@ -128,8 +128,10 @@ type utilMCPService struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 
-	monitorsMu sync.Mutex
-	monitors   map[string]*utilMCPMonitor
+	monitorDiscoveryMu sync.Mutex
+	monitorDiscovery   sync.WaitGroup
+	monitorsMu         sync.Mutex
+	monitors           map[string]*utilMCPMonitor
 	// supervisors counts the monitor supervisors still running. A
 	// supervisor is added under monitorsMu while ctx is live, so Shutdown,
 	// which cancels ctx and then takes monitorsMu, waits for every one
@@ -144,8 +146,10 @@ type utilMCPService struct {
 	// monitorBeforeSpawn stops the next monitor start after its registration
 	// and before its process spawns, until the test releases it (Rust:
 	// cfg(test)).
-	monitorBeforeSpawnMu sync.Mutex
-	monitorBeforeSpawn   *utilMCPMonitorGate
+	monitorBeforeResolveMu sync.Mutex
+	monitorBeforeResolve   *utilMCPMonitorGate
+	monitorBeforeSpawnMu   sync.Mutex
+	monitorBeforeSpawn     *utilMCPMonitorGate
 }
 
 // utilMCPMonitorGate is the test gate in front of a monitor's spawn: reached
@@ -445,6 +449,9 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 	g.once.Do(func() {
 		s := g.service
 		s.cancel()
+		s.monitorDiscoveryMu.Lock()
+		s.monitorDiscoveryMu.Unlock() //nolint:staticcheck // wait for discovery registrations already in progress
+		s.monitorDiscovery.Wait()
 		s.wakeupMu.Lock()
 		if task := s.wakeup; task != nil {
 			s.wakeup = nil
@@ -461,7 +468,7 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 		s.monitorsMu.Lock()
 		s.monitorsMu.Unlock() //nolint:staticcheck // SA2001: waits for monitors still starting
 		s.supervisors.Wait()
-		g.listener.Close()
+		g.listener.Close() //nolint:errcheck // listener: closing it cannot lose data
 		g.socket.Drop()
 	})
 }

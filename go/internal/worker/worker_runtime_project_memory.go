@@ -117,7 +117,7 @@ func (r *memoryRecord) prepareSave(memory *core.ProjectMemoryLaunchConfig) (stri
 		err = closeErr
 	}
 	if err != nil {
-		os.Remove(temporary.Name())
+		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		return "", err
 	}
 	return temporary.Name(), nil
@@ -135,7 +135,7 @@ func (r *memoryRecord) save(memory *core.ProjectMemoryLaunchConfig) error {
 // temporary file is removed when that fails.
 func persistRecord(temporary string, memory *core.ProjectMemoryLaunchConfig) error {
 	if err := os.Rename(temporary, filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)); err != nil {
-		os.Remove(temporary)
+		core.RemoveLeftover(temporary, core.LeftoverScratch)
 		return err
 	}
 	return core.SyncDirectory(memory.BaselineRoot)
@@ -266,16 +266,16 @@ func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id st
 		return "", err
 	}
 	if !tools.IsEmpty() {
-		os.Remove(pending)
+		core.RemoveLeftover(pending, core.LeftoverScratch)
 		return core.ProjectMemoryDeliveryOutcomeBusy, nil
 	}
 	replica, err := snapshotMemoryDocuments(memory.Root)
 	if err != nil {
-		os.Remove(pending)
+		core.RemoveLeftover(pending, core.LeftoverScratch)
 		return "", err
 	}
 	if !maps.Equal(replica.Files, handoutTree.Files) {
-		os.Remove(pending)
+		core.RemoveLeftover(pending, core.LeftoverScratch)
 		record.Base = handoutTree
 		record.BaseVersion = nil
 		record.Handout = nil
@@ -351,7 +351,7 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 		if err != nil {
 			return err
 		}
-		defer os.RemoveAll(temporary)
+		defer core.RemoveAllLeftover(temporary, core.LeftoverScratch)
 		if info, err := os.Stat(seed); err == nil && info.IsDir() {
 			if projectMemoryPathExists(memory.BaselineRoot) {
 				if err := core.RemoveDirAllChecked(memory.BaselineRoot); err != nil {
@@ -362,11 +362,14 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 			if err != nil {
 				return err
 			}
-			defer os.RemoveAll(baseline)
+			defer core.RemoveAllLeftover(baseline, core.LeftoverScratch)
 			if err := copyReloadOverlay(seed, temporary); err != nil {
 				return err
 			}
-			if err := copyReloadOverlay(seed, baseline); err != nil {
+			if err := core.ReachTestHook("memory_seed_replica_copied"); err != nil {
+				return err
+			}
+			if err := copyReloadOverlay(temporary, baseline); err != nil {
 				return err
 			}
 			if err := os.Rename(baseline, memory.BaselineRoot); err != nil {
@@ -396,7 +399,7 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 		if err != nil {
 			return err
 		}
-		defer os.RemoveAll(baseline)
+		defer core.RemoveAllLeftover(baseline, core.LeftoverScratch)
 		tree, err := snapshotMemoryDocuments(memory.Root)
 		if err != nil {
 			return err
@@ -446,15 +449,15 @@ func retireSeed(seed string) error {
 		err = renameIntoDir(seed, retiredDir, retired)
 		switch {
 		case err == nil:
-			retiredDir.Close()
+			retiredDir.Close() //nolint:errcheck // directory handle: nothing is written through it
 			sharedRetiredSeedSweeper.request(retiredRoot)
 			return nil
 		case errors.Is(err, fs.ErrNotExist):
 			// Another owner consumed it first.
-			retiredDir.Close()
+			retiredDir.Close() //nolint:errcheck // directory handle: nothing is written through it
 			return nil
 		case errors.Is(err, fs.ErrExist), errors.Is(err, syscall.ENOTEMPTY):
-			retiredDir.Close()
+			retiredDir.Close() //nolint:errcheck // directory handle: nothing is written through it
 			// Retry only when the destination really exists; any other
 			// error with this shape is a failure for this seed.
 			if projectMemoryPathExists(destination) {
@@ -462,7 +465,7 @@ func retireSeed(seed string) error {
 			}
 			return fmt.Errorf("retire project memory seed %s: %w", seed, err)
 		default:
-			retiredDir.Close()
+			retiredDir.Close() //nolint:errcheck // directory handle: nothing is written through it
 			return fmt.Errorf("retire project memory seed %s: %w", seed, err)
 		}
 	}
@@ -481,7 +484,7 @@ func sweepRetiredMemorySeeds(root string) {
 		slog.Warn("could not open retired project memory seeds", "path", root, "error", err.Error())
 		return
 	}
-	defer directory.Close()
+	defer directory.Close() //nolint:errcheck // directory handle: nothing is written through it
 	// Collect before deleting for the same readdir-offset reason as the
 	// candidate sweep.
 	entries, err := directory.ReadDir(-1)

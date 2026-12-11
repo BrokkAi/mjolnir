@@ -684,6 +684,11 @@ func newElicitationDialog(request core.ElicitationRequest) *elicitationDialog {
 	values := make([]fieldValue, len(request.Fields))
 	for i := range request.Fields {
 		values[i] = defaultValue(&request.Fields[i])
+		// A permission is always picked on purpose, as on the web card.
+		// Workers before 6fefea316 sent every permission form a default.
+		if single, ok := values[i].(*fieldValueSingle); ok && request.ToolPermission != nil {
+			single.Selected = nil
+		}
 	}
 	optionCursors := make([]int, len(values))
 	for i, value := range values {
@@ -985,7 +990,6 @@ func (d *elicitationDialog) handleKeyInView(key tea.KeyMsg) *core.ElicitationRes
 			}
 			if focused, ok := d.view.form.Focused(); code == tea.KeyEnter && modifiers == 0 &&
 				ok && focused.kind == elicitationControlKindField {
-				d.pickCursorWhenEmpty()
 				return d.answerAndNext()
 			}
 		}
@@ -1035,7 +1039,6 @@ func (d *elicitationDialog) applyInteraction(interaction Interaction[elicitation
 		case elicitationControlKindCancel:
 			return cancel
 		case elicitationControlKindField:
-			d.pickCursorWhenEmpty()
 			return d.answerAndNext()
 		}
 	case InteractionCancel[elicitationControl]:
@@ -1095,11 +1098,13 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 	// The dialog alone decides double-clicks on pages that pick on purpose:
 	// a second click on the cell of the last option click, within the
 	// interval, is a double-click on the option drawn there then, whatever
-	// the first click has since reflowed onto that cell.
+	// the first click has since reflowed onto that cell. The second click
+	// must be one the form completed (pressed and released on one control);
+	// a release after a press elsewhere confirms nothing.
 	if click && d.view.lastOptionClick != nil {
 		first := *d.view.lastOptionClick
 		d.view.lastOptionClick = nil
-		if first.column == event.X && first.row == event.Y && now.Sub(first.at) <= DoubleClickInterval {
+		if result.Action != nil && first.column == event.X && first.row == event.Y && now.Sub(first.at) <= DoubleClickInterval {
 			return d.doubleClickOption(first.field, first.option)
 		}
 	}
@@ -1372,10 +1377,9 @@ func (d *elicitationDialog) selectOption(selected int) {
 		return
 	}
 	d.optionCursors[display.field] = selected
-	// Beside its own text field, a pick is a deliberate act (Space, a click,
-	// or Enter with nothing picked): moving the cursor, on the way to the
-	// text row or back, never picks an option the user did not choose.
-	if display.alongside {
+	// Where a pick is deliberate (Space or a click), moving the cursor with
+	// the arrows or the wheel never picks an option the user did not choose.
+	if d.picksOnPurpose(display) {
 		return
 	}
 	value, ok := d.values[display.field].(*fieldValueSingle)
@@ -1518,38 +1522,13 @@ func (d *elicitationDialog) doubleClickOption(index, option int) *core.Elicitati
 	return d.answerAndNext()
 }
 
-// picksOnPurpose reports whether display is a single-select beside its own
-// text field, where a pick is deliberate: ↑/↓ move only the cursor, Space or
-// a click toggles the option under it, and Enter answers with what is there.
+// picksOnPurpose reports whether display is a single-select where a pick is
+// deliberate: a tool permission, or a choice beside its own text field. ↑/↓
+// and the wheel move only the cursor, Space or a click picks the option under
+// it, and Enter answers with what is there.
 func (d *elicitationDialog) picksOnPurpose(display displayField) bool {
 	_, single := d.values[display.field].(*fieldValueSingle)
-	return display.alongside && single
-}
-
-// pickCursorWhenEmpty: Enter on a page that picks on purpose answers with
-// the pick and the text already there. Only when that answer would be
-// empty, with nothing picked and the text blank, does it take the option
-// under the cursor, as Enter does on any other list.
-func (d *elicitationDialog) pickCursorWhenEmpty() {
-	index := d.focusIndex()
-	if index >= len(d.displayFields) {
-		return
-	}
-	display := d.displayFields[index]
-	if !d.picksOnPurpose(display) {
-		return
-	}
-	cursor := d.optionCursors[display.field]
-	optionCount, _ := selectOptionCount(&d.req.Fields[display.field])
-	textBlank := true
-	if display.custom != nil {
-		value, ok := d.values[*display.custom].(*fieldValueText)
-		textBlank = ok && strings.TrimSpace(value.Input.Value()) == ""
-	}
-	if single, ok := d.values[display.field].(*fieldValueSingle); ok && cursor < optionCount && textBlank && single.Selected == nil {
-		single.Selected = &cursor
-		d.confirmed.remove(d.currentQuestion)
-	}
+	return single && (display.alongside || d.req.ToolPermission != nil)
 }
 
 func (d *elicitationDialog) toggleCurrent() {
@@ -1895,9 +1874,6 @@ func defaultValue(field *core.ElicitationField) fieldValue {
 					break
 				}
 			}
-		} else if len(kind.Options) > 0 {
-			first := 0
-			value.Selected = &first
 		}
 		return value
 	case core.ElicitationFieldKindMultiSelect:

@@ -87,9 +87,7 @@ export function defaultValueFor(field: ElicitationField): DraftValue | undefined
     case 'text':
       return field.default ?? '';
     case 'single_select':
-      // The server's parser fills a select's default from the recommended option,
-      // else the first one; a required select therefore always has an answer.
-      return field.default ?? (field.required ? field.options[0]?.value : undefined);
+      return field.default;
     case 'multi_select':
       return [...(field.default ?? [])];
     case 'boolean':
@@ -104,7 +102,8 @@ export function defaultValueFor(field: ElicitationField): DraftValue | undefined
 export function initialValues(request: ElicitationRequest): DraftValues {
   const values: DraftValues = {};
   for (const question of buildQuestions(request)) {
-    values[question.field.id] = defaultValueFor(question.field) ?? '';
+    values[question.field.id] = request.tool_permission != null && question.field.kind === 'single_select'
+      ? '' : defaultValueFor(question.field) ?? '';
     if (question.companion) values[question.companion.id] = '';
   }
   return values;
@@ -114,12 +113,13 @@ export function initialValues(request: ElicitationRequest): DraftValues {
 export function mergeDraftValues(
   request: ElicitationRequest,
   stored: DraftValues | undefined,
+  options?: { explicit?: boolean },
 ): DraftValues {
   const values = initialValues(request);
   if (!stored) return values;
   const known = new Set<string>();
   for (const question of buildQuestions(request)) {
-    known.add(question.field.id);
+    if (!(request.tool_permission != null && !options?.explicit && question.field.kind === 'single_select')) known.add(question.field.id);
     if (question.companion) known.add(question.companion.id);
   }
   for (const [id, value] of Object.entries(stored)) {

@@ -211,6 +211,34 @@ func githubCLILoginShellCommand(command string) string {
 	return launcherPathShell() + "unset " + githubCLIBinEnv + " GH_TOKEN GITHUB_TOKEN; " + command
 }
 
+// homeFrom is the home directory lookup names: HOME on Unix. A Windows
+// account's environment holds USERPROFILE and no HOME
+// (harnessinstall.discoverWindowsAccount), and the harnesses read USERPROFILE
+// first, as core.UserHome does, so there USERPROFILE leads and HOME, which
+// Git for Windows also honours, follows.
+func homeFrom(lookup func(name string) (string, bool)) (string, bool) {
+	names := []string{"HOME"}
+	if runtime.GOOS == "windows" {
+		names = []string{"USERPROFILE", "HOME"}
+	}
+	for _, name := range names {
+		if home, ok := lookup(name); ok {
+			return home, true
+		}
+	}
+	return "", false
+}
+
+// homeFromEnvironment is the home directory a session's environment map names.
+func homeFromEnvironment(environment map[string]string) (string, bool) {
+	return homeFrom(func(name string) (string, bool) { return core.LookupEnvironment(environment, name) })
+}
+
+// homeFromProcess is the home directory this worker process runs with.
+func homeFromProcess() (string, bool) {
+	return homeFrom(os.LookupEnv)
+}
+
 func restoreMbxLauncher(root string, home *string, environment map[string]string) error {
 	if _, present := environment[core.SessionMbxBinEnv]; !present {
 		if _, cached := environment["MBX_SHIMS_DIR"]; cached {
@@ -305,11 +333,13 @@ func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	excluded := slices.Clone(config.ExcludedEnvironment)
 	excluded = append(excluded, core.FastinoKeyEnvironment)
 	if config.NoGithubCredentials {
-		for _, name := range core.GithubAuthenticationEnvironment {
-			if !slices.ContainsFunc(excluded, func(existing string) bool { return envKeyMatches(existing, name) }) {
-				excluded = append(excluded, name)
+		inherited := map[string]string{}
+		for _, entry := range os.Environ() {
+			if name, value, ok := strings.Cut(entry, "="); ok {
+				inherited[name] = value
 			}
 		}
+		excluded = credentialFreeExclusions(excluded, inherited, config.Environment, config.TargetEnvironment)
 	}
 	environment := make(map[string]string, len(config.Environment))
 	maps.Copy(environment, config.Environment)

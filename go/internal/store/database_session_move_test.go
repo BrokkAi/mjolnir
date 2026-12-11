@@ -527,7 +527,7 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 	parent.State = core.SessionStateRunning
 	place := func(parent *core.SessionRecord, generation string) {
 		t.Helper()
-		parent.Target = core.TargetLocatorLocalBare{WorkerRoot: fmt.Sprintf("/fixture/%s/parent", generation)}
+		parent.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(fmt.Sprintf("/fixture/%s/parent", generation))}
 		dtOK(t, SaveSession(parent))
 	}
 	addChild := func(id, parentID string, state core.SessionState, own bool) {

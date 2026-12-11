@@ -93,7 +93,7 @@ func (s namedSessionStore) Container(path string, describedAs string) namedEntry
 	if !ok {
 		return entry
 	}
-	if importable.metadata.Mode()&fs.ModeSymlink != 0 {
+	if core.ModeIsLink(importable.metadata.Mode()) {
 		return namedEntryRejected(s.SymlinkedContainer(path, describedAs))
 	}
 	if !importable.metadata.IsDir() {
@@ -109,7 +109,7 @@ func (s namedSessionStore) classify(path string, wantDirectory bool) namedEntry 
 		return entry
 	}
 	metadata := importable.metadata
-	if metadata.Mode()&fs.ModeSymlink != 0 {
+	if core.ModeIsLink(metadata.Mode()) {
 		return namedEntryRejected(fmt.Sprintf("%s is a symlink; %s", path, s.onlyStoredDirectly()))
 	}
 	if wantDirectory {

@@ -37,6 +37,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+
 	// The SQLite driver (Rust's rusqlite), registered as "sqlite".
 	_ "modernc.org/sqlite"
 )
@@ -68,7 +70,7 @@ func Relocate(database []byte, targetCwd string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create Antigravity relocation directory: %w", err)
 	}
-	defer os.RemoveAll(scratch)
+	defer core.RemoveAllLeftover(scratch, core.LeftoverScratch)
 	path := filepath.Join(scratch, "conversation.db")
 	if err := os.WriteFile(path, database, 0o666); err != nil {
 		return nil, fmt.Errorf("write Antigravity conversation database: %w", err)

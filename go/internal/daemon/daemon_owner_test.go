@@ -106,7 +106,7 @@ func TestCredentialStagingChangesAreObservedWithoutRecordChanges(t *testing.T) {
 	if err := os.Mkdir(original, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(original, profile); err != nil {
+	if err := core.InstallDirectoryLink(original, profile); err != nil {
 		t.Fatal(err)
 	}
 	state := core.NewStateState()
@@ -134,7 +134,7 @@ func TestCredentialStagingChangesAreObservedWithoutRecordChanges(t *testing.T) {
 	if err := os.Remove(profile); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(original, profile); err != nil {
+	if err := core.InstallDirectoryLink(original, profile); err != nil {
 		t.Fatal(err)
 	}
 	if staged := inputs.stagedCredentialsWithCache(nil, nil, false); len(staged) != 0 {
@@ -220,7 +220,7 @@ func TestCredentialFanoutRevalidatesOnlyTheSessionWhoseRecordChanged(t *testing.
 	}
 	for _, id := range []string{"a", "b", "c"} {
 		record := ownerTestSession(id, "workspace", core.SessionStateRunning)
-		record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/worker", id)}
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/worker", id))}
 		state.Sessions.Insert(id, record)
 	}
 	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, string) {})

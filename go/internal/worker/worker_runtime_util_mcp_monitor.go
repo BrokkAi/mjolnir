@@ -93,11 +93,6 @@ func utilMCPExitDebug(state *exec.ExitError, err error) string {
 }
 
 func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
-	guard := s.relay.mutationGate.tryEnter()
-	if guard == nil {
-		return nil, errors.New("relay session is quiescing")
-	}
-	defer guard.release()
 	description, err := utilMCPRequired(arguments, "description")
 	if err != nil {
 		return nil, err
@@ -113,6 +108,41 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			timeout = 300_000
 		}
 	}
+	// Track discovery independently so shutdown cancels and joins its subprocess.
+	s.monitorDiscoveryMu.Lock()
+	if s.ctx.Err() != nil {
+		s.monitorDiscoveryMu.Unlock()
+		return nil, errors.New("service is shutting down")
+	}
+	s.monitorDiscovery.Add(1)
+	s.monitorDiscoveryMu.Unlock()
+	defer s.monitorDiscovery.Done()
+	// Resolve without holding the mutation admission or monitorsMu.
+	s.monitorBeforeResolveMu.Lock()
+	resolveGate := s.monitorBeforeResolve
+	s.monitorBeforeResolve = nil
+	s.monitorBeforeResolveMu.Unlock()
+	if resolveGate != nil {
+		close(resolveGate.reached)
+		select {
+		case _, open := <-resolveGate.release:
+			if !open {
+				return nil, errors.New("monitor resolution test gate closed")
+			}
+		case <-s.ctx.Done():
+			return nil, s.ctx.Err()
+		}
+	}
+	child, err := utilMCPMonitorCommand(s.ctx, s.environmentSnapshot(), command)
+	if err != nil {
+		return nil, err
+	}
+	child.Dir = s.cwd
+	guard := s.relay.mutationGate.tryEnter()
+	if guard == nil {
+		return nil, errors.New("relay session is quiescing")
+	}
+	defer guard.release()
 	taskID := utilMCPID()
 	s.monitorsMu.Lock()
 	if s.ctx.Err() != nil {
@@ -147,34 +177,8 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			return nil, errors.New("monitor test gate closed")
 		}
 	}
-	child := exec.Command("sh", "-c", command)
-	child.Dir = s.cwd
-	child.Env = []string{}
-	for key, value := range s.environmentSnapshot() {
-		child.Env = append(child.Env, key+"="+value)
-	}
-	child.SysProcAttr = utilMCPMonitorProcAttr()
-	// Pipes the worker owns: exec's own pipes close when the shell is
-	// reaped, which would drop what its descendants still write.
-	stdout, stdoutWriter, err := os.Pipe()
+	stdout, stderr, group, err := startUserShell(child)
 	if err != nil {
-		abandon()
-		return nil, err
-	}
-	stderr, stderrWriter, err := os.Pipe()
-	if err != nil {
-		stdout.Close()
-		stdoutWriter.Close()
-		abandon()
-		return nil, err
-	}
-	child.Stdout, child.Stderr = stdoutWriter, stderrWriter
-	err = core.SpawnChild(child)
-	stdoutWriter.Close()
-	stderrWriter.Close()
-	if err != nil {
-		stdout.Close()
-		stderr.Close()
 		abandon()
 		return nil, err
 	}
@@ -183,7 +187,6 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			slog.Warn("could not invalidate checkpoint cut after starting monitor", "error", err)
 		}
 	})
-	group := core.NewProcessGroupGuard(child.Process.Pid)
 	ctx, cancel := context.WithCancel(s.ctx)
 	events := &atomic.Uint64{}
 	done := make(chan struct{})
@@ -205,8 +208,8 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 		var closeOnce sync.Once
 		closeReads := func() {
 			closeOnce.Do(func() {
-				stdout.Close()
-				stderr.Close()
+				stdout.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+				stderr.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 			})
 		}
 		defer closeReads()

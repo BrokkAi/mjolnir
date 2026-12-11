@@ -3,8 +3,9 @@
 // Windows has no openat. Each operation resolves the name against the
 // directory handle's path and refuses a link or junction it finds there
 // (Lstat sees reparse points as links), which keeps reads and writes from
-// following one. A Windows controller runs no local sessions, so nothing a
-// session's agent controls writes below these directories.
+// following one. The check and the open are separate steps, so a link
+// swapped in between is not caught as it is with openat; a Windows
+// controller's local sessions run an agent on this machine that could try.
 
 //go:build windows
 
@@ -32,7 +33,7 @@ func openDirNoFollow(parent *os.File, name string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 || info.Mode()&fs.ModeIrregular != 0 {
+	if ModeIsLink(info.Mode()) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: errConfinedLink}
 	}
 	if !info.IsDir() {
@@ -49,7 +50,7 @@ func openFileNoFollow(parent *os.File, name string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
+	if ModeIsLink(info.Mode()) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: errConfinedLink}
 	}
 	return os.Open(path)
@@ -157,3 +158,11 @@ type fileBasicInfo struct {
 	FileAttributes                                          uint32
 	_                                                       uint32
 }
+
+// ModeIsLink reports whether mode, as Lstat or a directory entry gives it,
+// is a link that an operation on the name would follow: a symbolic link, a
+// junction or a volume mount point. Go reports the last two as irregular
+// rather than as symbolic links, and unlike a symbolic link they need no
+// privilege to create (#2026), so every check that refuses to follow a link
+// asks here instead of testing fs.ModeSymlink itself.
+func ModeIsLink(mode fs.FileMode) bool { return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0 }

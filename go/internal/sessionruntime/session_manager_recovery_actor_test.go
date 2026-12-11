@@ -158,7 +158,7 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		Spec:      smRestartableRelaySpec(t, relayRoot, restarted),
 		WorkerRecovery: &sessiontypes.WorkerRecoveryPlan{
 			SourceTarget:  sourceTarget,
-			ExitRecord:    ptrSpec(core.NewCommandSpec("printf", []string{"%s", exitRecord}).WithPurpose("read test worker exit record")),
+			ExitRecord:    &targets.WorkerExitRecordRead{Command: ptrSpec(core.NewCommandSpec("printf", []string{"%s", exitRecord}).WithPurpose("read test worker exit record"))},
 			LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"dead\n"}).WithPurpose("probe test relay worker")),
 			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
 				Description: "restart test relay worker",

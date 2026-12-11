@@ -101,11 +101,11 @@ func (c *apiClient) fetchOnce(ctx context.Context, session, path string, list bo
 	}
 	received, err := spoolFetchedBody(file, response.Body)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}
 	if expected >= 0 && uint64(received) != uint64(expected) {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, l10n.Errorf("incomplete fetch download: expected %d bytes, received %d", expected, received)
 	}
 	return checkpoint.FetchedPathFromFile(kind, resolved, file)

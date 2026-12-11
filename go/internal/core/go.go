@@ -231,7 +231,7 @@ func GoPreferencesRememberSession(path string, directory string, workspaceID str
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer lock.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	preferences, err := GoPreferencesLoad(path)
 	if err != nil {
 		return err
@@ -257,7 +257,7 @@ func goPreferencesUpdate(path string, edit func(*GoPreferences)) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer lock.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	preferences, err := GoPreferencesLoad(path)
 	if err != nil {
 		return err

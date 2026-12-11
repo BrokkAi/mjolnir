@@ -295,19 +295,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		return fail(fmt.Errorf("%s ACP does not support multiple workspace roots; use a single-repository bundle",
 			profile.Kind.DisplayName()))
 	}
-	// A Windows host has no `sh` for the generated launcher: it runs the
-	// harness's own executable from `PATH` (`Ambient`).
-	var bridgeCommand string
-	var bridgeArgs []string
-	if backend.HostOS().IsWindows() {
-		var err error
-		bridgeCommand, bridgeArgs, err = core.WindowsAmbientLaunch(profile.Kind, executionPolicy)
-		if err != nil {
-			return fail(err)
-		}
-	} else {
-		bridgeCommand, bridgeArgs = BridgeLaunch(profile.Kind, executionPolicy)
-	}
+	bridgeCommand, bridgeArgs := BridgeLaunch(profile.Kind, executionPolicy)
 	if targetEnvironment == nil {
 		targetEnvironment = map[string]string{}
 	}
@@ -408,14 +396,14 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 			delete(environment, "MJ_INSTANCE")
 		}
 	}
-	profile.Kind.ConfigureStagedHomeEnvironment(targetProfileHome, environment)
+	profile.Kind.ConfigureStagedHomeEnvironmentForTarget(targetProfileHome, backend.HostOS(), environment)
 	if err := profile.ConfigureExecutionEnvironment(executionPolicy, environment); err != nil {
 		return fail(err)
 	}
 	// The project's identity also keys the shared tool cache and names the
 	// Claude project directory, so it is worked out for every session. Only
 	// the memory launch config below depends on the session's choice.
-	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, workerWorkspace.ParentWorktree, pinnedMemoryKey)
+	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, backend, workerWorkspace.ParentWorktree, pinnedMemoryKey)
 	if err != nil {
 		return fail(err)
 	}
@@ -424,7 +412,11 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	if err != nil {
 		return fail(err)
 	}
-	historySocket := core.Join(sessionWorkerRoot, "control.sock")
+	historyOS := core.SshHostOsPosix
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		historyOS = core.SshHostOsWindows
+	}
+	historySocket := core.JoinForSSH(historyOS, sessionWorkerRoot, "control.sock")
 	projectMemory.HistorySocket = &historySocket
 	if cache := target.ToolCache; cache != nil {
 		workerRoot, err := core.WorkerRoot(backend, sessionID)
@@ -510,7 +502,15 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		copied.RepositoryRoots = maps.Clone(memory.RepositoryRoots)
 		launchMemory = &copied
 	}
+	var windowsWorkerStore string
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		windowsWorkerStore, err = StoreRoot(backend, sessionID)
+		if err != nil {
+			return fail(err)
+		}
+	}
 	launch := core.WorkerLaunchConfig{
+		WindowsWorkerStore:    windowsWorkerStore,
 		CPUAccounting:         backend.CPUAccounting(),
 		NoGithubCredentials:   session.NoGithubCredentials,
 		Oracle:                false,
@@ -609,19 +609,67 @@ func excludeHarnessEnvironmentWithResolver(profileID string, profile *core.Harne
 // HarnessRuntimePolicy is where a worker on backend gets its harness. Local
 // work follows core.LocalHarnessRuntime.
 func HarnessRuntimePolicy(backend *core.TargetsTargetLocator) core.HarnessRuntimePolicy {
+	if _, ok := targets.WindowsTargetOf(backend); ok {
+		return core.HarnessRuntimePolicyManaged
+	}
+	host := harnessHostImage
 	switch backend.Kind {
 	case core.TargetsTargetLocatorLocalBare:
-		return core.LocalHarnessRuntime()
+		host = harnessHostThisMachine
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
-		// A Windows host has no managed Node.js install; the harness runs as
-		// the host provides it.
-		if WindowsHost(backend) != nil {
-			return core.HarnessRuntimePolicyAmbient
-		}
-		return core.HarnessRuntimePolicyManaged
+		host = harnessHostBareMachine
 	default:
+	}
+	return harnessRuntimeOn(backend.HostOS(), host)
+}
+
+// TemplateHarnessRuntimePolicy is HarnessRuntimePolicy for the sessions
+// template places, before any of them has a locator.
+func TemplateHarnessRuntimePolicy(template core.TargetTemplate) core.HarnessRuntimePolicy {
+	host := harnessHostImage
+	switch template.(type) {
+	case core.TargetTemplateLocalBare:
+		host = harnessHostThisMachine
+	case core.TargetTemplateSshBare, core.TargetTemplateAwsEc2:
+		host = harnessHostBareMachine
+	case core.TargetTemplateAppleContainer, core.TargetTemplateLocalDocker, core.TargetTemplateLocalPodman,
+		core.TargetTemplateSshAppleContainer, core.TargetTemplateSshDocker, core.TargetTemplateSshNitro,
+		core.TargetTemplateSshPodman:
+	}
+	return harnessRuntimeOn(template.HostOS(), host)
+}
+
+// harnessHost is where a worker runs, as far as where its harness comes from
+// goes.
+type harnessHost int
+
+const (
+	// harnessHostThisMachine is this controller's machine: a local bare
+	// session.
+	harnessHostThisMachine harnessHost = iota
+	// harnessHostBareMachine is another machine the worker runs on directly:
+	// an SSH host or an EC2 instance.
+	harnessHostBareMachine
+	// harnessHostImage is a container, whose image provides the harness.
+	harnessHostImage
+)
+
+// harnessRuntimeOn is the one answer HarnessRuntimePolicy and
+// TemplateHarnessRuntimePolicy give.
+func harnessRuntimeOn(os core.SshHostOs, host harnessHost) core.HarnessRuntimePolicy {
+	// Windows bare hosts prepare the same managed harness as other bare hosts.
+	if os.IsWindows() && host != harnessHostImage {
+		return core.HarnessRuntimePolicyManaged
+	}
+	switch host {
+	case harnessHostThisMachine:
+		return core.LocalHarnessRuntime()
+	case harnessHostBareMachine:
+		return core.HarnessRuntimePolicyManaged
+	case harnessHostImage:
 		return core.HarnessRuntimePolicyAmbient
 	}
+	panic("unclassified harness host")
 }
 
 // WorkerRunsInImage is whether the worker's own environment is an image's:

@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida de las sesiones
 description: Crear, poner en cola, desconectar, guardar puntos de control, detener, reanudar, importar y recuperar sesiones de Mjolnir.
-sourceHash: "0bef08746170"
+sourceHash: "4b682d48dd22"
 ---
 
 Una sesión de Mjolnir es una conversación duradera más el destino en el que se ejecuta su harness de código. El tablero puede ir y venir: el worker del lado del destino es dueño de la cola de prompts duradera y del diario de eventos, mientras que el daemon de cada usuario se encarga de la conexión, del ciclo de vida y de la orquestación de los puntos de control, además de mantener una proyección local de ese estado.
@@ -162,7 +162,7 @@ para la sesión de esa fila y sin mover la selección:
 - **Copiar el ID de la sesión**, la misma copia que arriba.
 - **Crear una sesión con esta configuración** inicia de inmediato una nueva sesión de nivel superior,
   sin cuadro de diálogo, con el perfil, el entorno de ejecución, el espacio de trabajo, el proyecto,
-  los directorios adjuntos, las opciones de delegación y de oráculo, la configuración de revisión, las exclusiones de GitHub
+  los directorios adjuntos, las opciones de delegación y el reemplazo del modelo del oráculo, la configuración de revisión, las exclusiones de GitHub
   y de memoria del proyecto y el tamaño del contenedor de la sesión. Deja atrás el
   título, la conversación, el vínculo con la sesión principal y cualquier árbol de trabajo gestionado, para el que
   pide uno nuevo. No se copia un modelo ni un esfuerzo elegidos dentro de la sesión;
@@ -521,7 +521,7 @@ antes de su pregunta, y también con `--yes`.
 El visor mantiene fijos el tamaño de los recursos y los directorios adjuntos del espacio de trabajo
 de origen. Ofrece una única confirmación explícita para borrar el tamaño de recursos
 heredado y usar los valores predeterminados del destino; usa el asistente de traslado del terminal
-cuando necesites cambiar los recursos adjuntos.
+cuando necesites cambiar el tamaño del contenedor o los directorios adjuntos.
 
 Si el inicio en el destino falla, la sesión sigue suspendida con su punto de control
 verificado y la interfaz ofrece reintentar o reanudar con la configuración anterior. Si la

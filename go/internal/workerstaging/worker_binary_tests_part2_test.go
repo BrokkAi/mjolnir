@@ -15,6 +15,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -304,7 +307,7 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 			Run()
 		return
 	}
-	body := []byte(strings.Repeat("x", 150_000))
+	body := []byte(strings.Repeat("x", 150_000) + strings.Replace(core.WorkerBuildStamp(), core.PackageVersion, "3.3.0", 1))
 	sum := sha256.Sum256(body)
 	digest := core.LowerHex(sum[:])
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -342,14 +345,96 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 	if serveErr := <-served; serveErr != nil {
 		t.Fatal(serveErr)
 	}
-	requireErrorContains(t, err, "missing worker build stamp")
+	requireErrorContains(t, err, "has build 3.3.0")
 	cached := filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), digest, "hel")
 	if fixtureExists(cached) {
 		t.Fatal("a stale download was cached")
 	}
 	writeFixture(t, cached, body)
-	_, err = DownloadWorker(url, digest, "x86_64-unknown-linux-musl")
-	requireErrorContains(t, err, "missing worker build stamp")
+	snapshot := WorkerBinarySourceSnapshotCapture(core.CurrentDataLayout().PinnedWorkersDir(), func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return WorkerBinaryAvailabilityRemote{URL: url, SHA256: digest, Triple: "x86_64-unknown-linux-musl"}, nil
+	})
+	_, err = snapshot.Resolve("x86_64", WorkerBinaryRequirementWindows)
+	requireErrorContains(t, err, "has build 3.3.0")
+}
+
+// A cancelled caller does not queue behind another same-digest download.
+// Its own HTTP request is still uncancellable, tracked separately by #2011.
+func TestCancelledCallerDoesNotWaitForAnotherWorkerDownload(t *testing.T) {
+	const child = "MJ_DOWNLOAD_NO_GATE_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).IsolatedStore(t.TempDir()).Env(child, "1").Run()
+		return
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "first" {
+			close(started)
+			<-release
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	first := make(chan error, 1)
+	digest := strings.Repeat("d", 64)
+	go func() { _, err := DownloadWorker(server.URL+"?first", digest, "test"); first <- err }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("first download did not start")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	second := make(chan error, 1)
+	go func() { <-ctx.Done(); _, err := DownloadWorker(server.URL+"?second", digest, "test"); second <- err }()
+	select {
+	case err := <-second:
+		if err == nil || !strings.Contains(err.Error(), "503") {
+			close(release)
+			if firstErr := <-first; firstErr == nil {
+				t.Error("first download unexpectedly succeeded")
+			}
+			t.Fatalf("second download: %v", err)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		if firstErr := <-first; firstErr == nil {
+			t.Error("first download unexpectedly succeeded")
+		}
+		t.Fatal("cancelled caller waited on first download")
+	}
+	close(release)
+	if firstErr := <-first; firstErr == nil || !strings.Contains(firstErr.Error(), "503") {
+		t.Fatalf("first download: %v", firstErr)
+	}
+}
+
+func TestWarmURLPinRejectsCorruptionWithValidStamp(t *testing.T) {
+	const child = "MJ_CORRUPT_URL_PIN_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).
+			IsolatedStore(t.TempDir()).Env(child, "1").Run()
+		return
+	}
+	original := []byte("original worker bytes" + core.WorkerBuildStamp())
+	sum := sha256.Sum256(original)
+	digest := core.LowerHex(sum[:])
+	cache := core.CurrentDataLayout().PinnedWorkersDir()
+	path := filepath.Join(cache, digest, "hel")
+	writeFixture(t, path, []byte("corrupted worker bytes"+core.WorkerBuildStamp()))
+	remote := WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/unused", SHA256: digest, Triple: "x86_64-pc-windows-msvc"}
+	snapshot := WorkerBinarySourceSnapshotCapture(cache, func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return remote, nil
+	})
+	_, err := snapshot.Resolve("x86_64", WorkerBinaryRequirementWindows)
+	requireErrorContains(t, err, "does not match")
+	if remoteWorkerVerified(cache, digest) {
+		t.Fatal("corrupted artifact was memoized as verified")
+	}
+	_, err = DownloadWorker(remote.URL, digest, remote.Triple)
+	requireErrorContains(t, err, "does not match")
 }
 
 // digestExecutor answers every command with installedLine, as a target's
@@ -667,8 +752,8 @@ func TestAPresentControllerStillLooksBesideItself(t *testing.T) {
 // into separate words.
 // Hard-won: 2fd45e3: worker records without a trailing newline were mistaken for empty output
 func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
-	if !core.HostRunsWorkers {
-		t.Skip("#1291: probes a local bare worker, which a Windows controller does not run; needs the stand-in container placement")
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: probes a local bare worker, which a Windows controller does not run yet")
 	}
 	const session = "0123456789abcdef0123456789abcdef"
 	root := filepath.Join(t.TempDir(), "Application Support", "0123456789abcdef0123456789abcdef")
@@ -704,17 +789,38 @@ func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
 }
 
 // Output that is not the probe's document is an error, not a worker with
-// nothing to report.
+// nothing to report. The probe script runs through the executor on a POSIX
+// SSH host everywhere and on a local bare root everywhere but Windows,
+// where a local root is read directly (localWindowsWorkerProbe).
 func TestAProbeThatPrintsSomethingElseIsAnError(t *testing.T) {
 	const session = "0123456789abcdef0123456789abcdef"
-	garbage := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
-		return commandOutputOf(0, "{\"startup\":{\"step\":\"start\"}--- worker.log", ""), nil
-	}}
-	root := "/nonexistent/" + session
-	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
-
-	_, err := ProbeWorker(garbage, &locator, session, root)
-	requireErrorContains(t, err, "read the worker probe")
+	garbage := func() *workerTestExecutor {
+		return &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return commandOutputOf(0, "{\"startup\":{\"step\":\"start\"}--- worker.log", ""), nil
+		}}
+	}
+	type placement struct {
+		name    string
+		locator core.TargetsTargetLocator
+		root    string
+	}
+	ssh := sshBareLocator(session)
+	sshRoot, err := core.WorkerRoot(&ssh, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placements := []placement{{"ssh bare", ssh, sshRoot}}
+	if runtime.GOOS != "windows" {
+		root := core.LocalPathFixture("/nonexistent/" + session)
+		placements = append(placements, placement{"local bare",
+			core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, root})
+	}
+	for _, placed := range placements {
+		t.Run(placed.name, func(t *testing.T) {
+			_, err := ProbeWorker(garbage(), &placed.locator, session, placed.root)
+			requireErrorContains(t, err, "read the worker probe")
+		})
+	}
 }
 
 func workerPermitFor(t *testing.T, session, reason string) *store.WorkerPermit {
@@ -734,6 +840,9 @@ func workerPermitFor(t *testing.T, session, reason string) *store.WorkerPermit {
 // as this worker's and gives up on a healthy daemon.
 // Hard-won: a6ad3cc: concurrent checkpoint, upgrade, and recovery paths shared worker launch logs
 func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: starts a local bare worker with its POSIX launch, which a Windows controller does not run yet")
+	}
 	const child = "MJ_TEST_PRIVATE_WORKER_LAUNCH_LOGS"
 	if _, ok := os.LookupEnv(child); !ok {
 		directory := t.TempDir()
@@ -755,7 +864,7 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 		t.Fatal(err)
 	}
 	for _, locator := range []core.TargetsTargetLocator{
-		{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/worker/root/" + id},
+		{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: core.LocalPathFixture("/worker/root/" + id)},
 		{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: podman},
 	} {
 		session := store.CheckpointTestSession(id)

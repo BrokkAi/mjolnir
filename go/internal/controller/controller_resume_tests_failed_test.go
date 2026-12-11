@@ -191,11 +191,19 @@ func TestLostBundleSessionsReachResumeCompatibilityBeforeTheRecordChanges(t *tes
 		t.Fatal("resuming a lost bundle session onto a local bare target succeeded")
 	}
 	detail := alternateErrorText(err)
-	if !strings.Contains(detail, "created from a project bundle") {
-		t.Fatalf("%s", detail)
-	}
-	if !strings.Contains(detail, "resume it on a container, SSH, or EC2 target") {
-		t.Fatalf("%s", detail)
+	if (core.TargetTemplateLocalBare{}).HostOS().IsWindows() {
+		// A Windows target cannot resume yet, which resume says before it
+		// asks what the session's bundle needs.
+		if !strings.Contains(detail, "resume is not yet supported on Windows targets") {
+			t.Fatalf("%s", detail)
+		}
+	} else {
+		if !strings.Contains(detail, "created from a project bundle") {
+			t.Fatalf("%s", detail)
+		}
+		if !strings.Contains(detail, "resume it on a container, SSH, or EC2 target") {
+			t.Fatalf("%s", detail)
+		}
 	}
 	if got := *controller.State.Sessions.GetShared(sessionID); !reflect.DeepEqual(got, previous) {
 		t.Fatalf("the refused resume changed the record:\n got %#v\nwant %#v", got, previous)

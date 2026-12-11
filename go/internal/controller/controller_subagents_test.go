@@ -48,7 +48,7 @@ func TestReportCleanupPreservesOtherChildrenAndRefusesPathAndSymlinkEscapes(t *t
 	requireNoError(t, os.MkdirAll(filepath.Join(root, "bb"), 0o755))
 	requireNoError(t, os.MkdirAll(outside, 0o755))
 	requireNoError(t, os.WriteFile(filepath.Join(outside, "keep"), []byte("outside report"), 0o644))
-	requireNoError(t, os.Symlink(outside, filepath.Join(root, "cc")))
+	requireNoError(t, core.InstallDirectoryLink(outside, filepath.Join(root, "cc")))
 	cleanup := subagentReportCleanup{
 		backend: core.TargetsTargetLocator{
 			Kind:       core.TargetsTargetLocatorLocalBare,
@@ -88,7 +88,7 @@ func TestReportCleanupPreservesOtherChildrenAndRefusesPathAndSymlinkEscapes(t *t
 	requireNoError(t, os.MkdirAll(filepath.Join(elsewhere, "agents/bb"), 0o755))
 	linkedProject := filepath.Join(temp, "linked-project")
 	requireNoError(t, os.Mkdir(linkedProject, 0o755))
-	requireNoError(t, os.Symlink(elsewhere, filepath.Join(linkedProject, ".mj")))
+	requireNoError(t, core.InstallDirectoryLink(elsewhere, filepath.Join(linkedProject, ".mj")))
 	cleanup.root = filepath.Join(linkedProject, ".mj/agents")
 	if cleanup.execute(executor) == nil {
 		t.Fatal("a symlinked .mj was accepted")
@@ -96,7 +96,7 @@ func TestReportCleanupPreservesOtherChildrenAndRefusesPathAndSymlinkEscapes(t *t
 	requireDirectory(t, filepath.Join(elsewhere, "agents/bb"))
 	linkedRoot := filepath.Join(temp, "linked-root")
 	requireNoError(t, os.MkdirAll(linkedRoot, 0o755))
-	requireNoError(t, os.Symlink(filepath.Join(elsewhere, "agents"), filepath.Join(linkedRoot, ".mj-agents")))
+	requireNoError(t, core.InstallDirectoryLink(filepath.Join(elsewhere, "agents"), filepath.Join(linkedRoot, ".mj-agents")))
 	cleanup.root = filepath.Join(linkedRoot, ".mj-agents")
 	if cleanup.execute(executor) == nil {
 		t.Fatal("a symlinked report root was accepted")
@@ -105,7 +105,7 @@ func TestReportCleanupPreservesOtherChildrenAndRefusesPathAndSymlinkEscapes(t *t
 
 	// A symlinked ancestor above the root is ordinary and allowed.
 	alias := filepath.Join(temp, "alias")
-	requireNoError(t, os.Symlink(temp, alias))
+	requireNoError(t, core.InstallDirectoryLink(temp, alias))
 	requireNoError(t, os.Mkdir(filepath.Join(root, "dd"), 0o755))
 	cleanup.root = filepath.Join(alias, ".mj/agents")
 	cleanup.childIDs = []string{"dd"}
@@ -173,7 +173,7 @@ func TestTheReportDirectoryScriptCreatesTheDirectoryAndKeepsGitStatusClean(t *te
 	requireNoError(t, os.WriteFile(filepath.Join(project, ".git/info/exclude"), []byte("*.tmp"), 0o644))
 	root := filepath.Join(project, core.ProjectReportRootDir)
 	printed := runPrepareScript(t, root, &project)
-	canonical, err := filepath.EvalSymlinks(root)
+	canonical, err := core.EvalSymlinks(root)
 	requireNoError(t, err)
 	if printed != canonical {
 		t.Fatalf("the script prints the absolute directory: %q != %q", printed, canonical)
@@ -546,7 +546,7 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 		session.TargetTemplateID = "localhost"
 		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
 		session.ProjectDirectory = &workdir
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + id)}
 		requireNoError(t, store.SaveSession(&session))
 	}
 	makePrimary("primary-enabled", true)

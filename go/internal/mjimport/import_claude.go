@@ -310,7 +310,7 @@ func claudeNativeSummaryFor(path string) (claudeNativeSummary, error) {
 	if err != nil {
 		return claudeNativeSummary{}, importIOError(err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	lines := newImportLineReader(file)
 	for {
 		line, ok, err := lines.next()
@@ -464,7 +464,7 @@ func claudeCandidates(home string) ([]fileScanCandidate, error) {
 		if err != nil {
 			return nil, importIOError(err)
 		}
-		if projectMetadata.Mode()&fs.ModeSymlink != 0 || !projectMetadata.IsDir() {
+		if core.ModeIsLink(projectMetadata.Mode()) || !projectMetadata.IsDir() {
 			continue
 		}
 		sessions, err := os.ReadDir(projectPath)

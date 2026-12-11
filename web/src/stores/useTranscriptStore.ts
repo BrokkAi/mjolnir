@@ -20,10 +20,11 @@ import type {
   BrowserTranscriptEntry,
   ConversationVersion,
   HistoryEntry,
+  HistoryPage,
   SessionRow,
   TranscriptCursor,
 } from '../api/types';
-import { useSessionStore } from './useSessionStore';
+import { selectSessionRow, useSessionStore } from './useSessionStore';
 
 /** Sessions kept in memory. A phone holds a handful of open conversations; this bounds memory, not requests. */
 export const TRANSCRIPT_CACHE_CAPACITY = 16;
@@ -49,7 +50,26 @@ export interface CachedTranscript {
   /** Where the next older page starts; `null` until the first page is read. */
   historyCursor: TranscriptCursor | null;
   hasMoreHistory: boolean;
+  /**
+   * Incremented whenever the rendered window is replaced: a live/history mode
+   * change, a disjoint stored-history refresh, or a live reset. An earlier page
+   * requested against the old window is discarded, and the conversation scroll
+   * never anchors across it.
+   */
+  historyEpoch: number;
+  /**
+   * Increases each time loading earlier messages adds visible rows above the
+   * rendered ones. The conversation scroll anchors on its increase; refreshes,
+   * window replacements and mode changes leave it alone.
+   */
+  olderPrepends: number;
   hasLoaded: boolean;
+  /** True once `olderItems` holds the session's stored history rather than a live window. */
+  historyLoaded: boolean;
+  /** True when the session changed or reconnected after stored history was read. */
+  historyStale: boolean;
+  /** Session `latest_event_ordinal` observed when stored history was read, if known. */
+  historyOrdinal: number | null;
   loading: boolean;
   loadingOlder: boolean;
   error: string | null;
@@ -74,7 +94,12 @@ export function emptyTranscript(id: string): CachedTranscript {
     olderItems: [],
     historyCursor: null,
     hasMoreHistory: true,
+    historyEpoch: 0,
+    olderPrepends: 0,
     hasLoaded: false,
+    historyLoaded: false,
+    historyStale: false,
+    historyOrdinal: null,
     loading: false,
     loadingOlder: false,
     error: null,
@@ -88,7 +113,9 @@ export function applyTranscriptResponse(
   cached: CachedTranscript,
   response: BrowserTranscript,
 ): CachedTranscript {
-  const replace = response.reset || !cached.hasLoaded;
+  const replace = response.reset || !cached.hasLoaded || cached.historyLoaded;
+  // Replacing rows already on screen starts a new window; the first load does not.
+  const newWindow = cached.historyLoaded || (response.reset && cached.hasLoaded);
   // The server owns row order: grouping can place a newer row before older collapsed ones.
   // A reset replaces the order with the response's; an increment keeps the cached order and
   // appends rows it has not seen, in the order the server listed them.
@@ -108,7 +135,15 @@ export function applyTranscriptResponse(
     latestSeq: response.latest_seq,
     presentationKey: response.presentation_key,
     windowStartSeq: response.window_start_seq,
+    olderItems: cached.historyLoaded ? [] : cached.olderItems,
+    historyCursor: cached.historyLoaded ? null : cached.historyCursor,
+    hasMoreHistory: cached.historyLoaded ? true : cached.hasMoreHistory,
+    historyEpoch: newWindow ? cached.historyEpoch + 1 : cached.historyEpoch,
+    loadingOlder: newWindow ? false : cached.loadingOlder,
     hasLoaded: true,
+    historyLoaded: false,
+    historyStale: false,
+    historyOrdinal: null,
     loading: false,
     error: null,
     blocked: null,
@@ -140,14 +175,100 @@ export function isHistoryOnly(row: SessionRow | undefined): boolean {
   return Boolean(row && row.capabilities.read_history && !row.capabilities.open);
 }
 
+function rowOrdinal(row: SessionRow | undefined): number | null {
+  return row && row.detail !== false ? row.latest_event_ordinal : null;
+}
+
+export function isHistoryStale(cached: CachedTranscript, row: SessionRow | undefined): boolean {
+  if (!cached.historyLoaded || cached.historyStale) return true;
+  const ordinal = rowOrdinal(row);
+  return ordinal !== null && cached.historyOrdinal !== null && ordinal > cached.historyOrdinal;
+}
+
+const utf8Encoder = new TextEncoder();
+
+/** Match SQLite's default BINARY (UTF-8 byte) collation used by history cursors. */
+function compareUtf8Binary(a: string, b: string): number {
+  if (a === b) return 0;
+  const ab = utf8Encoder.encode(a);
+  const bb = utf8Encoder.encode(b);
+  const len = Math.min(ab.length, bb.length);
+  for (let i = 0; i < len; i += 1) {
+    if (ab[i] !== bb[i]) return ab[i] - bb[i];
+  }
+  return ab.length - bb.length;
+}
+
+function compareHistoryOrder(
+  a: Pick<HistoryEntry, 'position' | 'stable_id'>,
+  b: Pick<HistoryEntry, 'position' | 'stable_id'>,
+): number {
+  return a.position - b.position || compareUtf8Binary(a.stable_id, b.stable_id);
+}
+
+/**
+ * Merge a freshly fetched latest history page into an existing history-mode
+ * window when the two windows overlap, preserving older pages the reader
+ * already loaded without risking a silent gap. Disjoint refreshes (e.g. more
+ * than one page arrived during a disconnect) or mode transitions replace the
+ * window and advance `historyEpoch`.
+ */
+function mergeRefreshedHistory(
+  current: CachedTranscript,
+  page: HistoryPage,
+): Pick<CachedTranscript, 'olderItems' | 'historyCursor' | 'hasMoreHistory' | 'historyEpoch' | 'loadingOlder'> {
+  const sortedPage = [...page.items].sort(compareHistoryOrder);
+  if (current.historyLoaded && current.olderItems.length > 0 && sortedPage.length > 0 && page.before !== null) {
+    const existingIds = new Set(current.olderItems.map(item => item.stable_id));
+    if (sortedPage.some(item => existingIds.has(item.stable_id))) {
+      const oldestPage = sortedPage[0];
+      const pageIds = new Set(sortedPage.map(item => item.stable_id));
+      const preservedOlder = current.olderItems.filter(
+        item => compareHistoryOrder(item, oldestPage) < 0 && !pageIds.has(item.stable_id),
+      );
+      const olderItems = [...preservedOlder, ...sortedPage];
+      const currentIsOlderOrComplete =
+        !current.hasMoreHistory ||
+        (current.historyCursor !== null && compareHistoryOrder(current.historyCursor, page.before) <= 0);
+      if (currentIsOlderOrComplete) {
+        return {
+          olderItems,
+          historyCursor: current.historyCursor,
+          hasMoreHistory: current.hasMoreHistory,
+          historyEpoch: current.historyEpoch,
+          loadingOlder: current.loadingOlder,
+        };
+      }
+      return {
+        olderItems,
+        historyCursor: page.before,
+        hasMoreHistory: true,
+        historyEpoch: current.historyEpoch + 1,
+        loadingOlder: false,
+      };
+    }
+  }
+  return {
+    olderItems: sortedPage,
+    historyCursor: page.before,
+    hasMoreHistory: page.before !== null,
+    historyEpoch: current.historyEpoch + 1,
+    loadingOlder: false,
+  };
+}
+
 interface TranscriptState {
   entries: Record<string, CachedTranscript>;
   /** Least recently used first. */
   order: string[];
   activeId: string | null;
+  /** Additional open conversations watched alongside `activeId` (e.g. desktop split pane). */
+  watchedIds: string[];
 
   openConversation: (id: string) => Promise<void>;
   closeConversation: () => void;
+  watchConversation: (id: string) => Promise<void>;
+  unwatchConversation: (id: string) => void;
   syncConversation: (id: string, options?: { force?: boolean }) => Promise<void>;
   loadEarlierHistory: (id: string) => Promise<void>;
   addOptimisticPrompt: (id: string, commandId: string, text: string) => void;
@@ -163,6 +284,16 @@ const queued = new Map<string, { force: boolean }>();
 /** Bumped when a session's cache is dropped, so an answer for the old cache is discarded. */
 const epochs = new Map<string, number>();
 const epochOf = (id: string) => epochs.get(id) ?? 0;
+/**
+ * Drop a session's cache generation: answers for the old cache are discarded,
+ * and its running request no longer owns the in-flight or queued bookkeeping,
+ * so it cannot clear or consume what a replacement request records there.
+ */
+function resetRequests(id: string) {
+  epochs.set(id, epochOf(id) + 1);
+  inflight.delete(id);
+  queued.delete(id);
+}
 
 function needsSync(cached: CachedTranscript | undefined, serverVersion: ConversationVersion | undefined): boolean {
   if (!cached) return false;
@@ -188,54 +319,101 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       const order = [...state.order.filter(other => other !== id), id];
       const entries = { ...state.entries };
       while (order.length > TRANSCRIPT_CACHE_CAPACITY) {
-        const evict = order.findIndex(other => other !== state.activeId && other !== id);
+        const evict = order.findIndex(
+          other => other !== state.activeId && other !== id && !state.watchedIds.includes(other),
+        );
         if (evict < 0) break;
         const [gone] = order.splice(evict, 1);
         delete entries[gone];
-        epochs.set(gone, epochOf(gone) + 1);
+        resetRequests(gone);
       }
       return { order, entries };
     });
 
   /** Show a stopped session's stored history as its whole transcript. */
   async function loadStoredHistory(id: string, epoch: number): Promise<boolean> {
+    const startState = useSessionStore.getState();
+    const startRow = selectSessionRow(startState, id);
+    const startDetailEpoch = startState.detailEpochs[id] ?? 0;
+    const startOrdinal = rowOrdinal(startRow);
+    // This read covers any history-only trigger queued before it started. A new
+    // trigger during the read remains queued and runs after it finishes.
+    if (isHistoryOnly(startRow)) queued.delete(id);
     try {
       const page = await getHistory(id);
       if (epochOf(id) !== epoch) return true;
+      const endState = useSessionStore.getState();
+      const endRow = selectSessionRow(endState, id);
+      // Session resumed while stored history was in flight: discard the stale history page.
+      if (!startRow?.capabilities.open && endRow?.capabilities.open) {
+        if (!queued.has(id) && isReadable(endRow) && openConversationIds(get()).includes(id)) {
+          queued.set(id, { force: true });
+        }
+        if (!queued.has(id)) patch(id, { loading: false });
+        return true;
+      }
+      const endOrdinal = rowOrdinal(endRow);
+      const stale =
+        (endState.detailEpochs[id] ?? 0) !== startDetailEpoch ||
+        (endOrdinal !== null && startOrdinal !== null && endOrdinal > startOrdinal);
       patch(id, current => ({
         ...current,
-        olderItems: page.items,
-        historyCursor: page.before,
-        hasMoreHistory: page.before !== null,
+        ...mergeRefreshedHistory(current, page),
+        entriesById: {},
+        orderedIds: [],
+        latestSeq: 0,
+        presentationKey: null,
+        windowStartSeq: 0,
         hasLoaded: true,
+        historyLoaded: true,
+        historyStale: stale,
+        historyOrdinal: startOrdinal,
         loading: false,
         error: null,
         blocked: null,
       }));
+      if (stale && !queued.has(id) && openConversationIds(get()).includes(id)) {
+        queued.set(id, { force: true });
+      }
       return true;
     } catch (error) {
       if (epochOf(id) !== epoch) return true;
+      const endRow = selectSessionRow(useSessionStore.getState(), id);
+      if (!startRow?.capabilities.open && endRow?.capabilities.open) {
+        if (!queued.has(id) && isReadable(endRow) && openConversationIds(get()).includes(id)) {
+          queued.set(id, { force: true });
+        }
+        if (!queued.has(id)) patch(id, { loading: false });
+        return true;
+      }
       patch(id, { loading: false, error: error instanceof Error ? error.message : String(error) });
       return !(error instanceof ApiError && error.status === 401);
     }
   }
 
-  async function fetchOnce(id: string): Promise<boolean> {
+  async function fetchOnce(id: string, epoch: number): Promise<boolean> {
     const cached = get().entries[id];
     if (!cached) return true;
-    const epoch = epochOf(id);
     patch(id, { loading: true, error: null });
-    if (!cached.hasLoaded && isHistoryOnly(useSessionStore.getState().sessionsById[id])) {
+    if (isHistoryOnly(selectSessionRow(useSessionStore.getState(), id))) {
       return loadStoredHistory(id, epoch);
     }
     try {
       const response = await getConversation(
         id,
-        cached.hasLoaded
+        cached.hasLoaded && !cached.historyLoaded
           ? { afterSeq: cached.latestSeq, presentationKey: cached.presentationKey ?? undefined }
           : {},
       );
       if (epochOf(id) !== epoch) return true;
+      // Session stopped while the live conversation request was in flight: discard it.
+      if (isHistoryOnly(selectSessionRow(useSessionStore.getState(), id))) {
+        if (!queued.has(id) && openConversationIds(get()).includes(id)) {
+          queued.set(id, { force: true });
+        }
+        if (!queued.has(id)) patch(id, { loading: false });
+        return true;
+      }
       patch(id, current => applyTranscriptResponse(current, response));
       // After the cache holds this sequence, so recording it triggers no second fetch.
       useSessionStore
@@ -248,13 +426,17 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         patch(id, { loading: false });
         return false;
       }
+      const endRow = selectSessionRow(useSessionStore.getState(), id);
+      if (isHistoryOnly(endRow)) {
+        return loadStoredHistory(id, epoch);
+      }
       if (error instanceof ApiError && error.status === 409) {
         patch(id, { loading: false, blocked: 'transitioning', error: null });
         return true;
       }
       if (error instanceof ApiError && error.status === 404) {
         // No live conversation, but the daemon may still hold stored history for it.
-        if (!cached.hasLoaded && useSessionStore.getState().sessionsById[id]?.capabilities.read_history) {
+        if (!cached.historyLoaded && endRow?.capabilities.read_history) {
           return loadStoredHistory(id, epoch);
         }
         patch(id, { loading: false, blocked: 'unavailable', error: null });
@@ -269,6 +451,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
     entries: {},
     order: [],
     activeId: null,
+    watchedIds: [],
 
     openConversation: id => {
       set({ activeId: id });
@@ -278,6 +461,22 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
     },
 
     closeConversation: () => set({ activeId: null }),
+
+    watchConversation: id => {
+      set(state => ({
+        watchedIds: state.watchedIds.includes(id) ? state.watchedIds : [...state.watchedIds, id],
+        entries: state.entries[id] ? state.entries : { ...state.entries, [id]: emptyTranscript(id) },
+      }));
+      touch(id);
+      return get().syncConversation(id);
+    },
+
+    unwatchConversation: id =>
+      set(state =>
+        state.watchedIds.includes(id)
+          ? { watchedIds: state.watchedIds.filter(other => other !== id) }
+          : state,
+      ),
 
     syncConversation: (id, options = {}) => {
       const force = options.force ?? false;
@@ -289,19 +488,24 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       }
       const cached = get().entries[id];
       if (!cached) return Promise.resolve();
-      const row = useSessionStore.getState().sessionsById[id];
-      // Stored history of a stopped session never changes: read it once.
-      if (!force && isHistoryOnly(row) && cached.hasLoaded) return Promise.resolve();
-      if (!force && !needsSync(cached, useSessionStore.getState().conversationVersions[id])) {
+      const row = selectSessionRow(useSessionStore.getState(), id);
+      const historyOnly = isHistoryOnly(row);
+      const staleHistory = isHistoryStale(cached, row);
+      // Unchanged stored history of a stopped session needs no extra fetch.
+      if (!force && historyOnly && !staleHistory) return Promise.resolve();
+      if (!force && !(historyOnly && staleHistory) && !needsSync(cached, useSessionStore.getState().conversationVersions[id])) {
         return Promise.resolve();
       }
+      // The request owns the bookkeeping only for the cache generation it started in.
+      const epoch = epochOf(id);
       const run = (async () => {
         let ok: boolean;
         try {
-          ok = await fetchOnce(id);
+          ok = await fetchOnce(id, epoch);
         } finally {
-          inflight.delete(id);
+          if (epochOf(id) === epoch) inflight.delete(id);
         }
+        if (epochOf(id) !== epoch) return;
         const again = queued.get(id);
         queued.delete(id);
         // A failed fetch is not retried by itself: the next stream change or an explicit retry is.
@@ -321,6 +525,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       const cached = get().entries[id];
       if (!cached || cached.loadingOlder || !cached.hasMoreHistory) return;
       const epoch = epochOf(id);
+      const historyEpoch = cached.historyEpoch;
       const oldest = oldestLivePosition(cached);
       const before = cached.historyCursor ?? (oldest === null ? null : { position: oldest, stable_id: '' });
       patch(id, { loadingOlder: true, error: null });
@@ -331,21 +536,33 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         );
         if (epochOf(id) !== epoch) return;
         patch(id, current => {
+          if (current.historyEpoch !== historyEpoch) return current;
           const known = new Set(current.olderItems.map(item => item.stable_id));
           const olderItems = [...current.olderItems, ...page.items.filter(item => !known.has(item.stable_id))].sort(
-            (a, b) => a.position - b.position || a.stable_id.localeCompare(b.stable_id),
+            compareHistoryOrder,
           );
-          return {
+          const next = {
             ...current,
             olderItems,
             historyCursor: page.before,
             hasMoreHistory: page.before !== null,
             loadingOlder: false,
           };
+          // Count it only when a newly visible row now leads the rendered ones:
+          // an empty page, duplicates, or rows the live window still covers add
+          // nothing above the reader.
+          const previousHead = visibleOlderItems(current)[0];
+          const head = visibleOlderItems(next)[0];
+          const prepended = head !== undefined && (previousHead === undefined || compareHistoryOrder(head, previousHead) < 0);
+          return prepended ? { ...next, olderPrepends: current.olderPrepends + 1 } : next;
         });
       } catch (error) {
         if (epochOf(id) !== epoch) return;
-        patch(id, { loadingOlder: false, error: error instanceof Error ? error.message : String(error) });
+        patch(id, current =>
+          current.historyEpoch !== historyEpoch
+            ? current
+            : { ...current, loadingOlder: false, error: error instanceof Error ? error.message : String(error) },
+        );
       }
     },
 
@@ -376,61 +593,107 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       ),
 
     invalidateSession: id => {
-      epochs.set(id, epochOf(id) + 1);
-      inflight.delete(id);
-      queued.delete(id);
+      resetRequests(id);
       set(state => {
         const { [id]: _gone, ...entries } = state.entries;
         return { entries, order: state.order.filter(other => other !== id) };
       });
       if (get().activeId === id) void get().openConversation(id);
+      else if (get().watchedIds.includes(id)) void get().watchConversation(id);
     },
 
     clearAll: () => {
-      for (const id of get().order) epochs.set(id, epochOf(id) + 1);
-      inflight.clear();
-      queued.clear();
+      for (const id of new Set([...get().order, ...inflight.keys()])) resetRequests(id);
+      // Watch registrations belong to the panes that made them, which drop them
+      // on unmount; a pane still mounted across a sign-out is reopened by boot.
       set({ entries: {}, order: [], activeId: null });
     },
   };
 });
 
+function openConversationIds(state: Pick<TranscriptState, 'activeId' | 'watchedIds'>): string[] {
+  if (!state.activeId) return state.watchedIds;
+  return state.watchedIds.includes(state.activeId) ? state.watchedIds : [state.activeId, ...state.watchedIds];
+}
+
 /**
- * Follow the runtime stream for the open conversation. A delta triggers a
- * fetch only when the server's sequence for that conversation moved past the
- * cache, or when the conversation becomes readable again (a transition ended).
- * A stream that comes back, or a browser that comes back online, retries a
- * conversation whose earlier fetch failed. Returns the unsubscribe function.
+ * Follow the runtime stream for every open conversation (`activeId` plus any
+ * watched panes such as the desktop split pane). A delta triggers a fetch only
+ * when the server's sequence moved past the cache, a transition ended, or
+ * cached stored history became stale. A stream that comes back, or a browser
+ * that comes back online, retries a conversation whose earlier fetch failed.
+ * Returns the unsubscribe function.
  */
 export function startTranscriptSync(): () => void {
-  /** Fetch the open conversation if, and only if, the cache is behind. */
+  /** Fetch any open conversation whose cache is behind or stale. */
   const catchUp = () => {
     const transcripts = useTranscriptStore.getState();
-    const id = transcripts.activeId;
-    if (!id) return;
-    if (needsSync(transcripts.entries[id], useSessionStore.getState().conversationVersions[id])) {
-      void transcripts.syncConversation(id);
+    const sessions = useSessionStore.getState();
+    for (const id of openConversationIds(transcripts)) {
+      const cached = transcripts.entries[id];
+      if (!cached) continue;
+      const row = selectSessionRow(sessions, id);
+      if (isHistoryOnly(row) ? isHistoryStale(cached, row) : needsSync(cached, sessions.conversationVersions[id])) {
+        void transcripts.syncConversation(id);
+      }
     }
   };
 
+  const removedLiveIds = new Set<string>();
   const unsubscribe = useSessionStore.subscribe((state, previous) => {
     const transcripts = useTranscriptStore.getState();
-    const id = transcripts.activeId;
-    if (!id) return;
-    const cached = transcripts.entries[id];
-    if (!cached) return;
-    // A transition ended or the conversation appeared. The first snapshot after boot is not
-    // such a change: boot already asked for this conversation.
-    const row = state.sessionsById[id];
-    const before = previous.sessionsById[id];
-    if (isReadable(row) && !isReadable(before) && (before !== undefined || cached.blocked !== null)) {
-      void transcripts.syncConversation(id, { force: true });
-      return;
+    const openIds = openConversationIds(transcripts);
+    const openSet = new Set(openIds);
+    for (const staleRemoved of removedLiveIds) {
+      if (!openSet.has(staleRemoved)) removedLiveIds.delete(staleRemoved);
     }
-    const version = state.conversationVersions[id];
-    if (version !== previous.conversationVersions[id] && version !== undefined && needsSync(cached, version)) {
-      void transcripts.syncConversation(id);
-      return;
+    const reconnected = state.catalogResetEpoch !== previous.catalogResetEpoch;
+    if (state.detailEpochs !== previous.detailEpochs || reconnected) {
+      const staleIds: string[] = [];
+      for (const [cachedId, entry] of Object.entries(transcripts.entries)) {
+        if (!entry.historyLoaded || entry.historyStale) continue;
+        const liveRow = state.sessionsById[cachedId];
+        const woke = Boolean(liveRow) && !isHistoryOnly(liveRow);
+        const epochMoved = (state.detailEpochs[cachedId] ?? 0) !== (previous.detailEpochs[cachedId] ?? 0);
+        if (reconnected || woke || (!openSet.has(cachedId) && epochMoved)) staleIds.push(cachedId);
+      }
+      if (staleIds.length > 0) {
+        useTranscriptStore.setState(current => {
+          const entries = { ...current.entries };
+          for (const staleId of staleIds) {
+            const existing = entries[staleId];
+            if (existing?.historyLoaded) entries[staleId] = { ...existing, historyStale: true };
+          }
+          return { entries };
+        });
+      }
+    }
+    if (openIds.length === 0) return;
+    const latestEntries = useTranscriptStore.getState().entries;
+    for (const id of openIds) {
+      const cached = latestEntries[id];
+      if (!cached) continue;
+      if (previous.sessionsById[id] && !state.sessionsById[id]) removedLiveIds.add(id);
+      // A transition ended or the conversation appeared. The first snapshot after boot is not
+      // such a change: boot already asked for this conversation.
+      const row = selectSessionRow(state, id);
+      const before = selectSessionRow(previous, id);
+      const becameReadable =
+        isReadable(row) && !isReadable(before) && (before !== undefined || cached.blocked !== null || removedLiveIds.has(id));
+      const rowChanged = row !== before;
+      const becameHistoryReadable =
+        isHistoryOnly(row) &&
+        ((!isHistoryOnly(before) && rowChanged && (isHistoryStale(cached, row) || cached.blocked !== null || removedLiveIds.has(id))) ||
+          (cached.historyLoaded && isHistoryStale(cached, row) && (rowChanged || reconnected)));
+      if (becameReadable || becameHistoryReadable) {
+        removedLiveIds.delete(id);
+        void transcripts.syncConversation(id, { force: true });
+        continue;
+      }
+      const version = state.conversationVersions[id];
+      if (version !== previous.conversationVersions[id] && version !== undefined && needsSync(cached, version)) {
+        void transcripts.syncConversation(id);
+      }
     }
     // The stream (re)connected: a fetch that failed during the drop is not
     // otherwise retried while the server's sequence stays the same.

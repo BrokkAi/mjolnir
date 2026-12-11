@@ -23,6 +23,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // managedResourceKind is a kind of resource Hel owns for a session.
@@ -485,14 +486,14 @@ func observeAppleContainerOnHost(platform *ApplePlatform, ssh *core.SshTarget, e
 	var unsupported string
 	switch platform.Kind {
 	case ApplePlatformLinux:
-		unsupported = "macOS only"
+		unsupported = l10n.T("macOS only")
 	case ApplePlatformOther:
-		unsupported = fmt.Sprintf("macOS only (current platform: %s)", platform.Other)
+		unsupported = l10n.F("macOS only (current platform: %s)", platform.Other)
 	case ApplePlatformMacos:
 		if architecture, err := NormalizeArchitecture(platform.Architecture); err != nil || architecture != "aarch64" {
-			unsupported = "Apple container requires Apple silicon; Intel Macs are unsupported."
+			unsupported = l10n.T("Apple container requires Apple silicon; Intel Macs are unsupported.")
 		} else if platform.MajorVersion < AppleContainerMinimumMacos {
-			unsupported = fmt.Sprintf("Apple container requires macOS %d or newer (found %d).", AppleContainerMinimumMacos, platform.MajorVersion)
+			unsupported = l10n.F("Apple container requires macOS %d or newer (found %d).", AppleContainerMinimumMacos, platform.MajorVersion)
 		}
 	}
 	if unsupported != "" {

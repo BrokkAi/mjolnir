@@ -255,7 +255,7 @@ func TestReloadCommitNeverCapturesSharedOrStrippedLogins(t *testing.T) {
 	}
 	outside := filepath.Join(dir, "canonical")
 	reloadCommitWrite(t, outside, `{"last_refresh":"2026-11-25T00:00:00Z"}`)
-	if err := os.Symlink(outside, filepath.Join(home, "auth.json")); err != nil {
+	if _, err := core.InstallObstructingLink(outside, filepath.Join(home, "auth.json")); err != nil {
 		t.Fatal(err)
 	}
 	expectNone := func(kind core.HarnessKind) {
@@ -272,7 +272,7 @@ func TestReloadCommitNeverCapturesSharedOrStrippedLogins(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "credentials"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(dir, "credentials"), filepath.Join(home, "credentials")); err != nil {
+	if err := core.InstallDirectoryLink(filepath.Join(dir, "credentials"), filepath.Join(home, "credentials")); err != nil {
 		t.Fatal(err)
 	}
 	expectNone(core.HarnessKindKimi)
@@ -559,6 +559,7 @@ func reloadCommitCopiedFixture(t *testing.T, root string, kind core.HarnessKind,
 }
 
 func TestReloadCommitRestoresMissingCopiesButNeverSharedLogins(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
 	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindKimi, core.HarnessKindClaude} {
 		for _, shared := range []bool{false, true} {
 			root := t.TempDir()
@@ -1116,7 +1117,7 @@ func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *tes
 	if err := os.RemoveAll(filepath.Join(root, "home")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(external, filepath.Join(root, "home")); err != nil {
+	if err := core.InstallDirectoryLink(external, filepath.Join(root, "home")); err != nil {
 		t.Fatal(err)
 	}
 	if err := commitPendingReload(root, &pending); err != nil {
@@ -1381,7 +1382,7 @@ func TestReloadCommitRefusesWrongIdentityAndOverlayLinksBeforeLiveWrites(t *test
 	if _, err := validateReloadCandidate(dir, "../candidate", "move", "store"); err == nil {
 		t.Fatal("an unsafe candidate ID validated")
 	}
-	if err := os.Symlink(filepath.Join(dir, "shared-auth"), filepath.Join(dir, "reload-candidates/candidate/profile/escape")); err != nil {
+	if _, err := core.InstallObstructingLink(filepath.Join(dir, "shared-auth"), filepath.Join(dir, "reload-candidates/candidate/profile/escape")); err != nil {
 		t.Fatal(err)
 	}
 	if err := commitPendingReload(dir, &pending); err != nil {
@@ -1405,7 +1406,7 @@ func TestReloadCommitOrphanSweepRefusesALinkedCandidatesRoot(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
 	reloadCommitWrite(t, filepath.Join(outside, "keep"), "outside data")
-	if err := os.Symlink(outside, filepath.Join(root, core.ReloadCandidatesDir)); err != nil {
+	if err := core.InstallDirectoryLink(outside, filepath.Join(root, core.ReloadCandidatesDir)); err != nil {
 		t.Fatal(err)
 	}
 	// The sweep is garbage collection; refusing to follow the link must

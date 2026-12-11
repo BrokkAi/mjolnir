@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // ClaudeDisableAutoMemoryEnv is Claude Code's switch for its auto-memory
@@ -24,7 +25,7 @@ const ClaudeDisableAutoMemoryEnv = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 // ProjectMemoryLaunch is the project memory configuration of a launch whose
 // workspace is primary plus additional repository paths (Rust's
 // `&(String, Vec<String>)`). bundle and parentWorktree are nil when absent.
-func ProjectMemoryLaunch(session *core.SessionRecord, checkout core.Checkout, bundle *core.ProjectBundle, primary string, additional []string, targetProfileHome string, parentWorktree *core.ManagedWorktree, pinnedKey *string) (core.ProjectMemoryLaunchConfig, error) {
+func ProjectMemoryLaunch(session *core.SessionRecord, checkout core.Checkout, bundle *core.ProjectBundle, primary string, additional []string, targetProfileHome string, backend *core.TargetsTargetLocator, parentWorktree *core.ManagedWorktree, pinnedKey *string) (core.ProjectMemoryLaunchConfig, error) {
 	// A sub-agent works in its owner's checkout. For an isolated owner that
 	// is the owner's own clone, not the project, so the child takes the
 	// owner's checkout for its identity and shares the owner's memory
@@ -47,10 +48,14 @@ func ProjectMemoryLaunch(session *core.SessionRecord, checkout core.Checkout, bu
 	} else {
 		projectKey = *pinnedKey
 	}
+	targetOS := core.SshHostOsPosix
+	if _, ok := targets.WindowsTargetOf(backend); ok {
+		targetOS = core.SshHostOsWindows
+	}
 	replicaSlug := ProjectMemoryReplicaSlug(projectKey, session.ID)
-	projectRoot := core.Join(targetProfileHome, pathJoin("projects", replicaSlug))
-	root := core.Join(projectRoot, "memory")
-	baselineRoot := core.Join(projectRoot, ".hel-memory-baseline")
+	projectRoot := core.JoinForSSH(targetOS, core.JoinForSSH(targetOS, targetProfileHome, "projects"), replicaSlug)
+	root := core.JoinForSSH(targetOS, projectRoot, "memory")
+	baselineRoot := core.JoinForSSH(targetOS, projectRoot, ".hel-memory-baseline")
 	repositoryRoots := map[string]string{}
 	if bundle != nil {
 		primaryRepository := bundle.Primary()
@@ -126,7 +131,7 @@ var memorySeedStagingCounter atomic.Uint64
 
 // seedCompleteMarker is the final entry of a complete seed stream. The target
 // scripts name the same file.
-const seedCompleteMarker = ".memory-seed-complete"
+const seedCompleteMarker = core.ProjectMemorySeedCompleteMarker
 
 // seedLockPrelude is the start of every target script: it derives `parent`
 // from the destination (`$1`) and takes the exclusive lock on
@@ -275,6 +280,9 @@ var seedBootID = sync.OnceValues(func() (string, error) {
 // publish, and publish never installs an overtaken attempt. A failed attempt
 // discards its own directory.
 func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, seed, destination string) error {
+	if _, windows := targets.WindowsTargetOf(locator); windows {
+		return errors.New("Windows project memory seed is not available for this preparation path")
+	}
 	stream, err := seedArchive(seed)
 	if err != nil {
 		return err

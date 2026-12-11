@@ -861,23 +861,39 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			return observeErr
 		}
 	}
-	command := workerstaging.WorkerExitRecordCommand(backend, workerRoot)
+
 	exit, exitErr := func() (*workerstaging.WorkerExitRecord, error) {
-		output, err := executor.Execute(&command)
+		var data []byte
+		var err error
+		if workerstaging.WindowsHost(backend) != nil {
+			if !dead {
+				return nil, nil
+			}
+			var output core.CommandOutput
+			output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, "exit")
+			if err == nil && output.Status != 0 {
+				err = fmt.Errorf("read Windows worker exit: %s", output.Stderr)
+			}
+			data = output.Stdout
+		} else {
+			record := workerstaging.WorkerExitRecordReadOf(backend, workerRoot)
+			data, err = record.Read(executor)
+		}
 		if err != nil {
 			return nil, err
 		}
-		output, err = core.CheckedCommandOutput(&command, output)
+		record, err := workerstaging.ReadWorkerExitRecord(data)
 		if err != nil {
-			return nil, err
+			slog.Warn("failed wake left an unreadable exit record; continuing without its exit diagnostic", "session_id", sessionID, "error", err.Error())
+			return nil, nil
 		}
-		return workerstaging.ReadWorkerExitRecord(output.Stdout)
+		return record, nil
+
 	}()
 	var missingDirectory *core.WorkerHarnessStartupFailure
 	switch {
 	case exitErr != nil:
-		slog.Warn("could not read the failed wake's worker exit record",
-			"session_id", sessionID, "error", exitErr.Error())
+		slog.Warn("could not read the failed wake's worker exit record", "session_id", sessionID, "error", exitErr.Error())
 	case exit != nil:
 		failure := exit.HarnessStartupFailure
 		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {

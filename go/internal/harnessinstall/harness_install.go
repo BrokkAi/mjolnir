@@ -83,6 +83,10 @@ var (
 	mcodePackageJSON []byte
 	//go:embed assets/harnesses/mcode/package-lock.json
 	mcodePackageLock []byte
+	//go:embed assets/harnesses/muse/package.json
+	musePackageJSON []byte
+	//go:embed assets/harnesses/muse/package-lock.json
+	musePackageLock []byte
 	//go:embed assets/harnesses/dsh/package.json
 	dshPackageJSON []byte
 	//go:embed assets/harnesses/dsh/package-lock.json
@@ -133,7 +137,7 @@ type ManagedHarness struct {
 // no root is recorded and the provenance proof stays inactive rather
 // than judging against a path the kernel never reports.
 func resolvedInstallRoot(install string) string {
-	resolved, err := filepath.EvalSymlinks(install)
+	resolved, err := core.EvalSymlinks(install)
 	if err != nil {
 		slog.Warn("could not resolve the harness install root; lazy-helper provenance is off for this launch", "path", install, "error", err)
 		return ""
@@ -347,11 +351,11 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 				return Located{}, err
 			}
 			if found {
-				uses, err := UsesEnvNode(path)
+				entrypoint, err := ReadNodeEntrypoint(path)
 				if err != nil {
 					return Located{}, err
 				}
-				if uses {
+				if entrypoint.Uses {
 					located.Node, err = SelectNodeRuntimeFor(ctx, harness, environment, policy, NodeInterpreter, false)
 					if err != nil {
 						return Located{}, err
@@ -622,11 +626,11 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		needed := core.HarnessUsesNodeRuntime(harness)
 		if !needed {
 			for _, path := range result.paths {
-				uses, err := UsesEnvNode(path)
+				entrypoint, err := ReadNodeEntrypoint(path)
 				if err != nil {
 					return Located{}, err
 				}
-				needed = needed || uses
+				needed = needed || entrypoint.Uses
 			}
 		}
 		if needed {
@@ -706,22 +710,71 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 	}, nil
 }
 
-// compatibleBridge checks the selected bridge version where worker-side
-// protocol handling requires the exact pin.
-func UsesEnvNode(path string) (bool, error) {
+// shebangLimit is how much of a script's first line the kernel reads to find
+// its interpreter (BINPRM_BUF_SIZE, 256 bytes since Linux 5.1).
+const shebangLimit = 256
+
+// NodeEntrypoint is what an entrypoint's shebang says about running it with
+// Node.
+type NodeEntrypoint struct {
+	// Uses is whether the script asks `env` for node.
+	Uses bool
+	// Flags are the interpreter flags the shebang passes to node.
+	Flags []string
+}
+
+// Argv is the arguments that run script with args through a selected node:
+// the shebang's flags come first, as they do when the kernel starts the script.
+func (e NodeEntrypoint) Argv(script string, args ...string) []string {
+	argv := make([]string, 0, len(e.Flags)+1+len(args))
+	argv = append(argv, e.Flags...)
+	argv = append(argv, script)
+	return append(argv, args...)
+}
+
+// ReadNodeEntrypoint reads path's shebang. A missing file does not use Node.
+//
+// It recognizes `#!/usr/bin/env node` and `#!/usr/bin/env -S node FLAGS...`,
+// with LF or CRLF line ends. Flags are split on blanks, as env -S does without
+// quoting. Any other shebang that names node through env, such as a quoted or
+// escaped -S string, is not recognized and runs as it always has.
+func ReadNodeEntrypoint(path string) (NodeEntrypoint, error) {
 	file, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return NodeEntrypoint{}, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read runtime entrypoint %s: %w", path, err)
+		return NodeEntrypoint{}, fmt.Errorf("read runtime entrypoint %s: %w", path, err)
 	}
-	defer file.Close()
-	prefix, err := io.ReadAll(io.LimitReader(file, int64(len("#!/usr/bin/env node\r\n"))))
+	defer file.Close() //nolint:errcheck // read-only handle
+	prefix, err := io.ReadAll(io.LimitReader(file, shebangLimit))
 	if err != nil {
-		return false, err
+		return NodeEntrypoint{}, err
 	}
-	return bytes.HasPrefix(prefix, []byte("#!/usr/bin/env node\n")) || bytes.HasPrefix(prefix, []byte("#!/usr/bin/env node\r\n")), nil
+	line, _, found := bytes.Cut(prefix, []byte("\n"))
+	if !found {
+		return NodeEntrypoint{}, nil
+	}
+	fields := strings.Fields(string(line))
+	if len(fields) < 2 || fields[0] != "#!/usr/bin/env" {
+		return NodeEntrypoint{}, nil
+	}
+	fields = fields[1:]
+	splitting := fields[0] == "-S"
+	if splitting {
+		fields = fields[1:]
+	}
+	if len(fields) == 0 || fields[0] != "node" {
+		if slices.Contains(fields, "node") {
+			slog.Debug("entrypoint shebang names node in a form Mjolnir does not read; it runs with the PATH's node", "path", path)
+		}
+		return NodeEntrypoint{}, nil
+	}
+	if (!splitting && len(fields) != 1) || strings.ContainsAny(strings.Join(fields, ""), "\"'\\$") {
+		slog.Debug("entrypoint shebang names node in a form Mjolnir does not read; it runs with the PATH's node", "path", path)
+		return NodeEntrypoint{}, nil
+	}
+	return NodeEntrypoint{Uses: true, Flags: slices.Clone(fields[1:])}, nil
 }
 
 func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core.NpmBridge, selected string, environment map[string]string, policy core.HarnessRuntimePolicy, node *ManagedNodeRuntime) (bool, error) {
@@ -733,12 +786,12 @@ func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core
 	cwd := "/"
 	probe := exec.Command(selected, "--version")
 	if node != nil {
-		uses, err := UsesEnvNode(selected)
+		entrypoint, err := ReadNodeEntrypoint(selected)
 		if err != nil {
 			return false, err
 		}
-		if uses {
-			probe = exec.Command(node.Node, selected, "--version")
+		if entrypoint.Uses {
+			probe = exec.Command(node.Node, entrypoint.Argv(selected, "--version")...)
 		}
 	}
 	probe.Dir = cwd
@@ -855,6 +908,10 @@ func FindCommandPath(command string, environment map[string]string) (string, boo
 		path, ok := core.LookupEnvironment(environment, "PATH")
 		if !ok {
 			return "", false, errors.New("runtime PATH is unavailable")
+		}
+		if runtime.GOOS == "windows" {
+			selected, found := FindExecutableOnPath(command, path, true)
+			return selected, found, nil
 		}
 		selected = ""
 		for _, directory := range filepath.SplitList(path) {
@@ -987,7 +1044,11 @@ func resolveAtAsyncUsingNode(ctx context.Context, root string, harness core.Harn
 	if err != nil {
 		return nil, err
 	}
-	if !complete {
+	if complete {
+		if runtime.GOOS == "windows" {
+			slog.Info("managed harness cache hit", "target", "mj_harness_install", "harness", harness.ID(), "path", install)
+		}
+	} else {
 		baked, err := tryBakedHarness(harness, executionPolicy, environment, &managedNode)
 		if err != nil {
 			return nil, err
@@ -1061,6 +1122,63 @@ func tryBakedHarness(harness core.HarnessKind, executionPolicy core.ExecutionPol
 	return managed, nil
 }
 
+// windowsBridgeScript resolves the exact npm package bin, not npm's cmd shim.
+func windowsBridgeScript(install string, harness core.HarnessKind) (string, error) {
+	var pkg, bin string
+	switch harness {
+	case core.HarnessKindCodex:
+		pkg, bin = "@brokkai/codex-acp", "codex-acp"
+	case core.HarnessKindClaude:
+		pkg, bin = "@agentclientprotocol/claude-agent-acp", "claude-agent-acp"
+	case core.HarnessKindMcode:
+		pkg, bin = "@minimax-ai/code", "mcode"
+	case core.HarnessKindMuse:
+		pkg, bin = "@brokkai/muse-acp", "muse-acp"
+	default:
+		return "", fmt.Errorf("%s has no npm bridge", harness.DisplayName())
+	}
+	root := filepath.Join(install, "node_modules", filepath.FromSlash(pkg))
+	data, err := os.ReadFile(filepath.Join(root, "package.json"))
+	if err != nil {
+		return "", err
+	}
+	var manifest struct {
+		Bin json.RawMessage `json:"bin"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return "", err
+	}
+	var script string
+	if json.Unmarshal(manifest.Bin, &script) != nil {
+		var bins map[string]string
+		if err := json.Unmarshal(manifest.Bin, &bins); err != nil {
+			return "", err
+		}
+		script = bins[bin]
+	}
+	if !filepath.IsLocal(filepath.FromSlash(script)) {
+		return "", fmt.Errorf("invalid npm bin for %s: %q", pkg, script)
+	}
+	return filepath.Join(root, filepath.FromSlash(script)), nil
+}
+
+func windowsManagedProvider(install string, harness core.HarnessKind) string {
+	switch harness {
+	case core.HarnessKindClaude:
+		return filepath.Join(install, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	case core.HarnessKindCodex:
+		return filepath.Join(install, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe")
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
+		return filepath.Join(install, "bin", "muse.exe")
+	case core.HarnessKindKimi:
+		return filepath.Join(install, "bin", "kimi.exe")
+	case core.HarnessKindGrok:
+		return filepath.Join(install, "bin", "grok.exe")
+	default:
+		return ""
+	}
+}
+
 // buildManagedHarness is the launch of the installation at install; lease,
 // leasePath and cacheRoot are nil for a baked installation. On failure it
 // releases lease but not managedNode, which the caller owns.
@@ -1094,6 +1212,14 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		launchEnvironment["MUSE_CLI"] = filepath.Join(install, selected.Entrypoint)
 	}
 	cliEntrypoint := filepath.Join(install, selected.CLIEntrypoint)
+	if runtime.GOOS == "windows" {
+		if provider := windowsManagedProvider(install, harness); provider != "" {
+			cliEntrypoint = provider
+			if harness == core.HarnessKindMuse {
+				launchEnvironment["MUSE_CLI"] = provider
+			}
+		}
+	}
 	// Point each bridge at the separately pinned CLI.
 	switch harness {
 	case core.HarnessKindCodex:
@@ -1115,6 +1241,36 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 	var command string
 	var args []string
 	switch {
+	case runtime.GOOS == "windows" && (harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindMcode || harness == core.HarnessKindMuse):
+		script, err := windowsBridgeScript(install, harness)
+		if err != nil {
+			dropLease()
+			return nil, err
+		}
+		if managedNode == nil {
+			dropLease()
+			return nil, errors.New("managed Node runtime is missing")
+		}
+		node := managedNode.Node
+		slog.Info("selected managed Windows bridge", "target", "mj_harness_install", "node", node, "script", script)
+		bridgeArgs, err := nativeACPArgs(harness, executionPolicy, environment)
+		if err != nil {
+			dropLease()
+			return nil, err
+		}
+		entrypoint, err := ReadNodeEntrypoint(script)
+		if err != nil {
+			dropLease()
+			return nil, err
+		}
+		command, args = node, entrypoint.Argv(script, bridgeArgs...)
+	case runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative):
+		command = cliEntrypoint
+		var err error
+		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
+			dropLease()
+			return nil, err
+		}
 	case harness == core.HarnessKindMuse && EntrypointIsExecutable(filepath.Join(install, "node_modules/.bin/muse-acp")):
 		command, args = filepath.Join(install, "node_modules/.bin/muse-acp"), []string{}
 	case harness == core.HarnessKindMuse:
@@ -1136,11 +1292,15 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 			return nil, err
 		}
 	}
+	entrypoint := filepath.Join(install, selected.Entrypoint)
+	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative) {
+		entrypoint = cliEntrypoint
+	}
 	return &ManagedHarness{
 		Command:       command,
 		Args:          args,
 		Environment:   launchEnvironment,
-		Entrypoint:    filepath.Join(install, selected.Entrypoint),
+		Entrypoint:    entrypoint,
 		CLIEntrypoint: cliEntrypoint,
 		LeasePath:     leasePath,
 		CacheRoot:     cacheRoot,
@@ -1165,11 +1325,11 @@ func repairLocked(install, parent, what string, busy func() error, lockFailure s
 	}
 	locked, err := harnessTryLock(leaseFile, false)
 	if err != nil {
-		leaseFile.Close()
+		leaseFile.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("%s: %w", lockFailure, err)
 	}
 	if !locked {
-		leaseFile.Close()
+		leaseFile.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, busy()
 	}
 	lease := core.NewFileLock(leaseFile)
@@ -1193,25 +1353,25 @@ func lockFile(ctx context.Context, file *os.File, shared bool, purpose string) (
 	cancellation := core.PreparationCancellation(ctx)
 	for {
 		if cancellation.Err() != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			return nil, core.PreparationCancelled{}
 		}
 		locked, err := harnessTryLock(file, shared)
 		if err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			return nil, fmt.Errorf("lock %s: %w", purpose, err)
 		}
 		if locked {
 			return core.NewFileLock(file), nil
 		}
 		if time.Since(started) >= installLockTimeout {
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			return nil, fmt.Errorf("timed out after %d seconds waiting to lock %s", int(installLockTimeout.Seconds()), purpose)
 		}
 		select {
 		case <-time.After(lockFilePollInterval):
 		case <-cancellation.Done():
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			return nil, core.PreparationCancelled{}
 		}
 	}
@@ -1297,7 +1457,7 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	kept := false
 	defer func() {
 		if !kept {
-			os.RemoveAll(staging)
+			core.RemoveAllLeftover(staging, core.LeftoverScratch)
 		}
 	}()
 	switch harness {
@@ -1311,6 +1471,9 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		err = installGrok(ctx, staging, environment)
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		err = installMuseBinary(ctx, staging, environment)
+		if err == nil && runtime.GOOS == "windows" && harness == core.HarnessKindMuse {
+			err = installNpm(ctx, staging, musePackageJSON, musePackageLock, harness, environment, managedNode)
+		}
 	case core.HarnessKindOpenCode:
 		err = installOpencode(ctx, staging, environment)
 	case core.HarnessKindAntigravity:
@@ -1323,14 +1486,19 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	if err != nil {
 		return err
 	}
-	if err := relativizeInternalLinks(staging, staging); err != nil {
-		return err
+	if runtime.GOOS != "windows" {
+		if err := relativizeInternalLinks(staging, staging); err != nil {
+			return err
+		}
 	}
 	if err := validateEntrypoint(staging, selected, harness); err != nil {
 		return fmt.Errorf("install managed %s package: %w", harness.DisplayName(), err)
 	}
 	if harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindDsh {
 		cli := filepath.Join(staging, selected.CLIEntrypoint)
+		if runtime.GOOS == "windows" {
+			cli = windowsManagedProvider(staging, harness)
+		}
 		probe, err := nodeEntrypointCommand(cli, []string{"--version"}, environment, managedNode)
 		if err != nil {
 			return err
@@ -1347,7 +1515,7 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	if err != nil {
 		return err
 	}
-	leaseFile.Close()
+	leaseFile.Close() //nolint:errcheck // lease file: only created here; nothing is written
 	manifest := core.ManagedHarnessManifestForInstall(harness, selected.InstallID)
 	body, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -1473,7 +1641,7 @@ func installNpm(ctx context.Context, staging string, packageJSON, packageLock []
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(npmCache)
+	defer core.RemoveAllLeftover(npmCache, core.LeftoverScratch)
 	npmEnvironment := maps2Clone(environment)
 	npmEnvironment["npm_config_cache"] = npmCache
 	command, err := npmCommand([]string{"ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", npmCache}, npmEnvironment, managedNode)
@@ -1663,11 +1831,19 @@ func installMuseBinary(ctx context.Context, staging string, environment map[stri
 	if err != nil {
 		return err
 	}
+	return installMuseArtifact(ctx, staging, artifact, environment)
+}
+
+func installMuseArtifact(ctx context.Context, staging string, artifact RuntimeArtifact, environment map[string]string) error {
 	bin := filepath.Join(staging, "bin")
 	if err := os.MkdirAll(bin, 0o777); err != nil {
 		return err
 	}
-	muse := filepath.Join(bin, "muse")
+	name := "muse"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	muse := filepath.Join(bin, name)
 	if err := downloadVerifiedAsync(ctx, artifact.URL, muse, artifact.Sha256, environment); err != nil {
 		return err
 	}
@@ -1744,7 +1920,7 @@ func extractArchiveFile(cancellation context.Context, archive, wanted, destinati
 	if err != nil {
 		return fmt.Errorf("open archive %s: %w", archive, err)
 	}
-	defer archiveFile.Close()
+	defer archiveFile.Close() //nolint:errcheck // read-only handle
 	decoder, err := gzip.NewReader(bufio.NewReader(archiveFile))
 	if err != nil {
 		return fmt.Errorf("read archive %s: %w", archive, err)
@@ -1779,13 +1955,13 @@ func extractArchiveFile(cancellation context.Context, archive, wanted, destinati
 // entry's permission bits and modification time, as the tar crate's unpack
 // does.
 func harnessUnpackFile(reader io.Reader, header *tar.Header, destination string) error {
-	os.Remove(destination)
+	os.Remove(destination) //nolint:errcheck // clears the way; the create below reports a path that could not be replaced
 	output, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fs.FileMode(header.Mode)&0o777)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(output, reader); err != nil {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := output.Close(); err != nil {
@@ -1864,7 +2040,7 @@ func downloadVerifiedBounded(ctx context.Context, rawURL, destination, expected 
 		err = core.PreparationCancelled{}
 	}
 	if err != nil {
-		os.Remove(destination)
+		core.RemoveLeftover(destination, core.LeftoverScratch)
 	}
 	return err
 }
@@ -1876,7 +2052,7 @@ func harnessFileSHA256(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open file for checksum %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	digest := sha256.New()
 	if _, err := io.CopyBuffer(digest, file, make([]byte, 1024*1024)); err != nil {
 		return "", fmt.Errorf("hash file %s: %w", path, err)
@@ -1895,7 +2071,7 @@ func harnessWithoutURL(err error) error {
 	return err
 }
 
-func downloadVerifiedInner(ctx context.Context, rawURL, destination string, environment map[string]string, byProgress bool) error {
+func downloadVerifiedInner(ctx context.Context, rawURL, destination string, environment map[string]string, byProgress bool) (err error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Scheme == "" {
 		if err == nil {
@@ -1968,7 +2144,11 @@ func downloadVerifiedInner(ctx context.Context, rawURL, destination string, envi
 	if err != nil {
 		return fmt.Errorf("create artifact file %s: %w", destination, err)
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close artifact file %s: %w", destination, closeErr)
+		}
+	}()
 	received := int64(0)
 	buffer := make([]byte, 64*1024)
 	for {
@@ -2074,7 +2254,7 @@ func EnsureMiseRuntime(ctx context.Context, environment map[string]string) (stri
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	downloaded := filepath.Join(staging, "mise")
 	if err := downloadVerifiedAsync(ctx, artifact.URL, downloaded, artifact.Sha256, environment); err != nil {
 		return "", err
@@ -2351,8 +2531,8 @@ func nodePathIsInCache(node, root string) bool {
 	if core.IsWithin(absolute, root) {
 		return true
 	}
-	resolvedNode, nodeErr := filepath.EvalSymlinks(absolute)
-	resolvedRoot, rootErr := filepath.EvalSymlinks(root)
+	resolvedNode, nodeErr := core.EvalSymlinks(absolute)
+	resolvedRoot, rootErr := core.EvalSymlinks(root)
 	return nodeErr == nil && rootErr == nil && core.IsWithin(resolvedNode, resolvedRoot)
 }
 
@@ -2445,7 +2625,7 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 	if err != nil {
 		return fmt.Errorf("create Node.js staging directory in %s: %w", root, err)
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	file := artifact.Filename
 	archive := filepath.Join(staging, file)
 	url, err := nodeDistributionURL(environment, file)
@@ -2479,7 +2659,7 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 	if err != nil {
 		return err
 	}
-	leaseFile.Close()
+	leaseFile.Close() //nolint:errcheck // lease file: only created here; nothing is written
 	renameErr := harnessRename(extracted, install)
 	if renameErr == nil {
 		return nil
@@ -2529,12 +2709,12 @@ func gcLeasedDirectories(root, keep, what string) error {
 		}
 		locked, err := harnessTryLock(leaseFile, false)
 		if err != nil {
-			leaseFile.Close()
+			leaseFile.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			slog.Warn("could not lock obsolete item", "item", what, "error", err, "path", path)
 			continue
 		}
 		if !locked {
-			leaseFile.Close()
+			leaseFile.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			continue
 		}
 		lease := core.NewFileLock(leaseFile)
@@ -2819,12 +2999,12 @@ func nodeRuntimeFileExists(path string) bool {
 }
 func nodeEntrypointCommand(program string, args []string, environment map[string]string, node *ManagedNodeRuntime) (*exec.Cmd, error) {
 	if node != nil {
-		uses, err := UsesEnvNode(program)
+		entrypoint, err := ReadNodeEntrypoint(program)
 		if err != nil {
 			return nil, err
 		}
-		if uses {
-			return harnessCommand(node.Node, append([]string{program}, args...), environment), nil
+		if entrypoint.Uses {
+			return harnessCommand(node.Node, entrypoint.Argv(program, args...), environment), nil
 		}
 	}
 	return harnessCommand(program, args, environment), nil
@@ -2967,14 +3147,14 @@ func harnessUnpackIn(reader io.Reader, header *tar.Header, destination string) e
 		}
 		return os.Chmod(path, mode)
 	case tar.TypeSymlink:
-		os.Remove(path)
+		os.Remove(path) //nolint:errcheck // clears the way; the create below reports a path that could not be replaced
 		return os.Symlink(header.Linkname, path)
 	case tar.TypeLink:
 		target, ok := harnessTarEntryPath(destination, header.Linkname)
 		if !ok {
 			return fmt.Errorf("hard link %s escapes the archive", header.Linkname)
 		}
-		os.Remove(path)
+		os.Remove(path) //nolint:errcheck // clears the way; the create below reports a path that could not be replaced
 		return os.Link(target, path)
 	}
 	if !harnessTarIsFile(header) {
@@ -3001,7 +3181,7 @@ func extractNodeZip(cancellation context.Context, archive, destination, folder s
 	if err != nil {
 		return err
 	}
-	defer z.Close()
+	defer z.Close() //nolint:errcheck // read-only handle
 	for index, entry := range z.File {
 		nodeExtractionEntryReached(destination, index)
 		if cancellation.Err() != nil {
@@ -3055,7 +3235,7 @@ func extractNodeArchive(cancellation context.Context, archive, destination, fold
 	if err != nil {
 		return fmt.Errorf("open Node.js archive %s: %w", archive, err)
 	}
-	defer archiveFile.Close()
+	defer archiveFile.Close() //nolint:errcheck // read-only handle
 	if err := os.MkdirAll(destination, 0o777); err != nil {
 		return fmt.Errorf("create %s: %w", destination, err)
 	}
@@ -3127,10 +3307,53 @@ func installKimiFromMetadata(ctx context.Context, staging string, environment ma
 		return err
 	}
 	entrypoint := filepath.Join(bin, "kimi")
+	if runtime.GOOS == "windows" {
+		entrypoint += ".exe"
+		archive := filepath.Join(staging, artifact.Filename)
+		github := fmt.Sprintf("https://github.com/MoonshotAI/kimi-code/releases/download/%%40moonshot-ai/kimi-code%%40%s/%s", core.KimiVersion, artifact.Filename)
+		if _, overridden := core.LookupEnvironment(environment, "MJ_TEST_KIMI_ARTIFACT_BASE"); overridden && testing.Testing() {
+			destinations = destinations[:1]
+		} else {
+			destinations = []string{github}
+		}
+		if err := downloadVerifiedFirstAsync(ctx, destinations, archive, artifact.Sha256, environment); err != nil {
+			return err
+		}
+		if err := extractKimiZip(core.PreparationCancellation(ctx), archive, entrypoint); err != nil {
+			return err
+		}
+		return os.Remove(archive)
+	}
 	if err := downloadVerifiedFirstAsync(ctx, destinations, entrypoint, artifact.Sha256, environment); err != nil {
 		return err
 	}
 	return os.Chmod(entrypoint, 0o755)
+}
+
+func extractKimiZip(ctx context.Context, archive, destination string) error {
+	z, err := zip.OpenReader(archive)
+	if err != nil {
+		return err
+	}
+	defer z.Close() //nolint:errcheck // read-only archive
+	if len(z.File) != 1 || z.File[0].Name != "kimi.exe" || !z.File[0].Mode().IsRegular() {
+		return errors.New("Kimi archive does not contain exactly one regular kimi.exe")
+	}
+	input, err := z.File[0].Open()
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(output, cancellationReader{ctx, input})
+	closeErr := output.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
 }
 
 func installGrok(ctx context.Context, staging string, environment map[string]string) error {
@@ -3163,6 +3386,9 @@ func installGrokFromMetadata(ctx context.Context, staging string, environment ma
 		return err
 	}
 	entrypoint := filepath.Join(bin, "grok")
+	if runtime.GOOS == "windows" {
+		entrypoint += ".exe"
+	}
 	cancellation := core.PreparationCancellation(ctx)
 	extracted, err := core.SpawnBlockingIn(ctx, func() error {
 		return extractZstdFile(cancellation, archive, entrypoint)
@@ -3179,6 +3405,9 @@ func installGrokFromMetadata(ctx context.Context, staging string, environment ma
 	if err := os.Chmod(entrypoint, 0o755); err != nil {
 		return err
 	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	if err := os.Symlink("grok", filepath.Join(bin, "agent")); err != nil {
 		return fmt.Errorf("create managed Grok agent launcher: %w", err)
 	}
@@ -3187,12 +3416,12 @@ func installGrokFromMetadata(ctx context.Context, staging string, environment ma
 
 // extractZstdFile copies in chunks so cancellation lands within one chunk;
 // see extractArchiveFile.
-func extractZstdFile(cancellation context.Context, archive, destination string) error {
+func extractZstdFile(cancellation context.Context, archive, destination string) (err error) {
 	input, err := os.Open(archive)
 	if err != nil {
 		return fmt.Errorf("open Grok archive %s: %w", archive, err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	decoder, err := zstd.NewReader(bufio.NewReader(input))
 	if err != nil {
 		return fmt.Errorf("read Grok archive %s: %v", archive, err)
@@ -3202,7 +3431,11 @@ func extractZstdFile(cancellation context.Context, archive, destination string) 
 	if err != nil {
 		return fmt.Errorf("create Grok executable %s: %w", destination, err)
 	}
-	defer output.Close()
+	defer func() {
+		if closeErr := output.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("extract Grok executable to %s: %w", destination, closeErr)
+		}
+	}()
 	chunk := make([]byte, extractChunkBytes)
 	for {
 		if cancellation.Err() != nil {
@@ -3313,6 +3546,26 @@ func completePublishedInstall(path string, harness core.HarnessKind, selected co
 }
 
 func validateEntrypoint(path string, selected core.HarnessPin, harness core.HarnessKind) error {
+	if runtime.GOOS == "windows" && (harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindMcode || harness == core.HarnessKindMuse) {
+		script, err := windowsBridgeScript(path, harness)
+		if err != nil {
+			return err
+		}
+		if !EntrypointIsExecutable(script) {
+			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), script)
+		}
+		if provider := windowsManagedProvider(path, harness); provider != "" && !EntrypointIsExecutable(provider) {
+			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), provider)
+		}
+		return nil
+	}
+	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative) {
+		provider := windowsManagedProvider(path, harness)
+		if !EntrypointIsExecutable(provider) {
+			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), provider)
+		}
+		return nil
+	}
 	entries := []string{selected.Entrypoint}
 	if selected.CLIEntrypoint != selected.Entrypoint {
 		entries = append(entries, selected.CLIEntrypoint)
@@ -3332,7 +3585,7 @@ func validateEntrypoint(path string, selected core.HarnessPin, harness core.Harn
 
 func EntrypointIsExecutable(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+	return err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0o111 != 0)
 }
 
 func openLock(path string) (*os.File, error) {
@@ -3364,11 +3617,11 @@ func collectObsoleteInstalls(harnessRoot, keepInstallID string) error {
 	}
 	locked, err := harnessTryLock(lockHandle, false)
 	if err != nil {
-		lockHandle.Close()
+		lockHandle.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return fmt.Errorf("lock managed harness installer for collection: %w", err)
 	}
 	if !locked {
-		lockHandle.Close()
+		lockHandle.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil
 	}
 	lock := core.NewFileLock(lockHandle)
@@ -3407,7 +3660,7 @@ func AcquireSupervisorLease(path string) (*core.FileLock, error) {
 		return nil, err
 	}
 	if err := harnessLock(lease, true); err != nil {
-		lease.Close()
+		lease.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("lease managed harness for supervisor %s: %w", path, err)
 	}
 	return core.NewFileLock(lease), nil

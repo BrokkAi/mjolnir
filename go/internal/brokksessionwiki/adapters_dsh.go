@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Dsh reads DSH histories.
@@ -126,7 +128,7 @@ func (a *Dsh) Store() *Store {
 			store.HadError = true
 			continue
 		}
-		if !info.Mode().IsRegular() || info.Mode()&fs.ModeSymlink != 0 {
+		if !info.Mode().IsRegular() || core.ModeIsLink(info.Mode()) {
 			continue
 		}
 		token := info.ModTime().UnixMilli()

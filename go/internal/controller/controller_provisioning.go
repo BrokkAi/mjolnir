@@ -199,7 +199,7 @@ func subagentStartIsRetryable(errorArg error) bool {
 		return false
 	}
 	var failure sessionruntime.WorkerStartupFailure
-	return errors.As(errorArg, &failure) && !failure.ReachedSocket
+	return errors.As(errorArg, &failure) && !failure.ReachedSocket && !failure.OwnershipUnknown
 }
 
 type provisioningFailureDisposition int

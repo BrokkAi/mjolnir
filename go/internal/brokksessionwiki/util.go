@@ -20,6 +20,8 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // MaxSessionFileBytes is the largest session file we will read into memory.
@@ -217,7 +219,7 @@ func sessionLinesWindowed(path string, limit, headBytes, tailBytes uint64) ([]st
 	if err != nil {
 		return nil, false, fmt.Errorf("open %s: %w", path, err)
 	}
-	defer f.Close()
+	defer f.Close() //nolint:errcheck // read-only handle
 	if isZstd(path) {
 		decoder, err := zstd.NewReader(f)
 		if err != nil {
@@ -413,7 +415,7 @@ func ForEachLine(path string, f func(string)) error {
 	if err != nil {
 		return err
 	}
-	defer reader.Close()
+	defer reader.Close() //nolint:errcheck // read-only handle
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
@@ -457,7 +459,7 @@ func LineReader(path string) (*LineSource, error) {
 		// metadata header. The decoder reads every frame in turn.
 		decoder, err := zstd.NewReader(file)
 		if err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // read-only handle
 			return nil, err
 		}
 		return &LineSource{
@@ -476,7 +478,7 @@ func findInJSONLHeader[T any](path string, find func(value any) (T, bool)) (T, b
 	if err != nil {
 		return none, false
 	}
-	defer source.Close()
+	defer source.Close() //nolint:errcheck // read-only handle
 	reader := bufio.NewReader(io.LimitReader(source, 256*1024))
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -508,7 +510,7 @@ func ReadTail(path string, maxBytes uint64) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open %s: %w", path, err)
 	}
-	defer f.Close()
+	defer f.Close() //nolint:errcheck // read-only handle
 	var length uint64
 	if info, err := f.Stat(); err == nil {
 		length = uint64(info.Size())
@@ -587,7 +589,7 @@ func CanonicalizeAsRecorded(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	canon, err := filepath.EvalSymlinks(absolute)
+	canon, err := core.EvalSymlinks(absolute)
 	if err != nil {
 		return "", err
 	}

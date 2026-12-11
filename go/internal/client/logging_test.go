@@ -479,6 +479,19 @@ func TestRemoveExpiredLogReportsNonMissingErrors(t *testing.T) {
 	}
 }
 
+// closeLogFileWhenDone releases the descriptor of file's current segment when
+// the test ends. The log worker keeps it until the process exits, and Windows
+// does not remove a test's directory while a file in it is open. The worker is
+// idle by then: every test flushes through its guard first.
+func closeLogFileWhenDone(t *testing.T, file *rotatingLogFile) {
+	t.Helper()
+	t.Cleanup(func() {
+		if open := file.file.file; open != nil {
+			check(t, open.Close())
+		}
+	})
+}
+
 func TestRotationAcrossUTCMidnight(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Date(2026, 1, 1, 23, 59, 59, 0, time.UTC)
@@ -486,6 +499,7 @@ func TestRotationAcrossUTCMidnight(t *testing.T) {
 	clock.Store(start.UnixNano())
 	path := filepath.Join(dir, logFilenameAt(ProcessKindDaemon, start))
 	file := &rotatingLogFile{directory: dir, kind: ProcessKindDaemon, now: func() time.Time { return time.Unix(0, clock.Load()) }, opened: start, path: path, file: &deferredLogFile{path: path}}
+	closeLogFileWhenDone(t, file)
 	// Old logs must be pruned when the second day's first record is written.
 	for i := range 12 {
 		name := fmt.Sprintf("mj-cli-20200101T0000%02d.000Z-%d.log", i, otherPID)
@@ -562,6 +576,7 @@ func TestPanicLogBypassesBlockedWorkerAndPreservesBothWrites(t *testing.T) {
 	now := time.Now().UTC()
 	path := filepath.Join(dir, logFilenameAt(ProcessKindDaemon, now))
 	file := &rotatingLogFile{directory: dir, kind: ProcessKindDaemon, now: time.Now, opened: now, path: path, file: &deferredLogFile{path: path}}
+	closeLogFileWhenDone(t, file)
 	old := panicLogWriter.Swap(file)
 	defer panicLogWriter.Store(old)
 	blocked := &blockedLogWriter{entered: make(chan struct{}), resume: make(chan struct{}), file: file}

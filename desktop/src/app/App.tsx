@@ -4,8 +4,7 @@ import { SessionActionModal } from '@/features/lifecycle/SessionActionModal';
 import { ToastContainer } from '@/components/shell/ToastContainer';
 import { UpgradeBanner } from '@/components/shell/UpgradeBanner';
 import { useConversationRoute } from '@/components/shell/useConversationRoute';
-import { selectedWorkspaceId } from '@/stores/selectors';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
@@ -17,6 +16,7 @@ import { bridge, type ConnectionState } from './bridge';
 import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
 import { rank } from './model';
+import { openNewSession } from './newSession';
 import { ConnectionsDialog, isPageRoute, Page } from './Pages';
 import { PhoneDialog } from './PhoneDialog';
 import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
@@ -25,11 +25,6 @@ import { SidePanel } from './SidePanel';
 import { useDesktop, useFocusedSessionId } from './store';
 import { TerminalDrawer } from './TerminalDrawer';
 import { Button, Divider, withElements } from './ui';
-
-function workspaceForNewSession(): string | undefined {
-  const { meta, sessionsById } = useSessionStore.getState();
-  return selectedWorkspaceId(useUiStore.getState().route, meta?.workspaces ?? [], id => sessionsById[id]);
-}
 
 function runCommand(name: string): void {
   // The AFK screen owns the window: menu items and their accelerators, which
@@ -40,12 +35,9 @@ function runCommand(name: string): void {
   const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
   switch (name) {
     case 'new-session':
-    case 'resume-session': {
-      const workspaceId = workspaceForNewSession();
-      if (!workspaceId) ui.pushToast('error', t('Create a workspace first: run `mj workspaces create <name>`.'));
-      else ui.navigate({ name: name === 'new-session' ? 'new' : 'resume', workspaceId });
+    case 'resume-session':
+      openNewSession(name === 'new-session' ? 'new' : 'resume');
       break;
-    }
     case 'toggle-split': {
       if (desktop.splitId) {
         desktop.closeSplit();
@@ -175,7 +167,7 @@ function useSystemAttention(): void {
 }
 
 function Welcome({ onConnections }: { onConnections: () => void }) {
-  const count = useSessionStore(state => Object.keys(state.sessionsById).length);
+  const count = useSessionStore(state => state.meta?.total_sessions ?? Object.keys(state.sessionsById).length);
   const ui = () => useUiStore.getState();
   return (
     <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 text-center text-muted">
@@ -448,7 +440,7 @@ export function App() {
 
   const back = () => {
     const ui = useUiStore.getState();
-    if (lastConversation.current && useSessionStore.getState().sessionsById[lastConversation.current]) {
+    if (lastConversation.current && selectSessionRow(useSessionStore.getState(), lastConversation.current)) {
       ui.navigate({ name: 'conversation', sessionId: lastConversation.current });
     } else {
       ui.navigate({ name: 'workspace' });

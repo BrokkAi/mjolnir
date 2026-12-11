@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -28,18 +29,18 @@ func TestAmbientPathOverrideIsCaseInsensitiveAndResolvesBridge(t *testing.T) {
 		s.Environment = maps.Clone(s.Environment)
 		s.Args = append([]string(nil), s.Args...)
 		s.ExcludedEnvironment = append([]string(nil), s.ExcludedEnvironment...)
-		return prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyAmbient, core.ExecutionPolicyConfiguredApprovals, s)
+		return prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyAmbient, core.ExecutionPolicyConfiguredApprovals, s)
 	}
 	prepared, err := prepare(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer prepared.Release()
-	got, err := filepath.EvalSymlinks(prepared.Spec.Command)
+	got, err := core.EvalSymlinks(prepared.Spec.Command)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := filepath.EvalSymlinks(executable)
+	want, err := core.EvalSymlinks(executable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,9 +82,74 @@ func TestAmbientPathOverrideIsCaseInsensitiveAndResolvesBridge(t *testing.T) {
 type parityBlockedOutput struct{ release <-chan struct{} }
 
 func (b parityBlockedOutput) Write(p []byte) (int, error) { <-b.release; return 0, io.ErrClosedPipe }
-func TestAcpSupervisorReportsTimeoutForBlockedOutputAfterBridgeExit(t *testing.T) {
+
+func TestWindowsSupervisorHoldsBothManagedLeases(t *testing.T) {
 	root := t.TempDir()
-	spec := AcpSupervisorSpec{Command: "powershell.exe", Args: []string{"-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('marker'); [Console]::Out.Flush(); exit 0"}, Environment: map[string]string{}, Cwd: root}
+	leases := make([]string, 0, 2)
+	for _, name := range []string{"harness", "node"} {
+		dir := filepath.Join(root, name, "install")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, core.LeaseFile)
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		leases = append(leases, path)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := AcpSupervisorSpec{Command: executable, Args: []string{"-test.run=^TestAcpSupervisorReportsTimeoutForBlockedOutputAfterBridgeExit$"}, Environment: map[string]string{"MJ_TEST_SUPERVISOR_OUTPUT": "1"}, Cwd: root, HarnessLease: &leases[0], NodeLease: &leases[1]}
+	bridge, err := startSupervisedBridge(context.Background(), &spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			bridge.stdin.Close()
+			bridge.stdout.Close()
+			bridge.release()
+		}
+	}()
+	for _, path := range leases {
+		lock, ok, err := core.TryAcquireFileLock(path)
+		if err != nil || ok {
+			if lock != nil {
+				lock.Drop()
+			}
+			t.Fatalf("supervisor did not hold %s: locked=%v error=%v", path, ok, err)
+		}
+	}
+	bridge.stdin.Close()
+	bridge.stdout.Close()
+	if err := bridge.command.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	bridge.release()
+	released = true
+	for _, path := range leases {
+		lock, ok, err := core.TryAcquireFileLock(path)
+		if err != nil || !ok {
+			t.Fatalf("supervisor did not release %s: locked=%v error=%v", path, ok, err)
+		}
+		lock.Drop()
+	}
+}
+
+func TestAcpSupervisorReportsTimeoutForBlockedOutputAfterBridgeExit(t *testing.T) {
+	if os.Getenv("MJ_TEST_SUPERVISOR_OUTPUT") == "1" {
+		fmt.Print("marker")
+		os.Exit(0)
+	}
+	root := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := AcpSupervisorSpec{Command: executable, Args: []string{"-test.run=^TestAcpSupervisorReportsTimeoutForBlockedOutputAfterBridgeExit$"}, Environment: map[string]string{"MJ_TEST_SUPERVISOR_OUTPUT": "1"}, Cwd: root}
 	input, held := io.Pipe()
 	defer input.Close()
 	defer held.Close()
@@ -91,7 +157,7 @@ func TestAcpSupervisorReportsTimeoutForBlockedOutputAfterBridgeExit(t *testing.T
 	defer close(release)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	err := runACPSupervisorWithStreams(ctx, spec, input, parityBlockedOutput{release})
+	err = runACPSupervisorWithStreams(ctx, spec, input, parityBlockedOutput{release})
 	if err == nil || !strings.Contains(err.Error(), "timed out draining ACP supervisor output") {
 		t.Fatalf("error = %v", err)
 	}

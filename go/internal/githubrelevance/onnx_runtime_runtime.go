@@ -349,7 +349,7 @@ func extract(path string, archive *runtimeArchive, directory string) error {
 		if err != nil {
 			return err
 		}
-		defer output.Close()
+		defer output.Close() //nolint:errcheck // closed and checked on the success path
 		if _, err := io.Copy(output, reader); err != nil {
 			return err
 		}
@@ -363,7 +363,7 @@ func extract(path string, archive *runtimeArchive, directory string) error {
 		if err != nil {
 			return err
 		}
-		defer reader.Close()
+		defer reader.Close() //nolint:errcheck // read-only handle
 		for i := range archive.Files {
 			file := &archive.Files[i]
 			index := slices.IndexFunc(reader.File, func(entry *zip.File) bool { return entry.Name == file.Source })
@@ -391,7 +391,7 @@ func extract(path string, archive *runtimeArchive, directory string) error {
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	decompressed, err := gzip.NewReader(input)
 	if err != nil {
 		return err

@@ -237,16 +237,25 @@ func TestRejectsDanglingSymlinkAtExtractionTarget(t *testing.T) {
 	if err := os.MkdirAll(dstKeep, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outsideTarget, filepath.Join(dstKeep, "secret.txt")); err != nil {
+	// The link at the extraction target leads to a file that does not exist
+	// on Unix. An ordinary Windows user cannot plant that, but can plant a
+	// junction there, which leads into the outside directory.
+	planted := filepath.Join(dstKeep, "secret.txt")
+	if runtime.GOOS == "windows" {
+		err = core.InstallDirectoryLink(outsideDir, planted)
+	} else {
+		err = os.Symlink(outsideTarget, planted)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	err = ExtractKeepTarStrict(tarPath, dstKeep)
 	if err == nil || !strings.Contains(err.Error(), "refusing symlink") {
-		t.Fatalf("dangling symlink at extraction target must be rejected, got %v", err)
+		t.Fatalf("a link at the extraction target must be rejected, got %v", err)
 	}
-	if checkpointExists(outsideTarget) {
-		t.Fatal("outside target must not be created through dangling symlink")
+	if entries, err := os.ReadDir(outsideDir); err != nil || len(entries) != 0 {
+		t.Fatalf("extraction wrote through the link: %v, %v", entries, err)
 	}
 }
 
@@ -450,7 +459,7 @@ func TestRejectsSymlinkedKeepAncestorsOnExportAndReceive(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(badSrcCheckout, ".mj"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(badSrcCheckout, ".mj/keep")); err != nil {
+	if err := core.InstallDirectoryLink(outside, filepath.Join(badSrcCheckout, ".mj/keep")); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -464,7 +473,7 @@ func TestRejectsSymlinkedKeepAncestorsOnExportAndReceive(t *testing.T) {
 	if err := os.MkdirAll(badMJCheckout, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(badMJCheckout, ".mj")); err != nil {
+	if err := core.InstallDirectoryLink(outside, filepath.Join(badMJCheckout, ".mj")); err != nil {
 		t.Fatal(err)
 	}
 	_, err = WriteMoveStream(&bytes.Buffer{}, srcArchive, moveStreamPath(filepath.Join(badMJCheckout, ".mj/keep/sess-1")), nil)
@@ -491,7 +500,7 @@ func TestRejectsSymlinkedKeepAncestorsOnExportAndReceive(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(badDstCheckout, ".mj"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(badDstCheckout, ".mj/keep")); err != nil {
+	if err := core.InstallDirectoryLink(outside, filepath.Join(badDstCheckout, ".mj/keep")); err != nil {
 		t.Fatal(err)
 	}
 	dstArchive := filepath.Join(dir, "dst.hel.zip")

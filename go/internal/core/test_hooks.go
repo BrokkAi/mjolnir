@@ -277,8 +277,8 @@ func replaceFakeFile(path, program string) {
 }
 
 // POSIXShellPath is a path on this machine as POSIXShell spells it, for a
-// script that plays a POSIX target here: the same on Unix, the shell's own
-// `cygpath -u` on Windows.
+// script that plays a POSIX target here: the same on Unix; on Windows the
+// shell's own physical spelling of it.
 func POSIXShellPath(path string) (string, error) {
 	if runtime.GOOS != "windows" {
 		return path, nil
@@ -287,14 +287,34 @@ func POSIXShellPath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	output, err := Capture(context.Background(), exec.Command(shell, "-c", `cygpath -u -- "$1"`, "shell-path", path))
+	// The physical spelling, as `cd -P` and `pwd -P` give it: the product
+	// resolves a host path that way (the mbx probes, a host's home), and
+	// cygpath alone follows Git's /tmp mount, so the two would name one
+	// directory differently. The deepest existing directory is resolved and
+	// a missing tail kept. The path travels in the environment, as Git's
+	// shell rewrites a Windows command line's backslashes.
+	command := exec.Command(shell, "-c", `p=$(cygpath -u -- "$MJ_SHELL_PATH") || exit 1
+d=$p rest=
+while [ ! -d "$d" ]; do
+    rest="/${d##*/}$rest"
+    d=${d%/*}
+    [ -n "$d" ] || d=/
+done
+resolved=$(cd -P -- "$d" && pwd -P) || exit 1
+printf '%s%s' "${resolved%/}" "$rest"`)
+	command.Env = append(os.Environ(), "MJ_SHELL_PATH="+path)
+	output, err := Capture(context.Background(), command)
 	if err != nil {
 		return "", err
 	}
 	if !output.Status.Success() {
-		return "", fmt.Errorf("cygpath %q: %s", path, output.Stderr)
+		return "", fmt.Errorf("spell %q for the POSIX shell: %s", path, output.Stderr)
 	}
-	return strings.TrimSpace(string(output.Stdout)), nil
+	spelled := string(output.Stdout)
+	if spelled == "" {
+		spelled = "/"
+	}
+	return spelled, nil
 }
 
 // POSIXShellKeepingPATH is a POSIX shell that runs with exactly the PATH it
@@ -312,6 +332,18 @@ func POSIXShellKeepingPATH() (string, error) {
 		return "", fmt.Errorf("Git for Windows has no usr/bin/sh.exe beside %s: %w", shell, err)
 	}
 	return keeping, nil
+}
+
+// LocalPathFixture is path, written with `/` from the root, as a path absolute
+// on this machine: path itself on Unix, and on Windows the same path on the
+// drive of the temporary directory (`C:\workers\<id>`). It is for a fixture
+// that records a local bare worker root or project directory nothing reads or
+// writes; the store takes only a path absolute on this machine there.
+func LocalPathFixture(path string) string {
+	if runtime.GOOS != "windows" {
+		return path
+	}
+	return filepath.VolumeName(os.TempDir()) + filepath.FromSlash(path)
 }
 
 // POSIXShellPathOnHost is where a path POSIXShell printed lies on this
@@ -345,7 +377,12 @@ func POSIXShell() (string, error) {
 	if runtime.GOOS != "windows" {
 		return exec.LookPath("sh")
 	}
-	output, err := Capture(context.Background(), exec.Command("git", "--exec-path"))
+	return POSIXShellFromGit(context.Background(), exec.Command("git", "--exec-path"))
+}
+
+// POSIXShellFromGit finds the shell belonging to a selected Git executable.
+func POSIXShellFromGit(ctx context.Context, git *exec.Cmd) (string, error) {
+	output, err := Capture(ctx, git)
 	if err != nil {
 		return "", fmt.Errorf("ask git where it is installed: %w", err)
 	}

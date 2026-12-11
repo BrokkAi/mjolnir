@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"runtime"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -148,9 +147,7 @@ func (r *RuntimeState) MachineDiscoverSetup(ctx context.Context, request client.
 					})
 				}
 			}
-			if runtime.GOOS != "windows" {
-				config.Targets["localhost"] = core.TargetTemplateLocalBare{}
-			}
+			config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 		default:
 			panic(fmt.Sprintf("unknown detect scope %q", request.Scope))
 		}

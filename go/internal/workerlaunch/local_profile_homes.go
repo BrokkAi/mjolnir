@@ -299,7 +299,7 @@ func SessionSharesProfileLogin(session *core.SessionRecord, harness core.Harness
 	// scheme given here only decides what a session without a link holds.
 	return core.LoginCustody(
 		harness,
-		core.HostRunsWorkers,
+		core.StagedLoginMayLink,
 		core.TargetKindLocalBare,
 		core.LoginSchemeNativeFile,
 		ObserveLocalStagedLogin(session, harness),

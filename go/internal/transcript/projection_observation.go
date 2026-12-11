@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // acceptMailboxEvent records that the worker accepted a mailbox event.
@@ -235,7 +236,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 	case core.RelayObservationAgentInitialized:
 	case core.RelayObservationSessionOpened:
 		if !observation.Resumed {
-			pushSystem(mutation, event, "harness session started")
+			pushSystemMessage(mutation, event, l10n.Msg("harness session started"))
 		}
 	case core.RelayObservationSessionConfigured:
 		configuration := cloneSessionConfiguration(current.Configuration)
@@ -256,7 +257,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 	case core.RelayObservationGuardianReviewed:
 	case core.RelayObservationPermissionAutoApproved:
-		pushSystem(mutation, event, fmt.Sprintf("permission auto-approved: %s (%s)", observation.OptionName, observation.OptionID))
+		pushSystemMessage(mutation, event, l10n.Msg("permission auto-approved: %s (%s)", observation.OptionName, observation.OptionID))
 	case core.RelayObservationElicitationRequested:
 		request := observation.Request
 		pending := slices.DeleteFunc(slices.Clone(current.PendingElicitations), func(existing core.ElicitationRequest) bool {
@@ -286,7 +287,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 					continue
 				}
 				title, _ := core.NormalizeSessionTitle(request.Message)
-				pushSystem(mutation, event, "Not shown because you were away: "+title)
+				pushSystemMessage(mutation, event, l10n.Msg("Not shown because you were away: %s", title))
 				break
 			}
 		} else if reply := observation.Reply; reply != nil {
@@ -349,9 +350,9 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 	case core.RelayObservationUserShellOutput:
 		if existing := index.get(userShellItemID(observation.CommandID)); existing != nil {
 			item := cloneTranscriptItem(existing)
-			item.Body = core.TranscriptBodySystem{Text: userShellText(
-				observation.Command, "running", observation.Stdout, observation.Stderr,
-				observation.StdoutTruncated, observation.StderrTruncated)}
+			item.Body = userShellBody(
+				observation.Command, userShellRunning(), observation.Stdout, observation.Stderr,
+				observation.StdoutTruncated, observation.StderrTruncated)
 			item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
 			upsert(mutation, item)
 		}
@@ -364,9 +365,9 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			return err
 		}
 	case core.RelayObservationWarning:
-		pushSystem(mutation, event, "warning: "+observation.Message)
+		pushSystemMessage(mutation, event, l10n.Msg("warning: %s", observation.Message))
 	case core.RelayObservationSessionFault:
-		pushSystem(mutation, event, "warning: "+observation.Message)
+		pushSystemMessage(mutation, event, l10n.Msg("warning: %s", observation.Message))
 	case core.RelayObservationSessionRestarted:
 		setPendingElicitations(mutation, []core.ElicitationRequest{})
 		configuration := cloneSessionConfiguration(current.Configuration)
@@ -613,7 +614,7 @@ func projectCommandQueued(
 	// handback reminder, a quota resume) included.
 	if _, prompt := core.RelayCommandPromptBlocks(observation.Command); prompt {
 		if continued, ok := observation.Command.(core.RelayCommandContinueAuthorizedWork); ok {
-			pushSystem(mutation, event, fmt.Sprintf("Continuing requested work automatically · %d of 3", continued.Attempt))
+			pushSystemMessage(mutation, event, l10n.Msg("Continuing requested work automatically · %d of 3", continued.Attempt))
 		}
 		if wake, ok := observation.Command.(core.RelayCommandMailboxWake); ok {
 			keys := make([]string, 0, len(wake.Events))
@@ -684,7 +685,7 @@ func projectCommandQueued(
 			Position:        event.Ordinal,
 			CreatedAtMs:     observation.CreatedAtMs,
 			LastChangedAtMs: observation.CreatedAtMs,
-			Body:            core.TranscriptBodySystem{Text: userShellText(command.Command, "queued", "", "", false, false)},
+			Body:            userShellBody(command.Command, userShellQueued(), "", "", false, false),
 		})
 	// A queued event is not yet something the agent has seen. It appears in
 	// the transcript when a wake, prompt, or tool hook delivers it, next to
@@ -766,8 +767,7 @@ func projectCommandStarted(
 	if existing := index.get(userShellItemID(commandID)); existing != nil {
 		item := cloneTranscriptItem(existing)
 		if body, ok := item.Body.(core.TranscriptBodySystem); ok {
-			body.Text = strings.Replace(body.Text, "Shell · queued", "Shell · running", 1)
-			item.Body = body
+			item.Body = userShellWithStatus(body, userShellRunning(), "running")
 		}
 		item.LastChangedAtMs = max(item.LastChangedAtMs, startedAtMs)
 		upsert(mutation, item)
@@ -856,7 +856,7 @@ func projectCommandCompleted(
 	case core.RelayCommandOutcomeUserShell:
 		if existing := index.get(userShellItemID(commandID)); existing != nil {
 			item := cloneTranscriptItem(existing)
-			item.Body = core.TranscriptBodySystem{Text: userShellResultText(&outcome.Result)}
+			item.Body = userShellResultBody(&outcome.Result)
 			item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
 			upsert(mutation, item)
 		}
@@ -1037,18 +1037,16 @@ func projectCommandFailure(
 		if existing := index.get(userShellItemID(commandID)); existing != nil {
 			item := cloneTranscriptItem(existing)
 			if body, ok := item.Body.(core.TranscriptBodySystem); ok {
-				text := strings.Replace(body.Text, "Shell · queued", "Shell · interrupted", 1)
-				text = strings.Replace(text, "Shell · running", "Shell · interrupted", 1)
-				body.Text = fmt.Sprintf("%s\nerror: %s", text, message)
-				item.Body = body
+				item.Body = userShellInterrupted(body, message)
 			}
 			item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
 			upsert(mutation, item)
 		}
 	case promptWasStarted && !failure.rejected:
-		pushSystemWithID(mutation, event,
+		words := l10n.Msg("Work interrupted: %s", message)
+		pushSystemWithWords(mutation, event,
 			fmt.Sprintf("%s%d", core.WorkInterruptedItemPrefix, event.Ordinal),
-			"Work interrupted: "+message)
+			words.English(), &words)
 	case !controllerCoordination(command) || (failure.reason != nil && !failure.reason.ExpectedCancellation()):
 		// The command id is internal. The relay event keeps it for
 		// diagnosis, and the log line below ties it to the notice.
@@ -1327,57 +1325,103 @@ func PlanProposalItemID(ordinal uint64) string {
 	return fmt.Sprintf("plan-proposal:%d", ordinal)
 }
 
-func userShellText(command, status, stdout, stderr string, stdoutTruncated, stderrTruncated bool) string {
-	var text strings.Builder
-	fmt.Fprintf(&text, "Shell · %s\n$ %s", status, command)
-	for _, stream := range []struct {
-		name, output string
-		truncated    bool
-	}{{"stdout", stdout, stdoutTruncated}, {"stderr", stderr, stderrTruncated}} {
-		if stream.output == "" {
-			continue
-		}
-		text.WriteString("\n\n" + stream.name + ":\n" + stream.output)
-		if stream.truncated {
-			text.WriteString("\n[output continues; final tail will be shown on completion]")
+// The user-shell line is one message whose arguments are its state: the
+// status, the command, the two output blocks and the error. A change of
+// state replaces an argument (userShellWithStatus), so nothing reads the
+// worded text to find out what the line says.
+const (
+	userShellStatusArg = 0
+	userShellErrorArg  = 4
+)
+
+func userShellQueued() l10n.Message  { return l10n.MsgC("shell command", "queued") }
+func userShellRunning() l10n.Message { return l10n.MsgC("shell command", "running") }
+
+func userShellWords(command string, status l10n.Message, stdout, stderr string, stdoutTruncated, stderrTruncated bool) l10n.Message {
+	var stdoutBlock, stderrBlock any = "", ""
+	if stdout != "" {
+		stdoutBlock = "\n\nstdout:\n" + stdout
+		if stdoutTruncated {
+			stdoutBlock = l10n.Msg("\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]", stdout)
 		}
 	}
-	return text.String()
+	if stderr != "" {
+		stderrBlock = "\n\nstderr:\n" + stderr
+		if stderrTruncated {
+			stderrBlock = l10n.Msg("\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]", stderr)
+		}
+	}
+	return l10n.Msg("Shell · %s\n$ %s%s%s%s", status, command, stdoutBlock, stderrBlock, "")
 }
 
-func userShellResultText(result *core.UserShellResult) string {
-	var status string
+func userShellLine(words l10n.Message) core.TranscriptBodySystem {
+	return core.TranscriptBodySystem{Text: words.English(), Words: &words}
+}
+
+func userShellBody(command string, status l10n.Message, stdout, stderr string, stdoutTruncated, stderrTruncated bool) core.TranscriptBodySystem {
+	return userShellLine(userShellWords(command, status, stdout, stderr, stdoutTruncated, stderrTruncated))
+}
+
+// userShellWithStatus is the line with a new status. A line stored by a build
+// that recorded no words has only its English text, where the status is the
+// first line's last word; english is the new status in that text.
+func userShellWithStatus(body core.TranscriptBodySystem, status l10n.Message, english string) core.TranscriptBodySystem {
+	if body.Words != nil && !body.Words.IsZero() {
+		return userShellLine(body.Words.WithArg(userShellStatusArg, status))
+	}
+	for _, previous := range []string{"queued", "running"} {
+		if strings.HasPrefix(body.Text, "Shell · "+previous+"\n") {
+			body.Text = "Shell · " + english + strings.TrimPrefix(body.Text, "Shell · "+previous)
+			break
+		}
+	}
+	return body
+}
+
+func userShellInterrupted(body core.TranscriptBodySystem, message string) core.TranscriptBodySystem {
+	if body.Words != nil && !body.Words.IsZero() {
+		return userShellLine(body.Words.
+			WithArg(userShellStatusArg, l10n.MsgC("shell command", "interrupted")).
+			WithArg(userShellErrorArg, l10n.Msg("\nerror: %s", message)))
+	}
+	body = userShellWithStatus(body, l10n.Message{}, "interrupted")
+	body.Text = fmt.Sprintf("%s\nerror: %s", body.Text, message)
+	return body
+}
+
+func userShellResultBody(result *core.UserShellResult) core.TranscriptBodySystem {
+	var status l10n.Message
 	switch result.Status {
 	case core.UserShellStatusExited:
 		switch {
 		case result.ExitCode == nil:
-			status = "finished"
+			status = l10n.MsgC("shell command", "finished")
 		case *result.ExitCode == 0:
-			status = "done"
+			status = l10n.MsgC("shell command", "done")
 		default:
-			status = fmt.Sprintf("failed (exit %d)", *result.ExitCode)
+			status = l10n.MsgC("shell command", "failed (exit %d)", *result.ExitCode)
 		}
 	case core.UserShellStatusSignaled:
-		signal := "unknown signal"
 		if result.Signal != nil {
-			signal = *result.Signal
+			status = l10n.MsgC("shell command", "signaled (%s)", *result.Signal)
+		} else {
+			status = l10n.MsgC("shell command", "signaled (unknown signal)")
 		}
-		status = fmt.Sprintf("signaled (%s)", signal)
 	case core.UserShellStatusTimedOut:
-		status = "timed out"
+		status = l10n.MsgC("shell command", "timed out")
 	case core.UserShellStatusCancelled:
-		status = "cancelled"
+		status = l10n.MsgC("shell command", "cancelled")
 	case core.UserShellStatusInterrupted:
-		status = "interrupted"
+		status = l10n.MsgC("shell command", "interrupted")
 	case core.UserShellStatusFailed:
-		status = "failed"
+		status = l10n.MsgC("shell command", "failed")
 	}
-	text := userShellText(result.Command, fmt.Sprintf("%s · %d ms", status, result.DurationMs),
+	words := userShellWords(result.Command, l10n.MsgC("shell command", "%s · %d ms", status, result.DurationMs),
 		result.Stdout, result.Stderr, result.StdoutTruncated, result.StderrTruncated)
 	if result.Error != nil {
-		text += "\n\nerror: " + *result.Error
+		words = words.WithArg(userShellErrorArg, l10n.Msg("\n\nerror: %s", *result.Error))
 	}
-	return text
+	return userShellLine(words)
 }
 
 // controllerCoordination reports commands the daemon issues to the worker

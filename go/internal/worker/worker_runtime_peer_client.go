@@ -382,7 +382,7 @@ func connectPeerSocket(ctx context.Context, socket string) (net.Conn, error) {
 		return nil, ctx.Err()
 	}
 	if alias.tempDir != "" {
-		defer os.RemoveAll(alias.tempDir)
+		defer core.RemoveAllLeftover(alias.tempDir, core.LeftoverScratch)
 	}
 	if alias.err != nil {
 		return nil, alias.err

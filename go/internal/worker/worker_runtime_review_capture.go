@@ -2,8 +2,6 @@
 
 // Worker-owned capture operations for child-session reviews.
 
-//go:build unix
-
 package worker
 
 import (

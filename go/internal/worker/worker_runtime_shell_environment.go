@@ -58,7 +58,7 @@ func shellEnvironmentConfigure(path string, environment map[string]string) error
 	const original = "MJ_ORIGINAL_BASH_ENV"
 	const owned = shellEnvironmentOwned
 	const reference = shellEnvironmentReference
-	if metadata, err := os.Lstat(path); err == nil && metadata.Mode()&os.ModeSymlink != 0 {
+	if metadata, err := os.Lstat(path); err == nil && core.ModeIsLink(metadata.Mode()) {
 		return fmt.Errorf("session shell environment %s is a symbolic link", path)
 	}
 	if err := core.AtomicWriteExisting(path, []byte(shellEnvironmentScript+launcherPathShell())); err != nil {
@@ -105,7 +105,7 @@ func writeExecutable(path string, contents string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	temporary := filepath.Join(staging, "launcher")
 	if runtime.GOOS == "windows" {
 		// Windows has no fork: a child inherits only the handles its start

@@ -20,7 +20,7 @@ function releaseZip(dir, tag) {
   mkdirSync(bundle, { recursive: true });
   copyFileSync(process.execPath, join(bundle, 'mj.exe'));
   appendFileSync(join(bundle, 'mj.exe'), `release ${tag}`);
-  for (const file of ['mj-voice-worker.exe', 'mj-worker-x86_64-unknown-linux-musl', 'mj-worker-aarch64-unknown-linux-musl', 'README.md']) {
+  for (const file of ['mj-voice-worker.exe', 'mj-worker.exe', 'mj-worker-x86_64-unknown-linux-musl', 'mj-worker-aarch64-unknown-linux-musl', 'README.md']) {
     writeFileSync(join(bundle, file), `${file} ${tag}`);
   }
   const zip = join(dir, `${name}.zip`);
@@ -105,7 +105,7 @@ test('the PowerShell installer installs, upgrades a running mj.exe, and refuses 
   const fresh = await install(server, installDir);
   assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
   assert.deepEqual(readdirSync(installDir).sort(), [
-    'mj-voice-worker.exe', 'mj-worker-aarch64-unknown-linux-musl', 'mj-worker-x86_64-unknown-linux-musl', 'mj.exe',
+    'mj-voice-worker.exe', 'mj-worker-aarch64-unknown-linux-musl', 'mj-worker-x86_64-unknown-linux-musl', 'mj-worker.exe', 'mj.exe',
   ]);
   assert.ok(endsWith(installed('mj.exe'), 'release v9.9.9'));
 

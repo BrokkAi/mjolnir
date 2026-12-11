@@ -150,11 +150,127 @@ func IsAbsoluteForSSH(os SshHostOs, path string) bool {
 func TextForSSH(os SshHostOs, path string) string {
 	switch os {
 	case SshHostOsPosix:
-		return Text(path)
+		return path
 	case SshHostOsWindows:
 		return strings.ReplaceAll(path, "/", `\`)
 	}
 	panic("unclassified SSH host os " + string(os))
+}
+
+// ParentForSSH returns the target-side parent using the target's separators.
+func ParentForSSH(os SshHostOs, target string) string {
+	if os == SshHostOsPosix {
+		trimmed := strings.TrimRight(target, "/")
+		if trimmed == "" {
+			if target != "" {
+				return "/"
+			}
+			return "."
+		}
+		i := strings.LastIndexByte(trimmed, '/')
+		if i < 0 {
+			return "."
+		}
+		if i == 0 {
+			return "/"
+		}
+		return trimmed[:i]
+	}
+	if os != SshHostOsWindows {
+		panic("unclassified SSH host os " + string(os))
+	}
+	text := TextForSSH(os, target)
+	root := windowsTargetRootLength(text)
+	trimmed := strings.TrimRight(text, `\`)
+	if root > 0 && len(trimmed) <= root {
+		return text[:root]
+	}
+	if trimmed == "" {
+		if text != "" {
+			return `\`
+		}
+		return "."
+	}
+	i := strings.LastIndexByte(trimmed, '\\')
+	if i < 0 {
+		return "."
+	}
+	if i < root {
+		return text[:root]
+	}
+	return trimmed[:i]
+}
+
+// windowsTargetRootLength identifies roots without cleaning any path component.
+func windowsTargetRootLength(text string) int {
+	if IsWindowsAbsolute(text) {
+		return 3
+	}
+	if strings.HasPrefix(text, `\\`) {
+		start := 2
+		if strings.HasPrefix(text, `\\?\`) || strings.HasPrefix(text, `\\.\`) {
+			start = 4
+			if len(text) >= 7 && IsWindowsAbsolute(text[4:]) {
+				return 7
+			}
+			if len(text) >= 8 && strings.EqualFold(text[4:8], `UNC\`) {
+				start = 8
+			} else {
+				end := strings.IndexByte(text[start:], '\\')
+				if end < 0 {
+					return len(text)
+				}
+				return start + end + 1
+			}
+		}
+		serverEnd := strings.IndexByte(text[start:], '\\')
+		if serverEnd < 0 {
+			return len(text)
+		}
+		shareStart := start + serverEnd + 1
+		shareEnd := strings.IndexByte(text[shareStart:], '\\')
+		if shareEnd < 0 {
+			return len(text)
+		}
+		return shareStart + shareEnd + 1
+	}
+	if strings.HasPrefix(text, `\`) {
+		return 1
+	}
+	return 0
+}
+
+// StripPrefixForSSH returns a target-relative suffix. Windows comparison is
+// spelling-exact and normalizes separators only, so it cannot widen access.
+func StripPrefixForSSH(os SshHostOs, target, base string) (string, bool) {
+	if os == SshHostOsPosix {
+		original := base
+		base = strings.TrimRight(base, "/")
+		if base == "" {
+			if original != "" {
+				suffix, ok := strings.CutPrefix(target, "/")
+				return suffix, ok
+			}
+			return target, true
+		}
+		if target == base {
+			return "", true
+		}
+		suffix, ok := strings.CutPrefix(target, base+"/")
+		return suffix, ok
+	}
+	if os != SshHostOsWindows {
+		panic("unclassified SSH host os " + string(os))
+	}
+	target = TextForSSH(os, target)
+	base = strings.TrimRight(TextForSSH(os, base), `\`)
+	if target == base {
+		return "", true
+	}
+	if base == "" || !strings.HasPrefix(target, base+`\`) {
+		return "", false
+	}
+	return strings.ReplaceAll(target[len(base)+1:], `\`, "/"), true
 }
 
 // JoinForSSH is Join for a target of the given operating system. A Windows
@@ -162,23 +278,23 @@ func TextForSSH(os SshHostOs, path string) string {
 func JoinForSSH(os SshHostOs, base, relative string) string {
 	switch os {
 	case SshHostOsPosix:
-		return Join(base, relative)
+		if strings.HasPrefix(relative, "/") {
+			return relative
+		}
+		if base != "" && !strings.HasSuffix(base, "/") {
+			base += "/"
+		}
+		return base + relative
 	case SshHostOsWindows:
 		relative = TextForSSH(os, relative)
 		if IsWindowsAbsolute(relative) {
 			return relative
 		}
 		joined := TextForSSH(os, base)
-		for _, part := range strings.Split(relative, `\`) {
-			if part == "" || part == "." {
-				continue
-			}
-			if joined != "" && !strings.HasSuffix(joined, `\`) {
-				joined += `\`
-			}
-			joined += part
+		if joined != "" && relative != "" && !strings.HasSuffix(joined, `\`) {
+			joined += `\`
 		}
-		return joined
+		return joined + relative
 	}
 	panic("unclassified SSH host os " + string(os))
 }

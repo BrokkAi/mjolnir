@@ -194,6 +194,50 @@ describe('new session wizard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'p3 (codex)' }));
   });
 
+  it('ranks and badges recently used bundles from launch options even when only stopped sessions used them, reorders on newer live activity, and keeps it after the session leaves the feed', async () => {
+    const options = {
+      ...LAUNCH_OPTIONS,
+      bundles: [
+        LAUNCH_OPTIONS.bundles[0],
+        { id: 'z-stopped-recent', primary_repository: 'stopped', repositories: [{ id: 'repo', github: 'owner/stopped', destination: '/stopped' }] },
+      ],
+      recent_bundles: [{ bundle_id: 'z-stopped-recent', last_activity_at_ms: 5_000 }],
+    };
+    useSessionStore.setState({ sessionsById: {} });
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(options),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: {} }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    const list = await screen.findByRole('listbox', { name: 'Project bundles' });
+    const bundleOptions = within(list).getAllByRole('option');
+    expect(bundleOptions[0]).toHaveTextContent('z-stopped-recent');
+    expect(bundleOptions[0]).toHaveTextContent('Recent');
+
+    // Newer live activity in another bundle reorders the open form. Two rows
+    // of that bundle arrive in one update, newest first.
+    act(() => {
+      useSessionStore.setState({
+        sessionsById: {
+          live: { ...liveRow('live'), bundle_id: LAUNCH_OPTIONS.bundles[0].id, last_activity_at_ms: 9_000 },
+          older: { ...liveRow('older'), bundle_id: LAUNCH_OPTIONS.bundles[0].id, last_activity_at_ms: 1_000 },
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(within(list).getAllByRole('option')[0]).toHaveTextContent(LAUNCH_OPTIONS.bundles[0].id));
+    expect(within(list).getAllByRole('option')[1]).toHaveTextContent('z-stopped-recent');
+
+    // Leaving the live feed (suspended elsewhere) keeps the activity it showed.
+    act(() => {
+      useSessionStore.setState({ sessionsById: {} });
+    });
+    expect(within(list).getAllByRole('option')[0]).toHaveTextContent(LAUNCH_OPTIONS.bundles[0].id);
+    expect(within(list).getAllByRole('option')[0]).toHaveTextContent('Recent');
+  });
+
   it('reports a provider lookup failure, permits manual selection, and retries the lookup', async () => {
     let requests = 0;
     mockFetch({
@@ -214,6 +258,30 @@ describe('new session wizard', () => {
     await screen.findByRole('button', { name: 'Auto (Anthropic)' });
     expect(requests).toBe(2);
     expect(await screen.findByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  // Hard-won: #2010: the one-time defaults replaced the account the user had
+  // already picked.
+  it('keeps the account picked before the defaults are applied', async () => {
+    let releaseProviders: () => void = () => {};
+    const providersReady = new Promise<void>(resolve => { releaseProviders = resolve; });
+    mockFetch({
+      '/api/v1/options': () => jsonResponse({ ...LAUNCH_OPTIONS, primary_configured: true }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/profiles/providers': async () => {
+        await providersReady;
+        return jsonResponse({ providers: { p1: 'Anthropic' } });
+      },
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    // Auto (Primary) is on screen while the provider lookup is pending, and the
+    // defaults (account p1) wait for that lookup.
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Primary)' }));
+    releaseProviders();
+    // The defaults expand the preferred account's group once they are applied.
+    expect(await screen.findByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'Auto (Primary)' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('keeps profiles missing from the provider map available for manual selection', async () => {

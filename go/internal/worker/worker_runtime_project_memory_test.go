@@ -197,7 +197,8 @@ func TestLegacyReplicaWithoutBaselineSeedsOnlyTrackedDocuments(t *testing.T) {
 	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), "tracked")
 	outside := filepath.Join(temp, "outside")
 	memoryRecordWrite(t, outside, "outside")
-	if err := os.Symlink(outside, filepath.Join(memory.Root, "link.md")); err != nil {
+	stored, err := core.InstallObstructingLink(outside, filepath.Join(memory.Root, "link.md"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := prepareProjectMemory(&memory, "session"); err != nil {
@@ -206,11 +207,62 @@ func TestLegacyReplicaWithoutBaselineSeedsOnlyTrackedDocuments(t *testing.T) {
 	if got := memoryRecordMust(loadMemoryRecord(&memory))(t).Base; !maps.Equal(got.Files, map[string]string{"/note.md": "tracked"}) {
 		t.Fatalf("base = %v", got.Files)
 	}
-	if link, err := os.Readlink(filepath.Join(memory.Root, "link.md")); err != nil || link != outside {
+	if link, err := os.Readlink(filepath.Join(memory.Root, "link.md")); err != nil || link != stored {
 		t.Fatalf("link.md = %q, %v", link, err)
 	}
 	if _, err := os.Lstat(filepath.Join(memory.BaselineRoot, "link.md")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the baseline copied the link: %v", err)
+	}
+}
+
+// A seed can be replaced while startup copies it. Both published trees must
+// describe the same handout even when the live seed changes between copies.
+func TestProjectMemorySeedCopiesOneSnapshotForReplicaAndBaseline(t *testing.T) {
+	core.EnableTestHooks()
+	temp := memoryRecordTempDir(t)
+	memory := memoryRecordBareConfig(temp)
+	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
+	if err := os.MkdirAll(seed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(seed, "note.md"), "initial")
+	hooks := t.TempDir()
+	t.Setenv("MJ_TEST_HOOK", "memory_seed_replica_copied")
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK_DIR", hooks)
+	done := make(chan error, 1)
+	go func() { done <- ensureProjectMemoryReplica(&memory) }()
+	continued := filepath.Join(hooks, "memory_seed_replica_copied.continue")
+	t.Cleanup(func() { _ = os.WriteFile(continued, nil, 0o600) })
+	reached := filepath.Join(hooks, "memory_seed_replica_copied.reached")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(reached); err == nil {
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("replica copy returned before hook: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("replica copy did not reach its hook")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	memoryRecordWrite(t, filepath.Join(seed, "note.md"), "replacement")
+	if err := os.WriteFile(continued, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	replica := memoryRecordMust(snapshotMemoryDocuments(memory.Root))(t)
+	baseline := memoryRecordMust(snapshotMemoryDocuments(memory.BaselineRoot))(t)
+	if !maps.Equal(replica.Files, baseline.Files) || replica.Files["/note.md"] != "initial" {
+		t.Fatalf("seeded replica = %v, baseline = %v", replica.Files, baseline.Files)
 	}
 }
 
@@ -352,7 +404,7 @@ func TestASymlinkedRetiredSeedDirectoryIsNotFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	memoryRecordWrite(t, filepath.Join(outside, "keep.md"), "keep")
-	if err := os.Symlink(outside, filepath.Join(temp, ".retired-memory-seeds")); err != nil {
+	if err := core.InstallDirectoryLink(outside, filepath.Join(temp, ".retired-memory-seeds")); err != nil {
 		t.Fatal(err)
 	}
 	if err := prepareProjectMemory(&memory, "session"); err != nil {
@@ -453,7 +505,8 @@ func TestDeliveryPreservesUntrackedNestedFilesAndSymlinks(t *testing.T) {
 	}
 	outside := filepath.Join(temp, "outside")
 	memoryRecordWrite(t, outside, "outside data")
-	if err := os.Symlink(outside, filepath.Join(nested, "link")); err != nil {
+	stored, err := core.InstallObstructingLink(outside, filepath.Join(nested, "link"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	handout := memoryRecordHandout(t, &memory, canonical)
@@ -475,7 +528,7 @@ func TestDeliveryPreservesUntrackedNestedFilesAndSymlinks(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(nested, "empty-untracked")); err != nil || !info.IsDir() {
 		t.Fatalf("empty-untracked is gone: %v", err)
 	}
-	if target, err := os.Readlink(filepath.Join(nested, "link")); err != nil || target != outside {
+	if target, err := os.Readlink(filepath.Join(nested, "link")); err != nil || target != stored {
 		t.Fatalf("link = %q, %v", target, err)
 	}
 	if got := memoryRecordRead(t, outside); got != "outside data" {
@@ -586,7 +639,8 @@ func TestBlockedDeliveryKeepsCanonicalNoteAndStartupRecovers(t *testing.T) {
 	memory, canonical := memoryRecordSetup(t, temp)
 	target := filepath.Join(temp, "outside")
 	memoryRecordWrite(t, target, "outside")
-	if err := os.Symlink(target, filepath.Join(memory.Root, "blocked.md")); err != nil {
+	stored, err := core.InstallObstructingLink(target, filepath.Join(memory.Root, "blocked.md"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	handout := memoryRecordHandout(t, &memory, canonical)
@@ -639,7 +693,7 @@ func TestBlockedDeliveryKeepsCanonicalNoteAndStartupRecovers(t *testing.T) {
 	if !maps.Equal(record.Base.Files, replica.Files) {
 		t.Fatalf("base = %v, want %v", record.Base.Files, replica.Files)
 	}
-	if link, err := os.Readlink(filepath.Join(memory.Root, "blocked.md")); err != nil || link != target {
+	if link, err := os.Readlink(filepath.Join(memory.Root, "blocked.md")); err != nil || link != stored {
 		t.Fatalf("blocked.md link = %q, %v", link, err)
 	}
 	if got := memoryRecordRead(t, target); got != "outside" {
@@ -672,7 +726,8 @@ func TestRecoveryOfTrackedNoteObstructedByLinkDoesNotDeleteCanonical(t *testing.
 	if err := os.Remove(filepath.Join(memory.Root, "note.md")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(memory.Root, "note.md")); err != nil {
+	stored, err := core.InstallObstructingLink(target, filepath.Join(memory.Root, "note.md"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := prepareProjectMemory(&memory, "session"); err != nil {
@@ -694,7 +749,7 @@ func TestRecoveryOfTrackedNoteObstructedByLinkDoesNotDeleteCanonical(t *testing.
 	if got := memoryRecordMust(core.ReadCanonicalState(canonical))(t).Tree; !maps.Equal(got.Files, incoming.Files) {
 		t.Fatalf("canonical = %v, want %v", got.Files, incoming.Files)
 	}
-	if link, err := os.Readlink(filepath.Join(memory.Root, "note.md")); err != nil || link != target {
+	if link, err := os.Readlink(filepath.Join(memory.Root, "note.md")); err != nil || link != stored {
 		t.Fatalf("note.md link = %q, %v", link, err)
 	}
 }

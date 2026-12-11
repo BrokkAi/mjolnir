@@ -621,6 +621,7 @@ func fatalReports() (chan<- error, <-chan error) {
 // it records a launch failure or returns the error itself.
 func expectDaemonLaunchFailure(t *testing.T, root string, config core.WorkerLaunchConfig) {
 	t.Helper()
+	prepareRuntimeStoreFixture(t, root, &config)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, config) })
@@ -666,6 +667,12 @@ func expectDaemonLaunchFailure(t *testing.T, root string, config core.WorkerLaun
 // stubRuntimeBridge writes an executable bridge that exits with status 1.
 func stubRuntimeBridge(t *testing.T, root string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		// Windows starts only a file with an executable extension: the
+		// fake-command launcher, stub-bridge.exe.
+		core.InstallFakeCommand(root, "stub-bridge", "#!/bin/sh\nexit 1\n")
+		return filepath.Join(root, "stub-bridge.exe")
+	}
 	path := filepath.Join(root, "stub-bridge")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -683,9 +690,15 @@ func TestHarnessLaunchRecordsTheProfileTempDirRelativeToItsWorkspace(t *testing.
 	relative := fmt.Sprintf("harness-temp-%s ", filepath.Base(temp))
 	expected := core.Join(workspace, relative)
 	runtimeRelayMust(t, os.MkdirAll(expected, 0o755))
+	// The variable that names a process's temporary directory: TMPDIR, or
+	// TMP on Windows, which a program reads before TEMP.
+	variable := "TMPDIR"
+	if runtime.GOOS == "windows" {
+		variable = "TMP"
+	}
 	login, err := resolveLoginEnvironment(context.Background())
 	runtimeRelayMust(t, err)
-	if value, ok := login["TMPDIR"]; ok && value == relative {
+	if value, ok := login[variable]; ok && value == relative {
 		t.Fatalf("the login environment already names %q", relative)
 	}
 
@@ -693,7 +706,7 @@ func TestHarnessLaunchRecordsTheProfileTempDirRelativeToItsWorkspace(t *testing.
 	config.Cwd = workspace
 	config.BridgeCommand = stubRuntimeBridge(t, temp)
 	config.HarnessRuntime = core.HarnessRuntimePolicyImage
-	config.Environment["TMPDIR"] = relative
+	config.Environment[variable] = relative
 	expectDaemonLaunchFailure(t, root, config)
 
 	if !filepath.IsAbs(expected) {
@@ -800,14 +813,13 @@ func runtimeRelayEnvironList(environment map[string]string) []string {
 }
 
 func TestGithubCliWrapperReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.T) {
-	skipOnWindows(t, windowsLacksSessionWrappers)
 	worker := t.TempDir()
 	real := t.TempDir()
 	realBin := filepath.Join(real, "bin")
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
 	core.InstallFakeCommand(realBin, "gh", "#!/bin/sh\nprintf '%s|%s\\n' \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\"\n")
 
-	environment := map[string]string{"PATH": realBin + ":/usr/bin:/bin"}
+	environment := map[string]string{"PATH": strings.Join([]string{realBin, "/usr/bin", "/bin"}, string(os.PathListSeparator))}
 	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
 	tokenPath := filepath.Join(worker, "github-token")
 	runtimeRelayMust(t, core.RemoveGithubToken(tokenPath))
@@ -820,7 +832,7 @@ func TestGithubCliWrapperReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.
 		} else {
 			runtimeRelayMust(t, core.RemoveGithubToken(tokenPath))
 		}
-		command := exec.Command(filepath.Join(worker, "bin/gh"))
+		command := exec.Command(launcherPath(filepath.Join(worker, "bin"), launcherGh))
 		command.Env = []string{"PATH=" + environment["PATH"], "GH_TOKEN=stale-token", "GITHUB_TOKEN=also-stale"}
 		output := runtimeRelayRun(t, command, nil)
 		if !output.Status.Success() {
@@ -843,7 +855,6 @@ func TestGithubCliWrapperReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.
 
 // Hard-won: a4c6fe269: URL-specific repository auth outranked a host-level reset.
 func TestCredentialFreeGitAndGhDoNotRecoverHostOrRefreshedCredentials(t *testing.T) {
-	skipOnWindows(t, windowsLacksSessionWrappers)
 	directory := t.TempDir()
 	worker := filepath.Join(directory, "worker")
 	home := filepath.Join(directory, "home")
@@ -880,6 +891,14 @@ func TestCredentialFreeGitAndGhDoNotRecoverHostOrRefreshedCredentials(t *testing
 		"GH_TOKEN":          "stale-secret",
 		"GITHUB_TOKEN":      "stale-secret",
 	}
+	if runtime.GOOS == "windows" {
+		// A session always has the person's system variables. Windows OpenSSH
+		// reads %ProgramData%\ssh\ssh_config and exits 255 without a word when
+		// the variable is missing, so `git-ssh -G` below needs it.
+		for _, name := range []string{"SystemRoot", "ProgramData"} {
+			environment[name] = os.Getenv(name)
+		}
+	}
 	if _, err := core.WriteGithubToken(filepath.Join(worker, "github-token"), []byte("stale-secret")); err != nil {
 		t.Fatal(err)
 	}
@@ -898,7 +917,7 @@ func TestCredentialFreeGitAndGhDoNotRecoverHostOrRefreshedCredentials(t *testing
 			command := exec.Command(program, args...)
 			command.Env = runtimeRelayEnvironList(environment)
 			command.Dir = directory
-			if lookup, ok := environment["PATH"]; ok && !strings.Contains(program, "/") {
+			if lookup, ok := environment["PATH"]; ok && !filepath.IsAbs(program) {
 				if resolved, err := runtimeRelayLookPath(program, lookup); err == nil {
 					command.Path = resolved
 					command.Err = nil
@@ -932,9 +951,9 @@ func TestCredentialFreeGitAndGhDoNotRecoverHostOrRefreshedCredentials(t *testing
 			{"github-work", []string{"no", "false"}},
 			{"internal-work", []string{"yes", "true"}},
 		} {
-			ssh := invoke(filepath.Join(worker, "bin/git-ssh"), []string{"-G", "-F", sshConfig, alias.name}, nil)
+			ssh := invoke(launcherPath(filepath.Join(worker, "bin"), launcherGitSSH), []string{"-G", "-F", sshConfig, alias.name}, nil)
 			if !ssh.Status.Success() {
-				t.Fatalf("git-ssh -G failed: %s", fromUTF8Lossy(ssh.Stderr))
+				t.Fatalf("git-ssh -G exited %d: stdout=%q stderr=%q", ssh.Status.ExitCode(), fromUTF8Lossy(ssh.Stdout), fromUTF8Lossy(ssh.Stderr))
 			}
 			settings := string(ssh.Stdout)
 			var setting string
@@ -953,6 +972,11 @@ func TestCredentialFreeGitAndGhDoNotRecoverHostOrRefreshedCredentials(t *testing
 			if alias.name == "github-work" && strings.Contains(settings, "/existing-authenticated-socket") {
 				t.Fatal("github-work kept the authenticated control socket")
 			}
+		}
+		// The BASH_ENV hook is for bash; a Windows session's shells are served
+		// by the launchers (and a PATH lookup of `bash` there can name WSL's).
+		if runtime.GOOS == "windows" {
+			continue
 		}
 		shell := invoke("bash", []string{"-c", "printf '%s|%s' \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\""}, nil)
 		if !shell.Status.Success() {
@@ -988,8 +1012,9 @@ func runtimeRelayLookPath(program, searchPath string) (string, error) {
 		if directory == "" {
 			continue
 		}
-		candidate := filepath.Join(directory, program)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		// Windows starts only .exe files here, and has no executable bit.
+		candidate := launcherPath(directory, program)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && (runtime.GOOS == "windows" || info.Mode()&0o111 != 0) {
 			return candidate, nil
 		}
 	}
@@ -997,20 +1022,19 @@ func runtimeRelayLookPath(program, searchPath string) (string, error) {
 }
 
 func TestSlopcopWrapperExportsEachLiveLogin(t *testing.T) {
-	skipOnWindows(t, windowsLacksSessionWrappers)
 	worker := t.TempDir()
 	home := t.TempDir()
 	real := t.TempDir()
 	realBin := filepath.Join(real, "bin")
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
 	core.InstallFakeCommand(realBin, "slopcop", "#!/bin/sh\nprintf '%s|%s|%s\\n' \"${SLOPCOP_TOKEN-unset}\" \"${SLOPCOP_SERVICE-unset}\" \"$*\"\n")
-	environment := map[string]string{"PATH": realBin + ":/usr/bin:/bin"}
+	environment := map[string]string{"PATH": strings.Join([]string{realBin, "/usr/bin", "/bin"}, string(os.PathListSeparator))}
 	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
 	loginPath := filepath.Join(home, core.LoginFile)
 	runtimeRelayMust(t, ConfigureSlopcopCLI(worker, loginPath, false, nil))
 
 	invoke := func() string {
-		command := exec.Command(filepath.Join(worker, "bin/slopcop"), "check", "--format", "json")
+		command := exec.Command(launcherPath(filepath.Join(worker, "bin"), launcherSlopcop), "check", "--format", "json")
 		command.Env = []string{"PATH=" + environment["PATH"], "SLOPCOP_TOKEN=session-token"}
 		output := runtimeRelayRun(t, command, nil)
 		if !output.Status.Success() {
@@ -1054,12 +1078,11 @@ func TestSlopcopWrapperExportsEachLiveLogin(t *testing.T) {
 // looks for its stored login on Linux. The wrapper gives slopcop the
 // person's own, or none, so a localhost session finds the host's login.
 func TestSlopcopWrapperRunsWithThePersonsConfigHome(t *testing.T) {
-	skipOnWindows(t, windowsLacksSessionWrappers)
 	real := t.TempDir()
 	realBin := filepath.Join(real, "bin")
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
 	core.InstallFakeCommand(realBin, "slopcop", "#!/bin/sh\nprintf '%s\\n' \"${XDG_CONFIG_HOME-unset}\"\n")
-	environment := map[string]string{"PATH": realBin + ":/usr/bin:/bin"}
+	environment := map[string]string{"PATH": strings.Join([]string{realBin, "/usr/bin", "/bin"}, string(os.PathListSeparator))}
 	person := "/home/person/.config"
 	for _, c := range []struct {
 		restore  bool
@@ -1073,7 +1096,7 @@ func TestSlopcopWrapperRunsWithThePersonsConfigHome(t *testing.T) {
 		worker := t.TempDir()
 		runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
 		runtimeRelayMust(t, ConfigureSlopcopCLI(worker, filepath.Join(t.TempDir(), core.LoginFile), c.restore, c.person))
-		command := exec.Command(filepath.Join(worker, "bin/slopcop"))
+		command := exec.Command(launcherPath(filepath.Join(worker, "bin"), launcherSlopcop))
 		command.Env = []string{"PATH=" + environment["PATH"], "XDG_CONFIG_HOME=/staged/home"}
 		output := runtimeRelayRun(t, command, nil)
 		if !output.Status.Success() {
@@ -1087,7 +1110,7 @@ func TestSlopcopWrapperRunsWithThePersonsConfigHome(t *testing.T) {
 
 // Hard-won: ac7ada0c: a fake git that ran the credential-free wrapper again forked without end and exhausted host memory.
 func TestCredentialFreeGitWrapperStopsWhenTheGitOnPathRunsItAgain(t *testing.T) {
-	skipOnWindows(t, windowsLacksSessionWrappers)
+	skipOnWindows(t, windowsShellFakeReordersPath)
 	worker := t.TempDir()
 	home := t.TempDir()
 	environment := map[string]string{"PATH": os.Getenv("PATH"), "HOME": home}
@@ -1106,7 +1129,7 @@ FAKE_GIT_DEPTH=$((depth + 1)) exec %s "$@"
 `, core.PosixQuote(wrapper)))
 	environment["PATH"] = fake + string(os.PathListSeparator) + environment["PATH"]
 
-	command := exec.Command(filepath.Join(fake, "git"), "status")
+	command := exec.Command(launcherPath(fake, launcherGit), "status")
 	command.Env = runtimeRelayEnvironList(environment)
 	command.Dir = t.TempDir()
 	output := runtimeRelayRun(t, command, nil)
@@ -1117,7 +1140,7 @@ FAKE_GIT_DEPTH=$((depth + 1)) exec %s "$@"
 
 // Hard-won: 50963cae: a harness scrubbed credential-shaped Git config names and broke every Git command.
 func TestGitHelpersSurviveHarnessLoginShellsAndCredentialShapedNameScrubs(t *testing.T) {
-	skipOnWindows(t, windowsLacksSessionWrappers)
+	skipOnWindows(t, windowsHasNoBashLoginShell)
 	worker := t.TempDir()
 	home := t.TempDir()
 	real := t.TempDir()
@@ -1142,7 +1165,7 @@ fi
 	runtimeRelayWriteFile(t, filepath.Join(home, ".bash_profile"), []byte(fmt.Sprintf("PATH=%s:%s\nexport PATH\n", realBin, "/usr/bin:/bin")))
 
 	environment := map[string]string{
-		"PATH":               realBin + ":/usr/bin:/bin",
+		"PATH":               strings.Join([]string{realBin, "/usr/bin", "/bin"}, string(os.PathListSeparator)),
 		"HOME":               home,
 		"BASH_ENV":           originalBashEnv,
 		"GIT_CONFIG_COUNT":   "1",
@@ -1177,7 +1200,7 @@ fi
 	if !output.Status.Success() {
 		t.Fatalf("%s", fromUTF8Lossy(output.Stderr))
 	}
-	if want := fmt.Sprintf("%s|preserved\nsynchronized-test-token|unset\n", filepath.Join(worker, "bin/gh")); string(output.Stdout) != want {
+	if want := fmt.Sprintf("%s|preserved\nsynchronized-test-token|unset\n", launcherPath(filepath.Join(worker, "bin"), launcherGh)); string(output.Stdout) != want {
 		t.Fatalf("got %q, want %q", output.Stdout, want)
 	}
 
@@ -1421,7 +1444,7 @@ func TestCredentialExchangeStaysOnTheConnectionAndOutOfRelayState(t *testing.T) 
 				t.Fatalf("%s: repaired credentials are absent: %#v", step.name, state)
 			}
 			for _, name := range []string{"aws-config", "aws-empty-credentials"} {
-				if mode := runtimeRelayFileMode(t, filepath.Join(temp, name)); mode != 0o600 {
+				if mode := runtimeRelayFileMode(t, filepath.Join(temp, name)); testHasOwnerOnlyModes() && mode != 0o600 {
 					t.Fatalf("%s mode = %o", name, mode)
 				}
 			}
@@ -1767,14 +1790,15 @@ func TestInstallingOverASymlinkLeavesTheLinkTargetUntouched(t *testing.T) {
 	home := t.TempDir()
 	elsewhere := filepath.Join(home, "stolen.json")
 	runtimeRelayWriteFile(t, elsewhere, []byte("{}"))
-	runtimeRelayMust(t, os.Symlink(elsewhere, filepath.Join(home, "auth.json")))
+	refusable, err := core.InstallFileLink(elsewhere, filepath.Join(home, "auth.json"))
+	runtimeRelayMust(t, err)
 	config := launchConfig(home)
 	endpoint, err := credentialEndpoint(&config)
 	runtimeRelayMust(t, err)
 
 	_, err = credentialRequest(context.Background(), endpoint, installRequest(codexCredentials("2026-08-05T02:51:00Z")))
 
-	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if refusable && (err == nil || !strings.Contains(err.Error(), "symbolic link")) {
 		t.Fatalf("%v", err)
 	}
 	if got := runtimeRelayReadFile(t, elsewhere); string(got) != "{}" {
@@ -5875,6 +5899,7 @@ func TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel(t *testing.T) {
 
 // Hard-won: ac93f8ce9: the managed-child marker was re-read after the environment filter removed it, so no override applied
 func TestAWorkerLaunchAppliesProfileOverridesOnlyToManagedSubagents(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	codexFeatures := []string{
 		"apps",
 		"plugins",
@@ -8158,7 +8183,18 @@ func TestAcpSupervisorTerminatesDescendantsWhenParentInputEnds(t *testing.T) {
 			case err := <-readiness:
 				runtimeRelayMust(t, err)
 			case <-task.Done():
-				t.Fatalf("the supervisor stopped before its descendant was ready: %s", runtimeRelayTaskEnding(task))
+				// With a broken output or an exiting leader the supervisor ends as
+				// soon as the descendant is ready, so the task can be done before
+				// the readiness check has looked. Only readiness that never comes
+				// is a failure.
+				select {
+				case err := <-readiness:
+					if err != nil {
+						t.Fatalf("the supervisor stopped (%s) and its descendant was not ready: %v", runtimeRelayTaskEnding(task), err)
+					}
+				case <-time.After(ioTimeout):
+					t.Fatalf("the supervisor stopped before its descendant was ready: %s", runtimeRelayTaskEnding(task))
+				}
 			case <-time.After(ioTimeout):
 				t.Fatal("timed out waiting for descendant readiness")
 			}
@@ -8432,6 +8468,7 @@ func TestASessionWithoutReviewCaptureBindsItsSocketInATreeThatCannotBeStaged(t *
 // #1192: the worker answers the daemon during harness preparation, and the
 // status response names the step currently owned by the preparation task.
 func TestTheControlSocketAnswersWhileTheHarnessIsPrepared(t *testing.T) {
+	skipOnWindows(t, windowsLacksHarnessResolution)
 	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
 	runtimeRelayMkdirAll(t, root)
@@ -8504,6 +8541,7 @@ func TestAHarnessThatCannotBePreparedEndsTheWorkerWithATypedFailure(t *testing.T
 	root := filepath.Join(temp, "worker")
 	runtimeRelayMkdirAll(t, root)
 	config := launchConfig("profile-home")
+	prepareRuntimeStoreFixture(t, root, &config)
 	// Resolving a bridge that does not exist fails harness preparation.
 	config.BridgeCommand = filepath.Join(temp, "missing-bridge")
 	config.Cwd = temp

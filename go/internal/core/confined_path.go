@@ -27,7 +27,7 @@ import (
 // ends at the first part that does not exist, since nothing below it exists
 // either.
 func RejectSymlinks(root string, relative string, missingAllowed bool) error {
-	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+	if info, err := os.Lstat(root); err == nil && ModeIsLink(info.Mode()) {
 		return fmt.Errorf("%s is a symbolic link", root)
 	}
 	current := root
@@ -35,7 +35,7 @@ func RejectSymlinks(root string, relative string, missingAllowed bool) error {
 		current = rustPathPush(current, component.text)
 		info, err := os.Lstat(current)
 		switch {
-		case err == nil && info.Mode()&fs.ModeSymlink != 0:
+		case err == nil && ModeIsLink(info.Mode()):
 			return fmt.Errorf("%s reaches %s through a symbolic link", rustPathPush(root, relative), current)
 		case err == nil:
 		case missingAllowed && errors.Is(err, fs.ErrNotExist):
@@ -145,7 +145,7 @@ func ConfinedDirOpenRoot(root string) (*ConfinedDir, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", parentPath, err)
 	}
-	defer parent.Close()
+	defer parent.Close() //nolint:errcheck // read-only handle
 	dir, err := openDirNoFollow(parent, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -170,7 +170,7 @@ func ConfinedDirCreateRoot(root string) (*ConfinedDir, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", parentPath, err)
 	}
-	defer parent.Close()
+	defer parent.Close() //nolint:errcheck // read-only handle
 	dir, err := createAndOpen(parent, name, root)
 	if err != nil {
 		return nil, err
@@ -197,7 +197,7 @@ func (d *ConfinedDir) OpenDir(relative string) (*ConfinedDir, error) {
 	for _, name := range names {
 		path := rustPathPush(current.path, name)
 		dir, err := openDirNoFollow(current.dir, name)
-		current.dir.Close()
+		current.dir.Close() //nolint:errcheck // read-only handle
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
@@ -223,7 +223,7 @@ func (d *ConfinedDir) CreateDirAll(relative string) (*ConfinedDir, error) {
 	for _, name := range names {
 		path := rustPathPush(current.path, name)
 		dir, err := createAndOpen(current.dir, name, path)
-		current.dir.Close()
+		current.dir.Close() //nolint:errcheck // read-only handle
 		if err != nil {
 			return nil, err
 		}
@@ -238,7 +238,7 @@ func (d *ConfinedDir) Entries() ([]ConfinedEntry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", d.path, err)
 	}
-	defer listing.Close()
+	defer listing.Close() //nolint:errcheck // read-only handle
 	names, err := listing.ReadDir(-1)
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", d.path, err)
@@ -251,7 +251,7 @@ func (d *ConfinedDir) Entries() ([]ConfinedEntry, error) {
 			return nil, fmt.Errorf("inspect %s: %w", rustPathPush(d.path, entry.Name()), err)
 		}
 		switch {
-		case mode&fs.ModeSymlink != 0:
+		case ModeIsLink(mode):
 		case mode.IsDir():
 			kind = EntryKindDirectory
 		case mode.IsRegular():
@@ -273,11 +273,11 @@ func (d *ConfinedDir) openRegularFile(name string) (*os.File, error) {
 	}
 	info, err := file.Stat()
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		return nil, fmt.Errorf("inspect %s: %w", path, err)
 	}
 	if !info.Mode().IsRegular() {
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
 	return file, nil
@@ -290,7 +290,7 @@ func (d *ConfinedDir) ReadBytes(name string) ([]byte, error) {
 	if err != nil || file == nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	content, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", rustPathPush(d.path, name), err)
@@ -367,8 +367,12 @@ func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, ex
 		return 0, PublishErrorFailed{fmt.Errorf("create a temporary file for %s: %w", path, err)}
 	}
 	var written uint64
-	failure := func() PublishError {
-		defer file.Close()
+	failure := func() (failed PublishError) {
+		defer func() {
+			if closeErr := file.Close(); failed == nil && closeErr != nil {
+				failed = PublishErrorFailed{fmt.Errorf("write %s: %w", path, closeErr)}
+			}
+		}()
 		if existing != nil {
 			if err := file.Chmod(*existing); err != nil {
 				return PublishErrorFailed{fmt.Errorf("keep the permissions of %s: %w", path, err)}

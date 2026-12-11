@@ -40,14 +40,13 @@ func TestNewChoosesTheWorkspaceTheCurrentFolderIsBoundTo(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The command compares the canonical folder with the bound one.
-	folder, err := filepath.EvalSymlinks(project)
+	folder, err := core.EvalSymlinks(project)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Without --profile the command refuses and names what it lacks, so no
-	// session is started. The target is a local one every host offers:
-	// a Windows host has no localhost target (core.HostRunsWorkers), and the
-	// folder names a workspace only for a target on this machine.
+	// session is started. The target is docker, which every host offers, so
+	// the refusal comes from the missing profile and never from the target.
 	refusalOn := func(target string) string {
 		t.Helper()
 		command := upgradeCommand(t, storage, "new", "--target", target, "--project-directory", project)
@@ -64,18 +63,12 @@ func TestNewChoosesTheWorkspaceTheCurrentFolderIsBoundTo(t *testing.T) {
 	}
 
 	// A target this instance does not have is its own refusal, naming the
-	// ones it has, not a request for more arguments; `localhost` is one on a
-	// Windows host, which runs no sessions itself.
-	for _, target := range []string{"nowhere", "localhost"} {
-		if target == "localhost" && core.HostRunsWorkers {
-			continue
-		}
-		unknown := refusalOn(target)
-		if !strings.Contains(unknown, `there is no target named "`+target+`"`) ||
-			!strings.Contains(unknown, "--target with one of: ") || !strings.Contains(unknown, "docker") ||
-			strings.Contains(unknown, "needs more than it was given") {
-			t.Fatalf("the refusal of target %s does not name the targets there are: %s", target, unknown)
-		}
+	// ones it has, not a request for more arguments.
+	unknown := refusalOn("nowhere")
+	if !strings.Contains(unknown, `there is no target named "nowhere"`) ||
+		!strings.Contains(unknown, "--target with one of: ") || !strings.Contains(unknown, "docker") ||
+		strings.Contains(unknown, "needs more than it was given") {
+		t.Fatalf("the refusal of an unknown target does not name the targets there are: %s", unknown)
 	}
 
 	unbound := refusal()

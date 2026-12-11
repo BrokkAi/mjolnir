@@ -422,7 +422,7 @@ const (
 // a managed bare worker that matches it may; container and ambient
 // installations cannot establish that match. False is Rust's None.
 func ObservationCheckFor(target core.TargetLocator) (ObservationCheck, bool) {
-	if !core.HostRunsWorkers {
+	if !core.LocalProfileProbes {
 		return ObservationCheckNoProbe, true
 	}
 	switch target.(type) {
@@ -678,7 +678,7 @@ func DiscoveryIsUnsupported(err error) bool {
 func probeProfile(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
 	// Checked first, so a profile that is also not signed in is still
 	// reported as the failure no retry can fix.
-	if !core.HostRunsWorkers {
+	if !core.LocalProfileProbes {
 		return core.ProfileConfig{}, DiscoveryUnsupported{}
 	}
 	if err := profile.EnsureReady(profileID); err != nil {
@@ -690,7 +690,7 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 	}
 	// Rust's TempDir drop. The executor below has waited for the worker, and
 	// killed its process group when cancelled, before this removes it.
-	defer os.RemoveAll(root)
+	defer core.RemoveAllLeftover(root, core.LeftoverSecret)
 	// The staged home and the probe spec carry the profile's logins and
 	// environment.
 	if runtime.GOOS != "windows" {

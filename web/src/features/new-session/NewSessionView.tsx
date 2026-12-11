@@ -28,6 +28,7 @@ import {
   type ProjectEntry,
   type QuotaProvider,
   type SessionReview,
+  type SessionRow,
   type SubagentChoice,
   type SubagentOptions,
   type SubagentPolicy,
@@ -64,6 +65,10 @@ function providerLabel(provider: QuotaProvider): string {
   if (provider === 'XAI') return 'xAI';
   if (provider === 'Zai') return 'Z.ai';
   return provider;
+}
+
+function sessionActivityMs(row: SessionRow): number {
+  return row.last_activity_at_ms ?? (Date.parse(row.updated_at) || 0);
 }
 
 function ownEntry<T>(values: Record<string, T> | undefined, key: string): T | undefined {
@@ -261,6 +266,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [launchError, setLaunchError] = useState('');
 
   const initialized = useRef(false);
+  // Set by the first account the user picks, in the click that picks it, so the
+  // one-time defaults below can tell a choice from the initial blank.
+  const accountPicked = useRef(false);
   const worktreeKey = useRef('');
   const sizingTarget = useRef('');
   const lastTarget = useRef('');
@@ -318,18 +326,28 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     return () => controller.abort();
   }, [providersReloadNonce]);
 
+  // An explicit account pick: a profile id, or '' for Auto (Primary).
+  const chooseProfile = (id: string) => {
+    accountPicked.current = true;
+    providerGeneration.current += 1;
+    setAutoProvider(null);
+    setProfileId(id);
+  };
+
   useEffect(() => {
     if (!options || !providersLoaded || initialized.current) return;
     initialized.current = true;
     const preferredProfile = options.default?.profile_id;
     const preferredTarget = options.default?.target_id;
-    setProfileId(
-      preferredProfile && options.profiles.some(profile => profile.id === preferredProfile)
-        ? preferredProfile
-        : options.primary_configured
-          ? ''
-          : (options.profiles[0]?.id ?? ''),
-    );
+    if (!accountPicked.current) {
+      setProfileId(
+        preferredProfile && options.profiles.some(profile => profile.id === preferredProfile)
+          ? preferredProfile
+          : options.primary_configured
+            ? ''
+            : (options.profiles[0]?.id ?? ''),
+      );
+    }
     const preferred = options.profiles.find(profile => profile.id === preferredProfile) ?? (!options.primary_configured ? options.profiles[0] : undefined);
     if (preferred && providers[preferred.id]) setExpandedProviders([JSON.stringify(providers[preferred.id])]);
     setTargetId(initialTarget(listedTargets(options), preferredTarget));
@@ -408,6 +426,35 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     launchTarget?.requires_project_directory ?? viewerTarget?.requires_project_directory ?? false;
   const resourceKind = viewerTarget?.resource_allocation_kind ?? 'fixed';
 
+  // Latest session activity per bundle. The launch options cover stopped
+  // sessions the live feed omits; the live feed keeps it current while the form
+  // stays open, and `seenActivity` keeps what a session contributed after it
+  // leaves the feed (for example when it is suspended).
+  const [seenActivity, setSeenActivity] = useState<ReadonlyMap<string, number>>(() => new Map());
+  useEffect(() => {
+    setSeenActivity(previous => {
+      let next: Map<string, number> | undefined;
+      for (const row of Object.values(sessions)) {
+        const stamp = sessionActivityMs(row);
+        if (row.bundle_id && stamp > ((next ?? previous).get(row.bundle_id) ?? -Infinity)) {
+          next ??= new Map(previous);
+          next.set(row.bundle_id, stamp);
+        }
+      }
+      return next ?? previous;
+    });
+  }, [sessions]);
+  const bundleActivity = useMemo(() => {
+    const latest = new Map<string, number>();
+    const note = (id: string | undefined, stamp: number) => {
+      if (id && stamp > (latest.get(id) ?? -Infinity)) latest.set(id, stamp);
+    };
+    for (const bundle of options?.recent_bundles ?? []) note(bundle.bundle_id, bundle.last_activity_at_ms);
+    for (const [id, stamp] of seenActivity) note(id, stamp);
+    for (const row of Object.values(sessions)) note(row.bundle_id, sessionActivityMs(row));
+    return latest;
+  }, [options, seenActivity, sessions]);
+
   const bundleChoices = useMemo<BundleChoice[]>(() => {
     const choices = new Map<string, BundleChoice>();
     for (const bundle of options?.bundles ?? []) {
@@ -434,13 +481,17 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     for (const bundle of createdBundles) {
       if (!choices.has(bundle.id)) choices.set(bundle.id, bundle);
     }
-    const recent = new Map<string, number>();
-    const sorted = Object.values(sessions).sort((a, b) => (b.last_activity_at_ms ?? (Date.parse(b.updated_at) || 0)) - (a.last_activity_at_ms ?? (Date.parse(a.updated_at) || 0)));
-    for (const row of sorted) if (!recent.has(row.bundle_id)) recent.set(row.bundle_id, recent.size);
-    if (options?.default?.bundle_id && !recent.has(options.default.bundle_id)) recent.set(options.default.bundle_id, recent.size);
-    return [...choices.values()].sort((a, b) => (recent.get(a.id) ?? Infinity) - (recent.get(b.id) ?? Infinity) || a.label.localeCompare(b.label));
-  }, [options, projects, createdBundles, sessions]);
-  const recentBundleIds = useMemo(() => new Set([...Object.values(sessions).map(row => row.bundle_id), options?.default?.bundle_id].filter(Boolean)), [sessions, options]);
+    const defaultId = options?.default?.bundle_id;
+    const rank = (id: string) => (bundleActivity.has(id) ? 0 : id === defaultId ? 1 : 2);
+    return [...choices.values()].sort((a, b) =>
+      rank(a.id) - rank(b.id) ||
+      (bundleActivity.get(b.id) ?? 0) - (bundleActivity.get(a.id) ?? 0) ||
+      a.label.localeCompare(b.label));
+  }, [options, projects, createdBundles, bundleActivity]);
+  const recentBundleIds = useMemo(
+    () => new Set([...bundleActivity.keys(), options?.default?.bundle_id].filter(Boolean)),
+    [bundleActivity, options],
+  );
   const filteredBundles = bundleChoices.filter(bundle => `${bundle.id} ${bundle.label} ${bundle.repositories.join(' ')} ${bundle.search ?? ''}`.toLowerCase().includes(bundleSearch.toLowerCase()));
   const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
   const tabBundleId = filteredBundles.find(bundle => bundle.id === focusedBundleId)?.id ??
@@ -1275,20 +1326,20 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
 
       <Section title={t('3 · Account')} description={t("Availability is the daemon's last check.")}>
         <div role="group" aria-label={t('Profile')} className="flex flex-col gap-2">
-          {options?.primary_configured && <button type="button" aria-pressed={autoPrimary} onClick={() => { providerGeneration.current += 1; setAutoProvider(null); setProfileId(''); }} className="rounded-lg border border-line p-2 text-left text-sm">{t('Auto (Primary)')}</button>}
+          {options?.primary_configured && <button type="button" aria-pressed={autoPrimary} onClick={() => chooseProfile('')} className="rounded-lg border border-line p-2 text-left text-sm">{t('Auto (Primary)')}</button>}
           {providerGroups.map(([key, group]) => {
             const label = providerLabel(group.provider);
             const selected = autoProvider !== null && JSON.stringify(autoProvider) === key;
             const expanded = expandedProviders.includes(key);
             return <div key={key} className="rounded-lg border border-line">
-              <div className="flex items-center"><button type="button" aria-pressed={selected} onClick={() => { if (!selected) { providerGeneration.current += 1; setResolvedTarget(null); setAutoProvider(group.provider); } else if (providerError || providerPending) { providerGeneration.current += 1; setProviderSelectRetryNonce(value => value + 1); } }} className="min-w-0 flex-1 p-2 text-left text-sm">{!selected || providerError ? tf('Auto (%s)', label) : providerPending ? tf('Auto (%s) · Resolving…', label) : tf('Auto (%s) → %s', label, profileId)}</button>
+              <div className="flex items-center"><button type="button" aria-pressed={selected} onClick={() => { if (!selected) { accountPicked.current = true; providerGeneration.current += 1; setResolvedTarget(null); setAutoProvider(group.provider); } else if (providerError || providerPending) { providerGeneration.current += 1; setProviderSelectRetryNonce(value => value + 1); } }} className="min-w-0 flex-1 p-2 text-left text-sm">{!selected || providerError ? tf('Auto (%s)', label) : providerPending ? tf('Auto (%s) · Resolving…', label) : tf('Auto (%s) → %s', label, profileId)}</button>
                 <button type="button" aria-label={expanded ? tf('Collapse %s accounts', label) : tf('Expand %s accounts', label)} aria-expanded={expanded} onClick={() => setExpandedProviders(current => expanded ? current.filter(value => value !== key) : [...current, key])} className="p-2 text-xs text-muted">{tn(group.profiles.length, '%d account', '%d accounts', group.profiles.length)} {expanded ? '▴' : '▾'}</button></div>
               {selected && providerError && <div role="alert" className="flex items-center gap-2 px-2 pb-2 text-xs text-danger">{tf('Could not select an account: %s', providerError)} <button type="button" onClick={() => { providerGeneration.current += 1; setProviderSelectRetryNonce(value => value + 1); }} className="underline">{t('Retry')}</button></div>}
-              {expanded && group.profiles.map(profile => <button key={profile.id} type="button" aria-pressed={!autoProvider && profileId === profile.id} onClick={() => { providerGeneration.current += 1; setAutoProvider(null); setProfileId(profile.id); }} className="block w-full border-t border-line px-4 py-2 text-left text-sm">{profile.id} ({profile.harness})</button>)}
+              {expanded && group.profiles.map(profile => <button key={profile.id} type="button" aria-pressed={!autoProvider && profileId === profile.id} onClick={() => chooseProfile(profile.id)} className="block w-full border-t border-line px-4 py-2 text-left text-sm">{profile.id} ({profile.harness})</button>)}
             </div>;
           })}
           {providerNotice && <div role="alert" className="text-xs text-danger">{tf('Could not load provider groups: %s', providerNotice)} <button type="button" onClick={() => setProvidersReloadNonce(value => value + 1)} className="underline">{t('Retry')}</button></div>}
-          {providersLoaded && ungroupedProfiles.map(profile => <button key={profile.id} type="button" aria-pressed={!autoProvider && profileId === profile.id} onClick={() => { providerGeneration.current += 1; setAutoProvider(null); setProfileId(profile.id); }} className="rounded-lg border border-line p-2 text-left text-sm">{profile.id} ({profile.harness})</button>)}
+          {providersLoaded && ungroupedProfiles.map(profile => <button key={profile.id} type="button" aria-pressed={!autoProvider && profileId === profile.id} onClick={() => chooseProfile(profile.id)} className="rounded-lg border border-line p-2 text-left text-sm">{profile.id} ({profile.harness})</button>)}
         </div>
         {autoPrimary ? <p className="text-xs text-muted">{t('Load-balanced across configured primary models.')}</p> : !autoProvider && <AvailabilityBadge status={profileBadge.status} reason={profileBadge.reason} />}
         {launchProfile && <p className="text-xs text-muted">{tf('%s via %s', launchProfile.harness, launchTarget?.host || launchTarget?.kind || targetId)}</p>}

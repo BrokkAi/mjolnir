@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -63,44 +66,31 @@ func BridgeLaunch(harness core.HarnessKind, policy core.ExecutionPolicy) (string
 }
 
 func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile, executor core.CommandExecutor) error {
+	if template.HostOS().IsWindows() {
+		if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
+			return errors.New(refusal)
+		}
+		command := core.NewCommandSpec("git", []string{"--version"})
+		if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
+			ssh := core.SshTargetFromSshConnection(&sshBare.SSH)
+			command = core.SSHWindowsDirectCommand(core.SshTrafficClassControl, &ssh, []string{"git", "--version"})
+		}
+		if _, err := targets.ExecuteChecked(executor, command.WithPurpose("preflight remote Git")); err != nil {
+			return fmt.Errorf("Git is missing or unusable on the Windows target; install Git for Windows: %w", err)
+		}
+		return nil
+	}
 	if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
 		ssh := core.SshTargetFromSshConnection(&sshBare.SSH)
-		if ssh.Os.IsWindows() {
-			// A Windows session takes its harness from the host as it is
-			// (`HarnessRuntimePolicyAmbient`), so only Git is checked, after
-			// the harness is known to have a Windows launch at all.
-			if _, _, err := core.WindowsAmbientLaunch(profile.Kind, core.ExecutionPolicyConfiguredApprovals); err != nil {
-				return err
-			}
-			if _, err := targets.ExecuteChecked(executor, core.SSHWindowsDirectCommand(
-				core.SshTrafficClassControl,
-				&ssh,
-				[]string{"git", "--version"},
-			).WithPurpose("preflight remote Git")); err != nil {
-				return fmt.Errorf("Git is missing or unusable on the Windows target; install Git for Windows: %w", err)
-			}
-			return nil
-		}
 		if _, err := targets.ExecuteChecked(executor, targets.SSHLoginScript(&ssh,
 			"git --version >/dev/null || { echo 'Git is missing or unusable; install Git and, on macOS, the Xcode Command Line Tools on the target' >&2; exit 1; }",
 		).WithPurpose("preflight remote Git")); err != nil {
 			return err
 		}
 	}
-	if !core.HarnessUsesNodeRuntime(profile.Kind) {
-		return nil
-	}
 	// Only a managed installation downloads Node.js. A daemon container's
 	// local sessions run the image's harnesses and never reach this check.
-	managed := false
-	switch template.(type) {
-	case core.TargetTemplateLocalBare:
-		managed = core.LocalHarnessRuntime() == core.HarnessRuntimePolicyManaged
-	case core.TargetTemplateSshBare:
-		managed = true
-	default:
-	}
-	if !managed {
+	if !core.HarnessUsesNodeRuntime(profile.Kind) || TemplateHarnessRuntimePolicy(template) != core.HarnessRuntimePolicyManaged {
 		return nil
 	}
 	// Mjolnir installs its own pinned Node.js when the target has no
@@ -126,10 +116,14 @@ func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile
 			command = targets.SSHLoginScript(&ssh, script)
 		}
 		destination = ssh.Destination
-	case core.TargetTemplateAppleContainer, core.TargetTemplateAwsEc2, core.TargetTemplateLocalDocker,
+	case core.TargetTemplateAwsEc2:
+		// The instance does not exist before provisioning creates it, and
+		// its worker installs Node.js there itself.
+		return nil
+	case core.TargetTemplateAppleContainer, core.TargetTemplateLocalDocker,
 		core.TargetTemplateLocalPodman, core.TargetTemplateSshAppleContainer, core.TargetTemplateSshDocker,
 		core.TargetTemplateSshNitro, core.TargetTemplateSshPodman:
-		panic("unreachable: only bare targets reach the managed Node.js preflight")
+		panic("unreachable: a container's image provides its harness (TemplateHarnessRuntimePolicy)")
 	}
 	command = command.WithPurpose("preflight managed harness Node.js")
 	output, err := executor.Execute(&command)
@@ -267,6 +261,47 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 	default:
 	}
 	return paths
+}
+
+// FilterWindowsCodexFilesystemGrants edits only the session's staged copy.
+// POSIX-absolute grants cannot name files on a Windows worker.
+func FilterWindowsCodexFilesystemGrants(home string) ([]string, error) {
+	path := filepath.Join(home, "config.toml")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var config map[string]any
+	if _, err := toml.Decode(string(data), &config); err != nil {
+		return nil, fmt.Errorf("parse staged Codex config: %w", err)
+	}
+	permissions, _ := config["permissions"].(map[string]any)
+	var removed []string
+	for _, profile := range permissions {
+		table, _ := profile.(map[string]any)
+		filesystem, _ := table["filesystem"].(map[string]any)
+		for key := range filesystem {
+			if strings.HasPrefix(key, "/") && !strings.HasPrefix(key, "//") {
+				removed = append(removed, key)
+				delete(filesystem, key)
+			}
+		}
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	slices.Sort(removed)
+	var output bytes.Buffer
+	if err := toml.NewEncoder(&output).Encode(config); err != nil {
+		return nil, fmt.Errorf("encode staged Codex config: %w", err)
+	}
+	if err := core.AtomicWrite(path, output.Bytes()); err != nil {
+		return nil, fmt.Errorf("write staged Codex config: %w", err)
+	}
+	return removed, nil
 }
 
 // StageProfile stages the profile's own files only. Outside this file,

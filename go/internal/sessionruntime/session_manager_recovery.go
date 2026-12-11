@@ -4,9 +4,12 @@ package sessionruntime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -75,8 +78,10 @@ type WorkerRecoveryOutcome struct {
 // replace it. A full-disk exit updates the storage owner; an ACP startup
 // failure ends recovery.
 func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (*core.WorkerHarnessStartupFailure, error) {
-	command := plan.ExitRecord
-	if command == nil {
+
+	exitRecord := plan.ExitRecord
+	if exitRecord == nil && plan.WindowsProbeLocator == nil {
+
 		return nil, nil
 	}
 	id := ""
@@ -89,17 +94,25 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	}
 	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
 	host := paths.Host
-	output, err := executor.Execute(command)
-	if err == nil {
-		output, err = core.CheckedCommandOutput(command, output)
+
+	var data []byte
+	var err error
+	if plan.WindowsProbeLocator != nil {
+		var output core.CommandOutput
+		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit")
+		if err == nil && output.Status != 0 {
+			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
+		}
+		data = output.Stdout
+	} else {
+		data, err = exitRecord.Read(executor)
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("read the dead worker's exit record on %s: %w", host, err)
 	}
-	record, err := workerstaging.ReadWorkerExitRecord(output.Stdout)
+	record, err := workerstaging.ReadWorkerExitRecord(data)
 	if err != nil {
-		// The read succeeded and the owner proved the worker dead. An
-		// interrupted in-place write cannot be repaired by retrying it.
 		slog.Warn("dead worker left an unreadable exit record; continuing without its exit diagnostic",
 			"host", host, "root", paths.WorkerRoot, "error", err.Error())
 		return nil, nil
@@ -186,10 +199,18 @@ func RefreshWorkerLaunchIfStale(executor core.CommandExecutor, plan *sessiontype
 	if plan == nil {
 		return nil
 	}
-	if targets.InstalledDigestMatches(executor, &plan.InstalledDigest, plan.ExpectedSHA256) {
+	if plan.LocalPath != "" {
+		data, err := os.ReadFile(plan.LocalPath)
+		if err == nil {
+			digest := sha256.Sum256(data)
+			if hex.EncodeToString(digest[:]) == plan.ExpectedSHA256 {
+				return nil
+			}
+		}
+	} else if targets.InstalledDigestMatches(executor, &plan.InstalledDigest, plan.ExpectedSHA256) {
 		return nil
 	}
-	if _, err := plan.Replace.Execute(executor); err != nil {
+	if err := workerstaging.ApplyWorkerLaunchReplacement(executor, plan); err != nil {
 		return fmt.Errorf("replace stale relay worker launch config: %w", err)
 	}
 	return nil
@@ -200,35 +221,167 @@ func RefreshWorkerLaunchIfStale(executor core.CommandExecutor, plan *sessiontype
 // that has no session.
 var allowRecoveryWithoutSession bool
 
+type windowsRecoveryBinaryState uint8
+
+const (
+	windowsRecoveryBinaryNotPrepared windowsRecoveryBinaryState = iota
+	windowsRecoveryBinaryCurrent
+	windowsRecoveryBinaryPinned
+)
+
 func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string) (WorkerRecoveryOutcome, error) {
 	return recoverWorkerForSession(ctx, gate, plan, restartUnresponsive, sessionID, func(executor core.CancellableProcessExecutor) core.CommandExecutor { return executor })
 }
 
 func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor) (WorkerRecoveryOutcome, error) {
-	var attempt *core.RecoveryAttempt
-	if sessionID != nil {
-		started, refusal := gate.TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
-		if refusal != nil {
-			slog.Debug("relay recovery deferred", "session_id", *sessionID, "holders", refusal.Holders)
-			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: refusal}, nil
-		}
-		attempt = started
+	if !allowRecoveryWithoutSession && sessionID == nil {
+		return WorkerRecoveryOutcome{}, errors.New("worker recovery requires a session identity")
 	}
-	// The recovery runs to its end even when the caller stops waiting: it owns
-	// the attempt, and releases it when it is done.
-	work := context.WithoutCancel(ctx)
+	// Publication may transfer a large executable. Prepare it before taking
+	// recovery admission or the session's worker permit. Cancellation stops
+	// this preparation when the recovery caller goes away.
 	return relayBlocking(ctx, "worker recovery task failed", func() (WorkerRecoveryOutcome, error) {
-		cancelled := new(atomic.Bool)
-		var admission *core.SessionAdmission
-		if attempt != nil {
-			defer attempt.Release()
-			cancelled = attempt.Cancellation()
-			held := attempt.Admission()
-			defer held.Release()
-			admission = &held
+		var staged *workerstaging.PreparedWorkerBinary
+		state := windowsRecoveryBinaryNotPrepared
+		windowsLocator := plan.WindowsProbeLocator
+		localWindows := false
+		if windowsLocator == nil {
+			if refresh, ok := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred); ok {
+				if target, ok := targets.WindowsTargetOf(&refresh.Refresh.Locator); ok && target.Local() {
+					windowsLocator = &refresh.Refresh.Locator
+					localWindows = true
+				}
+			}
 		}
-		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout)
-		return RecoverWorkerAdmitted(work, plan, restartUnresponsive, sessionID, admission, wrap(executor))
+		defer func() {
+			if staged != nil {
+				staged.Close()
+			}
+		}()
+		prepare := func(executor core.CommandExecutor, checkStorage bool) (WorkerRecoveryOutcome, bool, error) {
+			if checkStorage {
+				if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
+					return full, true, nil
+				}
+			}
+			if staged != nil {
+				staged.Close()
+				staged = nil
+			}
+			state = windowsRecoveryBinaryNotPrepared
+			var attempt *core.RecoveryAttempt
+			if sessionID != nil {
+				var refusal *core.RecoveryRefusal
+				attempt, refusal = gate.TryStart(*sessionID, core.BackgroundWorkWorkerPreparation)
+				if refusal != nil {
+					return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: refusal}, true, nil
+				}
+				defer attempt.Release()
+				stop := context.AfterFunc(ctx, func() { attempt.Cancellation().Store(true) })
+				defer stop()
+				executor = wrap(core.NewCancellableProcessExecutor(attempt.Cancellation()))
+			}
+			source, err := workerstaging.WindowsRecoveryWorkerSource(windowsLocator, executor)
+			if err == nil && !localWindows {
+				err = workerstaging.EnsureWindowsRecoverySource(executor, windowsLocator, source)
+			}
+			if err == nil {
+				if refresh, ok := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred); ok {
+					staged, err = workerstaging.PrepareRecoveryWorkerBinaryWithSource(executor, &refresh.Refresh, source)
+					if err == nil {
+						if staged == nil {
+							state = windowsRecoveryBinaryCurrent
+						} else {
+							state = windowsRecoveryBinaryPinned
+						}
+					}
+				}
+			}
+			return WorkerRecoveryOutcome{}, false, err
+		}
+		var preparationError error
+		if windowsLocator != nil && !localWindows {
+			cancelled := new(atomic.Bool)
+			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
+			executor := wrap(core.NewCancellableProcessExecutor(cancelled))
+			probeExecutor := wrap(core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout))
+			// An already-running or starting worker needs no evidence build.
+			// Ask its frozen control before considering a potentially large upload.
+			output, err := workerstaging.ProbeWorkerLiveness(probeExecutor, windowsLocator, "", plan.WindowsProbeRoot)
+			probeFailed := err != nil
+			if probeFailed || strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead" {
+				var outcome WorkerRecoveryOutcome
+				var blocked bool
+				outcome, blocked, err = prepare(executor, true)
+				if blocked {
+					if outcome.Kind == WorkerRecoveryOutcomeKindAdmissionRefused {
+						stop()
+						return outcome, nil
+					}
+					err = nil
+				}
+			}
+			stop()
+			if cancelled := ctx.Err(); cancelled != nil {
+				return WorkerRecoveryOutcome{}, cancelled
+			}
+			if err != nil {
+				if probeFailed {
+					preparationError = fmt.Errorf("Windows worker liveness is unknown; if the worker executable is missing, restart the daemon or destroy the session: %w", err)
+				} else {
+					preparationError = err
+				}
+			}
+		}
+		retriedPreparation := false
+		for {
+			outcome, err := func() (WorkerRecoveryOutcome, error) {
+				var attempt *core.RecoveryAttempt
+				if sessionID != nil {
+					started, refusal := gate.TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
+					if refusal != nil {
+						slog.Debug("relay recovery deferred", "session_id", *sessionID, "holders", refusal.Holders)
+						return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: refusal}, nil
+					}
+					attempt = started
+				}
+				work := context.WithoutCancel(ctx)
+				cancelled := new(atomic.Bool)
+				var admission *core.SessionAdmission
+				if attempt != nil {
+					defer attempt.Release()
+					cancelled = attempt.Cancellation()
+					held := attempt.Admission()
+					defer held.Release()
+					admission = &held
+				}
+				executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout)
+				result, err := recoverWorkerWithAdmission(work, plan, restartUnresponsive, sessionID, admission, wrap(executor), state, staged)
+				return result, err
+			}()
+			if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || windowsLocator == nil || retriedPreparation {
+				return outcome, err
+			}
+			if preparationError != nil {
+				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery worker: %w", preparationError)
+			}
+			cancelled := new(atomic.Bool)
+			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
+			full, blocked, prepareErr := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)), false)
+			stop()
+			if err := ctx.Err(); err != nil {
+				return WorkerRecoveryOutcome{}, err
+			}
+			if blocked {
+				if full.Kind == WorkerRecoveryOutcomeKindAdmissionRefused {
+					return full, nil
+				}
+			}
+			if prepareErr != nil {
+				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery worker: %w", prepareErr)
+			}
+			retriedPreparation = true
+		}
 	})
 }
 
@@ -236,10 +389,10 @@ func RecoverWorkerAdmitted(ctx context.Context, plan sessiontypes.WorkerRecovery
 	if !allowRecoveryWithoutSession && sessionID == nil {
 		return WorkerRecoveryOutcome{}, errors.New("worker recovery requires a session identity")
 	}
-	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, sessionID, admission, executor)
+	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, sessionID, admission, executor, windowsRecoveryBinaryNotPrepared, nil)
 }
 
-func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, admission *core.SessionAdmission, executor core.CommandExecutor) (WorkerRecoveryOutcome, error) {
+func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, admission *core.SessionAdmission, executor core.CommandExecutor, state windowsRecoveryBinaryState, staged *workerstaging.PreparedWorkerBinary) (WorkerRecoveryOutcome, error) {
 	if sessionID != nil {
 		if admission == nil {
 			return WorkerRecoveryOutcome{}, errors.New("relay recovery has no session admission")
@@ -299,8 +452,23 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing}, nil
 	}
 	// The probe plan stages the current worker, then runs it.
-	outputs, err := plan.LivenessProbe.Execute(executor, workerstaging.ControlWorker{})
+	var outputs []core.CommandOutput
+	if plan.WindowsProbeLocator != nil {
+		var output core.CommandOutput
+		output, err = workerstaging.ProbeWorkerLivenessForRecovery(executor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot)
+		if err == nil && output.Status != 0 {
+			err = fmt.Errorf("Windows liveness failed: %s", output.Stderr)
+		}
+		outputs = []core.CommandOutput{output}
+	} else {
+		outputs, err = plan.LivenessProbe.Execute(executor, workerstaging.ControlWorker{})
+	}
 	if err != nil {
+		if errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+			if _, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
+				return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness is unknown while storage is full: %v", err)
+			}
+		}
 		return WorkerRecoveryOutcome{}, fmt.Errorf("probe relay worker liveness: %w", err)
 	}
 	if len(outputs) == 0 {
@@ -333,7 +501,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		} else if missing != nil {
 			return *missing, nil
 		}
-		if err := restartOwnedWorker(ctx, &plan, sessionID, executor, false); err != nil {
+		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, false, state, staged); err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedUnresponsive}, nil
@@ -343,11 +511,14 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		// waits and restarts once space returns, as any other no-space exit
 		// does. A marked failure on a target with space ends recovery.
 		startupFailure, err := deadWorkerStartupFailure(&plan, sessionID, executor)
-		if err != nil {
+		if err != nil && plan.WindowsProbeLocator == nil {
 			return WorkerRecoveryOutcome{}, err
 		}
 		if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
 			return full, nil
+		}
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
 		}
 		if startupFailure != nil {
 			if sessionID != nil && observedState != nil {
@@ -366,7 +537,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		} else if missing != nil {
 			return *missing, nil
 		}
-		if err := restartOwnedWorker(ctx, &plan, sessionID, executor, true); err != nil {
+		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, true, state, staged); err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead}, nil
@@ -382,6 +553,14 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRecoveryPlan) (*WorkerRecoveryOutcome, error) {
 	if plan.Workspace == nil {
 		return nil, nil
+	}
+	if plan.WindowsProbeLocator != nil {
+		if _, windows := targets.WindowsTargetOf(plan.WindowsProbeLocator); windows {
+			// The worker checks its own working directory during startup and
+			// records a permanent failure if it is missing. The managed-target
+			// probe only knows POSIX SSH and cannot inspect a Windows path.
+			return nil, nil
+		}
 	}
 	exists, err := targets.PathExistsOnManagedTarget(executor, plan.Workspace.Target, plan.Workspace.Directory)
 	if err != nil {
@@ -426,7 +605,7 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 // restartOwnedWorker: preparation runs without daemon admission. Only the
 // bounded process swap holds admission; its durable intent protects journal
 // replay after handoff.
-func restartOwnedWorker(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor, provedDead bool) error {
+func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor, provedDead bool, state windowsRecoveryBinaryState, staged *workerstaging.PreparedWorkerBinary) error {
 	var owner *store.WorkerPermit
 	if sessionID != nil {
 		required, err := store.Require(ctx, *sessionID)
@@ -437,24 +616,40 @@ func restartOwnedWorker(ctx context.Context, plan *sessiontypes.WorkerRecoveryPl
 		if err := owner.VerifyTarget(plan.SourceTarget); err != nil {
 			return err
 		}
-		if provedDead {
-			if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
-				return err
-			}
-		}
 	}
 	var deferred *sessiontypes.DeferredWorkerBinaryRefresh
 	if refresh, ok := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred); ok {
 		copied := refresh.Refresh
 		deferred = &copied
 	}
-	var staged *workerstaging.PreparedWorkerBinary
-	if deferred != nil {
+	_, windowsTarget := func() (targets.WindowsTarget, bool) {
+		if deferred == nil {
+			return targets.WindowsTarget{}, false
+		}
+		return targets.WindowsTargetOf(&deferred.Locator)
+	}()
+	if deferred != nil && windowsTarget {
+		switch state {
+		case windowsRecoveryBinaryNotPrepared:
+			return workerstaging.ErrWindowsWorkerNeedsPreparation
+		case windowsRecoveryBinaryCurrent:
+			staged = nil
+		case windowsRecoveryBinaryPinned:
+			if staged == nil {
+				return errors.New("prepared Windows recovery pin is missing")
+			}
+		default:
+			return errors.New("invalid Windows recovery preparation state")
+		}
+	} else if deferred != nil {
 		prepared, err := workerstaging.PrepareRecoveryWorkerBinary(executor, deferred)
 		if err != nil {
 			return err
 		}
 		staged = prepared
+		if staged != nil {
+			defer staged.Close()
+		}
 	}
 	swap, err := core.UpgradeActivityUnlessDraining("worker recovery swap")
 	if err != nil {
@@ -462,6 +657,11 @@ func restartOwnedWorker(ctx context.Context, plan *sessiontypes.WorkerRecoveryPl
 	}
 	defer swap.Release()
 	if owner != nil {
+		if provedDead {
+			if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
+				return err
+			}
+		}
 		if err := owner.BeginRestart(ctx, plan.SourceTarget, ""); err != nil {
 			return err
 		}
@@ -473,7 +673,7 @@ func restartOwnedWorker(ctx context.Context, plan *sessiontypes.WorkerRecoveryPl
 		if owner == nil {
 			return errors.New("prepared recovery has no worker owner")
 		}
-		if err := staged.Install(owner); err != nil {
+		if err := staged.InstallWithExecutor(owner, executor); err != nil {
 			return err
 		}
 	} else if deferred == nil {
@@ -538,5 +738,5 @@ func RecoverWorkerControlled(ctx context.Context, plan sessiontypes.WorkerRecove
 		defer held.Release()
 		admission = &held
 	}
-	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, sessionID, admission, executor)
+	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, sessionID, admission, executor, windowsRecoveryBinaryNotPrepared, nil)
 }

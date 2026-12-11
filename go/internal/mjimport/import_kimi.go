@@ -155,7 +155,7 @@ func kimiIndexedWorkDir(home string, nativeSessionID string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	var workDir *string
 	lines := newImportLineReader(file)
 	for {
@@ -259,7 +259,7 @@ func kimiIndexedCandidates(home string, sessions string) ([]kimiScanCandidate, e
 	if err != nil {
 		return nil, importIOError(err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	lines := newImportLineReader(file)
 	for {
 		line, ok, err := lines.next()
@@ -304,7 +304,7 @@ func kimiIndexedCandidates(home string, sessions string) ([]kimiScanCandidate, e
 		if err != nil {
 			continue
 		}
-		if metadata.Mode()&fs.ModeSymlink != 0 || !metadata.IsDir() {
+		if core.ModeIsLink(metadata.Mode()) || !metadata.IsDir() {
 			continue
 		}
 		canonicalSessionPath, err := importCanonicalize(session.sessionPath)

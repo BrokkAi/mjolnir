@@ -41,17 +41,48 @@ func CountMsg[N integer](n N, one, other Text, args ...any) Message {
 	return Message{format: one, other: other, counted: true, n: count, args: args}
 }
 
-// In is the message in l's language.
+// In is the message in l's language. An argument that is itself a Message (a
+// refusal's sentence inside the notice that reports it) is worded in l too, so
+// a French sentence never holds an English clause.
 func (m Message) In(l Localizer) string {
+	args := wordedArgs(m.args, l)
 	switch {
 	case m.format == "":
 		return ""
 	case m.counted:
-		return l.Count(m.n, m.format, m.other, m.args...)
+		return l.Count(m.n, m.format, m.other, args...)
 	case m.context != "":
-		return l.Fc(m.context, m.format, m.args...)
+		return l.Fc(m.context, m.format, args...)
 	}
-	return l.F(m.format, m.args...)
+	return l.F(m.format, args...)
+}
+
+// wordedArgs is args with each Message in l's language; the slice itself when
+// it holds none.
+func wordedArgs(args []any, l Localizer) []any {
+	var worded []any
+	for i, argument := range args {
+		var nested Message
+		switch value := argument.(type) {
+		case Message:
+			nested = value
+		case *Message:
+			if value == nil {
+				continue
+			}
+			nested = *value
+		default:
+			continue
+		}
+		if worded == nil {
+			worded = append([]any(nil), args...)
+		}
+		worded[i] = nested.In(l)
+	}
+	if worded == nil {
+		return args
+	}
+	return worded
 }
 
 // English is the message in the source's language.
@@ -60,6 +91,19 @@ func (m Message) English() string { return m.In(Localizer{}) }
 // String is the English message, so a Message formats as the sentence the
 // daemon's log and an older client have always had.
 func (m Message) String() string { return m.English() }
+
+// WithArg is m with its argument at index replaced by value, and m itself when
+// it has no such argument. A line that changes state (a shell command that
+// goes from queued to running) changes the argument, never the worded text.
+func (m Message) WithArg(index int, value any) Message {
+	if index < 0 || index >= len(m.args) {
+		return m
+	}
+	changed := m
+	changed.args = append([]any(nil), m.args...)
+	changed.args[index] = value
+	return changed
+}
 
 // IsZero is whether m holds no message.
 func (m Message) IsZero() bool { return m.format == "" }
@@ -77,18 +121,35 @@ type messageJSON struct {
 	Args    []messageArgJSON `json:"args,omitempty"`
 }
 
-// messageArgJSON is one argument: {"s": "text"} or {"i": 3}.
+// messageArgJSON is one argument: {"s": "text"}, {"i": 3} or, for a sentence
+// that is itself a message, {"m": {...}}.
 type messageArgJSON struct {
-	S *string `json:"s,omitempty"`
-	I *int64  `json:"i,omitempty"`
+	S *string      `json:"s,omitempty"`
+	I *int64       `json:"i,omitempty"`
+	M *messageJSON `json:"m,omitempty"`
 }
 
 // MarshalJSON stores m. An argument that is not a string or an integer is
 // stored as the text fmt shows for it.
 func (m Message) MarshalJSON() ([]byte, error) {
+	return json.Marshal(m.stored())
+}
+
+// stored is m in its stored form.
+func (m Message) stored() messageJSON {
 	stored := messageJSON{Format: m.format, Other: m.other, Context: m.context, Counted: m.counted, N: m.n}
 	for _, argument := range m.args {
 		switch value := argument.(type) {
+		case Message:
+			nested := value.stored()
+			stored.Args = append(stored.Args, messageArgJSON{M: &nested})
+		case *Message:
+			if value == nil {
+				stored.Args = append(stored.Args, messageArgJSON{S: new(string)})
+				continue
+			}
+			nested := value.stored()
+			stored.Args = append(stored.Args, messageArgJSON{M: &nested})
 		case int:
 			number := int64(value)
 			stored.Args = append(stored.Args, messageArgJSON{I: &number})
@@ -108,7 +169,7 @@ func (m Message) MarshalJSON() ([]byte, error) {
 			stored.Args = append(stored.Args, messageArgJSON{S: &text})
 		}
 	}
-	return json.Marshal(stored)
+	return stored
 }
 
 // UnmarshalJSON reads a stored message.
@@ -117,16 +178,24 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return err
 	}
-	*m = Message{format: stored.Format, other: stored.Other, context: stored.Context, counted: stored.Counted, n: stored.N}
+	*m = stored.message()
+	return nil
+}
+
+// message is a stored message read back.
+func (stored messageJSON) message() Message {
+	m := Message{format: stored.Format, other: stored.Other, context: stored.Context, counted: stored.Counted, n: stored.N}
 	for _, argument := range stored.Args {
 		switch {
 		case argument.I != nil:
 			m.args = append(m.args, int(*argument.I))
 		case argument.S != nil:
 			m.args = append(m.args, *argument.S)
+		case argument.M != nil:
+			m.args = append(m.args, argument.M.message())
 		default:
 			m.args = append(m.args, "")
 		}
 	}
-	return nil
+	return m
 }

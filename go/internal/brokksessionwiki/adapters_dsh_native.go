@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 const dshCurrentVersion uint64 = 2
@@ -81,7 +83,7 @@ func dshDirectories(path string, hadError *bool) []string {
 	var dirs []string
 	for _, entry := range entries {
 		switch {
-		case entry.Type()&fs.ModeSymlink != 0:
+		case core.ModeIsLink(entry.Type()):
 			*hadError = true
 		case entry.IsDir():
 			dirs = append(dirs, cdaJoin(path, entry.Name()))
@@ -272,7 +274,7 @@ func dshReadNativeID(key string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	defer source.Close()
+	defer source.Close() //nolint:errcheck // read-only handle
 	reader := bufio.NewReader(io.LimitReader(source, 256*1024))
 	for {
 		line, err := reader.ReadBytes('\n')

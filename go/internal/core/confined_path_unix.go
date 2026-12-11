@@ -129,7 +129,7 @@ func syncDir(dir *os.File, path string) error {
 	if err != nil {
 		return err
 	}
-	defer directory.Close()
+	defer directory.Close() //nolint:errcheck // read-only handle
 	return directory.Sync()
 }
 
@@ -149,6 +149,12 @@ func (d *ConfinedDir) setFilePermissions(name string, mode fs.FileMode) error {
 	if file == nil {
 		return errors.New("rendered memory file disappeared")
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	return file.Chmod(mode)
 }
+
+// ModeIsLink reports whether mode, as Lstat or a directory entry gives it,
+// is a link that an operation on the name would follow. Every check that
+// refuses to follow a link asks here instead of testing fs.ModeSymlink
+// itself, because on Windows a symbolic link is not the only kind.
+func ModeIsLink(mode fs.FileMode) bool { return mode&fs.ModeSymlink != 0 }

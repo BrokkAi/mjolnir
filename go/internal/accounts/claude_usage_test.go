@@ -300,7 +300,7 @@ func (r *claudeRefreshExecutor) run(command *core.CommandSpec) (core.CommandOutp
 	if info, err := os.Stat(filepath.Join(r.home, ".oauth_refresh.lock")); err != nil || !info.IsDir() {
 		r.t.Errorf("the refresh lock is not held: %v", err)
 	}
-	canonical, err := filepath.EvalSymlinks(r.home)
+	canonical, err := core.EvalSymlinks(r.home)
 	if err != nil {
 		r.t.Error(err)
 	}
@@ -758,7 +758,7 @@ func TestALegacyClaudeLockDelaysRefreshAndTheWaiterRereadsTheRenewedToken(t *tes
 	home := t.TempDir()
 	path := filepath.Join(home, ".credentials.json")
 	claudeWriteCredentials(t, home, claudeCredentials("old", quotaStr("refresh"), 1))
-	canonical, err := filepath.EvalSymlinks(home)
+	canonical, err := core.EvalSymlinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -988,7 +988,7 @@ func (m *claudeFakeMac) runs() []core.CommandSpec {
 
 func newClaudeFakeMac(t *testing.T, directory string, securityStatus int, expiresInMs int64) *claudeFakeMac {
 	now := core.EpochMillis()
-	lockHome, err := filepath.EvalSymlinks(directory)
+	lockHome, err := core.EvalSymlinks(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1322,7 +1322,7 @@ func TestARefusedRefreshTokenStopsEveryRenewalPathUntilTheLoginChanges(t *testin
 		t.Fatal(err)
 	}
 	alias := filepath.Join(root, "alias")
-	if err := os.Symlink(home, alias); err != nil {
+	if err := core.InstallDirectoryLink(home, alias); err != nil {
 		t.Fatal(err)
 	}
 	write := func(refresh string) { claudeWriteCredentials(t, home, claudeLoginDueInAnHour(refresh)) }

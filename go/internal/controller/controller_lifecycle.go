@@ -2823,9 +2823,9 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		// Only a worker proved dead, whose own exit record says its
 		// harness could not open the session, is started again here.
 		// Anything else keeps its target and checkpoint untouched.
-		var failure *core.WorkerHarnessStartupFailure
-		if probe != nil && len(probe.Pids) == 0 && sessionruntime.WorkerConnectNeedsRestart(connectErr) && probe.Exit != nil {
-			failure = probe.Exit.HarnessFailedToOpen()
+		failure := suspensionReopenFailure(probe, connectErr)
+		if failure == nil && probe != nil && probe.Holder != "" {
+			return false, withLifecycleFailureReason(fmt.Errorf("cannot tell this launch's records from a previous launch's; destroy the session if it cannot be recovered: %w", connectErr), sessiontypes.LifecycleFailureReasonWorkerContact)
 		}
 		if failure == nil {
 			return false, withLifecycleFailureReason(
@@ -2977,6 +2977,14 @@ func (c *Controller) reopenClosingRelayWithoutHarness(ctx context.Context, admis
 	return adoptRestartedCheckpointRelay(ctx, admission, sessionID, manager, connection)
 }
 
+// suspensionReopenFailure requires launch-bound evidence before reopening.
+func suspensionReopenFailure(probe *workerstaging.WorkerProbe, connectErr error) *core.WorkerHarnessStartupFailure {
+	if probe == nil || probe.Holder != "" || probe.Alive() || !sessionruntime.WorkerConnectNeedsRestart(connectErr) || probe.Exit == nil {
+		return nil
+	}
+	return probe.Exit.HarnessFailedToOpen()
+}
+
 // A missing socket does not establish worker death or a safe checkpoint
 // cut. Gather its own records and process state without changing either,
 // and return them for the caller to judge.
@@ -2993,6 +3001,9 @@ func (c *Controller) diagnoseSuspensionWorker(ctx context.Context, sessionID str
 	if err != nil {
 		slog.Warn("suspension failure worker diagnostic was unavailable; worker state remains unknown",
 			"session_id", sessionID, "phase", phase, "error", alternateErrorText(err))
+		if workerstaging.WindowsHost(&backend) != nil {
+			return &workerstaging.WorkerProbe{Holder: "unknown", EvidenceError: err.Error()}
+		}
 		return nil
 	}
 	step, _ := probe.Step()
@@ -3471,6 +3482,34 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 	})
 }
 
+// checkoutKeptFailure opens the failure of a deferred cleanup that kept the
+// checkout because no verified recovery copy covers it.
+const checkoutKeptFailure = "deferred target cleanup kept the checkout: "
+
+// deferredCleanupRecoveryCopy decides whether a deferred cleanup may retire the
+// session's checkout. It returns the prerequisite of the verified recovery copy
+// that covers the checkout, or in kept the reason the checkout must stay. The
+// cleanup and DeferredCleanupFailureUnchanged both ask it, so a retry is
+// skipped exactly while the cleanup would refuse again.
+func deferredCleanupRecoveryCopy(session *core.SessionRecord, config *core.Config) (prerequisite cloneRetirementPrerequisite, kept string, err error) {
+	selection, err := selectRestoreSource(session, config, restoreScopeFullRestore, nil)
+	if err != nil {
+		return cloneRetirementPrerequisiteNone, "", err
+	}
+	if len(selection.MissingRepositories) != 0 {
+		return cloneRetirementPrerequisiteNone, "recovery copy is missing repositories: " + strings.Join(selection.MissingRepositories, ", "), nil
+	}
+	switch source := selection.Source.(type) {
+	case restoreSourceLegacyArchive:
+		checkpointCopy := source.value
+		return cloneRetirementPrerequisiteForCheckpoint(&checkpointCopy), "", nil
+	case restoreSourceMirror:
+		return cloneRetirementPrerequisiteNone, "", nil
+	default:
+		return cloneRetirementPrerequisiteNone, "no verified recovery copy exists", nil
+	}
+}
+
 // Finish storage cleanup for a stopped Podman target retained by the
 // quiescence transition. The locator stays durable until every command
 // succeeds, making daemon restart and explicit retry idempotent.
@@ -3493,6 +3532,12 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	if strings.Contains(failure, "retained a non-Podman target after stopping") {
 		plan, err := targets.QuiescePlan(&backend, sessionID)
 		return err == nil && plan == nil
+	}
+	if strings.Contains(failure, checkoutKeptFailure) {
+		// The cleanup asks the same question again, so the answer here is
+		// the answer a retry would get.
+		_, kept, err := deferredCleanupRecoveryCopy(session, &c.Config)
+		return err == nil && kept != ""
 	}
 	if !strings.Contains(failure, "Identity file") {
 		return false
@@ -3565,23 +3610,12 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			if owns, known := c.State.OwnsEnvironment(sessionID); !known || !owns {
 				return errors.New("only an environment owner can retire a deferred target")
 			}
-			selection, err := selectRestoreSource(&previous, &c.Config, restoreScopeFullRestore, nil)
+			clonePrerequisite, kept, err := deferredCleanupRecoveryCopy(&previous, &c.Config)
 			if err != nil {
 				return err
 			}
-			if len(selection.MissingRepositories) != 0 {
-				return fmt.Errorf("deferred target cleanup kept the checkout: recovery copy is missing repositories: %s",
-					strings.Join(selection.MissingRepositories, ", "))
-			}
-			var clonePrerequisite cloneRetirementPrerequisite
-			switch source := selection.Source.(type) {
-			case restoreSourceLegacyArchive:
-				checkpointCopy := source.value
-				clonePrerequisite = cloneRetirementPrerequisiteForCheckpoint(&checkpointCopy)
-			case restoreSourceMirror:
-				clonePrerequisite = cloneRetirementPrerequisiteNone
-			default:
-				return errors.New("deferred target cleanup kept the checkout: no verified recovery copy exists")
+			if kept != "" {
+				return errors.New(checkoutKeptFailure + kept)
 			}
 			return retireSessionEnvironmentWithClonePrerequisite(
 				ctx,
@@ -4218,6 +4252,19 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 	})
 }
 
+// removeLaunchRecordScript removes a session's raw launch record on a POSIX
+// host; its arguments are the project directory and the session id. A record
+// that is already gone, and a directory that still holds something, are
+// success. A record that cannot be deleted is a failure, which the exit status
+// reports; the directory itself is left when it cannot be removed, as the local
+// checkpoint.RemoveLaunchRecord leaves it.
+const removeLaunchRecordScript = "dir=$1; id=$2; " +
+	"[ -d \"$dir\" ] || exit 0; " +
+	"common=$(git -C \"$dir\" rev-parse --git-common-dir 2>/dev/null) || exit 0; " +
+	"case \"$common\" in /*) ;; *) common=\"$dir/$common\" ;; esac; " +
+	"rm -f \"$common/mj/sessions/$id/launch\" || exit 1; " +
+	"rmdir \"$common/mj/sessions/$id\" 2>/dev/null || true"
+
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {
 	if c.State.Subagents.ContainsKey(session.ID) ||
 		session.ManagedWorktree != nil ||
@@ -4232,6 +4279,10 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 	if !ok {
 		return nil
 	}
+	// A Windows session runs in the attached checkout and never wrote one.
+	if template.HostOS().IsWindows() {
+		return nil
+	}
 	switch template := template.(type) {
 	case core.TargetTemplateLocalBare:
 		if info, err := os.Stat(projectDirectory); err != nil || !info.IsDir() {
@@ -4243,27 +4294,17 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		git := executorGitLocal(executor)
 		return checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
 	case core.TargetTemplateSshBare:
-		// A Windows session runs in the attached checkout and never wrote one.
-		if template.SSH.Os.IsWindows() {
-			return nil
-		}
 		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
 			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))
 		})
 		if !valid {
 			return fmt.Errorf("invalid session id %s for remote raw launch record removal", core.RustDebugString(session.ID))
 		}
-		script := "dir=$1; id=$2; " +
-			"[ -d \"$dir\" ] || exit 0; " +
-			"common=$(git -C \"$dir\" rev-parse --git-common-dir 2>/dev/null) || exit 0; " +
-			"case \"$common\" in /*) ;; *) common=\"$dir/$common\" ;; esac; " +
-			"rm -f \"$common/mj/sessions/$id/launch\"; " +
-			"rmdir \"$common/mj/sessions/$id\" 2>/dev/null || true"
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		spec := core.SSHCommandOwned(core.SshTrafficClassControl, &ssh, []string{
 			"sh",
 			"-c",
-			script,
+			removeLaunchRecordScript,
 			"mj-remove-launch",
 			projectDirectory,
 			session.ID,

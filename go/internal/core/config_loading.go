@@ -819,7 +819,7 @@ func SyncDirectory(path string) error {
 	directory, err := openSyncDirectory(path)
 	if err == nil {
 		err = directory.Sync()
-		directory.Close()
+		directory.Close() //nolint:errcheck // read-only handle
 	}
 	if err != nil {
 		return fmt.Errorf("sync directory %s: %w", path, err)
@@ -864,16 +864,16 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 		}
 		if runtime.GOOS != "windows" {
 			if err := file.Chmod(0o600); err != nil {
-				file.Close()
+				file.Close() //nolint:errcheck // already failing; the earlier error is reported
 				return err
 			}
 		}
 		if _, err := file.Write(body); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return fmt.Errorf("write %s: %w", temporary, err)
 		}
 		if err := file.Sync(); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return fmt.Errorf("sync %s: %w", temporary, err)
 		}
 		if err := file.Close(); err != nil {
@@ -885,7 +885,7 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 		return SyncDirectory(parent)
 	}()
 	if err != nil {
-		os.Remove(temporary)
+		RemoveLeftover(temporary, LeftoverScratch)
 	}
 	return err
 }

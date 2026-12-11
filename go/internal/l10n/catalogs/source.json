@@ -63,6 +63,13 @@
         ]
       }
     },
+    "attached directory": {
+      "Source:": {
+        "in": [
+          "internal/tui/wizards_render.go"
+        ]
+      }
+    },
     "billing class": {
       "subscription": {
         "in": [
@@ -590,6 +597,13 @@
         ]
       }
     },
+    "repository origin": {
+      "Source:": {
+        "in": [
+          "internal/tui/dialogs_render.go"
+        ]
+      }
+    },
     "repository role": {
       "Also": {
         "in": [
@@ -786,6 +800,11 @@
       }
     },
     "shell command": {
+      "%s · %d ms": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
       "Ran": {
         "in": [
           "internal/chat/chat_transcript_render.go"
@@ -794,6 +813,61 @@
       "Running": {
         "in": [
           "internal/chat/chat_transcript_render.go"
+        ]
+      },
+      "cancelled": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "done": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "failed": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "failed (exit %d)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "finished": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "interrupted": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "queued": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "signaled (%s)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "signaled (unknown signal)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "timed out": {
+        "in": [
+          "internal/transcript/projection_observation.go"
         ]
       }
     },
@@ -1084,6 +1158,26 @@
         "internal/server/server_settings.go"
       ]
     },
+    "\n\nerror: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\nerror: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "      (empty)": {
       "in": [
         "internal/cli/api_commands.go"
@@ -1263,11 +1357,6 @@
         "internal/cli/api_commands.go"
       ],
       "other": " (%d started turns without a completion report)"
-    },
-    " A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.": {
-      "in": [
-        "internal/cli/api_commands.go"
-      ]
     },
     " AFK ": {
       "in": [
@@ -2767,6 +2856,11 @@
         "internal/tui/ui_requests.go"
       ]
     },
+    "%s set to %s": {
+      "in": [
+        "internal/transcript/transcript.go"
+      ]
+    },
     "%s staged %s. Review and press Save to keep, or Esc to discard.": {
       "in": [
         "internal/tui/ui_requests.go"
@@ -2887,6 +2981,21 @@
     "%s, and remove the HTTPS rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`": {
       "in": [
         "internal/setup/doctor_github.go"
+      ]
+    },
+    "%s, built %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
+    "%s, committed %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
+    "%s, committed %s, built %s": {
+      "in": [
+        "internal/client/build_identity.go"
       ]
     },
     "%s, or %s": {
@@ -3031,6 +3140,16 @@
     "%s; the session is not idle: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "%s; viewer code %s": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
+    "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": {
+      "in": [
+        "internal/client/daemon.go"
       ]
     },
     "'%s %s' exists": {
@@ -3269,6 +3388,11 @@
     "/plan is only available while the agent is idle": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "1 event (%d) could not be verified and was skipped": {
+      "in": [
+        "internal/sessionruntime/session_manager_standalone.go"
       ]
     },
     "5H": {
@@ -3827,6 +3951,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "An earlier pending question could not be recovered because its saved history was discarded. Ask the agent to repeat it.": {
+      "in": [
+        "internal/transcript/projection_live.go"
+      ]
+    },
     "An entry named %s already exists.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -3917,6 +4046,16 @@
     "Apple container over SSH": {
       "in": [
         "internal/tui/wizards.go"
+      ]
+    },
+    "Apple container requires Apple silicon; Intel Macs are unsupported.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "Apple container requires macOS %d or newer (found %d).": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Apple container runtime": {
@@ -5017,12 +5156,12 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
-    "Clone %s (default branch %s) into %s on branch %s; push to %s.": {
+    "Clone %s (default branch %s) into %s on a detached head; push to %s.": {
       "in": [
         "internal/core/state_session_move.go"
       ]
     },
-    "Clone %s (default branch %s) into %s on branch a detached head; push to %s.": {
+    "Clone %s (default branch %s) into %s on branch %s; push to %s.": {
       "in": [
         "internal/core/state_session_move.go"
       ]
@@ -5062,6 +5201,11 @@
     "Code Review": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
       ]
     },
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": {
@@ -5438,6 +5582,11 @@
     "Continue? [y/N] ": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Continuing requested work automatically · %d of 3": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP.": {
@@ -6333,6 +6482,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Daemon %d runs %s (version %s), while this client runs %s (version %s)": {
+      "in": [
+        "internal/client/executable.go"
+      ]
+    },
     "Daemon %d runs this build (version %s).": {
       "in": [
         "internal/setup/doctor.go"
@@ -7119,6 +7273,11 @@
     "Earlier messages failed to load: %v": {
       "in": [
         "internal/chat/chat_active.go"
+      ]
+    },
+    "Earlier turns were compacted by the native harness.": {
+      "in": [
+        "internal/mjimport/import_adapter_transcript.go"
       ]
     },
     "Edit CPU, memory, and mounts for the next time the container is created.": {
@@ -8126,6 +8285,11 @@
     "History ID of a session to continue, whoever ran it: a Mjolnir session is resumed or restored, another tool's session is imported and then resumed": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "History before recovery unavailable. Earlier transcript, including events through %d, was not recovered; the agent's own conversation is intact.": {
+      "in": [
+        "internal/transcript/projection_live.go"
       ]
     },
     "History failed · Sync:": {
@@ -10521,6 +10685,11 @@
     "Not set": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Not shown because you were away: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "Nothing has been reported yet.": {
@@ -14086,6 +14255,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "Session not found": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "Session opening cancelled. Press Enter in Sessions to retry.": {
       "in": [
         "internal/cli/dashboard_run.go"
@@ -14393,6 +14567,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Shell · %s\n$ %s%s%s%s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "Show Priority": {
       "in": [
         "internal/tui/actions.go"
@@ -14633,12 +14812,6 @@
     },
     "Source is unavailable; Move will recover its saved data without starting its old harness.": {
       "in": [
-        "internal/tui/wizards_render.go"
-      ]
-    },
-    "Source:": {
-      "in": [
-        "internal/tui/dialogs_render.go",
         "internal/tui/wizards_render.go"
       ]
     },
@@ -16339,7 +16512,7 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
-    "This session moved out of its %s target and into %s. Its branch a detached head is now %s.": {
+    "This session moved out of its %s target and into %s. Its detached head is now branch %s.": {
       "in": [
         "internal/controller/controller_resume_session.go"
       ]
@@ -17239,6 +17412,11 @@
         "internal/cli/root.go"
       ]
     },
+    "Work interrupted: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "Work was interrupted": {
       "in": [
         "internal/tui/notify.go"
@@ -17923,6 +18101,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "an unknown file": {
+      "in": [
+        "internal/client/executable.go"
+      ]
+    },
     "another container launch with different sizing or a different target is already in progress; wait for it to finish and retry": {
       "in": [
         "internal/daemon/daemon_capacity.go"
@@ -18042,6 +18225,11 @@
     "background task is no longer running": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "bare targets have fixed host resources": {
+      "in": [
+        "internal/targets/targets_resources.go"
       ]
     },
     "billing: %s": {
@@ -18860,6 +19048,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "disabled": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
     "disabled, so sub-agents do not use it": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -18984,7 +19177,8 @@
     },
     "error: %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/client/daemon.go"
       ]
     },
     "error: %s (%s)": {
@@ -19196,6 +19390,12 @@
     "harness default": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "harness session started": {
+      "in": [
+        "internal/transcript/projection_observation.go",
+        "internal/transcript/transcript.go"
       ]
     },
     "history": {
@@ -19760,6 +19960,16 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "macOS only": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "macOS only (current platform: %s)": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "machine or target %s already exists": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -19907,12 +20117,12 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q.%s Pass --target with one of: %s": {
+    "mj new: there is no target named %q. Pass --target with one of: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).": {
+    "mj new: there is no target named %q. This instance has no targets (see `mj hosts`).": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -20769,6 +20979,11 @@
     "per-type sub-agent overrides require --subagents mjolnir or an omitted --subagents": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "permission auto-approved: %s (%s)": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "pinned": {
@@ -22055,6 +22270,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "starting": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
     "startup request queue is unavailable: channel closed": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -22079,6 +22299,11 @@
       "in": [
         "internal/cli/daemon_process_windows.go",
         "internal/cli/daemon_signal_unix.go"
+      ]
+    },
+    "stopped unexpectedly": {
+      "in": [
+        "internal/client/daemon.go"
       ]
     },
     "storage-preserving upgrades do not support this container's device, privilege, port, or namespace overrides; the existing container is unchanged": {
@@ -22469,6 +22694,11 @@
     "the daemon has pinned no worker": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "the daemon is a descendant of session %s's worker; stopping that session can stop the daemon. Restart the daemon from a terminal outside any session.": {
+      "in": [
+        "internal/core/daemon_ancestry.go"
       ]
     },
     "the daemon is shutting down": {
@@ -23416,7 +23646,9 @@
     "warning: %s": {
       "in": [
         "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/transcript/projection_observation.go",
+        "internal/transcript/transcript.go"
       ]
     },
     "warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.": {

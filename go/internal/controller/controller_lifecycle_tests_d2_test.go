@@ -662,7 +662,7 @@ func TestCheckpointReportRootsFollowTheEnvironmentBindingAfterOwnedChildRegistra
 		t.Fatal("the moved child has no report directory")
 	}
 	movedReport := *movedRecord.ReportDir
-	canonicalMoved, err := filepath.EvalSymlinks(movedProject)
+	canonicalMoved, err := core.EvalSymlinks(movedProject)
 	requireNoError(t, err)
 	if !core.PathStartsWith(movedReport, canonicalMoved) {
 		t.Fatalf("moved report %q does not start with %q", movedReport, canonicalMoved)

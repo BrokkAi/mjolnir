@@ -19,7 +19,7 @@ import (
 
 // PackageVersion is the workspace package version (Rust's
 // `CARGO_PKG_VERSION` for mj-core); it tracks the Rust workspace.
-const PackageVersion = "3.3.0"
+const PackageVersion = "3.4.0"
 
 // testRevision is the digest part of the identity a test binary reports: no
 // commit has it. Keep it equal to `TEST_REVISION` in `build.rs`, which stamps
@@ -243,6 +243,10 @@ type ExecutableContents struct {
 }
 
 func executableContentsRead(input *os.File, hash bool) (*ExecutableContents, error) {
+	return executableContentsReadCancelled(input, hash, nil)
+}
+
+func executableContentsReadCancelled(input *os.File, hash bool, cancelled func() bool) (*ExecutableContents, error) {
 	// Read each byte once for both the digest and build stamp. Only the
 	// stamp parser needs to see bytes from the previous chunk again.
 	overlap := len(prefix) + stampBytes
@@ -252,6 +256,9 @@ func executableContentsRead(input *os.File, hash bool) (*ExecutableContents, err
 	found := ""
 	var stampErr error
 	for {
+		if cancelled != nil && cancelled() {
+			return nil, ErrOperationCancelled
+		}
 		n, err := io.ReadFull(input, chunk)
 		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return nil, err
@@ -336,7 +343,7 @@ func executableContents(path string) (*ExecutableContents, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open worker executable %s: %w", path, err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	var contents *ExecutableContents
 	if executableMemoSupported {
 		contents, err = memoizedExecutableContents(path, input)
@@ -412,6 +419,39 @@ func VerifyWorkerBuild(path string) error {
 	return checkWorkerStamp(path, contents.stamp, contents.stampErr)
 }
 
+// VerifiedWorkerBuildDigest verifies the build stamp and returns the digest
+// from the same read, including on platforms without executable memoization.
+func VerifiedWorkerBuildDigest(path string) (string, error) {
+	contents, err := executableContents(path)
+	if err != nil {
+		return "", err
+	}
+	if err := checkWorkerStamp(path, contents.stamp, contents.stampErr); err != nil {
+		return "", err
+	}
+	if contents.digest == nil {
+		return "", errors.New("worker executable was read without its digest")
+	}
+	return *contents.digest, nil
+}
+
+// VerifiedWorkerBuildDigestCancelled verifies a local worker while observing cancellation.
+func VerifiedWorkerBuildDigestCancelled(path string, cancelled func() bool) (string, error) {
+	input, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open worker executable %s: %w", path, err)
+	}
+	defer input.Close() //nolint:errcheck // read-only handle
+	contents, err := executableContentsReadCancelled(input, true, cancelled)
+	if err != nil {
+		return "", fmt.Errorf("read worker executable %s: %w", path, err)
+	}
+	if err := checkWorkerStamp(path, contents.stamp, contents.stampErr); err != nil {
+		return "", err
+	}
+	return *contents.digest, nil
+}
+
 // VerifyUnpublishedWorkerBuild is VerifyWorkerBuild for a file that is about
 // to be published under another name, such as a download's temporary file:
 // one stamp-only scan, outside the memo, so one-off paths are never recorded
@@ -421,7 +461,7 @@ func VerifyUnpublishedWorkerBuild(path string) error {
 	if err != nil {
 		return fmt.Errorf("open worker executable %s: %w", path, err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	contents, err := executableContentsRead(input, false)
 	if err != nil {
 		return fmt.Errorf("read worker executable %s: %w", path, err)

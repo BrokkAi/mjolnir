@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -181,7 +180,7 @@ func (w *namedCodexWalk) walk(directory string, depth int, viaSymlink *string) e
 		rolloutID, hasRolloutID := codexRolloutIDFromPath(path)
 		namesSession := hasRolloutID && rolloutID == w.sessionID
 		maySession := !hasRolloutID || rolloutID == w.sessionID
-		if metadata.Mode()&fs.ModeSymlink != 0 {
+		if core.ModeIsLink(metadata.Mode()) {
 			if target, err := os.Stat(path); err == nil && target.IsDir() {
 				if depth < codexRolloutDepth {
 					via := viaSymlink
@@ -512,7 +511,7 @@ func collectCodexCandidatePaths(
 		if err != nil {
 			return importIOError(err)
 		}
-		if metadata.Mode()&fs.ModeSymlink != 0 {
+		if core.ModeIsLink(metadata.Mode()) {
 			continue
 		}
 		if metadata.IsDir() {
@@ -595,7 +594,7 @@ func codexSessionSummaryFor(path string) (codexSessionSummary, error) {
 	if err != nil {
 		return codexSessionSummary{}, fmt.Errorf("open Codex session %s: %w", path, importIOError(err))
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	var source io.Reader = file
 	if extension, ok := importPathExtension(path); ok && extension == "zst" {
 		decoder, err := zstd.NewReader(bufio.NewReader(file))
@@ -752,7 +751,7 @@ func codexEachRecord(path string, visit func(record any)) error {
 	if err != nil {
 		return importIOError(err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	lines := newImportLineReader(file)
 	for {
 		line, ok, err := lines.next()
