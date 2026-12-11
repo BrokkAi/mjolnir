@@ -398,6 +398,31 @@ it('refreshes once when the missing row arrives on a page that was in flight', a
   expect(pageReads).toBe(2);
 });
 
+it('does not refresh a new search because a 404 landed with the query change', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  const row = liveRow('s1', { lifecycle: 'suspended' });
+  const queries: string[] = [];
+  mockFetch({
+    '/api/v1/viewer/sessions': url => {
+      queries.push(new URL(String(url), 'http://viewer').searchParams.get('q') ?? '');
+      return jsonResponse({ sessions: [row], total: 1, has_more: false });
+    },
+  });
+  const { result, rerender } = renderHook(({ q }) => useViewerSessionsPage({ scope: 'search', q }), { initialProps: { q: 'a' } });
+  await waitFor(() => expect(result.current.rows).toHaveLength(1));
+  // The 404's store update (missing mark, list epochs) and the new query land in one render.
+  act(() => {
+    useSessionStore.setState(state => ({
+      missingSessions: { ...state.missingSessions, s1: true },
+      missingEpoch: state.missingEpoch + 1,
+      sessionRemovalEpoch: state.sessionRemovalEpoch + 1,
+    }));
+    rerender({ q: 'b' });
+  });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(queries.filter(q => q === 'b')).toHaveLength(1);
+});
+
 it('keeps the catalog row of a missing session while the stream still holds it', async () => {
   const row = liveRow('s1', { lifecycle: 'suspended' });
   useSessionStore.getState().applySnapshot(snapshot([row], { sequence: 1 }));

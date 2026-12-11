@@ -41,7 +41,9 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
             : query?.scope === 'children' && query.parent_id
               ? (state.childCatalogEpochs[query.parent_id] ?? 0)
               : 0;
-    return base + state.catalogResetEpoch;
+    // A session becoming confirmed missing (or found again) refreshes every list: the store may
+    // not know which list held it, and 404s are rare. It is the lists' only refresh trigger.
+    return base + state.catalogResetEpoch + state.missingEpoch;
   });
   const enabled = (options?.enabled ?? true) && query !== null;
   const limit = options?.limit ?? 50;
@@ -147,20 +149,11 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
     fetchPage(undefined, request, generation.current, true);
   }, [enabled, params, fetchPage]);
 
-  // One refresh per event. The pages are asked for again when the catalog changes, or when a row
-  // of this list becomes confirmed missing (it leaves at once; the store cannot tell which list
-  // held a session it had no row for). `covered` holds the missing sessions a refresh already
-  // asked for answers that exclude them: a refresh asked for on a catalog change covers every
-  // session missing by then, including one whose row turns up on a page that was in flight.
-  const covered = useRef(new Set<string>());
   useEffect(() => {
-    const scopeChanged = observedScopeEpoch.current !== scopeEpoch;
+    if (observedScopeEpoch.current === scopeEpoch) return;
     observedScopeEpoch.current = scopeEpoch;
-    for (const id of covered.current) if (!hidden.has(id)) covered.current.delete(id);
-    const fresh = scopeChanged ? [] : page.rows.filter(row => hidden.has(row.id) && !covered.current.has(row.id));
-    for (const id of scopeChanged ? hidden : fresh.map(row => row.id)) covered.current.add(id);
-    if (scopeChanged || fresh.length > 0) replay();
-  }, [scopeEpoch, page.rows, hidden, replay]);
+    replay();
+  }, [scopeEpoch, replay]);
 
   const loadMore = useCallback(() => {
     const request = controller.current;

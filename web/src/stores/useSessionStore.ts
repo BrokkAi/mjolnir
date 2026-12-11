@@ -89,6 +89,8 @@ interface SessionState {
   childCatalogEpoch: number;
   childCatalogEpochs: Record<string, number>;
   catalogResetEpoch: number;
+  /** Moves whenever a session becomes confirmed missing or stops being so; every list refreshes on it. */
+  missingEpoch: number;
   attentionRowIds: ReadonlySet<string>;
   elicitationRowIds: ReadonlySet<string>;
   attentionCount: number;
@@ -338,7 +340,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   decisionCards: [],
   decisionCardsCursor: null,
   sessionsById: {},
-  details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
+  details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), attentionCount: 0,
   interned: {},
   cursor: null,
@@ -422,7 +424,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCards: [],
       decisionCardsCursor: null,
       sessionsById: {},
-  details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
+  details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), attentionCount: 0,
       interned: {},
       cursor: null,
@@ -707,16 +709,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               putDetail(details, evicted, old, Boolean(state.sessionsById[evicted]));
             }
             details[id] = detail;
-            return { details, onDemandOrder, missingSessions: clearMissing(state.missingSessions, [id]) };
+            return { details, onDemandOrder, ...withoutMissing(state, [id]) };
           }
           if (!changed || held.detail === false) {
             const rows = { ...state.sessionsById, [id]: changed ? overlaySummary(row, held as SessionSummary) : row };
             if (changed) detail.stale = true; else delete detail.stale;
             details[id] = detail;
-            return { sessionsById: rows, details, missingSessions: clearMissing(state.missingSessions, [id]), ...derived(state, rows, [id], state.decisionCards, state.meta?.launch_failures) };
+            return { sessionsById: rows, details, ...withoutMissing(state, [id]), ...derived(state, rows, [id], state.decisionCards, state.meta?.launch_failures) };
           }
           details[id] = detail;
-          return { details, missingSessions: clearMissing(state.missingSessions, [id]) };
+          return { details, ...withoutMissing(state, [id]) };
         });
         if (!authoritative()) return;
         if (changed) scheduleDetailRetry(id); else cancelDetailRetry(id);
@@ -725,7 +727,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         if (!authoritative()) return;
         if (get().details[id]?.epoch !== epoch) { scheduleDetailRetry(id); return; }
         if (error instanceof ApiError && error.status === 404) {
-          set(state => ({ ...dropSessionDetail(state, id), missingSessions: { ...state.missingSessions, [id]: true } }));
+          set(state => ({
+            ...dropSessionDetail(state, id),
+            missingSessions: { ...state.missingSessions, [id]: true },
+            missingEpoch: state.missingEpoch + (state.missingSessions[id] ? 0 : 1),
+          }));
           throw error;
         }
         set(state => ({ details: { ...state.details, [id]: { ...state.details[id], error: describe(error) } } }));
@@ -863,6 +869,12 @@ function catalogEpochs(state: SessionState, membershipChanges: SessionRow[], sus
     childCatalogEpoch: state.childCatalogEpoch + (parents.size ? 1 : 0),
     childCatalogEpochs,
   };
+}
+
+/** `ids` no longer missing, moving `missingEpoch` when that changes anything so lists refresh. */
+function withoutMissing(state: SessionState, ids: string[]): Pick<SessionState, 'missingSessions' | 'missingEpoch'> {
+  const missingSessions = clearMissing(state.missingSessions, ids);
+  return { missingSessions, missingEpoch: state.missingEpoch + (missingSessions === state.missingSessions ? 0 : 1) };
 }
 
 function clearMissing(missing: Record<string, true>, ids: string[]): Record<string, true> {
