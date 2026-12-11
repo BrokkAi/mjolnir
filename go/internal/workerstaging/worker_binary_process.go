@@ -102,6 +102,9 @@ func stageControlWorker(caller core.CommandExecutor, locator *core.TargetsTarget
 // ProbeWorkerLiveness probes worker liveness, staging the control worker if
 // the root needs it.
 func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
+	if WindowsHost(locator) != nil {
+		return RunWindowsWorkerProbeOperation(executor, locator, workerRoot, "liveness")
+	}
 	command := WorkerLivenessCommand(locator, workerRoot).UnstagedCommand()
 	return RunControlCommand(executor, locator, sessionID, &command)
 }
@@ -341,13 +344,10 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 	}
 }
 
-// WorkerExitRecordCommand prints the worker's exit record, or JSON null
+// WorkerExitRecordCommand prints the POSIX worker's exit record, or JSON null
 // when it left none. Reads only, so it works on a target whose disk is
 // full.
 func WorkerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
-	if ssh := WindowsHost(locator); ssh != nil {
-		return targets.WindowsWorkerExitRecordCommand(ssh, workerRoot)
-	}
 	path := workerRoot + "/" + core.WorkerExitFile
 	missing := provePathAbsent(path, "null")
 	script := "path=" + core.PosixQuote(path) + "; " + findListedEntry + " " +
@@ -668,16 +668,20 @@ type WorkerProbe struct {
 	Exit *WorkerExitRecord `json:"exit"`
 	// Pids are the live worker processes for this root, the recorded one
 	// first.
-	Pids []uint32 `json:"pids"`
+	Pids        []uint32 `json:"pids"`
+	Holder      string   `json:"holder,omitempty"`
+	HolderError string   `json:"holder_error,omitempty"`
 }
 
 // UnmarshalJSON decodes as serde's derived Deserialize does: `pids` is
 // required, the records may be missing or null.
 func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 	var wire struct {
-		Startup *WorkerStartupRecord `json:"startup"`
-		Exit    *WorkerExitRecord    `json:"exit"`
-		Pids    *[]uint32            `json:"pids"`
+		Startup     *WorkerStartupRecord `json:"startup"`
+		Exit        *WorkerExitRecord    `json:"exit"`
+		Pids        *[]uint32            `json:"pids"`
+		Holder      string               `json:"holder"`
+		HolderError string               `json:"holder_error"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
@@ -685,7 +689,7 @@ func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 	if wire.Pids == nil {
 		return errors.New("missing field `pids`")
 	}
-	*p = WorkerProbe{Startup: wire.Startup, Exit: wire.Exit, Pids: *wire.Pids}
+	*p = WorkerProbe{Startup: wire.Startup, Exit: wire.Exit, Pids: *wire.Pids, Holder: wire.Holder, HolderError: wire.HolderError}
 	return nil
 }
 
@@ -814,7 +818,7 @@ func (p *WorkerProbe) ReachedSocket() bool {
 }
 
 func (p *WorkerProbe) Alive() bool {
-	return len(p.Pids) != 0
+	return p.Holder == "held" || p.Holder == "unknown" || len(p.Pids) != 0
 }
 
 // Step is the latest startup step; false when the worker recorded none.
@@ -829,7 +833,10 @@ func (p *WorkerProbe) Step() (string, bool) {
 // reason, or whether it is running and the step it last reached (Rust:
 // Display).
 func (p *WorkerProbe) String() string {
-	if p.Exit != nil {
+	if p.Holder == "unknown" {
+		return "the worker ownership is unknown: " + p.HolderError
+	}
+	if p.Exit != nil && !p.Alive() {
 		return "the worker exited: " + p.Exit.Reason
 	}
 	step, stepped := p.Step()
@@ -860,6 +867,17 @@ func (p *WorkerProbe) String() string {
 // targets.WorkerControlPlan and installs that worker first. A diagnosis that
 // only reports uses DiagnoseWorkerReadOnly.
 func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
+	if WindowsHost(locator) != nil {
+		source, err := WorkerBinaryFor(locator, executor)
+		if err != nil {
+			return nil, err
+		}
+		runner, err := NewWindowsStoreRunner(executor, locator, source)
+		if err != nil {
+			return nil, err
+		}
+		return ProbeWindowsWorker(runner, workerRoot)
+	}
 	plan, err := targets.NewWorkerControlPlan("probe worker state",
 		[]targets.ControlCommand{workerProbeCommand(locator, workerRoot)}, locator, sessionID)
 	if err != nil {
@@ -879,6 +897,29 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 // it never installs and never waits on the worker store. When nothing in
 // the root serves the probe, the diagnosis says so as its finding.
 func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (*WorkerProbe, error) {
+	if WindowsHost(locator) != nil {
+		platform, err := TargetPlatform(locator, executor)
+		if err != nil {
+			return nil, err
+		}
+		available, err := WorkerBinaryForArch(platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
+		if err != nil {
+			return nil, err
+		}
+		local, ok := available.(WorkerBinaryAvailabilityLocal)
+		if !ok {
+			return nil, errors.New("published Windows worker unavailable for read-only diagnosis")
+		}
+		source := local.Path
+		if err != nil {
+			return nil, err
+		}
+		output, err := RunWindowsStoreReadOnly(executor, locator, source, []string{"windows-probe", "--root", workerRoot, "--mode", "probe"})
+		if err != nil {
+			return nil, err
+		}
+		return parseWorkerProbe(&output)
+	}
 	command := workerProbeCommand(locator, workerRoot).UnstagedCommand()
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -894,9 +935,7 @@ func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.Targets
 }
 
 func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string) targets.ControlCommand {
-	if ssh := WindowsHost(locator); ssh != nil {
-		return targets.ControlCommandFromCommandSpec(targets.WindowsWorkerProbeCommand(ssh, workerRoot))
-	}
+
 	return workerProbeScript(workerRoot).IntoCommand(func(script string) core.CommandSpec {
 		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 			WithPurpose("probe worker state")
@@ -908,7 +947,42 @@ func parseWorkerProbe(output *core.CommandOutput) (*WorkerProbe, error) {
 	if err := json.Unmarshal(output.Stdout, &probe); err != nil {
 		return nil, fmt.Errorf("read the worker probe: %s: %w", strings.TrimSpace(lossyText(output.Stdout)), err)
 	}
+	if probe.Holder == "unknown" {
+		return &probe, &WorkerHolderUnknown{Probe: probe}
+	}
 	return &probe, nil
+}
+
+// WorkerHolderUnknown retains record evidence when ownership cannot be established.
+type WorkerHolderUnknown struct{ Probe WorkerProbe }
+
+func (e *WorkerHolderUnknown) Error() string {
+	return fmt.Sprintf("worker holder unknown: %s; startup=%v exit=%v", e.Probe.HolderError, e.Probe.Startup, e.Probe.Exit)
+}
+
+// ProbeWindowsWorker queries a reusable host-store runner.
+func ProbeWindowsWorker(runner *WindowsStoreRunner, root string) (*WorkerProbe, error) {
+	output, err := runner.Run([]string{"windows-probe", "--root", root, "--mode", "probe"})
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("worker probe failed: %s", output.Stderr)
+	}
+	probe, err := parseWorkerProbe(&output)
+	if err != nil {
+		return probe, err
+	}
+	if probe.Holder != "held" && probe.Holder != "free" {
+		return nil, fmt.Errorf("invalid worker holder state %q", probe.Holder)
+	}
+	if probe.Holder == "held" && len(probe.Pids) == 0 {
+		return nil, errors.New("held worker has no identified pid")
+	}
+	if probe.Holder == "free" && len(probe.Pids) != 0 {
+		return nil, errors.New("free worker has pids")
+	}
+	return probe, nil
 }
 
 // workerProbeScript is the shell half of ProbeWorker and
@@ -966,4 +1040,13 @@ func failureChain(err error) []string {
 		err = next
 	}
 	return causes
+}
+
+// RunWindowsWorkerProbeOperation runs a lock or record read from the daemon build.
+func RunWindowsWorkerProbeOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string) (core.CommandOutput, error) {
+	source, err := WorkerBinaryFor(locator, executor)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	return RunWindowsStore(executor, locator, source, []string{"windows-probe", "--root", root, "--mode", mode})
 }

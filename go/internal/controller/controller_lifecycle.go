@@ -2824,7 +2824,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		// harness could not open the session, is started again here.
 		// Anything else keeps its target and checkpoint untouched.
 		var failure *core.WorkerHarnessStartupFailure
-		if probe != nil && len(probe.Pids) == 0 && sessionruntime.WorkerConnectNeedsRestart(connectErr) && probe.Exit != nil {
+		if probe != nil && !probe.Alive() && probe.Holder != "unknown" && sessionruntime.WorkerConnectNeedsRestart(connectErr) && probe.Exit != nil {
 			failure = probe.Exit.HarnessFailedToOpen()
 		}
 		if failure == nil {

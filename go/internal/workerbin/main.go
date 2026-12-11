@@ -149,6 +149,8 @@ type workerCommandLiveness struct {
 
 // workerCommandHolder prints the pid of the worker holding a root's lock, or
 // nothing (hidden).
+type workerCommandWindowsProbe struct{ root, mode string }
+
 type workerCommandHolder struct {
 	root string
 }
@@ -459,6 +461,7 @@ func (workerCommandAuthorizedKeys) isWorkerCommand()         {}
 func (workerCommandExportMoveStream) isWorkerCommand()       {}
 func (workerCommandReceiveMoveStream) isWorkerCommand()      {}
 func (workerCommandLiveness) isWorkerCommand()               {}
+func (workerCommandWindowsProbe) isWorkerCommand()           {}
 func (workerCommandHolder) isWorkerCommand()                 {}
 func (workerCommandStop) isWorkerCommand()                   {}
 func (workerCommandQuiesce) isWorkerCommand()                {}
@@ -644,6 +647,16 @@ func Main() int {
 		return reportMainError(err)
 	}
 	args := parsed.command.(commandWorker)
+	if probe, ok := args.command.(workerCommandWindowsProbe); ok {
+		fmt.Fprintln(os.Stderr, "hel-run-start")
+		status := 0
+		if err := runWindowsProbe(probe); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			status = 1
+		}
+		fmt.Fprintf(os.Stderr, "hel-run-exit: %d\n", status)
+		return status
+	}
 	if inspect, ok := args.command.(workerCommandInspectRoot); ok {
 		return runInspectRoot(inspect)
 	}
@@ -838,7 +851,7 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwner) error {
 	args := parsed.(commandWorker)
 	switch command := args.command.(type) {
-	case workerCommandInspectRoot:
+	case workerCommandInspectRoot, workerCommandWindowsProbe:
 		panic("inspection is handled before runtime startup")
 	case workerCommandRun:
 		worker.LeadProcessGroup()

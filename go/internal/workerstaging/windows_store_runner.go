@@ -1,0 +1,113 @@
+package workerstaging
+
+import (
+	"bytes"
+	"fmt"
+	"strconv"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+var windowsStoreStart = []byte("hel-run-start\n")
+var windowsStoreExit = []byte("hel-run-exit: ")
+
+// runWindowsStoreOperation retries only commands which did not start. A
+// started command without a completion marker may have changed the target.
+func runWindowsStoreOperation(run func() (core.CommandOutput, error), ensure func() error) (core.CommandOutput, error) {
+	for attempt := 0; ; attempt++ {
+		output, err := run()
+		if err != nil {
+			return output, err
+		}
+		start := bytes.Index(output.Stderr, windowsStoreStart)
+		if start < 0 || (start > 0 && output.Stderr[start-1] != '\n') {
+			if attempt != 0 {
+				return output, fmt.Errorf("Windows worker did not start: %s", output.Stderr)
+			}
+			if err := ensure(); err != nil {
+				return output, fmt.Errorf("publish Windows worker: %w", err)
+			}
+			continue
+		}
+		stderr := append([]byte{}, output.Stderr[:start]...)
+		stderr = append(stderr, output.Stderr[start+len(windowsStoreStart):]...)
+		end := bytes.LastIndex(stderr, windowsStoreExit)
+		if end < 0 || (end > 0 && stderr[end-1] != '\n') || len(stderr) == 0 || stderr[len(stderr)-1] != '\n' {
+			output.Stderr = stderr
+			return output, fmt.Errorf("Windows worker started but did not report completion: %s", stderr)
+		}
+		status, err := strconv.Atoi(string(stderr[end+len(windowsStoreExit) : len(stderr)-1]))
+		if err != nil || status != output.Status {
+			output.Stderr = stderr
+			return output, fmt.Errorf("Windows worker reported an invalid exit status: %s", stderr[end:])
+		}
+		output.Stderr = stderr[:end]
+		return output, nil
+	}
+}
+
+// WindowsStoreRunner reuses a verified host-store executable. Commands emit
+// hel-run-start before work and hel-run-exit: <status> on completion. A complete
+// pair returns the program status and output, stripping both lines and preserving
+// stdout. A start without an exit is an error and is never retried. No start
+// permits one re-ensure and retry; read-only calls instead report unavailable.
+type WindowsStoreRunner struct {
+	executor   core.CommandExecutor
+	locator    *core.TargetsTargetLocator
+	source     string
+	executable string
+}
+
+// NewWindowsStoreRunner ensures the build once; later calls only ensure again
+// if the start marker proves the command did not begin.
+func NewWindowsStoreRunner(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (*WindowsStoreRunner, error) {
+	executable, err := EnsureWindowsWorkerPublished(executor, locator, source)
+	if err != nil {
+		return nil, err
+	}
+	return &WindowsStoreRunner{executor: executor, locator: locator, source: source, executable: executable}, nil
+}
+
+// RunWindowsStore executes a subcommand, ensuring the daemon's build first.
+func RunWindowsStore(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string, args []string) (core.CommandOutput, error) {
+	runner, err := NewWindowsStoreRunner(executor, locator, source)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	return runner.Run(args)
+}
+
+// RunWindowsStoreReadOnly invokes an already published build without ensuring
+// or waiting for the store. The source is local and is used only for its digest.
+func RunWindowsStoreReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string, args []string) (core.CommandOutput, error) {
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	runner := &WindowsStoreRunner{executor: executor, locator: locator, executable: windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe")}
+	return runner.run(args, false)
+}
+
+func (r *WindowsStoreRunner) Run(args []string) (core.CommandOutput, error) { return r.run(args, true) }
+func (r *WindowsStoreRunner) run(args []string, allowEnsure bool) (core.CommandOutput, error) {
+	ssh := WindowsHost(r.locator)
+	if ssh == nil {
+		return core.CommandOutput{}, fmt.Errorf("Windows host required")
+	}
+	run := func() (core.CommandOutput, error) {
+		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, r.executable, args)
+		return r.executor.Execute(&command)
+	}
+	ensure := func() error {
+		if !allowEnsure {
+			return fmt.Errorf("published Windows worker unavailable")
+		}
+		path, err := EnsureWindowsWorkerPublished(r.executor, r.locator, r.source)
+		if err == nil {
+			r.executable = path
+		}
+		return err
+	}
+	return runWindowsStoreOperation(run, ensure)
+}

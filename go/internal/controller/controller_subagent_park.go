@@ -861,13 +861,21 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			return observeErr
 		}
 	}
-	command := workerstaging.WorkerExitRecordCommand(backend, workerRoot)
 	exit, exitErr := func() (*workerstaging.WorkerExitRecord, error) {
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return nil, err
+		var output core.CommandOutput
+		var err error
+		if workerstaging.WindowsHost(backend) != nil {
+			output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, "exit")
+			if err == nil && output.Status != 0 {
+				err = fmt.Errorf("read Windows worker exit: %s", output.Stderr)
+			}
+		} else {
+			command := workerstaging.WorkerExitRecordCommand(backend, workerRoot)
+			output, err = executor.Execute(&command)
+			if err == nil {
+				output, err = core.CheckedCommandOutput(&command, output)
+			}
 		}
-		output, err = core.CheckedCommandOutput(&command, output)
 		if err != nil {
 			return nil, err
 		}

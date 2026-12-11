@@ -95,8 +95,41 @@ func TestWindowsOlderWorkerControl(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	output, err := exec.Command(current, "worker", "liveness", "--root", root).CombinedOutput()
-	if err != nil || strings.TrimSpace(string(output)) == "" {
+	if got := strings.TrimSpace(string(output)); err != nil || (got != "starting" && got != "alive") {
 		t.Fatalf("liveness: %s %v", output, err)
+	}
+	probe := func(path string) struct {
+		Holder string   `json:"holder"`
+		Pids   []uint32 `json:"pids"`
+		Error  string   `json:"holder_error"`
+	} {
+		t.Helper()
+		output, err := exec.Command(current, "worker", "windows-probe", "--root", path, "--mode", "probe").Output()
+		if err != nil {
+			t.Fatalf("probe: %v", err)
+		}
+		var result struct {
+			Holder string   `json:"holder"`
+			Pids   []uint32 `json:"pids"`
+			Error  string   `json:"holder_error"`
+		}
+		if err := json.Unmarshal(output, &result); err != nil {
+			t.Fatalf("probe %q: %v", output, err)
+		}
+		return result
+	}
+	observed := probe(root)
+	if observed.Holder != "held" || len(observed.Pids) != 1 || observed.Pids[0] != uint32(cmd.Process.Pid) {
+		t.Fatalf("old worker probe: %+v", observed)
+	}
+	// The running image is outside root. A missing or unloadable root executable
+	// cannot change the lock owner reported by the daemon build.
+	if err := os.WriteFile(filepath.Join(root, "hel.exe"), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	observed = probe(root)
+	if observed.Holder != "held" || len(observed.Pids) != 1 || observed.Pids[0] != uint32(cmd.Process.Pid) {
+		t.Fatalf("invalid root image probe: %+v", observed)
 	}
 	output, err = exec.Command(current, "worker", "stop", "--root", root).CombinedOutput()
 	if err != nil {
@@ -104,6 +137,36 @@ func TestWindowsOlderWorkerControl(t *testing.T) {
 	}
 	if err := cmd.Wait(); err == nil {
 		t.Fatal("old worker unexpectedly exited successfully")
+	}
+	observed = probe(root)
+	if observed.Holder != "free" || len(observed.Pids) != 0 {
+		t.Fatalf("stopped probe: %+v", observed)
+	}
+	// Exit-only mode must not parse a damaged startup record.
+	if err := os.WriteFile(filepath.Join(root, core.WorkerStartupFile), []byte("bad"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	exitData := []byte(`{"reason":"exit survives"}`)
+	if err := os.WriteFile(filepath.Join(root, core.WorkerExitFile), exitData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	exitOutput, err := exec.Command(current, "worker", "windows-probe", "--root", root, "--mode", "exit").Output()
+	if err != nil || strings.TrimSpace(string(exitOutput)) != string(exitData) {
+		t.Fatalf("exit-only: %q %v", exitOutput, err)
+	}
+	unknownRoot := filepath.Join(scratch, "unknown")
+	owner, err := WorkerRootOwnerAcquire(unknownRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	observed = probe(unknownRoot)
+	if observed.Holder != "unknown" || observed.Error == "" {
+		t.Fatalf("unidentified lock probe: %+v", observed)
+	}
+	heldOutput, heldErr := exec.Command(current, "worker", "windows-probe", "--root", unknownRoot, "--mode", "liveness").Output()
+	if heldErr != nil || strings.TrimSpace(string(heldOutput)) != "starting" {
+		t.Fatalf("unidentified holder liveness: %q %v", heldOutput, heldErr)
 	}
 	output, err = exec.Command(current, "worker", "holder", "--root", root).CombinedOutput()
 	if err != nil || strings.TrimSpace(string(output)) != "" {

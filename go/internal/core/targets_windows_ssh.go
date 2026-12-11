@@ -381,16 +381,16 @@ func SSHWindowsDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args [
 }
 
 // SSHWindowsOptionalDirectCommandInHome runs args only when its program exists.
-// A missing liveness worker prints dead; other missing controls succeed silently.
-func SSHWindowsOptionalDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args []string, missingDead bool) CommandSpec {
+// Missing liveness is unknown; other missing controls succeed silently.
+func SSHWindowsOptionalDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args []string, missingIsError bool) CommandSpec {
 	direct, err := WindowsDirectCommandLine(args)
 	var program string
 	if err == nil {
 		program, err = WindowsDirectCommandLine(args[:1])
 	}
 	absent := "exit /b 0"
-	if missingDead {
-		absent = "echo dead"
+	if missingIsError {
+		absent = "exit /b 1"
 	}
 	line := `cd /d "%USERPROFILE%" && if exist ` + program + " (" + direct + ") else (" + absent + ")"
 	if err == nil && utf8.RuneCountInString(line) > WindowsCmdMaxChars {
@@ -411,44 +411,6 @@ func SSHWindowsSystemTarCommandInHome(class SshTrafficClass, ssh *SshTarget, arg
 		err = fmt.Errorf("Windows command line exceeds cmd.exe's limit of %d", WindowsCmdMaxChars)
 	}
 	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
-}
-
-// SSHWindowsRecordCommandInHome reads one fixed worker record, or null.
-func SSHWindowsRecordCommandInHome(class SshTrafficClass, ssh *SshTarget, path string) CommandSpec {
-	record, err := windowsRecordFragment(path)
-	line := `cd /d "%USERPROFILE%" && ` + record
-	if err == nil && utf8.RuneCountInString(line) > WindowsCmdMaxChars {
-		err = fmt.Errorf("Windows command line exceeds cmd.exe's limit of %d", WindowsCmdMaxChars)
-	}
-	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
-}
-
-// SSHWindowsWorkerProbeCommandInHome reads fixed worker records and holder.
-func SSHWindowsWorkerProbeCommandInHome(class SshTrafficClass, ssh *SshTarget, root, startup, exit string) CommandSpec {
-	start, err := windowsRecordFragment(startup)
-	var end, program, holder string
-	if err == nil {
-		end, err = windowsRecordFragment(exit)
-	}
-	if err == nil {
-		program, err = WindowsDirectCommandLine([]string{root + `\hel.exe`})
-	}
-	if err == nil {
-		holder, err = WindowsDirectCommandLine([]string{root + `\hel.exe`, "worker", "holder", "--root", root})
-	}
-	line := `cd /d "%USERPROFILE%" && (echo {"startup": && (` + start + `) && echo ,"exit": && (` + end + `) && echo ,"pids":[ && (if exist ` + program + ` ((` + holder + ` 2>nul) || ver >nul) else (ver >nul)) && echo ]})`
-	if err == nil && utf8.RuneCountInString(line) > WindowsCmdMaxChars {
-		err = fmt.Errorf("Windows command line exceeds cmd.exe's limit of %d", WindowsCmdMaxChars)
-	}
-	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
-}
-
-func windowsRecordFragment(path string) (string, error) {
-	quoted, err := WindowsDirectCommandLine([]string{path})
-	if err != nil {
-		return "", err
-	}
-	return `if exist ` + quoted + ` (for %I in (` + quoted + `) do @if %~zI GTR 0 (type ` + quoted + `) else (echo null)) else (echo null)`, nil
 }
 
 // WindowsDirectCommandLineInHome is WindowsDirectCommandLine after a change

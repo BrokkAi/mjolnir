@@ -866,7 +866,11 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 	if err != nil {
 		return fail(err)
 	}
-	exitRecord := workerstaging.WorkerExitRecordCommand(&backend, workerRoot)
+	var exitRecord *core.CommandSpec
+	if workerstaging.WindowsHost(&backend) == nil {
+		command := workerstaging.WorkerExitRecordCommand(&backend, workerRoot)
+		exitRecord = &command
+	}
 	binaryRefresh, err := workerstaging.WorkerBinaryRefreshPlan(&backend, sessionID)
 	if err != nil {
 		return fail(err)
@@ -892,10 +896,17 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 		Target:        target,
 		Workspace:     workspace,
 		LivenessProbe: livenessProbe,
-		ExitRecord:    &exitRecord,
-		BinaryRefresh: binaryRefresh,
-		LaunchRefresh: &launchRefresh,
-		Restart:       restart,
+		ExitRecord:    exitRecord,
+		WindowsProbeLocator: func() *core.TargetsTargetLocator {
+			if workerstaging.WindowsHost(&backend) != nil {
+				return &backend
+			}
+			return nil
+		}(),
+		WindowsProbeRoot: workerRoot,
+		BinaryRefresh:    binaryRefresh,
+		LaunchRefresh:    &launchRefresh,
+		Restart:          restart,
 	}, nil
 }
 

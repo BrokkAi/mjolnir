@@ -597,6 +597,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var receiveMove workerCommandReceiveMoveStream
 	var liveness workerCommandLiveness
 	var holder workerCommandHolder
+	var windowsProbe workerCommandWindowsProbe
 	var stop workerCommandStop
 	var quiesce workerCommandQuiesce
 	var identityAlive workerCommandIdentityAlive
@@ -656,6 +657,12 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("liveness", "Print `alive`, `starting` or `dead` for the worker that owns a root, decided by the lock on its `worker.lock`", true,
 			func(flags *pflag.FlagSet) { path(flags, &liveness.root, "root", "") },
 			func() workerCommand { return liveness }),
+		leaf("windows-probe", "Read Windows worker records and ownership", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &windowsProbe.root, "root", "")
+				text(flags, &windowsProbe.mode, "mode", "")
+			},
+			func() workerCommand { return windowsProbe }),
 		leaf("holder", "Print the pid of the worker holding a root's lock, or nothing", true,
 			func(flags *pflag.FlagSet) { path(flags, &holder.root, "root", "") },
 			func() workerCommand { return holder }),

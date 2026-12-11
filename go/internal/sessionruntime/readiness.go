@@ -576,11 +576,12 @@ type startingWorkerProbe[Relay any] interface {
 // startingWorkerConnection is a startingWorkerProbe made of a connect function
 // and the target the worker runs on.
 type startingWorkerConnection[Relay any] struct {
-	connect    func(ctx context.Context, spec core.CommandSpec, sessionID string) (Relay, error)
-	spec       *core.CommandSpec
-	sessionID  string
-	locator    *core.TargetsTargetLocator
-	workerRoot string
+	connect       func(ctx context.Context, spec core.CommandSpec, sessionID string) (Relay, error)
+	spec          *core.CommandSpec
+	sessionID     string
+	locator       *core.TargetsTargetLocator
+	workerRoot    string
+	windowsRunner *workerstaging.WindowsStoreRunner
 }
 
 func (c *startingWorkerConnection[Relay]) connectAttempt(ctx context.Context) (Relay, error) {
@@ -594,7 +595,22 @@ func (c *startingWorkerConnection[Relay]) inspect(ctx context.Context, cancelled
 	// its own node routing and no lifecycle stage, so only the daemon's
 	// per-command log line is lost.
 	executor := core.NewCancellableProcessExecutor(cancelled)
-	probe, err := workerstaging.ProbeWorker(executor, c.locator, c.sessionID, c.workerRoot)
+	var probe *workerstaging.WorkerProbe
+	var err error
+	if workerstaging.WindowsHost(c.locator) != nil {
+		if c.windowsRunner == nil {
+			var source string
+			source, err = workerstaging.WorkerBinaryFor(c.locator, executor)
+			if err == nil {
+				c.windowsRunner, err = workerstaging.NewWindowsStoreRunner(executor, c.locator, source)
+			}
+		}
+		if err == nil {
+			probe, err = workerstaging.ProbeWindowsWorker(c.windowsRunner, c.workerRoot)
+		}
+	} else {
+		probe, err = workerstaging.ProbeWorker(executor, c.locator, c.sessionID, c.workerRoot)
+	}
 	if err != nil {
 		return workerstaging.WorkerProbe{}, err
 	}
@@ -650,7 +666,8 @@ func ConnectStartedWorkerWithTimeout(ctx context.Context, spec *core.CommandSpec
 // caller that wants to retry a failed start needs exactly this fact, and only
 // this wait knows it.
 type WorkerStartupFailure struct {
-	ReachedSocket bool
+	ReachedSocket    bool
+	OwnershipUnknown bool
 }
 
 func (f WorkerStartupFailure) Error() string {
@@ -682,7 +699,7 @@ type startupVerdict struct {
 func verdict(probe *workerstaging.WorkerProbe) startupVerdict {
 	// A worker that wrote its exit record, or whose process is gone, will never
 	// accept a connection, so report what it did instead of waiting it out.
-	if probe.Exit != nil {
+	if probe.Exit != nil && !probe.Alive() {
 		return startupVerdict{Hopeless: true, Reason: probe.String(), Refusal: probe.Exit.Refusal}
 	}
 	// The worker clears the previous startup record after claiming its root;
@@ -1097,7 +1114,7 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 	default:
 		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; it recorded no startup step", waited)
 	}
-	marker := WorkerStartupFailure{ReachedSocket: reachedSocket}
+	marker := WorkerStartupFailure{ReachedSocket: reachedSocket, OwnershipUnknown: probeError != nil || lastProbeBegan == nil || workerAlive}
 	if lastError != nil {
 		return none, fmt.Errorf("%w: %s: %w", marker, gaveUp, lastError)
 	}

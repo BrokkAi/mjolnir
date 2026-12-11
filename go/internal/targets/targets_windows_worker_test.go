@@ -179,24 +179,6 @@ func TestClosingAWindowsSessionStopsItsWorkerThenRemovesOnlyItsOwnDirectories(t 
 	}
 }
 
-func TestAWindowsHostReportsTheWorkerProbeDocumentTheReadinessWaitParses(t *testing.T) {
-	ssh := windowsLocator().SSH
-	probe := WindowsWorkerProbeCommand(ssh, `.local\share\hel\workers\it's`)
-	exit := WindowsWorkerExitRecordCommand(ssh, `.local\share\hel\workers\x`)
-	for _, command := range []core.CommandSpec{probe, exit} {
-		if err := command.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(remoteLine(&command), "type ") {
-			t.Fatal(remoteLine(&command))
-		}
-	}
-	if !strings.Contains(remoteLine(&probe), `"holder" "--root"`) {
-		t.Fatal(remoteLine(&probe))
-	}
-
-}
-
 // OpenSSH may start the shell outside the profile directory, so every direct
 // command with a profile-relative path changes into it first, and the
 // PowerShell scripts anchor the same directory.

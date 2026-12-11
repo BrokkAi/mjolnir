@@ -48,8 +48,9 @@ func InstallWindowsWorkerAt(executor core.CommandExecutor, locator *core.Targets
 }
 
 // EnsureWindowsWorkerPublished ensures source is verified in the host store
-// and returns its target path, without creating a session or a pin. The caller
-// must run it immediately. Runner subcommands write "hel-run-start" to stderr
+// and returns its target path, without creating a session or a pin. A runner
+// may reuse this path during a readiness wait, re-ensuring only when the start
+// marker is absent because collection may evict an unpinned entry. Runner subcommands write "hel-run-start" to stderr
 // before work and "hel-run-exit: <n>" at completion. Retry once only when the
 // start line is absent; a start without a trailer is an abnormal result and
 // must never be replayed. Strip both lines, preserving stdout and other stderr.

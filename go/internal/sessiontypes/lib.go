@@ -87,7 +87,9 @@ type WorkerRecoveryPlan struct {
 	// ExitRecord prints the dead worker's own exit record, read before a
 	// restart replaces it, so a worker that died of a full disk is not
 	// restarted onto the same full disk.
-	ExitRecord *core.CommandSpec
+	ExitRecord          *core.CommandSpec
+	WindowsProbeLocator *core.TargetsTargetLocator
+	WindowsProbeRoot    string
 	// BinaryRefresh refreshes a stale installed worker before restarting it.
 	// The digest is computed inside the recovery task so hashing a large
 	// binary never blocks a controller UI loop. Nil is Rust's None.

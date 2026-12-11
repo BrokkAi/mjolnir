@@ -76,7 +76,7 @@ type WorkerRecoveryOutcome struct {
 // failure ends recovery.
 func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (*core.WorkerHarnessStartupFailure, error) {
 	command := plan.ExitRecord
-	if command == nil {
+	if command == nil && plan.WindowsProbeLocator == nil {
 		return nil, nil
 	}
 	id := ""
@@ -89,9 +89,18 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	}
 	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
 	host := paths.Host
-	output, err := executor.Execute(command)
-	if err == nil {
-		output, err = core.CheckedCommandOutput(command, output)
+	var output core.CommandOutput
+	var err error
+	if plan.WindowsProbeLocator != nil {
+		output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit")
+		if err == nil && output.Status != 0 {
+			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
+		}
+	} else {
+		output, err = executor.Execute(command)
+		if err == nil {
+			output, err = core.CheckedCommandOutput(command, output)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the dead worker's exit record on %s: %w", host, err)
@@ -299,7 +308,17 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing}, nil
 	}
 	// The probe plan stages the current worker, then runs it.
-	outputs, err := plan.LivenessProbe.Execute(executor, workerstaging.ControlWorker{})
+	var outputs []core.CommandOutput
+	if plan.WindowsProbeLocator != nil {
+		var output core.CommandOutput
+		output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "liveness")
+		if err == nil && output.Status != 0 {
+			err = fmt.Errorf("Windows liveness failed: %s", output.Stderr)
+		}
+		outputs = []core.CommandOutput{output}
+	} else {
+		outputs, err = plan.LivenessProbe.Execute(executor, workerstaging.ControlWorker{})
+	}
 	if err != nil {
 		return WorkerRecoveryOutcome{}, fmt.Errorf("probe relay worker liveness: %w", err)
 	}

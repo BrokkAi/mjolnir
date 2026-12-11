@@ -6,8 +6,8 @@
 // Every command here is built by an explicit Windows builder of
 // `core`, never by the POSIX ones, which refuse a Windows host.
 // The worker binary is `<worker-root>\hel.exe`; the control, launch and
-// proxy subcommands are run directly, and anything that must look at files
-// runs in PowerShell.
+// proxy subcommands run directly. Session root cleanup remains temporarily
+// owned by the suspend/resume track.
 
 package targets
 
@@ -82,14 +82,6 @@ func WindowsWorkerProxyCommand(class core.SshTrafficClass, ssh *core.SshTarget, 
 	return WindowsWorkerCommand(class, ssh, workerRoot, []string{"proxy", "--root", workerRoot})
 }
 
-// WindowsWorkerProbeCommand reads the worker's startup record, exit record
-// and lock holder as the one JSON document the readiness probe parses (see
-// `WorkerProbeScript`): the records are inserted as the worker wrote them, and
-// `pids` holds the lock holder `hel.exe worker holder` reports, or nothing.
-func WindowsWorkerProbeCommand(ssh *core.SshTarget, workerRoot string) core.CommandSpec {
-	return core.SSHWindowsWorkerProbeCommandInHome(core.SshTrafficClassControl, ssh, core.TextForSSH(core.SshHostOsWindows, workerRoot), WindowsWorkerFile(workerRoot, core.WorkerStartupFile), WindowsWorkerFile(workerRoot, core.WorkerExitFile)).WithPurpose("probe worker state")
-}
-
 // WindowsCleanupCommand stops the worker and removes the directories a
 // session owns on a Windows host: its private workspace, worker root and
 // profile home. The user's attached repository is never among them.
@@ -133,10 +125,4 @@ func WindowsCleanupCommand(ssh *core.SshTarget, workerRoot string, directories [
 		purpose = "stop the Windows Mjolnir worker and remove exact Windows session state"
 	}
 	return core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, err).WithPurpose(purpose)
-}
-
-// WindowsWorkerExitRecordCommand reads the worker's exit record, or JSON
-// `null` when it left none. Reads only.
-func WindowsWorkerExitRecordCommand(ssh *core.SshTarget, workerRoot string) core.CommandSpec {
-	return core.SSHWindowsRecordCommandInHome(core.SshTrafficClassControl, ssh, WindowsWorkerFile(workerRoot, core.WorkerExitFile)).WithPurpose("read the Mjolnir worker's exit record")
 }

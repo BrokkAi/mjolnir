@@ -802,6 +802,10 @@ func TestStartupConnectNamesTheLastStepWhenLaterProbesFail(t *testing.T) {
 		if elapsed := time.Since(started); elapsed != workerStartupConnectCeiling {
 			t.Fatalf("a live sighting must be waited for up to the ceiling, took %v", elapsed)
 		}
+		var failure WorkerStartupFailure
+		if !errors.As(err, &failure) || !failure.OwnershipUnknown {
+			t.Fatalf("missing unknown ownership: %v", err)
+		}
 		reported := err.Error()
 		if !strings.Contains(reported, "durable-relay") {
 			t.Fatal(reported)
@@ -1605,4 +1609,11 @@ func TestReadinessQueueOnlyWakeDisablesChangeWaitAndBacksOff(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestReadinessDoesNotTreatExitAsDeadWhileWorkerHoldsRoot(t *testing.T) {
+	probe := workerstaging.WorkerProbe{Pids: []uint32{12}, Holder: "held", Exit: &workerstaging.WorkerExitRecord{Reason: "old exit"}}
+	if result := verdict(&probe); result.Hopeless {
+		t.Fatalf("live worker treated as dead: %+v", result)
+	}
 }
