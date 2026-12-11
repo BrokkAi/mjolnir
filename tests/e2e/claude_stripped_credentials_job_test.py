@@ -106,7 +106,11 @@ def main():
         kernel.GetCurrentProcess.restype = wintypes.HANDLE
         subprocess.Popen([sys.executable, __file__, "--fixture-leaf", sys.argv[2]])
         parent_id = f"{os.getpid()}:{process_creation_time(kernel.GetCurrentProcess())}"
-        Path(sys.argv[2]).write_text(parent_id + "\n")
+        # Publish by rename so the leaf never sees the file before the
+        # parent's record is complete.
+        staged = Path(sys.argv[2] + ".tmp")
+        staged.write_text(parent_id + "\n")
+        os.replace(staged, sys.argv[2])
         time.sleep(60)
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--fixture-leaf":
