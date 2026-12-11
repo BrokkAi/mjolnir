@@ -599,6 +599,12 @@ func pushSystem(mutation *core.MaterializedSessionMutation, event *core.RelayEve
 	pushSystemWithID(mutation, event, fmt.Sprintf("system:%d", event.Ordinal), text)
 }
 
+// pushSystemMessage records a line with its words: it says the same thing in
+// English for an older reader and the log, and each reader words it itself.
+func pushSystemMessage(mutation *core.MaterializedSessionMutation, event *core.RelayEvent, words l10n.Message) {
+	pushSystemWithWords(mutation, event, fmt.Sprintf("system:%d", event.Ordinal), words.English(), &words)
+}
+
 func pushSystemWithID(mutation *core.MaterializedSessionMutation, event *core.RelayEvent, stableID string, text string) {
 	pushSystemWithWords(mutation, event, stableID, text, nil)
 }
