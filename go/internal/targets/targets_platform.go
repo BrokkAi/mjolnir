@@ -5,6 +5,7 @@ package targets
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -108,12 +109,36 @@ func SSHPlatformProbe(ssh *core.SshTarget) core.CommandSpec {
 	return command.WithPurpose("detect target platform")
 }
 
+// PlatformProbe asks a target that is not this machine what it runs; a local
+// bare target answers with LocalPlatform.
 func PlatformProbe(locator *core.TargetsTargetLocator) core.CommandSpec {
 	if locator.Kind == core.TargetsTargetLocatorSshBare {
 		return SSHPlatformProbe(locator.SSH)
 	}
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"uname", "-sm"}).
 		WithPurpose("detect target platform")
+}
+
+// LocalPlatform is the platform of this machine, where a local bare session
+// runs: this build's GOOS and GOARCH, which need no `uname` (Windows has
+// none), and which name the native worker built beside `mj` for it.
+func LocalPlatform() (TargetPlatform, error) {
+	var os TargetOs
+	switch runtime.GOOS {
+	case "linux":
+		os = TargetOsLinux
+	case "darwin":
+		os = TargetOsDarwin
+	case "windows":
+		os = TargetOsWindows
+	default:
+		return TargetPlatform{}, fmt.Errorf("unsupported target operating system Some(%s)", core.RustDebugString(runtime.GOOS))
+	}
+	architecture, err := NormalizeArchitecture(runtime.GOARCH)
+	if err != nil {
+		return TargetPlatform{}, err
+	}
+	return TargetPlatform{Os: os, Architecture: architecture}, nil
 }
 
 // ProbeSSHPlatform probes a bare SSH host's platform as configured. When a
