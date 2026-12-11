@@ -80,10 +80,6 @@ const (
 	ortReleaseSessionOptions                        = 100
 	ortSessionEndProfiling                          = 110
 	ortGetExecutionProviderAPI                      = 195
-	ortSessionOptionsAppendExecutionProviderCUDAV2  = 204
-	ortCreateCUDAProviderOptions                    = 205
-	ortUpdateCUDAProviderOptions                    = 206
-	ortReleaseCUDAProviderOptions                   = 208
 	ortAddExternalInitializers                      = 210
 	ortSessionOptionsAppendExecutionProvider        = 216
 	ortRegisterExecutionProviderLibrary             = 301
@@ -324,7 +320,6 @@ func loadOrtEnvironment(path string) (*ortEnvironment, error) {
 // ORT's execution provider names, as session profiles report them.
 const (
 	ortWebGPUProvider   = "WebGpuExecutionProvider"
-	ortCUDAProvider     = "CUDAExecutionProvider"
 	ortDirectMLProvider = "DmlExecutionProvider"
 	ortCoreMLProvider   = "CoreMLExecutionProvider"
 	ortCPUProvider      = "CPUExecutionProvider"
@@ -434,18 +429,6 @@ func (b *ortSessionBuilder) register(provider ortExecutionProvider) error {
 	case ortCPUProvider:
 		// ort::ep::CPU::default() leaves the arena allocator off.
 		return api.call(ortDisableCPUMemArena, uintptr(b.options))
-	case ortCUDAProvider:
-		var cuda unsafe.Pointer
-		if err := api.call(ortCreateCUDAProviderOptions, uintptr(unsafe.Pointer(&cuda))); err != nil {
-			return err
-		}
-		defer api.callVoid(ortReleaseCUDAProviderOptions, uintptr(cuda))
-		keys, values, pinned := optionArrays(provider.options)
-		defer pinned.Unpin()
-		if err := api.call(ortUpdateCUDAProviderOptions, uintptr(cuda), keys, values, uintptr(len(provider.options))); err != nil {
-			return err
-		}
-		return api.call(ortSessionOptionsAppendExecutionProviderCUDAV2, uintptr(b.options), uintptr(cuda))
 	case ortDirectMLProvider:
 		name := cString("DML")
 		var dml unsafe.Pointer

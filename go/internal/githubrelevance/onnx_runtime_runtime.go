@@ -30,7 +30,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
@@ -203,9 +202,6 @@ func selectedRuntimeGPU() runtimeGPU {
 }
 func directmlSelected() bool { return selectedRuntimeGPU() == runtimeGPUDirectML }
 
-// Kept until the classifier removes its CUDA branch.
-func cudaSelected() bool { return false }
-
 // excludeWebGPU retires the provider without changing the loaded core.
 func excludeWebGPU() {
 	for {
@@ -244,20 +240,6 @@ func selectRuntime(useGPU bool, gpuDevice ...*uint32) (selection, error) {
 		selected.gpu = runtimeGPUDirectML
 	}
 	return selected, nil
-}
-
-// cudaDeviceName is the name a CUDA driver wrote into buffer: the text up to
-// its first NUL, trimmed; false when that is not valid UTF-8 or is empty.
-func cudaDeviceName(buffer []byte) (string, bool) {
-	end := slices.Index(buffer, 0)
-	if end < 0 {
-		end = len(buffer)
-	}
-	if !utf8.Valid(buffer[:end]) {
-		return "", false
-	}
-	name := strings.TrimSpace(string(buffer[:end]))
-	return name, name != ""
 }
 
 // prepareSelected chooses the native library once per process and returns
@@ -531,6 +513,10 @@ var runtimeEnvironment struct {
 // environment loads the ORT library at path. Only called after every native
 // payload and its notices have been verified.
 func environment(path string) (*ortEnvironment, error) {
+	return environmentWithContext(context.Background(), path, http.DefaultClient)
+}
+
+func environmentWithContext(ctx context.Context, path string, client *http.Client) (*ortEnvironment, error) {
 	if err := checkWindowsRuntime(); err != nil {
 		return nil, err
 	}
@@ -549,7 +535,7 @@ func environment(path string) (*ortEnvironment, error) {
 		fallbackToCPU(selected)
 		cpu := runtimeSelection.Load()
 		root := filepath.Dir(filepath.Dir(path))
-		path, err = preparePlatform(context.Background(), root, cpu.target, pinnedRuntimeManifest().Platforms[cpu.target], http.DefaultClient)
+		path, err = preparePlatform(ctx, root, cpu.target, pinnedRuntimeManifest().Platforms[cpu.target], client)
 		if err == nil {
 			loaded, err = loadOrtEnvironment(path)
 		}

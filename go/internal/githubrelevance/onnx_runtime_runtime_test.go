@@ -20,31 +20,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-func TestDiscoverGpuNamesAndOrdinals(t *testing.T) {
-	if name, ok := cudaDeviceName([]byte("  GPU name  \x00ignored")); !ok || name != "GPU name" {
-		t.Fatalf("name = %q, %v", name, ok)
-	}
-	for _, none := range []string{"   \x00", "\xff\x00", ""} {
-		if name, ok := cudaDeviceName([]byte(none)); ok {
-			t.Fatalf("%q named %q", none, name)
-		}
-	}
-}
-
-func TestDiscoverGPUDevicesLive(t *testing.T) {
-	if os.Getenv("MJ_TEST_CUDA") != "1" {
-		t.Skip("set MJ_TEST_CUDA=1 to probe host CUDA devices")
-	}
-	for ordinal, device := range discoverGPUDevices() {
-		if int(device.Index) != ordinal {
-			t.Fatalf("device %d has index %d", ordinal, device.Index)
-		}
-		if strings.TrimSpace(device.Name) == "" {
-			t.Fatalf("device %d has no name", ordinal)
-		}
-	}
-}
-
 func TestNativeArchivesPublishOnlyVerifiedLibrariesAndNotices(t *testing.T) {
 	skipUnlessIgnoredTestsRequested(t, "downloads the official pinned native archives for all supported platforms")
 	targets.InstallRustlsCryptoProvider()
