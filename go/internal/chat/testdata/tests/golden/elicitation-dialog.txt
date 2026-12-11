@@ -232,7 +232,26 @@ click Other, write Valkey: Ok({"question_0_custom": String("Valkey")})
 recorded form: second click lands on "✎ Other"; Ok({"question_0": String("Memcached")}), answered=false, now on question 1, response=None
 with Dragonfly after Memcached: second click lands on "3  Dragonfly"; Ok({"question_0": String("Dragonfly")}), answered=false, now on question 1, response=None
 
-=== Claude double-click by option and the Other label keep the answer (100x20) ===
+=== multi-select repeated click needs Enter (100x14) ===
+╭ × Question 1/1 · 0 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Question                                                                               │
+│Question 1                                                                                        │
+│Prompt 1                                                                                          │
+│                                                                                                  │
+│Input requested                                                                                   │
+│☒ 1  Alpha                                                                                        │
+│☐ 2  Beta                                                                                         │
+│☐ 3  Other                                                                                        │
+│                                                                                                  │
+│                                                                                                  │
+│  Confirm     Decline     Cancel                                                                  │
+│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+first click: None
+second click: None
+Enter: Some(Accept { content: {"question_0": StringArray(["alpha"])} })
+
+=== Claude repeated click and the Other label keep the answer (100x20) ===
 ╭ × Question 1/2 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
 │ QUESTION  Question                                                                               │
 │Cache                                                                                             │
@@ -253,7 +272,7 @@ with Dragonfly after Memcached: second click lands on "3  Dragonfly"; Ok({"quest
 │  Next     Previous     Decline     Cancel                                                        │
 │Option 2 chosen — Enter or Next continues. · Alt+←/→ steps                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-double-click on Memcached with a one-cell drift: answered=true, now on question 2
+repeated click on Memcached with a one-cell drift: answered=false, now on question 1
 back to question 1, click Other: Ok({"question_0": String("Memcached")}), answered=true
 
 === Claude Enter does not pick the cursor option (100x20) ===
@@ -539,8 +558,8 @@ Down then Enter: None
 Wheel over the options then Enter: None
 Click No then Enter: Some(Accept { content: {"choice": String("reject")} })
 Enter with nothing picked, then Alt+1: error="none"
-Double-click Yes: Some(Accept { content: {"choice": String("allow-once")} })
-Short prompt: click Yes, then Confirm beside it within the double-click interval: None; Confirm after it: Some(Accept { content: {"choice": String("allow-once")} })
+Repeated click Yes: None; Enter: Some(Accept { content: {"choice": String("allow-once")} })
+Short prompt: click Yes, then nearby Confirm twice: None, None; Confirm after interval: Some(Accept { content: {"choice": String("allow-once")} })
 Click Yes, then press on No and release on Yes: None, value=Single(Some(0))
 Space, Down, Enter: Some(Accept { content: {"choice": String("allow-once")} })
 

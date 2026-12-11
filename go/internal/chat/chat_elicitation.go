@@ -637,11 +637,8 @@ type elicitationView struct {
 	// focusScroll is the wrapped rows to skip in the form body when a long
 	// option list is taller than the space left above the answer controls.
 	focusScroll int
-	// lastOptionClick is the last click on an option of a page that picks on
-	// purpose. A second completed click on the same option within the
-	// interval is a double-click, wherever the first click's reflow has
-	// moved that option; a click that reflow put on another option is a
-	// click of its own.
+	// lastOptionClick coalesces repeat clicks and protects actions that move
+	// under the pointer when a choice reflows.
 	lastOptionClick *optionClick
 }
 
@@ -998,7 +995,7 @@ func (d *elicitationDialog) handleKeyInView(key tea.KeyMsg) *core.ElicitationRes
 				if selectable && (choice < count || choice == count && display.custom != nil && display.customOption == nil && !display.alongside) {
 					d.focusControl(d.currentQuestion)
 					d.optionCursors[display.field] = choice
-					d.pickOption(display, choice, false)
+					d.pickOption(display, choice)
 				}
 				if selectable {
 					return nil
@@ -1036,7 +1033,7 @@ func (d *elicitationDialog) handleKeyInView(key tea.KeyMsg) *core.ElicitationRes
 				alternative := display.customOption == nil && cursor == count && !d.activeCustomFields.contains(*display.custom)
 				if detail || alternative {
 					d.view.form.CancelPointer()
-					d.pickOption(display, cursor, false)
+					d.pickOption(display, cursor)
 					return nil
 				}
 			}
@@ -1136,8 +1133,8 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 	if wheel {
 		d.view.lastOptionClick = nil
 	}
-	// Only a completed second click on the same option confirms it. The
-	// first click can reflow the list, moving another option under the cell.
+	// Choice-list mouse activations are picks, never submissions. Coalesce
+	// repeated clicks and absorb a nearby action exposed by option reflow.
 	clickedIndex, clickedRow, clicked := 0, 0, false
 	if click {
 		switch interaction := result.Action.(type) {
@@ -1153,47 +1150,49 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 			}
 		}
 	}
+	option := false
+	if clicked && clickedIndex < len(d.displayFields) {
+		display := d.displayFields[clickedIndex]
+		count, selectable := selectOptionCount(&d.req.Fields[display.field])
+		option = selectable && clickedRow < count
+	}
 	if click && d.view.lastOptionClick != nil {
-		first := *d.view.lastOptionClick
-		d.view.lastOptionClick = nil
+		first := d.view.lastOptionClick
 		if now.Sub(first.at) <= DoubleClickInterval {
-			if clicked && clickedIndex == first.field && clickedRow == first.option {
-				return d.doubleClickOption(first.field, first.option)
+			if option && clickedIndex == first.field && clickedRow == first.option {
+				first.at = now
+				return nil
 			}
-			// The second click of a double-click lands where the first did
-			// (give or take a cell of drift), on whatever the first click's
-			// reflow moved there. Another option is picked as a click of its
-			// own; nothing else acts, so an action moved under the pointer
-			// (Confirm, Decline, Cancel) is never activated by it. A click
-			// elsewhere, or after the interval, acts.
-			if !clicked && max(event.X-first.column, first.column-event.X) <= 1 && max(event.Y-first.row, first.row-event.Y) <= 1 {
+			if action, ok := result.Action.(InteractionActivate[elicitationControl]); ok && action.ID.kind != elicitationControlKindField &&
+				max(event.X-first.column, first.column-event.X) <= 1 && max(event.Y-first.row, first.row-event.Y) <= 1 {
+				first.at = now
 				return nil
 			}
 		}
+		d.view.lastOptionClick = nil
 	}
 	if result.Action != nil {
 		interaction := result.Action
-		if clicked && clickedIndex < len(d.displayFields) && d.picksOnPurpose(d.displayFields[clickedIndex]) {
-			return d.clickOptionOnPurpose(clickedIndex, clickedRow, event, now)
-		}
-		// A click on a multi-select option toggles it, as Space does.
-		toggle := false
-		toggleField := 0
-		if selectInteraction, ok := interaction.(InteractionSelect[elicitationControl]); ok && click &&
-			selectInteraction.ID.kind == elicitationControlKindField && selectInteraction.ID.field < len(d.displayFields) {
-			_, toggle = d.values[d.displayFields[selectInteraction.ID.field].field].(*fieldValueMulti)
-			toggleField = selectInteraction.ID.field
-		}
-		response := d.applyInteraction(interaction)
-		if toggle {
-			display := d.displayFields[toggleField]
-			cursor := d.optionCursors[display.field]
-			count, _ := selectOptionCount(&d.req.Fields[display.field])
-			if cursor < count || display.custom != nil && !display.alongside && !d.activeCustomFields.contains(*display.custom) {
-				d.pickOption(display, cursor, false)
+		if clicked && clickedIndex < len(d.displayFields) {
+			display := d.displayFields[clickedIndex]
+			if _, selectable := selectOptionCount(&d.req.Fields[display.field]); selectable {
+				if d.picksOnPurpose(display) {
+					return d.clickOptionOnPurpose(clickedIndex, clickedRow, event, now)
+				}
+				if _, multi := d.values[display.field].(*fieldValueMulti); multi {
+					d.focusControl(clickedIndex)
+					d.selectOption(clickedRow)
+					if option {
+						d.pickOption(display, clickedRow)
+						d.view.lastOptionClick = &optionClick{field: clickedIndex, option: clickedRow, column: event.X, row: event.Y, at: now}
+					} else if display.custom != nil && !display.alongside && !d.activeCustomFields.contains(*display.custom) {
+						d.pickOption(display, clickedRow)
+					}
+					return nil
+				}
 			}
 		}
-		return response
+		return d.applyInteraction(interaction)
 	}
 	if result.Consumed {
 		return nil
@@ -1269,7 +1268,6 @@ func (d *elicitationDialog) resetComponentGeometry() {
 		}
 		view.form.ResetGeometry()
 		view.renderedArea = nil
-		view.lastOptionClick = nil
 	}
 }
 
@@ -1568,7 +1566,7 @@ func (d *elicitationDialog) scrollMessage(delta int) {
 
 // clickOptionOnPurpose is a single click on row of a page that picks on
 // purpose, the list's own activation included. On an option it toggles the
-// option as Space does and records the click for double-click detection.
+// option as Space does and records the click for repeat-click detection.
 // On the text row it starts writing.
 func (d *elicitationDialog) clickOptionOnPurpose(index, row int, mouse tea.Mouse, now time.Time) *core.ElicitationResponse {
 	d.focusControl(index)
@@ -1582,23 +1580,12 @@ func (d *elicitationDialog) clickOptionOnPurpose(index, row int, mouse tea.Mouse
 		if display.custom != nil && (display.alongside || d.activeCustomFields.contains(*display.custom)) {
 			return nil
 		}
-		d.pickOption(display, row, false)
+		d.pickOption(display, row)
 		return nil
 	}
-	d.pickOption(display, row, false)
+	d.pickOption(display, row)
 	d.view.lastOptionClick = &optionClick{field: index, option: row, column: mouse.X, row: mouse.Y, at: now}
 	return nil
-}
-
-// doubleClickOption is a double-click on option of display field index: it
-// ends picked and the question is answered, as a double-click does on any
-// other list.
-func (d *elicitationDialog) doubleClickOption(index, option int) *core.ElicitationResponse {
-	d.focusControl(index)
-	display := d.displayFields[index]
-	d.optionCursors[display.field] = option
-	d.pickOption(display, option, true)
-	return d.answerAndNext()
 }
 
 // picksOnPurpose reports whether display is a single-select where a pick is
@@ -1620,10 +1607,10 @@ func (d *elicitationDialog) toggleCurrent() {
 		return
 	}
 	display := d.displayFields[index]
-	d.pickOption(display, d.optionCursors[display.field], false)
+	d.pickOption(display, d.optionCursors[display.field])
 }
 
-func (d *elicitationDialog) pickOption(display displayField, cursor int, ensure bool) {
+func (d *elicitationDialog) pickOption(display displayField, cursor int) {
 	before := cloneFieldValues([]fieldValue{d.values[display.field]})
 	customActive := func() bool {
 		return display.custom != nil && !display.alongside && d.activeCustomFields.contains(*display.custom)
@@ -1648,9 +1635,7 @@ func (d *elicitationDialog) pickOption(display displayField, cursor int, ensure 
 			return
 		}
 		if value.Selected != nil && *value.Selected == cursor {
-			if !ensure {
-				value.Selected = nil
-			}
+			value.Selected = nil
 		} else {
 			value.Selected = &cursor
 		}

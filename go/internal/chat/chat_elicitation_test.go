@@ -737,10 +737,20 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			double.currentQuestion+1, elOptionResponseDebug(response)))
 	}
 	elAppendGoldenState(&output, "Claude second click after reflow picks its current target", elRenderedInPane(double, 100, 20), steps)
+	multiClick := newElicitationDialog(elPairedRequest(1, true))
+	multiColumn, multiRow := elLabelCell(t, multiClick, "Alpha")
+	multiAt := start.Add(DoubleClickInterval * 10)
+	firstMulti := elClickCellAt(multiClick, multiColumn, multiRow, multiAt)
+	multiClick.resetComponentGeometry()
+	elRenderedInPane(multiClick, 110, 22)
+	secondMulti := elClickCellAt(multiClick, multiColumn, multiRow, multiAt.Add(DoubleClickInterval/2))
+	multiAnswer := elKey(multiClick, tea.KeyEnter, 0)
+	elAppendGoldenState(&output, "multi-select repeated click needs Enter", elRenderedInPane(multiClick, 100, 14), []string{
+		"first click: " + elOptionResponseDebug(firstMulti), "second click: " + elOptionResponseDebug(secondMulti), "Enter: " + elOptionResponseDebug(multiAnswer),
+	})
 
-	// The same option clicked twice is a double-click even when the pointer
-	// drifts a cell between the clicks, and focusing a confirmed answer's
-	// accompanying text keeps it confirmed.
+	// Repeated clicks with one-cell drift count once. An explicit Enter
+	// confirms, and focusing its accompanying text keeps it confirmed.
 	drift := newElicitationDialog(claude.req)
 	driftAt := start.Add(DoubleClickInterval * 5)
 	column, row := elLabelCell(t, drift, "Memcached")
@@ -751,13 +761,14 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	revisitAt := start.Add(DoubleClickInterval * 7)
 	elClickQuestionButtonAt(t, revisit, "Memcached", revisitAt)
 	elClickQuestionButtonAt(t, revisit, "Memcached", revisitAt.Add(DoubleClickInterval/2))
+	elKey(revisit, tea.KeyEnter, 0)
 	elKey(revisit, tea.KeyLeft, tea.ModAlt)
 	elClickQuestionButtonAt(t, revisit, "Other", revisitAt.Add(DoubleClickInterval*3))
-	if !drift.confirmed.contains(0) || !revisit.confirmed.contains(0) {
+	if drift.confirmed.contains(0) || !revisit.confirmed.contains(0) {
 		t.Fatalf("drifted double-click answered=%t, confirmed answer after clicking Other=%t", drift.confirmed.contains(0), revisit.confirmed.contains(0))
 	}
-	elAppendGoldenState(&output, "Claude double-click by option and the Other label keep the answer", elRenderedInPane(revisit, 100, 20), []string{
-		fmt.Sprintf("double-click on Memcached with a one-cell drift: answered=%t, now on question %d", drift.confirmed.contains(0), drift.currentQuestion+1),
+	elAppendGoldenState(&output, "Claude repeated click and the Other label keep the answer", elRenderedInPane(revisit, 100, 20), []string{
+		fmt.Sprintf("repeated click on Memcached with a one-cell drift: answered=%t, now on question %d", drift.confirmed.contains(0), drift.currentQuestion+1),
 		fmt.Sprintf("back to question 1, click Other: %s, answered=%t", pageAnswer(revisit), revisit.confirmed.contains(0)),
 	})
 
@@ -1027,6 +1038,10 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			elClickCellAt(doubled, doubleColumn, doubleRow, start)
 			elRendered(doubled)
 			doubledSubmit := elClickCellAt(doubled, doubleColumn, doubleRow, start.Add(100*time.Millisecond))
+			if doubledSubmit != nil {
+				t.Fatal("repeated click submitted permission")
+			}
+			doubledEnter := elKey(doubled, tea.KeyEnter, 0)
 			dragged := newElicitationDialog(request)
 			yesColumn, yesRow := elLabelCell(t, dragged, "Yes")
 			noColumn, noRow := elLabelCell(t, dragged, "No")
@@ -1057,8 +1072,13 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			if actionRow-optionRow > 1 || optionRow-actionRow > 1 {
 				t.Fatalf("Confirm on row %d is not beside the option row %d", actionRow, optionRow)
 			}
+			quick.resetComponentGeometry()
+			quickFind("Confirm")
 			quickSubmit := elClickCellAt(quick, actionColumn, actionRow, start.Add(DoubleClickInterval/2))
-			lateSubmit := elClickCellAt(quick, actionColumn, actionRow, start.Add(DoubleClickInterval*2))
+			quick.resetComponentGeometry()
+			quickFind("Confirm")
+			burstSubmit := elClickCellAt(quick, actionColumn, actionRow, start.Add(DoubleClickInterval))
+			lateSubmit := elClickCellAt(quick, actionColumn, actionRow, start.Add(DoubleClickInterval*3))
 			shortcut := newElicitationDialog(request)
 			elKey(shortcut, tea.KeyEnter, 0)
 			elKey(shortcut, '1', tea.ModAlt)
@@ -1078,8 +1098,8 @@ func TestGoldenElicitationDialog(t *testing.T) {
 				"Wheel over the options then Enter: " + elOptionResponseDebug(wheeledSubmit),
 				"Click No then Enter: " + elOptionResponseDebug(clickedSubmit),
 				"Enter with nothing picked, then Alt+1: error=" + core.RustDebugString(shortcutError),
-				"Double-click Yes: " + elOptionResponseDebug(doubledSubmit),
-				"Short prompt: click Yes, then Confirm beside it within the double-click interval: " + elOptionResponseDebug(quickSubmit) + "; Confirm after it: " + elOptionResponseDebug(lateSubmit),
+				"Repeated click Yes: " + elOptionResponseDebug(doubledSubmit) + "; Enter: " + elOptionResponseDebug(doubledEnter),
+				"Short prompt: click Yes, then nearby Confirm twice: " + elOptionResponseDebug(quickSubmit) + ", " + elOptionResponseDebug(burstSubmit) + "; Confirm after interval: " + elOptionResponseDebug(lateSubmit),
 				"Click Yes, then press on No and release on Yes: " + elOptionResponseDebug(draggedSubmit) + ", value=" + elFieldValueDebug(dragged.values[0]),
 				"Space, Down, Enter: " + elOptionResponseDebug(keptSubmit),
 			}

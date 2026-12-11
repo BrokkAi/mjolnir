@@ -83,6 +83,9 @@ Concretely, a user sees:
 - Decision: Terminal permission prompts pick on purpose, through the existing `picksOnPurpose` rule: ↑/↓, Home/End and the wheel move only the cursor, Space or a click picks, Enter confirms. The mouse keeps working: a click picks, a double-click picks and confirms, the wheel moves through the options.
   Rationale: Round 18 found the wheel (and the arrows) picking a permission, so Enter could approve an option the user only scrolled past ("don't ask again" in the test). The old preselected Allow had masked it. The short-pane layout limit found in the same round is #2029.
   Date/Author: 2026-12-11 / User decision (`dec_3bca636cd95da39d6e3f5d8009f19572`, "but i want mouse to keep working").
+- Decision: Terminal prompts have no double-click confirmation. A click picks (repeat clicks on the same option within the double-click interval count once), and only Enter or an activation of Confirm/Next sends; the shared choice list's mouse activation is consumed as a pick. A quick second click near the first that lands on an action button reflowed under the pointer is absorbed.
+  Rationale: Double-click-to-confirm drew review findings in Milestone 2 rounds 3, 5, 8 and 12, each a way to confirm or approve something the user did not choose (reflow, drift, a reflowed Confirm, clear-then-re-pick on one row). The mouse still picks and confirms with a click on Confirm.
+  Date/Author: 2026-12-11 / User decision (`dec_8abc0411ce86bee8d210bdf610dc6907`, `drop_double_click`).
 
 ## Outcomes & Retrospective
 
@@ -210,7 +213,7 @@ To be updated at the completion of each milestone and at task completion.
        - On `multi_select`: toggles option `digit-1`!
      - `↑/↓` moves `optionCursors` without changing `Selected` (deliberate pick everywhere, removing the inconsistent auto-pick on cursor movement). Today `picksOnPurpose` covers permissions and choices beside their own text field; extend it to every single-select.
      - `Space` or single left click on a `single_select` option selects/toggles that option (and never auto-submits!).
-     - Keep double-click as pick-and-confirm (superseded 2026-12-11: the user asked that the mouse keep working; 5c1949193 already requires the second click to be a completed click on the option).
+     - No double-click confirmation (decided 2026-12-11, superseding the earlier keep-double-click note): a click picks, Enter or a click on Confirm sends; a double-click on an option is one pick, and a quick nearby second click never activates a button reflowed under the pointer.
      - (Done, 3bf38929c) Enter never picks: a required single-select with nothing chosen reports that it is required; an optional one is omitted.
      - `Esc`: on `confirmingUnanswered`, goes back; otherwise cancels (`ElicitationResponseCancel`), preserving existing modal dismiss semantics.
 
