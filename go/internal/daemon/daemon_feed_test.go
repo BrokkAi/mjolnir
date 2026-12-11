@@ -2071,4 +2071,34 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 	}
 	cancelLow()
 	waitForGateQueues(0, 0)
+
+	// Capturing the shared SessionTail stays isolated when a newer snapshot is
+	// published through GetMut copy-on-write before deferred materialization.
+	v1 := core.MaterializedSessionEmpty(id)
+	v1.AppliedEventOrdinal = 1
+	v1.AppliedEventDigest = "d1"
+	v1.Transcript = []*core.TranscriptItem{{StableID: "item-1", Position: 1}}
+	v2 := core.MaterializedSessionEmpty(id)
+	v2.AppliedEventOrdinal = 2
+	v2.AppliedEventDigest = "d2"
+	v2.Transcript = []*core.TranscriptItem{
+		{StableID: "item-1", Position: 1},
+		{StableID: "item-2", Position: 2},
+	}
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&v1, &core.ProjectionWindow{}, 20)
+	})
+	captured := state.captureBrowserProjection(id)
+	if !captured.found || captured.key != (conversationProjectionKey{ordinal: 1, digest: "d1"}) {
+		t.Fatalf("captured = %+v, want ordinal 1 digest d1", captured)
+	}
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.GetMut(id).Publish(&v2, &core.ProjectionWindow{}, 20)
+	})
+	materialized := captured.tail.Materialized()
+	if materialized.AppliedEventOrdinal != 1 || materialized.AppliedEventDigest != "d1" ||
+		len(materialized.Transcript) != 1 || materialized.Transcript[0].StableID != "item-1" {
+		t.Fatalf("materialized captured tail mutated: ordinal=%d digest=%q len=%d",
+			materialized.AppliedEventOrdinal, materialized.AppliedEventDigest, len(materialized.Transcript))
+	}
 }

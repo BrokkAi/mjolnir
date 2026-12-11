@@ -405,9 +405,9 @@ func (r *RuntimeState) recordBrowserAction(id *string, errorArg *string, launchF
 }
 
 type browserProjectionCapture struct {
-	materialized core.MaterializedSession
-	key          conversationProjectionKey
-	found        bool
+	tail  *wiretypes.SessionTail
+	key   conversationProjectionKey
+	found bool
 }
 
 func (r *RuntimeState) captureBrowserProjection(id string) browserProjectionCapture {
@@ -417,8 +417,7 @@ func (r *RuntimeState) captureBrowserProjection(id string) browserProjectionCapt
 		if record == nil || !record.State.IsActive() || tail == nil {
 			return browserProjectionCapture{}
 		}
-		m := tail.Materialized()
-		return browserProjectionCapture{materialized: m, key: conversationProjectionKeyOf(&m), found: true}
+		return browserProjectionCapture{tail: tail, key: conversationProjectionKeyOf(&tail.Header), found: true}
 	})
 }
 func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown context.Context, id string) (*client.WebBrowserTranscript, error) {
@@ -503,8 +502,9 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 				return
 			}
 			job := core.SpawnBlockingIn(flightCtx, func() client.WebBrowserTranscript {
+				materialized := capture.tail.Materialized()
 				var p client.BrowserTranscriptProjector
-				return p.Project(&capture.materialized)
+				return p.Project(&materialized)
 			})
 			// Hold the shared permit until the blocking projection exits so
 			// canceled callers cannot stack renders past the concurrency bound.
