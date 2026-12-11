@@ -167,11 +167,14 @@ func (d *DashboardState) beginSurfaceFrame() {
 	// candidates, decks and counts built from the state it opened with.
 	d.frameSnapshot = &prioritySnapshot{}
 	// A Priority tab with no cards has no place to keep, whether it is shown
-	// or not: when cards return it opens afresh, on the newest.
-	for tab := range d.notifications.priority.tabs {
-		if len(d.priorityEntries(PriorityTab(tab))) == 0 {
-			d.notifications.priority.tabs[tab] = priorityTabState{}
-		}
+	// or not: when cards return it opens afresh, on the newest. The tab
+	// counts, shared with the labels, say so without building either stream.
+	all, decisions := d.priorityCounts()
+	if all == 0 {
+		d.notifications.priority.tabs[PriorityTabActivity] = priorityTabState{}
+	}
+	if decisions == 0 {
+		d.notifications.priority.tabs[PriorityTabDecisions] = priorityTabState{}
 	}
 }
 
