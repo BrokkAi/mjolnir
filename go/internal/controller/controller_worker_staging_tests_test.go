@@ -960,7 +960,7 @@ func TestLaunchingWhereTheRoleCannotApplyAnnouncesWhy(t *testing.T) {
 	session := store.CheckpointTestSession(id)
 	session.LastProfile = "bedrock"
 	session.TargetTemplateID = "localhost"
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: fmt.Sprintf("/home/me/.local/share/hel/workers/%s", id)}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(fmt.Sprintf("/home/me/.local/share/hel/workers/%s", id))}
 	state := core.NewStateState()
 	state.Sessions.Insert(id, session)
 	controller := Controller{Config: config, State: state}

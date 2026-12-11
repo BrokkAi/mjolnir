@@ -35,7 +35,7 @@ const windowsDirectCheckoutNotice = "This Windows session runs directly in the s
 // The notice a new session on template gets about the checkout it runs in:
 // the Windows one, which also covers the missing review gate, or none.
 func directCheckoutNotice(template core.TargetTemplate) (string, bool) {
-	if template.SSHHostOS().IsWindows() {
+	if template.HostOS().IsWindows() {
 		return windowsDirectCheckoutNotice, true
 	}
 	return "", false
@@ -136,7 +136,7 @@ func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, e
 	if !core.IsBareProjectTarget(template) {
 		return core.ManagedWorktreeOptions{}, nil
 	}
-	if template.SSHHostOS().IsWindows() {
+	if template.HostOS().IsWindows() {
 		// The only checkout a Windows session has is the selected one
 		// (#1791), so none is offered or chosen by default. The caller
 		// has validated the project through the Windows commands, and the
@@ -444,7 +444,7 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if !ok {
 		return preparedManagedCheckout{}, false, errors.New("raw session target template disappeared during provisioning")
 	}
-	if template.SSHHostOS().IsWindows() {
+	if template.HostOS().IsWindows() {
 		// The only checkout a Windows session has is the selected one.
 		if session.CreateManagedWorktree != nil && *session.CreateManagedWorktree {
 			return preparedManagedCheckout{}, false, core.RefusalUnusablef(

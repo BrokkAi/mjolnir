@@ -65,9 +65,13 @@ const (
 	windowsLinkDigestMismatch = 77
 )
 
-// WindowsHost is the SSH target of a locator that is a Windows host, or nil.
+// WindowsHost is the SSH target of a locator whose host runs Windows
+// (HostOS) and is reached over SSH, or nil. It picks the SSH builders below;
+// a gate that asks only whether the host is Windows asks HostOS, which also
+// answers for a local Windows session (this machine), which none of these
+// builders can serve.
 func WindowsHost(locator *core.TargetsTargetLocator) *core.SshTarget {
-	if locator.Kind == core.TargetsTargetLocatorSshBare && locator.SSH != nil && locator.SSH.Os.IsWindows() {
+	if locator.HostOS().IsWindows() && locator.Kind == core.TargetsTargetLocatorSshBare {
 		return locator.SSH
 	}
 	return nil

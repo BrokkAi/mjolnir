@@ -55,11 +55,13 @@ func StoreRoot(locator *core.TargetsTargetLocator, sessionID string) (string, er
 	if err != nil {
 		return "", err
 	}
-	if locator.HostOS().IsWindows() {
-		// A Windows root is `\`-separated text, which this host's path
-		// functions would read as one component. Its store sits beside the
-		// `workers` directory: `.local\share\hel\worker-binaries`.
-		// Rust: `root.rsplitn(3, '\\')`, whose third part is the home.
+	if WindowsHost(locator) != nil {
+		// A Windows SSH host's root is `\`-separated text, which this host's
+		// path functions would read as one component. Its store sits beside
+		// the `workers` directory: `.local\share\hel\worker-binaries`.
+		// Rust: `root.rsplitn(3, '\\')`, whose third part is the home. A
+		// local root is this machine's path, whose store is in its data
+		// layout's `workers` directory.
 		rest := root
 		for range 2 {
 			cut := strings.LastIndex(rest, `\`)

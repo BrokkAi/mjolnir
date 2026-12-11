@@ -839,8 +839,9 @@ func VerifyLocator(locator *TargetsTargetLocator, sessionID string) error {
 	}
 	switch locator.Kind {
 	case TargetsTargetLocatorLocalBare:
+		// The worker root is a path on this machine: `C:\...` on Windows.
 		components := sshPathComponents(locator.WorkerRoot)
-		if !IsAbsolute(locator.WorkerRoot) || slices.Contains(components, "..") ||
+		if !filepath.IsAbs(locator.WorkerRoot) || slices.Contains(components, "..") ||
 			len(components) == 0 || components[len(components)-1] != sessionID {
 			return errors.New("refusing cleanup: invalid local bare worker root")
 		}

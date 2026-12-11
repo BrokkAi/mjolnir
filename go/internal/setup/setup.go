@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -421,8 +420,7 @@ func BuildConfig(homes []DiscoveredHome, repository *string) core.Config {
 		})
 	}
 
-	// Rust: `#[cfg(unix)]`.
-	if runtime.GOOS != "windows" {
+	if core.LocalSessionsAvailable {
 		config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	}
 	return config

@@ -176,7 +176,7 @@ func TestAdoptionDestroyAdviceFollowsDurableWorkerOwnership(t *testing.T) {
 	record := runtimeTestSession("owned-adoption", core.DefaultWorkspaceID, core.SessionStateDisconnected)
 	record.NativeSessionID = nil
 	record.TargetTemplateID = "bare"
-	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + record.ID}
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + record.ID)}
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}

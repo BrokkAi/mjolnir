@@ -260,9 +260,9 @@ func TestCredentialSyncCoversEveryHarnessOnThisMachineAsInAContainer(t *testing.
 			t.Fatalf("%v: skills scope %v", kind, inContainer[0].SkillsScope)
 		}
 
-		if !core.HostRunsWorkers {
-			// A Windows controller runs no session on this machine
-			// (core.HostRunsWorkers), so there is no local worker to sync.
+		if !core.LocalSessionsAvailable {
+			// A Windows controller runs no session on this machine yet
+			// (core.LocalSessionsAvailable), so there is no local worker to sync.
 			continue
 		}
 		workerRoot := filepath.Join(directory, "workers", kind.ID(), sessionID)

@@ -806,7 +806,7 @@ func TestResumeMissingCheckoutRejectsANewMirrorAfterPreflight(t *testing.T) {
 		id := "0123456789abcdef0123456789abcdef"
 		session := store.CheckpointTestSession(id)
 		session.State = core.SessionStateError
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + id)}
 		missingCheckout := "/missing-checkout"
 		session.ProjectDirectory = &missingCheckout
 		config := ResumeCompatibilityConfig()

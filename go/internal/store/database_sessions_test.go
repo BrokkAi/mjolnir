@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -68,12 +69,65 @@ func TestClosingConsentReadsLegacyRowsAndRoundTripsAcceptedOrigins(t *testing.T)
 	}
 }
 
+// A local bare session's worker root and project are paths on this machine:
+// on Windows, drive paths under the data layout's workers directory, which the
+// store must record and read back and cleanup must accept as the session's. A
+// root that is relative, that climbs out with `..`, or that is rooted on
+// whichever drive is current (`\workers\<id>` on Windows) is refused.
+func TestALocalBareSessionRecordsThisMachinesOwnPaths(t *testing.T) {
+	layout := core.DataLayoutAt(filepath.Join(t.TempDir(), "Données d'application", "mjolnir"))
+	project := filepath.Join(t.TempDir(), "mon projet")
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("local-paths", "project")
+	record.State = core.SessionStateDisconnected
+	record.NativeSessionID = nil
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	record.TargetRuntime = &settings
+	record.ProjectDirectory = &project
+	root := layout.WorkerRoot(record.ID)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := loadedSession(loadSessionWith(connection, record.ID, configuredSessionsRoot()))
+	connection.Close()
+	if !reflect.DeepEqual(loaded.Target, record.Target) || loaded.ProjectDirectory == nil || *loaded.ProjectDirectory != project {
+		t.Fatalf("read back %#v in %v, want %#v in %q", loaded.Target, loaded.ProjectDirectory, record.Target, project)
+	}
+	if err := core.VerifyLocator(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, record.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	separator := string(filepath.Separator)
+	unsafe := []string{
+		filepath.Join("workers", record.ID),
+		layout.WorkersDir() + separator + ".." + separator + record.ID,
+	}
+	if runtime.GOOS == "windows" {
+		unsafe = append(unsafe, `\workers\`+record.ID)
+	}
+	for _, root := range unsafe {
+		refused := record
+		refused.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+		if err := SaveSessionTo(path, &refused); err == nil {
+			t.Fatalf("the store recorded the local bare worker root %q", root)
+		}
+		if err := core.VerifyLocator(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, record.ID); err == nil {
+			t.Fatalf("cleanup accepted the local bare worker root %q", root)
+		}
+	}
+}
+
 func TestAdoptionCutIsRejectedIfProjectionWasReplacedWhileWaiting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "adoption-generation.sqlite3")
 	record := session("adoption-generation", "project")
 	record.State = core.SessionStateDisconnected
 	record.NativeSessionID = nil
-	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/adoption-generation"}
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/adoption-generation")}
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +161,7 @@ func TestAdoptionRebuildsAMissingProjectionRowForAnExistingSession(t *testing.T)
 	record := session("adoption-missing-projection", "project")
 	record.State = core.SessionStateDisconnected
 	record.NativeSessionID = nil
-	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/adoption-missing-projection"}
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/adoption-missing-projection")}
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +207,7 @@ func TestAdoptionConnectionPublicationDoesNotResurrectAStoppedWorker(t *testing.
 	expected := session("adoption-owner", "project")
 	expected.State = core.SessionStateDisconnected
 	expected.NativeSessionID = nil
-	expected.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + expected.ID}
+	expected.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + expected.ID)}
 	if err := SaveSessionTo(path, &expected); err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +317,7 @@ func TestLegacyAdoptionRefusalPreservesConcurrentEditsAndResourceOwnership(t *te
 	expected.Checkpoint = nil
 	diagnosis := "previous diagnosis"
 	expected.LastError = &diagnosis
-	expected.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + expected.ID}
+	expected.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + expected.ID)}
 	if err := SaveSessionTo(path, &expected); err != nil {
 		t.Fatal(err)
 	}

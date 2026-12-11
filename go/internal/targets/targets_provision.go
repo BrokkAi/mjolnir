@@ -222,7 +222,7 @@ func ProvisionLocalBundlePlan(bundle *core.ProjectBundleSpec, workerRoot string,
 func ProvisionBareProjectPlan(template *core.TargetsTargetTemplate, sessionID string, projectDirectory string) (core.CommandPlan, error) {
 	switch template.Kind {
 	case core.TargetsTargetTemplateLocalBare:
-		if err := core.ValidateBareProjectPath(core.SshHostOsPosix, projectDirectory); err != nil {
+		if err := core.ValidateLocalBareProjectPath(projectDirectory); err != nil {
 			return core.CommandPlan{}, err
 		}
 	case core.TargetsTargetTemplateSshBare:

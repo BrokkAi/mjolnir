@@ -815,7 +815,7 @@ func TestProjectMemoryRelayRidesTheBulkLaneWhileTheLiveRelayStaysOnControl(t *te
 		}
 	}
 	// A target without SSH has no lane; the same worker proxy is used.
-	local := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/var/lib/hel/workers/" + testSession}
+	local := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: core.LocalPathFixture("/var/lib/hel/workers/" + testSession)}
 	memory, err := ProjectMemoryRelayCommand(local, testSession)
 	if err != nil {
 		t.Fatal(err)
