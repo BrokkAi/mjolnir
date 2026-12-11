@@ -115,6 +115,7 @@ func TestResumeCleanupClearsRelayStateOnlyForReusedBareRoots(t *testing.T) {
 // to overwrite, and the profile home is never touched.
 // Hard-won: 1eefcdfc: restore through a staged-home symlink could overwrite the user's profile.
 func TestResumeCleanupUnlinksALinkedStagedHomeAndKeepsARealOne(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	profileHome := filepath.Join(directory, ".codex")
 	mkdirAll(t, filepath.Join(profileHome, "sessions"))
@@ -230,6 +231,7 @@ func TestInPlaceWorkerResetPlanStopsDaemonClearsRelayStateAndOldProfileHome(t *t
 // its staged home would be. Replacing its harness in place removes the link
 // and never the profile home it points at.
 func TestInPlaceResetUnlinksALinkedProfileHomeWithoutFollowingIt(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	profileHome := filepath.Join(directory, ".codex")
 	mkdirAll(t, filepath.Join(profileHome, "sessions"))

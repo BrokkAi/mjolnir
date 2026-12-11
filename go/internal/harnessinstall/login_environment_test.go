@@ -66,21 +66,15 @@ func loginEnvironmentAccount(home string) Account {
 func loginEnvironmentFixture(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	// Link to the checked-in fixture shell rather than writing one here.
-	// Other tests spawn processes concurrently; a fork while our write
-	// descriptor is still open leaves a child holding it, and the exec then
-	// fails with ETXTBSY. The name keeps its space so the tests still cover
-	// quoting of the shell path.
-	fixtureShell, err := filepath.Abs(filepath.Join("testdata", "login_environment", "login-shell.sh"))
+	// The account's shell is a fake command running the checked-in fixture
+	// shell, so no test execs a file it has just written (ETXTBSY, #1036)
+	// and Windows can start it. The name keeps its space so the tests still
+	// cover quoting of the shell path.
+	fixtureShell, err := os.ReadFile(filepath.Join("testdata", "login_environment", "login-shell.sh"))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the fixture login shell: %v", err)
 	}
-	if info, err := os.Stat(fixtureShell); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("fixture login shell is missing at %s", fixtureShell)
-	}
-	if err := os.Symlink(fixtureShell, filepath.Join(home, "login shell")); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallFakeCommand(home, "login shell", string(fixtureShell))
 	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("export PROFILE_SETTING='profile value'\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -18,13 +18,22 @@
 
 package core
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+)
 
 // Refusal says why a request was refused, in words meant for the person who
 // made it.
 type Refusal struct {
-	kind    RefusalKind
+	kind RefusalKind
+	// message is the refusal in English, which logs, error chains and older
+	// clients read; words, when the refusal was made with RefusalPreconditionf
+	// or RefusalUnusablef, is the same sentence in pieces for the daemon to
+	// word in the language of the client it answers.
 	message string
+	words   l10n.Message
 	code    *string
 	// source is the error this refusal was attached to as context, the way
 	// anyhow's `.context(refusal)` keeps the underlying failure on the chain.
@@ -57,6 +66,20 @@ func RefusalUnusable(message string) Refusal {
 	return Refusal{kind: RefusalKindUnusable, message: message}
 }
 
+// RefusalPreconditionf is RefusalPrecondition for a message the reader's
+// language words: format and args are what l10n.F takes.
+func RefusalPreconditionf(format l10n.Text, args ...any) Refusal {
+	words := l10n.Msg(format, args...)
+	return Refusal{kind: RefusalKindPrecondition, message: words.English(), words: words}
+}
+
+// RefusalUnusablef is RefusalUnusable for a message the reader's language
+// words.
+func RefusalUnusablef(format l10n.Text, args ...any) Refusal {
+	words := l10n.Msg(format, args...)
+	return Refusal{kind: RefusalKindUnusable, message: words.English(), words: words}
+}
+
 // WithCode names the reason for clients that choose their own remedy, so the
 // message can stay free of instructions for one surface.
 func (r Refusal) WithCode(code string) Refusal {
@@ -82,7 +105,21 @@ func (r Refusal) Code() (string, bool) {
 
 func (r Refusal) Kind() RefusalKind { return r.kind }
 
+// Message is the refusal in English.
 func (r Refusal) Message() string { return r.message }
+
+// Words is the refusal in pieces, to be worded in a reader's language; the
+// zero Message for a refusal made with only its English sentence.
+func (r Refusal) Words() l10n.Message { return r.words }
+
+// MessageIn is the refusal in l's language: its English sentence when it was
+// not made in pieces.
+func (r Refusal) MessageIn(l l10n.Localizer) string {
+	if r.words.IsZero() {
+		return r.message
+	}
+	return r.words.In(l)
+}
 
 // Equal compares kind, message and code, as Rust's PartialEq does.
 func (r Refusal) Equal(other Refusal) bool {

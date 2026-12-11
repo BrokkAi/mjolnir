@@ -41,7 +41,7 @@ func askKeyboardEnhancement(console uv.Console) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if _, err := io.WriteString(console.Writer(), terminalKeyboardQuery); err != nil {
+	if _, err := io.WriteString(console.Writer(), terminalKeyboardQuery); err != nil { //l10n:ignore control sequence the terminal answers, not text
 		return false, err
 	}
 	replies, err := readTerminalReplies(input, time.Now().Add(terminalKeyboardAnswerTimeout))

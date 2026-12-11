@@ -108,6 +108,27 @@ var drawing = map[string][]string{
 	// The command line: what it prints, and the sentence of its errors.
 	"cli.printLines": {"lines"},
 	"cli.UsageError": {"Message"},
+
+	// The doctor's checks: what a check says in `mj doctor`'s report, which
+	// is worded in the language of whoever runs it, and the reasons its
+	// machine and profile probes carry to the dashboard.
+	"setup.DoctorCheck":                    {"Title", "Detail", "Remediation"},
+	"setup.doctorCheckReady":               {"title", "detail"},
+	"setup.doctorCheckWarning":             {"title", "detail", "remediation"},
+	"setup.DoctorCheckFixable":             {"title", "detail", "remediation"},
+	"setup.doctorCheckUnsupported":         {"title", "detail"},
+	"setup.newerConfigSkip":                {"title"},
+	"setup.workerSourceCheck":              {"title"},
+	"setup.appleContainerObservationCheck": {"title"},
+	"setup.githubAccessCheck":              {"title"},
+	"setup.gitVersionCheck":                {"location"},
+	"setup.notChecked":                     {"reason"},
+	"setup.CatalogsNotChecked":             {"Value"},
+	"setup.httpsCredentialsUnavailable":    {"value"},
+	"setup.SshConnectivityFailed":          {"Detail", "Remediation"},
+	"setup.MachineProbeOutcomeUnreachable": {"Detail", "Remediation"},
+	"setup.RuntimeProbe":                   {"Detail"},
+	"setup.ProfilePresenceFailure":         {"Detail", "BrowserReason"},
 }
 
 // libraryDrawing is the standard library calls the command line (and only
