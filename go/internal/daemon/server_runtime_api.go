@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
 	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -4873,7 +4874,7 @@ func (a *ApiBackend) GuardianStats(ctx context.Context) (core.GuardianStatsRespo
 		if err != nil {
 			return core.GuardianStatsResponse{}, err
 		}
-		return core.GuardianStatsResponse{Stats: stats}, nil
+		return core.GuardianStatsResponse{Stats: stats, GpuDeviceSelectable: githubrelevance.GuardianGpuDeviceSelectable()}, nil
 	})
 }
 

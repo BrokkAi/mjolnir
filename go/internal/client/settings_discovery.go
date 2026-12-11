@@ -165,15 +165,7 @@ func FillReviewerOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 	return nil
 }
 
-// SetGuardianGpus attaches host GPU discovery to a draft without persisting
-// it.
-func SetGuardianGpus(draft *any, gpus []core.GuardianGpuDevice) {
-	if gpus == nil {
-		gpus = []core.GuardianGpuDevice{}
-	}
-	value, err := wiretypes.SettingsToValue(gpus)
-	if err != nil {
-		panic(fmt.Sprintf("GPUs serialize: %v", err))
-	}
-	settingsSet(draft, value, "__guardian_gpus")
+// SetGuardianGpuDeviceSelectable attaches the daemon's device-index capability.
+func SetGuardianGpuDeviceSelectable(draft *any, selectable bool) {
+	settingsSet(draft, selectable, "__guardian_gpu_device_selectable")
 }

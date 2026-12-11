@@ -269,8 +269,8 @@ func jsonBody(t *testing.T, response *httptest.ResponseRecorder) map[string]any 
 // answers as SubagentBackendDefaults does.
 type viewerTestBackend struct {
 	SubagentBackendDefaults
-	settingsReview bool
-	guardianGPUs   []core.GuardianGpuDevice
+	settingsReview              bool
+	guardianGPUDeviceSelectable bool
 	// The API tests' `FakeBackend`: the login failures it reports, and
 	// whether it discovers the fixed profile choices.
 	loginErrors        map[string]string
@@ -346,7 +346,7 @@ func (*viewerTestBackend) ReviewerReadyCandidates(context.Context, string) (acco
 }
 
 func (b *viewerTestBackend) GuardianStats(context.Context) (core.GuardianStatsResponse, error) {
-	return core.GuardianStatsResponse{AvailableGpus: b.guardianGPUs}, nil
+	return core.GuardianStatsResponse{GpuDeviceSelectable: b.guardianGPUDeviceSelectable}, nil
 }
 
 func (b *viewerTestBackend) ProfileConfig(_ context.Context, _ string, model *string, _ bool) (core.ProfileConfig, error) {

@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -230,6 +231,11 @@ func score(args []string) error {
 	if (*gpu || *cpuBundle) && *corpusRevision == "" {
 		return errors.New("--corpus-revision is required with --gpu or --cpu-in-webgpu-bundle")
 	}
+	info, _ := debug.ReadBuildInfo()
+	commit, err := evalBuildCommit(info, *gpu || *cpuBundle)
+	if err != nil {
+		return err
+	}
 	// This avoids starting a long run unnecessarily; the link decides publication.
 	if _, err := os.Lstat(*output); err == nil {
 		return fmt.Errorf("output %s already exists", *output)
@@ -282,14 +288,7 @@ func score(args []string) error {
 			}
 		}
 		metadata.Digests["model"] = modelDigest
-		commit := "unknown"
-		if info, ok := debug.ReadBuildInfo(); ok {
-			for _, setting := range info.Settings {
-				if setting.Key == "vcs.revision" {
-					commit = setting.Value
-				}
-			}
-		}
+
 		provenance := scoreProvenance{GuardianEvalMetadata: metadata, Commit: commit, CorpusRevision: *corpusRevision}
 		afterDigest, err := core.FileSHA256(*model)
 		if err != nil {
@@ -416,4 +415,37 @@ func writeNew(path string, write func(io.Writer) error) (retErr error) {
 		return fmt.Errorf("publish %s: %w", path, err)
 	}
 	return nil
+}
+
+var fullGitRevision = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func evalBuildCommit(info *debug.BuildInfo, strict bool) (string, error) {
+	revision, modified := "", ""
+	if info != nil {
+		for _, setting := range info.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				revision = setting.Value
+			case "vcs.modified":
+				modified = setting.Value
+			}
+		}
+	}
+	if strict {
+		if !fullGitRevision.MatchString(revision) {
+			return "", errors.New("calibration requires a stamped full Git revision in guardian_eval")
+		}
+		if modified != "false" {
+			return "", errors.New("calibration requires a clean guardian_eval build (vcs.modified must be false)")
+		}
+	}
+	if !fullGitRevision.MatchString(revision) {
+		revision = "unknown"
+	}
+	if modified == "true" {
+		revision += "+dirty"
+	} else if modified != "false" && revision != "unknown" {
+		revision += "+unknown"
+	}
+	return revision, nil
 }

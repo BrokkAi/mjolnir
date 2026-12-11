@@ -503,7 +503,7 @@ func TestSettingsGuardianPageClearsGpuDevice(t *testing.T) {
 		return
 	}
 	server := newTestServer(t, anySnapshot())
-	server.options.SetSubagentBackend(&viewerTestBackend{guardianGPUs: []core.GuardianGpuDevice{{Index: 2, Name: "Test GPU"}}})
+	server.options.SetSubagentBackend(&viewerTestBackend{})
 	app := serve(server.options)
 	cookie := loginCookie(t, app)
 	configuration := &core.Config{}
@@ -889,5 +889,46 @@ func TestSettingsPagesAreDrawnInTheLanguageOfEachRequest(t *testing.T) {
 	wait.Wait()
 	if got := l10n.Active(); got != l10n.English {
 		t.Fatalf("the daemon's own language became %s", got)
+	}
+}
+
+func TestSettingsGuardianPageDeviceIndexFromDaemonCapability(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsGuardianPageDeviceIndexFromDaemonCapability") {
+		return
+	}
+	server := newTestServer(t, anySnapshot())
+	server.options.SetSubagentBackend(&viewerTestBackend{guardianGPUDeviceSelectable: true})
+	app := serve(server.options)
+	cookie := loginCookie(t, app)
+	_, draft := client.DraftOpen(&core.Config{})
+	page := mustMarshal(t, jsonvalue.Object{{Key: "path", Value: []any{"guardian"}}, {Key: "draft", Value: draft}})
+	status, body := settingsRequest(app, cookie, "/api/v1/settings/page", &page)
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	groups, _ := valueMember(valueMember(mustParse(t, body), "page"), "groups").([]any)
+	var gpu any
+	for _, group := range groups {
+		rows, _ := valueMember(group, "rows").([]any)
+		for _, row := range rows {
+			if mustMarshal(t, valueMember(row, "path")) == `["guardian","gpu_device"]` {
+				gpu = row
+			}
+		}
+	}
+	if gpu == nil || valueMember(gpu, "control") != "text" || valueMember(gpu, "number") != true {
+		t.Fatalf("expected numeric field: %s", body)
+	}
+	for _, text := range []string{"3", ""} {
+		edit := mustMarshal(t, jsonvalue.Object{{Key: "draft", Value: draft}, {Key: "page", Value: []any{"guardian"}}, {Key: "edit", Value: jsonvalue.Object{{Key: "kind", Value: "set"}, {Key: "path", Value: []any{"guardian", "gpu_device"}}, {Key: "text", Value: text}}}})
+		status, body = settingsRequest(app, cookie, "/api/v1/settings/edit", &edit)
+		if status != http.StatusOK {
+			t.Fatalf("%d %s", status, body)
+		}
+		draft = valueMember(mustParse(t, body), "draft")
+		got := valueMember(valueMember(draft, "guardian"), "gpu_device")
+		if text == "3" && mustMarshal(t, got) != "3" || text == "" && got != nil {
+			t.Fatalf("gpu_device = %v", got)
+		}
 	}
 }

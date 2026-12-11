@@ -597,6 +597,33 @@ test('guardian settings clear a saved GPU device', async ({ browser }) => {
   } finally { await context.close(); }
 });
 
+test('guardian settings edit a selectable GPU index', async ({ browser }) => {
+  const guardianPage = value => ({
+    path: ['guardian'], breadcrumb: ['Settings', 'Guardian'], help: '', removable: false,
+    groups: [{ heading: 'Guardian', rows: [{ path: ['guardian', 'gpu_device'], label: 'GPU device', control: 'text', value, placeholder: '0 (default)', number: true }] }],
+  });
+  server.setSnapshot(snapshot({ sessions: [liveSession('s1', { title: 'Existing' })] }));
+  server.handle('GET', '/api/v1/guardian/stats', () => ({ json: { stats: { total_reviews: 0, local_reviews: 0, providers: [] }, gpu_device_selectable: true } }));
+  server.handle('GET', '/api/v1/settings', () => ({ json: { original: {}, draft: {}, page: guardianPage('') } }));
+  server.handle('POST', '/api/v1/settings/page', () => ({ json: { page: guardianPage('') } }));
+  server.handle('POST', '/api/v1/settings/edit', ({ entry }) => ({ json: { draft: { guardian: { gpu_device: entry.body.edit.text } }, page: guardianPage(entry.body.edit.text) } }));
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await openDashboard(page);
+    await page.goto(`${server.url}/#settings/guardian`);
+    const field = page.getByRole('spinbutton', { name: 'GPU device' });
+    await field.fill('3');
+    await field.press('Enter');
+    await expect.poll(() => server.requests('POST', '/api/v1/settings/edit').length).toBe(1);
+    expect(lastRequest('POST', '/api/v1/settings/edit').body.edit).toEqual({ kind: 'set', path: ['guardian', 'gpu_device'], text: '3' });
+    await field.fill('');
+    await field.press('Enter');
+    await expect.poll(() => server.requests('POST', '/api/v1/settings/edit').length).toBe(2);
+    expect(lastRequest('POST', '/api/v1/settings/edit').body.edit.text).toBe('');
+    await guards.assertClean();
+  } finally { await context.close(); }
+});
+
 test('suspend and destroy run through their confirmation dialogs', async ({ browser }) => {
   server.setSnapshot(snapshot({ sessions: [liveSession('s1', { title: 'Lifecycle session' })] }));
   server.handle('GET', '/api/v1/sessions/s1/suspend-preflight', () => ({

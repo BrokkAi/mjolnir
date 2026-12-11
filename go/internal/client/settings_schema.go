@@ -1006,6 +1006,9 @@ func Choices(path []string, draft any) []any {
 		key = path[len(path)-1]
 	}
 	if settingsPathIs(path, "guardian", "gpu_device") {
+		if wiretypes.SettingsEqual(settingsGet(draft, "__guardian_gpu_device_selectable"), true) {
+			return nil
+		}
 		current := settingsPath(draft, "guardian", "gpu_device")
 		if current != nil {
 			return []any{nil, current}

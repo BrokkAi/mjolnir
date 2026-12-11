@@ -222,8 +222,9 @@ func guardianLatencyFields(object *serdeObject, average *float64, p50 *uint64) {
 
 // GuardianStatsResponse is what GET /api/v1/guardian/stats answers.
 type GuardianStatsResponse struct {
-	Stats         GuardianStats       `json:"stats"`
-	AvailableGpus []GuardianGpuDevice `json:"available_gpus"`
+	Stats               GuardianStats       `json:"stats"`
+	AvailableGpus       []GuardianGpuDevice `json:"available_gpus"`
+	GpuDeviceSelectable bool                `json:"gpu_device_selectable"`
 }
 
 func (v GuardianStatsResponse) MarshalJSON() ([]byte, error) {

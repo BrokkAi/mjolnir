@@ -216,6 +216,12 @@ func excludeWebGPU() {
 	}
 }
 
+// GuardianGpuDeviceSelectable reports whether this platform's GPU provider honors an index.
+// It does not initialize or probe the runtime.
+func GuardianGpuDeviceSelectable() bool {
+	return runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
+}
+
 func selectRuntime(useGPU bool, gpuDevice ...*uint32) (selection, error) {
 	base, err := target()
 	if err != nil {
@@ -234,7 +240,7 @@ func selectRuntime(useGPU bool, gpuDevice ...*uint32) (selection, error) {
 			selected.target += "-webgpu"
 			selected.gpu = runtimeGPUWebGPU
 		}
-	} else if runtime.GOOS == "windows" && directx12Available() {
+	} else if GuardianGpuDeviceSelectable() && directx12Available() {
 		selected.target += "-directml"
 		selected.gpu = runtimeGPUDirectML
 	}

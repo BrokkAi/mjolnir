@@ -18,6 +18,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
 )
 
+var errGPUProcessNotListed = errors.New("process not listed")
+
 func gpuMemory() (uint64, error) {
 	out, err := core.RunCapturingStdout(exec.Command("nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"))
 	if err != nil {
@@ -26,17 +28,26 @@ func gpuMemory() (uint64, error) {
 	if !out.Status.Success() {
 		return 0, errors.New("nvidia-smi failed")
 	}
+	return gpuProcessMemory(out.Stdout, os.Getpid())
+}
+
+func gpuProcessMemory(data []byte, pid int) (uint64, error) {
 	var total uint64
-	for _, line := range strings.Split(string(out.Stdout), "\n") {
+	found := false
+	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Split(line, ",")
-		if len(fields) != 2 || strings.TrimSpace(fields[0]) != strconv.Itoa(os.Getpid()) {
+		if len(fields) != 2 || strings.TrimSpace(fields[0]) != strconv.Itoa(pid) {
 			continue
 		}
 		value, err := strconv.ParseUint(strings.TrimSpace(fields[1]), 10, 64)
 		if err != nil {
 			return 0, err
 		}
+		found = true
 		total += value
+	}
+	if !found {
+		return 0, errGPUProcessNotListed
 	}
 	return total, nil
 }
@@ -93,6 +104,12 @@ func measure(args []string) error {
 	}
 	fmt.Printf("provider=%s target=%s\n%s=%.1f\n", metadata.Provider, metadata.Target, metric, float64(int64(after)-int64(before))/(1024*1024))
 	available := true
+	failureReason := func(err error) string {
+		if errors.Is(err, errGPUProcessNotListed) {
+			return "process not listed"
+		}
+		return "nvidia-smi_failed"
+	}
 	unavailable := func(reason string) {
 		if available {
 			available = false
@@ -102,7 +119,7 @@ func measure(args []string) error {
 	if _, err := exec.LookPath("nvidia-smi"); err != nil {
 		unavailable("nvidia-smi_not_found")
 	} else if n, err := gpuMemory(); err != nil {
-		unavailable("nvidia-smi_failed")
+		unavailable(failureReason(err))
 	} else {
 		fmt.Printf("gpu_mib_after_load=%d\n", n)
 	}
@@ -195,7 +212,7 @@ func measure(args []string) error {
 			if available {
 				sample := <-samples
 				if sample.err != nil {
-					unavailable("nvidia-smi_failed")
+					unavailable(failureReason(sample.err))
 				}
 				if sample.peak > peak {
 					peak = sample.peak
@@ -223,7 +240,7 @@ func measure(args []string) error {
 			time.Sleep(3 * time.Second)
 			idle, err := gpuMemory()
 			if err != nil {
-				unavailable("nvidia-smi_failed")
+				unavailable(failureReason(err))
 			} else {
 				fmt.Printf("gpu_mib_peak_%d=%d gpu_mib_idle_%d=%d\n", tokens, peak, tokens, idle)
 			}

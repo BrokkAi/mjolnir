@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -332,6 +333,18 @@ func TestWolfOnnxMatchesPythonReferenceScoresOnWebGPU(t *testing.T) {
 	skipUnlessIgnoredTestsRequested(t, "exercises the real WebGPU runtime and Wolf model")
 	if os.Getenv("MJ_TEST_WEBGPU") != "1" {
 		t.Skip("set MJ_TEST_WEBGPU=1")
+	}
+	if os.Getenv("MJ_WEBGPU_PARITY_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestWolfOnnxMatchesPythonReferenceScoresOnWebGPU$")
+		cmd.Env = append(os.Environ(), "MJ_WEBGPU_PARITY_CHILD=1")
+		output, err := core.RunCapturingStdout(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !output.Status.Success() {
+			t.Fatalf("WebGPU parity child failed: %s", output.Stdout)
+		}
+		return
 	}
 	directory := os.Getenv("MJ_WOLF_TEST_DIR")
 	if directory == "" {
