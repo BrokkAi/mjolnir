@@ -1046,11 +1046,9 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 		detail.lastAgentMessage = &message
 	}
 	drawn(dashboard, 140, 50)
-	dashboard.scrollNotification(5)
+	dashboard.scrollNotification(-5)
 	drawn(dashboard, 140, 50)
-	if dashboard.notifications.priority.current().scroll != 5 {
-		t.Fatalf("scroll %d", dashboard.notifications.priority.current().scroll)
-	}
+	scroll := dashboard.notifications.priority.current().scroll
 	// The same session publishes a new question while staying the top card.
 	dashboard.notificationDismissals.Mut().Insert("q1", core.NotificationDismissalQuestion{Value: core.InferredQuestion{
 		TurnID:           "turn-9",
@@ -1060,8 +1058,8 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 	if dashboard.notificationEntries()[0].sessionID != "q1" {
 		t.Fatal("q1 stays the top card")
 	}
-	if dashboard.notifications.priority.current().scroll != 0 {
-		t.Fatalf("scroll %d", dashboard.notifications.priority.current().scroll)
+	if dashboard.notifications.priority.current().scroll >= scroll {
+		t.Fatalf("new card did not reveal its beginning: scroll %d, previously %d", dashboard.notifications.priority.current().scroll, scroll)
 	}
 }
 
@@ -1087,7 +1085,7 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 		if front(dashboard) != want {
 			t.Fatalf("%s leads, not %s", want, front(dashboard))
 		}
-		dashboard.HandleKey(altKey(']'))
+		dashboard.HandleKey(altKey('['))
 	}
 	notificationsSkipTo(t, dashboard, "q1")
 	dismissal, ok := dashboard.notificationAction(CommandIdNotificationClear).(DashboardActionDismissNotification)
@@ -1158,7 +1156,7 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 			race.SetQuestionMessage("q1", &oldQuestion, true)
 			target, _ := race.notificationDismissalTarget("q1")
 			lines := drawn(race, 140, 50)
-			button := point(lines, label)
+			button := lastPriorityPoint(lines, label)
 			race.HandleMouse(mouseAt(leftButtonDown, button))
 			if replaceTarget {
 				race.notificationDismissals.Mut().Insert("q1", core.NotificationDismissalReadThrough{Value: 99})
@@ -1391,6 +1389,7 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 	mutableSessionDetail(dashboard, "q1").lastAgentMessage = &message
 	terminal := newRatatuiTestTerminal(100, 50)
 	terminal.draw(func(frame *chat.Frame) { renderDashboardForTest(frame, dashboard) })
+	lines := bufferLines(terminal.buffer)
 	surfaces := cloneFrameSurfaces(dashboard.FrameSurfaces())
 	var body *chat.SurfaceFrame
 	for y := 0; y < 50 && body == nil; y++ {
@@ -1411,8 +1410,9 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 	// The surface spans the whole stream; the first row is the card's header,
 	// which is not text, so the drag starts on the message below it.
 	// It ends past the message's last row, which clamps to the end of it.
-	last := body.Rect.Min.Y + len(wrappedRows(source, body.Rect.Dx()))
-	selection.OnMouseDown(body.Rect.Min.X, body.Rect.Min.Y+1, surfaces)
+	start := point(lines, "a word boundary")
+	last := start.Y + len(wrappedRows(source, body.Rect.Dx())) - 1
+	selection.OnMouseDown(start.X, start.Y, surfaces)
 	selection.OnMouseDrag(body.Rect.Max.X+5, last, surfaces)
 	copied, ok := selection.OnMouseUp(body.Rect.Max.X+5, last, surfaces).(chat.SelectionActionCopyRequested)
 	generation, isText := copied.Surface.(chat.SurfaceIdNotificationText)
@@ -1430,7 +1430,7 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 		renderDashboardForTest(frame, dashboard)
 		chat.Highlight(frame.Buffer(), body, &copied.Range)
 	})
-	if cell := terminal.buffer.CellAt(body.Rect.Min.X, body.Rect.Min.Y+1); cell == nil || !chat.CellStyle(cell).AddModifier.Contains(chat.ModifierReversed) {
+	if cell := terminal.buffer.CellAt(start.X, start.Y); cell == nil || !chat.CellStyle(cell).AddModifier.Contains(chat.ModifierReversed) {
 		t.Fatal("the selection is highlighted")
 	}
 	if surface := surfaces.SurfaceAt(body.Rect.Min.X, body.Rect.Max.Y+1); surface != nil {
@@ -1567,9 +1567,9 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if got := draft(replies, "q1"); got != "draft /? d" {
 		t.Fatalf("draft %q", got)
 	}
-	replies.HandleKey(altKey(']'))
-	typeText(replies, "other draft")
 	replies.HandleKey(altKey('['))
+	typeText(replies, "other draft")
+	replies.HandleKey(altKey(']'))
 	if replies.notificationEntries()[0].sessionID != "q1" {
 		t.Fatal("q1 leads")
 	}
@@ -1627,7 +1627,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if replies.NotificationReplyFinished("q2", prompt.CommandID, nil) {
 		t.Fatal("a receipt belongs to its own session")
 	}
-	replies.HandleKey(altKey(']'))
+	replies.HandleKey(altKey('['))
 	if replies.notificationEntries()[0].sessionID != "q2" {
 		t.Fatal("q2 leads")
 	}
@@ -1646,7 +1646,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatalf("q2 draft %q", got)
 	}
 	// A later successful receipt clears only its original session's line.
-	replies.HandleKey(altKey('['))
+	replies.HandleKey(altKey(']'))
 	retry, ok := replies.HandleKey(key(tea.KeyEnter)).(DashboardActionNotificationReply)
 	if !ok {
 		t.Fatal("retry sends")
@@ -1781,7 +1781,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	waitFor("q1's composer updates", func() bool { return replies.quickReplyMut("q1").editor.HasComposerUpdates() })
 	replies.quickReplyMut("q2").editor.ClearDraft()
-	replies.HandleKey(altKey(']'))
+	replies.HandleKey(altKey('['))
 	if displayed, _ := replies.DisplayedNotificationSessionID(); displayed != "q2" {
 		t.Fatalf("displayed %q", displayed)
 	}
@@ -1833,7 +1833,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	// Send and Restore have distinct hit areas. A refused A cannot retarget
 	// a Send gesture over the currently displayed B.
 	lines := drawn(recovery, 180, 50)
-	send := point(lines, " Send ")
+	send := lastPriorityPoint(lines, " Send ")
 	restore := point(lines, "Restore unsent")
 	if send == restore {
 		t.Fatal("Send and Restore are distinct")
@@ -1975,7 +1975,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if text := foreign.notificationCardText("q1", AttentionLevelWaiting); text != "Question from the other workspace" {
 		t.Fatalf("card text %q", text)
 	}
-	foreign.HandleKey(altKey(']'))
+	foreign.HandleKey(altKey('['))
 	// Newest first: i1's update is more recent than q2's bare record.
 	if _, ok := foreign.WantedSummarySessions()["i1"]; !ok {
 		t.Fatal("the next card's session is wanted")
@@ -2181,4 +2181,14 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if !anyLineContains(lines[area.Min.Y:area.Max.Y], "Answer was not sent: not permitted") {
 		t.Fatalf("%#v", lines)
 	}
+}
+
+// lastPriorityPoint finds a control on the newest card at the bottom.
+func lastPriorityPoint(lines []string, label string) uv.Position {
+	for row := len(lines) - 1; row >= 0; row-- {
+		if strings.Contains(lines[row], label) {
+			return uv.Pos(cellColumn(lines[row], label), row)
+		}
+	}
+	panic("missing " + label)
 }

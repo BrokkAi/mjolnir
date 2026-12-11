@@ -292,7 +292,7 @@ func (d *DashboardState) settlePriorityView(
 	// else keep what the person was reading under the window, whatever above
 	// it grew or went away; then keep the window inside the stream.
 	revealed := state.reveal
-	toEnd := state.scrollToEnd
+	toEnd := state.scrollToEnd || (!state.scrollPending && !revealed && !state.scrolledUp)
 	switch {
 	case revealed:
 		span := stream.spans[active]
@@ -336,6 +336,9 @@ func (d *DashboardState) settlePriorityView(
 	// see: when the window has left it, the topmost card in view takes over.
 	if span := stream.spans[active]; !revealed && (span.end <= state.scroll || span.start >= state.scroll+height) {
 		next := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll })
+		if toEnd {
+			next = len(deck) - 1
+		}
 		if next < 0 {
 			next = len(deck) - 1
 		}
@@ -358,14 +361,15 @@ func (d *DashboardState) settlePriorityView(
 		}
 	}
 
-	// Remember the card at the top of the window. An unmoved stream with no
-	// chosen card stays unanchored, so a new card arriving at its head shows.
+	// Remember the card at the top of the window, so a view the person
+	// scrolled up keeps its place as cards above it grow or resolve.
 	state.anchor = nil
 	if state.scroll > 0 || state.active != nil {
 		if index := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll }); index >= 0 {
 			state.anchor = &priorityScrollAnchor{key: deck[index].key(), offset: state.scroll - stream.spans[index].start}
 		}
 	}
+	state.scrolledUp = state.scroll != maxScroll
 	return active, context, stream, state.scroll, maxScroll
 }
 
