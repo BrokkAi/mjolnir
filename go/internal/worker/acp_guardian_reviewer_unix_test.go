@@ -2,7 +2,7 @@
 // mj-worker/src/acp/guardian/reviewer.rs and
 // mj-worker/src/acp/guardian/reviewer_profile.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -23,8 +22,7 @@ import (
 )
 
 func reviewerIsRunning(pid int) bool {
-	// Signal 0 only checks whether the recorded child still exists.
-	return syscall.Kill(pid, 0) == nil
+	return testProcessExists(pid)
 }
 
 // Hard-won: 747336f25: a reviewer that hung before opening ACP survived cancellation.

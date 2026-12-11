@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -173,7 +172,7 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 	t.Cleanup(func() {
 		for _, pid := range pids {
 			if pid != 0 {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
+				_ = testKillProcess(pid)
 			}
 		}
 	})

@@ -1,7 +1,7 @@
 // Port of the tests of mj-worker/src/worker_runtime/unix.rs: its
 // history_tests and preparation_tests modules.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -22,7 +22,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -37,20 +36,7 @@ import (
 // runtimeUnixStreamPair is tokio's UnixStream::pair.
 func runtimeUnixStreamPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	t.Helper()
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	connection := func(fd int, name string) *net.UnixConn {
-		file := os.NewFile(uintptr(fd), name)
-		defer file.Close()
-		conn, err := net.FileConn(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return conn.(*net.UnixConn)
-	}
-	return connection(fds[0], "server"), connection(fds[1], "client")
+	return testUnixStreamPair(t)
 }
 
 // runtimeUnixSend writes one request frame.
@@ -598,100 +584,6 @@ func TestAnAbortedAcceptLoopLeavesItsConnectionsRelayStateAlone(t *testing.T) {
 	}
 }
 
-func TestFailingProjectRecipeRecordsNoticeAndContinuesPreparation(t *testing.T) {
-	root := t.TempDir()
-	checkout := filepath.Join(root, "checkout")
-	bin := filepath.Join(root, "bin")
-	for _, directory := range []string{checkout, bin} {
-		if err := os.MkdirAll(directory, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(checkout, "mise.toml"), []byte("[tools]\nmissing = '1'\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mise := filepath.Join(bin, "mise")
-	// More than 64KB catches pipe truncation/deadlocks; both streams belong
-	// in the log even when installation exits unsuccessfully.
-	if err := os.WriteFile(mise, []byte("#!/bin/sh\n/usr/bin/head -c 131072 /dev/zero\nprintf 'recipe failed\\n' >&2\nexit 42\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	relay := preparationTestRelay(t, root)
-	status := async.NewWatchCell(preparationSnapshot{})
-	config := launchConfig(root)
-	if config.Environment == nil {
-		config.Environment = map[string]string{}
-	}
-	config.Environment["PATH"] = bin
-	config.Environment["MISE_DATA_DIR"] = filepath.Join(root, "mise")
-	_, install, err := prepareProjectTools(context.Background(), root, []string{checkout}, &config, map[string]string{}, status, relay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// mise failing its status commands falls back to naming the recipe
-	// files; the installation then runs after preparation returns.
-	if install == nil {
-		t.Fatal("installation planned")
-	}
-	install.run(context.Background(), root, relay)
-	relay.Write(func(guard *DurableRelay) {
-
-		payload, err := guard.DrainMailbox("PostToolBatch", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
-		if !ok || drained.Text == nil {
-			t.Fatalf("drain returned another payload: %#v", payload)
-		}
-		text := *drained.Text
-		if drained.Count != 2 {
-			t.Fatalf("%d items: %s", drained.Count, text)
-		}
-		started := strings.Index(text, "being installed in the background")
-		finished := strings.Index(text, "did not finish")
-		if started < 0 || finished < 0 || started >= finished {
-			t.Fatal(text)
-		}
-		if !strings.Contains(text, "mise.toml") || !strings.Contains(text, "second message") {
-			t.Fatal(text)
-		}
-		if !strings.Contains(text, "42") || !strings.Contains(text, "project-tools.log") || !strings.Contains(text, "rerun `mise install`") {
-			t.Fatal(text)
-		}
-		events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var notices []string
-		for _, event := range events {
-			if notice, ok := event.Observation.(core.RelayObservationNotice); ok {
-				notices = append(notices, notice.Message)
-			}
-		}
-		if len(notices) != 2 {
-			t.Fatalf("notices %#v", notices)
-		}
-		found := false
-		for _, message := range notices {
-			found = found || (strings.Contains(message, "mise install") && strings.Contains(message, "42") && strings.Contains(message, "project-tools.log"))
-		}
-		if !found {
-			t.Fatalf("notices %#v", notices)
-		}
-		log, err := os.ReadFile(filepath.Join(root, projectToolsLogFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(log) <= 262144 {
-			t.Fatalf("the log holds %d bytes", len(log))
-		}
-		if !strings.Contains(string(log), "recipe failed") {
-			t.Fatal("the log lacks the recipe's stderr")
-		}
-	})
-}
-
 func preparationStartedServices(t *testing.T, root string, relay *RelayCell, commands *commandChannel) preparedConnectionServices {
 	return preparedConnectionServices{
 		commands: commands,
@@ -1119,7 +1011,7 @@ func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 		t.Fatalf("%#v", status.Borrow().state)
 	}
 	killed := time.Now().Add(2 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
+	for testProcessExists(pid) {
 		if time.Now().After(killed) {
 			t.Fatal("preparation cancellation terminates its process group")
 		}

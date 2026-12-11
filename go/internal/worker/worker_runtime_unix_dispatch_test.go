@@ -1,7 +1,7 @@
 // Port of the tests of mj-worker/src/worker_runtime/unix/dispatch.rs: its
 // startup_tests module and mj-worker/src/worker_runtime/unix/dispatch/verdict_tests.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

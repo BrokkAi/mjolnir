@@ -1,7 +1,7 @@
 // Port of mj-worker/src/acp/session_config_tests.rs: its #[cfg(unix)]
 // tests.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
