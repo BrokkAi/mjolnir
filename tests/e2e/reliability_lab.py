@@ -1204,6 +1204,32 @@ pull_policy = "never"
             raise ScenarioFailure(f"session row returned {status}: {value!r}")
         return value["row"]
 
+    def suspend_when_quiet(self, session_id: str) -> None:
+        """Suspend without interrupting, waiting out work that is settling.
+
+        Suspend refuses a session that is still busy with the documented
+        "retry later" hint (the reason before it names the busy fact), so
+        that transient refusal is retried; anything else, or the deadline
+        passing, fails.
+        """
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            status, value = self.request(
+                "POST",
+                "/api/v1/actions",
+                {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False},
+            )
+            if status == 202:
+                return
+            if (
+                status != 409
+                or "cannot suspend:" not in repr(value)
+                or "retry later" not in repr(value)
+                or time.monotonic() >= deadline
+            ):
+                raise ScenarioFailure(f"suspend returned {status}: {value!r}")
+            time.sleep(0.1)
+
     def session_titled(self, snapshot: dict[str, object], title: str) -> dict[str, object] | None:
         """The session with this title, in the feed or stopped and out of it.
 
@@ -1664,25 +1690,8 @@ pull_policy = "never"
         if any(preflight.get(key) for key in ("untracked", "nested_repositories", "untracked_stashes", "keep_dir_entries")):
             raise ScenarioFailure(f"expected clean suspend inventory: {preflight!r}")
         # A review's own turn can still be settling when start-review answers.
-        # Suspend refuses a session that is still busy with the documented
-        # "retry later" hint (the reason before it names the busy fact), so
-        # retry that transient refusal and fail on anything else or once the
-        # deadline passes.
         # Hard-won: 356497937: checkpoint capture overflowed the daemon stack during suspend.
-        deadline = time.monotonic() + TIMEOUT
-        while True:
-            status, value = self.request(
-                "POST",
-                "/api/v1/actions",
-                {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False},
-            )
-            if status == 202:
-                break
-            if status != 409 or "cannot suspend:" not in repr(value) or "retry later" not in repr(value):
-                raise ScenarioFailure(f"close action returned {status}: {value!r}")
-            if time.monotonic() >= deadline:
-                raise ScenarioFailure(f"close action returned {status}: {value!r}")
-            time.sleep(0.1)
+        self.suspend_when_quiet(session_id)
         self.record_action("close", session_id=session_id)
         self.wait_snapshot(
             lambda value: (self.session(value, session_id) or {}).get("state") == "suspended",
