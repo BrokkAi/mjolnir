@@ -81,13 +81,18 @@ export class ApiError extends Error {
 
 /** The auth owner and the upgrade banner register here; the transport stays store-free. */
 export interface ApiHooks {
+  /**
+   * The auth owner's current sign-in. A request belongs to the sign-in it
+   * started under and runs the hooks below only while that sign-in is current.
+   */
+  signIn: () => number;
   /** A request got `401`. */
   onUnauthorized: () => void;
   /** An upgrade handoff started (`true`) or ended (`false`). */
   onUpgrade: (pending: boolean) => void;
 }
 
-let hooks: ApiHooks = { onUnauthorized: () => {}, onUpgrade: () => {} };
+let hooks: ApiHooks = { signIn: () => 0, onUnauthorized: () => {}, onUpgrade: () => {} };
 
 export function configureApi(next: Partial<ApiHooks>): void {
   hooks = { ...hooks, ...next };
@@ -141,11 +146,14 @@ async function drain(response: Response): Promise<void> {
   await response.arrayBuffer().catch(() => {});
 }
 
-async function waitForUpgrade(signal?: AbortSignal): Promise<void> {
+/** Wait out an upgrade handoff; stops early once the request's sign-in ends. */
+async function waitForUpgrade(signal: AbortSignal | undefined, current: () => boolean): Promise<void> {
+  if (!current()) return;
   hooks.onUpgrade(true);
   try {
     for (;;) {
       await sleep(UPGRADE_POLL_MS, signal);
+      if (!current()) return;
       try {
         const probe = await fetch('/', { signal, cache: 'no-store' });
         await drain(probe);
@@ -155,7 +163,7 @@ async function waitForUpgrade(signal?: AbortSignal): Promise<void> {
       }
     }
   } finally {
-    hooks.onUpgrade(false);
+    if (current()) hooks.onUpgrade(false);
   }
 }
 
@@ -175,20 +183,25 @@ export async function rawFetch(path: string, request: ApiRequest = {}): Promise<
     body,
     signal: request.signal,
   };
+  const signIn = hooks.signIn();
+  const current = () => hooks.signIn() === signIn;
   for (;;) {
     const response = await fetch(url, init);
-    // A request its owner cancelled while the body drained decides nothing:
-    // it neither raises the upgrade banner nor signs the viewer out.
+    // A request its owner cancelled while the body drained decides nothing,
+    // and one whose sign-in has ended speaks for no one: neither raises the
+    // upgrade banner or signs the viewer out.
     if (response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
       await drain(response);
       request.signal?.throwIfAborted();
-      await waitForUpgrade(request.signal);
+      await waitForUpgrade(request.signal, current);
+      // Never resend under a later sign-in; fail as that sign-in's requests do.
+      if (!current()) throw new ApiError(t('unauthorized'), 401);
       continue;
     }
     if (response.status === 401) {
       await drain(response);
       request.signal?.throwIfAborted();
-      hooks.onUnauthorized();
+      if (current()) hooks.onUnauthorized();
       throw new ApiError(t('unauthorized'), 401);
     }
     return response;

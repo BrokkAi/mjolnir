@@ -316,6 +316,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   boot: async () => {
     const generation = ++bootGeneration;
     configureApi({
+      signIn: () => bootGeneration,
       onUnauthorized: () => get().handleSignedOut(),
       onUpgrade: pending => set({ upgrading: pending }),
     });

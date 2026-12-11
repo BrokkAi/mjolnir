@@ -7,7 +7,7 @@ import { FakeEventSource, cursor, jsonResponse, snapshot } from '../../test-util
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
-  configureApi({ onUnauthorized: () => {}, onUpgrade: () => {} });
+  configureApi({ signIn: () => 0, onUnauthorized: () => {}, onUpgrade: () => {} });
 });
 
 describe('apiFetch', () => {
@@ -45,6 +45,28 @@ describe('apiFetch', () => {
     owner.abort();
     await expect(request).rejects.toMatchObject({ name: 'AbortError' });
     expect(unauthorized).not.toHaveBeenCalled();
+  });
+
+  it('never resends a request waiting out an upgrade once its sign-in has ended', async () => {
+    let signIn = 1;
+    const upgrade = vi.fn();
+    configureApi({ signIn: () => signIn, onUpgrade: upgrade });
+    const fetchMock = vi.fn(async (url: string) =>
+      url === '/'
+        ? new Response('<html>', { status: 200 })
+        : new Response('', { status: 503, headers: { 'x-mj-upgrade': 'pending' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const action = { action: 'prompt', command_id: 'c1', session_id: 's1', text: 'hi' } as const;
+    const sent = dispatchAction(action).catch(error => error);
+    await vi.waitFor(() => expect(upgrade).toHaveBeenCalledWith(true));
+    signIn = 2;
+
+    expect(await sent).toMatchObject({ status: 401 });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/v1/actions']);
+    // The banner belongs to the next sign-in now; this request does not clear it.
+    expect(upgrade.mock.calls).toEqual([[true]]);
   });
 
   it('waits out an upgrade 503 and sends the identical request body again', async () => {

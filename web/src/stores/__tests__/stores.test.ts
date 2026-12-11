@@ -529,6 +529,28 @@ describe('boot', () => {
     expect(transcripts().entries.s1?.hasLoaded).toBe(true);
   });
 
+  it('keeps a new sign-in when a request from the previous one answers 401 late', async () => {
+    location.hash = '#/conversation/s1';
+    const releases: ((response: Response) => void)[] = [];
+    mockFetch({
+      '/api/v1/snapshot': () => jsonResponse(snapshot([liveRow('s1')])),
+      '/api/v1/conversations/s1': () => new Promise<Response>(resolve => releases.push(resolve)),
+    });
+    sessions().boot();
+    await flush();
+    sessions().handleSignedOut();
+    sessions().boot();
+    await flush();
+    expect(sessions().auth).toBe('signed_in');
+
+    releases[0](new Response('', { status: 401 }));
+    await flush();
+    expect(sessions().auth).toBe('signed_in');
+    releases[1](jsonResponse(transcript()));
+    await flush();
+    expect(transcripts().entries.s1?.hasLoaded).toBe(true);
+  });
+
   it('shows signed_out on a 401 snapshot and clears state', async () => {
     mockFetch({ '/api/v1/snapshot': () => new Response('', { status: 401 }) });
     await sessions().boot();
