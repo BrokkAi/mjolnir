@@ -13,16 +13,15 @@
 package workerstaging
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // localWindows is whether locator is a local Windows session: a worker on
@@ -39,8 +38,14 @@ func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer st
 	if err := os.MkdirAll(workerRoot, 0o700); err != nil {
 		return fmt.Errorf("create local worker directory %s: %w", workerRoot, rustIOError(err))
 	}
+	launchBody, err := os.ReadFile(launchConfig)
+	if err != nil {
+		return fmt.Errorf("read local worker launch configuration: %w", err)
+	}
+	if err := ApplyWorkerLaunchReplacement(nil, &sessiontypes.WorkerLaunchRefreshPlan{LocalPath: filepath.Join(workerRoot, "launch.json"), LocalBody: launchBody}); err != nil {
+		return fmt.Errorf("install local worker launch configuration: %w", err)
+	}
 	for _, file := range []struct{ source, name, what string }{
-		{launchConfig, "launch.json", "launch configuration"},
 		{ownership, "ownership.json", "ownership marker"},
 		{peer, "peer.json", "peer metadata"},
 	} {
@@ -56,8 +61,11 @@ func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer st
 // build already published there is linked without copying; otherwise source
 // is copied into the store as an upload, which PublishAndLinkWindowsWorker
 // verifies against its digest, publishes and links.
-func installLocalWindowsWorkerBinary(locator *core.TargetsTargetLocator, sessionID, source, destination string) error {
-	digest, err := core.WorkerExecutableDigest(source)
+func installLocalWindowsWorkerBinary(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, source, destination string) error {
+	if executor.CancellationRequestedWithoutDeadline() {
+		return core.ErrOperationCancelled
+	}
+	digest, err := localWindowsFileDigest(source, executor)
 	if err != nil {
 		return err
 	}
@@ -65,74 +73,41 @@ func installLocalWindowsWorkerBinary(locator *core.TargetsTargetLocator, session
 	if err != nil {
 		return err
 	}
-	id, err := core.NewCommandID("worker-store")
-	if err != nil {
-		return err
-	}
-	upload := filepath.Join(store, ".upload-"+id)
-	// No upload exists yet, so this links a build the store already holds,
-	// and reports the missing upload when it holds none.
-	linked := publishAndLinkLocalWindowsWorker(store, upload, digest, destination)
-	if linked == nil || !errors.Is(linked, os.ErrNotExist) {
-		return linked
-	}
-	if err := os.MkdirAll(store, 0o700); err != nil {
-		return fmt.Errorf("create the worker store %s: %w", store, rustIOError(err))
-	}
-	if err := installCopyFile(source, upload); err != nil {
-		_ = os.Remove(upload)
-		return fmt.Errorf("copy the worker %s into the store: %w", source, rustIOError(err))
-	}
-	published := publishAndLinkLocalWindowsWorker(store, upload, digest, destination)
-	// Publication renames the upload into the store; one another daemon
-	// published first stays behind.
-	if err := os.Remove(upload); err != nil && !errors.Is(err, os.ErrNotExist) {
-		published = errors.Join(published, fmt.Errorf("remove the worker upload %s: %w", upload, err))
-	}
-	return published
+	return installLocalWindowsWorkerAt(executor, store, "", destination, source, digest, nil, false)
 }
 
-// localWindowsWorkerProbe is ProbeWorker and DiagnoseWorkerReadOnly for a
-// local Windows root: the startup and exit records are read here, and the
-// live pid is the lock holder `hel.exe worker holder` reports, asked only
-// when the root has its worker, as the SSH probe asks it.
-func localWindowsWorkerProbe(executor core.CommandExecutor, workerRoot string) (*WorkerProbe, error) {
-	startup, err := targets.LocalWorkerRecord(workerRoot, core.WorkerStartupFile)
-	if err != nil {
-		return nil, fmt.Errorf("read the worker's startup record: %w", err)
+// localWindowsWorkerProbe observes ownership and records under one root lock.
+func localWindowsWorkerProbe(_ core.CommandExecutor, workerRoot string) (*WorkerProbe, error) {
+	type records struct {
+		startup, exit []byte
+		err           error
 	}
-	exit, err := targets.LocalWorkerRecord(workerRoot, core.WorkerExitFile)
-	if err != nil {
-		return nil, fmt.Errorf("read the worker's exit record: %w", err)
-	}
-	holder := ""
-	present, err := targets.LocalWorkerBinaryExists(workerRoot)
+	observed, err := worker.WorkerRootOwnerProbeUnlocked(workerRoot, func() records {
+		startup, err := targets.LocalWorkerRecord(workerRoot, core.WorkerStartupFile)
+		if err != nil {
+			return records{err: err}
+		}
+		exit, err := targets.LocalWorkerRecord(workerRoot, core.WorkerExitFile)
+		return records{startup: startup, exit: exit, err: err}
+	})
 	if err != nil {
 		return nil, err
 	}
-	if present {
-		command := targets.WindowsTarget{}.ControlCommand(workerRoot, "holder", false).
-			WithPurpose("probe worker state")
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return nil, err
+	switch observed.Kind {
+	case worker.RootLockHeld:
+		return &WorkerProbe{Holder: "held"}, nil
+	case worker.RootLockMissing:
+		return &WorkerProbe{Holder: "missing"}, nil
+	case worker.RootLockUnlocked:
+		if observed.Value.err != nil {
+			return nil, observed.Value.err
 		}
-		output, err = core.CheckedCommandOutput(&command, output)
-		if err != nil {
-			return nil, err
-		}
-		holder = strings.TrimSpace(lossyText(output.Stdout))
-		if holder != "" {
-			if _, err := strconv.ParseUint(holder, 10, 32); err != nil {
-				return nil, fmt.Errorf("the worker lock holder is not a pid: %q", holder)
-			}
-		}
+		document := append([]byte(`{"holder":"free","pids":[],"startup":`), observed.Value.startup...)
+		document = append(document, []byte(`,"exit":`)...)
+		document = append(document, observed.Value.exit...)
+		document = append(document, '}')
+		return parseWindowsProbe(document)
+	default:
+		return nil, errors.New("unknown worker lock status")
 	}
-	var document bytes.Buffer
-	document.WriteString(`{"startup":`)
-	document.Write(startup)
-	document.WriteString(`,"exit":`)
-	document.Write(exit)
-	document.WriteString(`,"pids":[` + holder + `]}`)
-	return parseWorkerProbe(&core.CommandOutput{Stdout: document.Bytes()})
 }

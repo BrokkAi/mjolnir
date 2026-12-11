@@ -63,7 +63,7 @@ privado independiente respaldado por disco. Los archivos temporales usan
 directamente el sistema de archivos del host en lugar de la capa superpuesta
 escribible del contenedor, sin consumir una asignación de memoria tmpfs. El
 directorio tiene los permisos habituales `1777` y funciona con usuarios de
-imagen que no son root. Un directorio adjuntado explícitamente en `/tmp`
+imagen que no son root. Un directorio adjunto explícitamente en `/tmp`
 conserva su comportamiento configurado.
 
 Los archivos temporales quedan excluidos de los puntos de control. Suspender o

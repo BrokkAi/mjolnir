@@ -1,0 +1,256 @@
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { useSessionStore } from '../../stores/useSessionStore';
+import { cursor, jsonResponse, liveRow, mockFetch, snapshot } from '../../test-utils';
+import { useViewerSessionsPage } from '../useViewerSessionsPage';
+
+afterEach(() => {
+  cleanup();
+  useSessionStore.getState().handleSignedOut();
+  vi.unstubAllGlobals();
+});
+
+it('ignores superseded results and clears state when disabled', async () => {
+  const pending: Array<(response: Response) => void> = [];
+  mockFetch({ '/api/v1/viewer/sessions': () => new Promise<Response>(resolve => pending.push(resolve)) });
+  const { result, rerender } = renderHook(({ workspace }: { workspace: string | null }) =>
+    useViewerSessionsPage(workspace ? { scope: 'suspended', workspace_id: workspace } : null),
+  { initialProps: { workspace: 'a' as string | null } });
+  await waitFor(() => expect(pending).toHaveLength(1));
+  act(() => result.current.refresh());
+  await waitFor(() => expect(pending).toHaveLength(2));
+  await act(async () => pending[1](jsonResponse({ sessions: [liveRow('fresh')], total: 1, has_more: false })));
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['fresh']));
+  await act(async () => pending[0](jsonResponse({ sessions: [liveRow('stale')], total: 1, has_more: false })));
+  expect(result.current.rows.map(row => row.id)).toEqual(['fresh']);
+  rerender({ workspace: 'b' });
+  expect(result.current.rows).toEqual([]);
+  rerender({ workspace: null });
+  await waitFor(() => expect(result.current.rows).toEqual([]));
+  expect(result.current).toMatchObject({ total: 0, loading: false, error: '', hasMore: false });
+});
+
+it('retries a failed second page and deduplicates rows by id', async () => {
+  let pageTwoAttempts = 0;
+  mockFetch({ '/api/v1/viewer/sessions': url => {
+    if (!new URL(url, 'http://localhost').searchParams.get('cursor')) return jsonResponse({ sessions: [liveRow('a')], total: 2, has_more: true, next_cursor: 'next' });
+    if (++pageTwoAttempts === 1) return jsonResponse({ error: 'failed' }, { status: 500 });
+    return jsonResponse({ sessions: [liveRow('a'), liveRow('b')], total: 2, has_more: false });
+  } });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'suspended' }));
+  await waitFor(() => expect(result.current.hasMore).toBe(true));
+  act(() => result.current.loadMore());
+  await waitFor(() => expect(result.current.error).toBe('failed'));
+  expect(result.current.rows.map(row => row.id)).toEqual(['a']);
+  act(() => result.current.retry());
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['a', 'b']));
+  expect(pageTwoAttempts).toBe(2);
+});
+
+it.each(['suspended', 'stopped', 'children'] as const)('ignores unrelated child invalidations during %s pagination and replays loaded pages for its own change', async scope => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  let releaseSecond!: (response: Response) => void;
+  let firstPageCount = 0;
+  let secondPageCount = 0;
+  let pendingSignal: AbortSignal | undefined;
+  mockFetch({ '/api/v1/viewer/sessions': (url, init) => {
+    const pageCursor = new URL(url, 'http://localhost').searchParams.get('cursor');
+    if (!pageCursor) {
+      firstPageCount++;
+      return jsonResponse({ sessions: [liveRow(firstPageCount === 1 ? 'a' : 'updated-a')], total: 2, has_more: true, next_cursor: 'next' });
+    }
+    secondPageCount++;
+    if (secondPageCount === 1) {
+      pendingSignal = init?.signal ?? undefined;
+      return new Promise<Response>(resolve => { releaseSecond = resolve; });
+    }
+    return jsonResponse({ sessions: [liveRow('updated-b')], total: 2, has_more: false });
+  } });
+  const { result } = renderHook(() => useViewerSessionsPage(scope === 'children' ? { scope, parent_id: 'my-parent' } : { scope }));
+  await waitFor(() => expect(result.current.hasMore).toBe(true));
+  act(() => result.current.loadMore());
+  await waitFor(() => expect(secondPageCount).toBe(1));
+  act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' }, sessions: [], detail_changed: [], interned: {}, children_changed_parents: ['other-parent'] }));
+  expect(pendingSignal?.aborted).toBe(false);
+  expect(firstPageCount).toBe(1);
+  await act(async () => releaseSecond(jsonResponse({ sessions: [liveRow('b')], total: 2, has_more: false })));
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['a', 'b']));
+  act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(2), cursor: cursor(3), metadata: { revision: 3, server_time_ms: 3, generated_at: 't3' }, sessions: [], detail_changed: [], interned: {}, ...(scope === 'children' ? { children_changed_parents: ['my-parent'] } : { suspended_sessions_changed: true }) }));
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['updated-a', 'updated-b']));
+  expect(firstPageCount).toBe(2);
+  expect(secondPageCount).toBe(2);
+  expect(result.current.total).toBe(2);
+  act(() => useSessionStore.getState().applySnapshot(snapshot([], { sequence: 4 })));
+  await waitFor(() => expect(firstPageCount).toBe(3));
+  expect(secondPageCount).toBe(3);
+});
+
+it('lets an in-flight loadMore finish during a matching catalog update and then replays both pages', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  let releasePageTwo!: (response: Response) => void;
+  let pageTwoSignal: AbortSignal | undefined;
+  let firstCalls = 0;
+  let secondCalls = 0;
+  mockFetch({
+    '/api/v1/viewer/sessions': (url, init) => {
+      const pageCursor = new URL(url, 'http://localhost').searchParams.get('cursor');
+      if (!pageCursor) {
+        firstCalls++;
+        return jsonResponse({
+          sessions: [liveRow(firstCalls === 1 ? 'a1' : 'a2')],
+          total: 2,
+          has_more: true,
+          next_cursor: 'p2',
+        });
+      }
+      secondCalls++;
+      if (secondCalls === 1) {
+        pageTwoSignal = init?.signal ?? undefined;
+        return new Promise<Response>(resolve => {
+          releasePageTwo = resolve;
+        });
+      }
+      return jsonResponse({ sessions: [liveRow('b2')], total: 2, has_more: false });
+    },
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'suspended' }));
+  await waitFor(() => expect(result.current.hasMore).toBe(true));
+
+  act(() => result.current.loadMore());
+  await waitFor(() => expect(secondCalls).toBe(1));
+
+  // Catalog invalidation arrives while page 2 is in flight: must NOT abort page 2.
+  act(() =>
+    useSessionStore.getState().applyFrame({
+      kind: 'delta',
+      from: cursor(1),
+      cursor: cursor(2),
+      metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' },
+      sessions: [],
+      detail_changed: [],
+      interned: {},
+      suspended_sessions_changed: true,
+    }),
+  );
+  expect(pageTwoSignal?.aborted).toBe(false);
+  expect(firstCalls).toBe(1);
+
+  await act(async () => releasePageTwo(jsonResponse({ sessions: [liveRow('b1')], total: 2, has_more: false })));
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['a2', 'b2']));
+  expect(firstCalls).toBe(2);
+  expect(secondCalls).toBe(2);
+});
+
+it('discards superseded scope=search responses on query change and refreshes on parked-child invalidation', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  const pending = new Map<string, (response: Response) => void>();
+  let parkedCalls = 0;
+  mockFetch({
+    '/api/v1/viewer/sessions': url => {
+      const q = new URL(url, 'http://localhost').searchParams.get('q') ?? '';
+      if (q === 'second') {
+        parkedCalls++;
+        return jsonResponse({
+          sessions: [liveRow(parkedCalls === 1 ? 'parked-1' : 'parked-2', { title: 'Unique parked child' })],
+          total: 1,
+          has_more: false,
+        });
+      }
+      return new Promise<Response>(resolve => {
+        pending.set(q, resolve);
+      });
+    },
+  });
+  const { result, rerender } = renderHook(
+    ({ q }: { q: string }) => useViewerSessionsPage(q ? { scope: 'search', q } : null, { enabled: Boolean(q) }),
+    { initialProps: { q: 'first' } },
+  );
+  await waitFor(() => expect(pending.has('first')).toBe(true));
+
+  // Query changes before the first response returns: stale result must be ignored.
+  rerender({ q: 'second' });
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['parked-1']));
+  await act(async () => pending.get('first')!(jsonResponse({ sessions: [liveRow('stale-first')], total: 1, has_more: false })));
+  expect(result.current.rows.map(row => row.id)).toEqual(['parked-1']);
+
+  // An excluded parked child update triggers a search refresh via childCatalogEpoch.
+  act(() =>
+    useSessionStore.getState().applyFrame({
+      kind: 'delta',
+      from: cursor(1),
+      cursor: cursor(2),
+      metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' },
+      sessions: [],
+      detail_changed: [],
+      interned: {},
+      children_changed_parents: ['some-parent'],
+    }),
+  );
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['parked-2']));
+  expect(parkedCalls).toBe(2);
+});
+
+it('refreshes filtered scope=stopped pages on parked-child catalog changes', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  let calls = 0;
+  mockFetch({
+    '/api/v1/viewer/sessions': () => {
+      calls++;
+      return jsonResponse({ sessions: [liveRow(`child-${calls}`)], total: 1, has_more: false });
+    },
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'stopped', q: 'orchid' }));
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['child-1']));
+  act(() =>
+    useSessionStore.getState().applyFrame({
+      kind: 'delta',
+      from: cursor(1),
+      cursor: cursor(2),
+      metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' },
+      sessions: [],
+      detail_changed: [],
+      interned: {},
+      children_changed_parents: ['parent-1'],
+    }),
+  );
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['child-2']));
+  expect(calls).toBe(2);
+});
+
+it('reports loading=true synchronously on initial render and query changes for enabled queries, and loading=false when disabled', async () => {
+  const pending: Array<(response: Response) => void> = [];
+  mockFetch({
+    '/api/v1/viewer/sessions': () => new Promise<Response>(resolve => pending.push(resolve)),
+  });
+  const observed: Array<{ workspace: string | null; loading: boolean }> = [];
+  const { result, rerender } = renderHook(
+    ({ workspace }: { workspace: string | null }) => {
+      const page = useViewerSessionsPage(workspace ? { scope: 'suspended', workspace_id: workspace } : null);
+      observed.push({ workspace, loading: page.loading });
+      return page;
+    },
+    { initialProps: { workspace: 'w1' as string | null } },
+  );
+  // First synchronous render before effects flush must report loading=true.
+  expect(observed[0]).toEqual({ workspace: 'w1', loading: true });
+  await waitFor(() => expect(pending).toHaveLength(1));
+  await act(async () => pending[0](jsonResponse({ sessions: [liveRow('s1')], total: 1, has_more: false })));
+  await waitFor(() => expect(result.current.loading).toBe(false));
+
+  const beforeChange = observed.length;
+  rerender({ workspace: 'w2' });
+  expect(observed[beforeChange]).toEqual({ workspace: 'w2', loading: true });
+
+  const beforeDisable = observed.length;
+  rerender({ workspace: null });
+  expect(observed[beforeDisable]).toEqual({ workspace: null, loading: false });
+  expect(result.current.loading).toBe(false);
+
+  const disabledObserved: boolean[] = [];
+  renderHook(() => {
+    const page = useViewerSessionsPage({ scope: 'suspended' }, { enabled: false });
+    disabledObserved.push(page.loading);
+    return page;
+  });
+  expect(disabledObserved[0]).toBe(false);
+});

@@ -91,7 +91,7 @@ type ClaudeEnvironmentAuth struct {
 // ClaudeEnvironmentFlag is whether a Claude Code boolean setting is on.
 // Claude Code interprets the trimmed value case-insensitively.
 func ClaudeEnvironmentFlag(environment map[string]string, name string) bool {
-	value, ok := environment[name]
+	value, ok := LookupEnvironment(environment, name)
 	if !ok {
 		return false
 	}
@@ -104,7 +104,25 @@ func ClaudeEnvironmentFlag(environment map[string]string, name string) bool {
 
 // ClaudeEnvironmentAuthFrom is Rust's claude_environment_auth.
 func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironmentAuth, bool) {
-	enabled := func(name string) bool { return ClaudeEnvironmentFlag(environment, name) }
+	target := SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		target = SshHostOsWindows
+	}
+	return ClaudeEnvironmentAuthFromForTarget(environment, target)
+}
+
+func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target SshHostOs) (ClaudeEnvironmentAuth, bool) {
+	enabled := func(name string) bool {
+		value, ok := LookupEnvironmentForTarget(environment, name, target)
+		if !ok {
+			return false
+		}
+		switch ASCIILowercase(strings.TrimSpace(value)) {
+		case "1", "true", "yes", "on":
+			return true
+		}
+		return false
+	}
 	if enabled("CLAUDE_CODE_USE_BEDROCK") {
 		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthBedrock}, true
 	}
@@ -112,7 +130,7 @@ func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironment
 		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider}, true
 	}
 	for _, name := range []string{ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
-		if value, ok := environment[name]; ok && strings.TrimSpace(value) != "" {
+		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok && strings.TrimSpace(value) != "" {
 			return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Token: name}, true
 		}
 	}
@@ -125,7 +143,7 @@ func ClaudeOauthLoginPath(environment map[string]string) (string, bool) {
 	if _, ok := ClaudeEnvironmentAuthFrom(environment); ok {
 		return "", false
 	}
-	home, ok := environment[HarnessKindClaude.HomeEnv()]
+	home, ok := LookupEnvironment(environment, HarnessKindClaude.HomeEnv())
 	if !ok {
 		return "", false
 	}
@@ -184,7 +202,7 @@ func validateOpaqueToken(label string, limit int, bytes []byte) (string, error) 
 // Following one would let whatever created it choose where the secret is
 // read from or written to.
 func refuseSymlinkedToken(label, path string) error {
-	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+	if info, err := os.Lstat(path); err == nil && ModeIsLink(info.Mode()) {
 		return fmt.Errorf("%s destination %s is a symbolic link", label, path)
 	}
 	return nil
@@ -2320,14 +2338,16 @@ var GithubAuthenticationEnvironment = [4]string{
 // RemoveGithubAuthenticationEnvironment removes them: a credential-free
 // launch does so after environment composition.
 func RemoveGithubAuthenticationEnvironment(environment map[string]string) {
-	for key := range environment {
-		for _, name := range GithubAuthenticationEnvironment {
-			// Windows environment names are case-insensitive.
-			if key == name || (runtime.GOOS == "windows" && strings.EqualFold(key, name)) {
-				delete(environment, key)
-				break
-			}
-		}
+	target := SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		target = SshHostOsWindows
+	}
+	RemoveGithubAuthenticationEnvironmentForTarget(environment, target)
+}
+
+func RemoveGithubAuthenticationEnvironmentForTarget(environment map[string]string, target SshHostOs) {
+	for _, name := range GithubAuthenticationEnvironment {
+		RemoveEnvironmentForTarget(environment, name, target)
 	}
 }
 
@@ -2525,7 +2545,7 @@ func ReadCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
 		last := index == len(components)-1
 		metadata, err := os.Lstat(path)
 		switch {
-		case err == nil && metadata.Mode()&fs.ModeSymlink != 0:
+		case err == nil && ModeIsLink(metadata.Mode()):
 			return nil, nil
 		case err == nil && !last && !metadata.IsDir():
 			return nil, nil

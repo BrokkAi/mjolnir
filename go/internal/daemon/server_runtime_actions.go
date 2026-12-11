@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -75,26 +74,9 @@ func newSessionTitles(title *string, projectDirectory *string, bundleID string, 
 	return *typed, clonedPointer(typed)
 }
 
-// Record a prompt a person is sending through the web viewer or the HTTP
-// API, before it is submitted; see `mj_controller::database::record_user_prompt`.
-// A failure to record does not stop the prompt, so it is logged.
-func recordUserPrompt(ctx context.Context, sessionID string, commandID string, text string) {
-	recorded, joinErr := core.SpawnBlockingIn(ctx, func() error {
-		return store.RecordUserPrompt(sessionID, commandID, text)
-	}).Join(ctx)
-	var message string
-	switch {
-	case errors.Is(joinErr, context.Canceled) || core.IsRuntimeShuttingDown(joinErr):
-		slog.Debug("prompt history recording was interrupted", "session_id", sessionID, "error", joinErr)
-		return
-	case joinErr != nil:
-		message = fmt.Sprintf("the history task failed: %v", joinErr)
-	case recorded != nil:
-		message = errorChainText(recorded)
-	default:
-		return
-	}
-	slog.Error("prompt history could not be stored", "error", message, "session_id", sessionID)
+// recordUserPrompt queues history before the prompt is submitted.
+func recordUserPrompt(_ context.Context, sessionID string, commandID string, text string) {
+	store.EnqueueUserPrompt(sessionID, commandID, text)
 }
 
 func preparePhonePrompt(text string, images []server.ViewerPromptImage, files []core.FileAttachmentRef) ([]schema.ContentBlock, string, error) {

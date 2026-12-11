@@ -521,7 +521,7 @@ antes de su pregunta, y también con `--yes`.
 El visor mantiene fijos el tamaño de los recursos y los directorios adjuntos del espacio de trabajo
 de origen. Ofrece una única confirmación explícita para borrar el tamaño de recursos
 heredado y usar los valores predeterminados del destino; usa el asistente de traslado del terminal
-cuando necesites cambiar los recursos adjuntos.
+cuando necesites cambiar el tamaño del contenedor o los directorios adjuntos.
 
 Si el inicio en el destino falla, la sesión sigue suspendida con su punto de control
 verificado y la interfaz ofrece reintentar o reanudar con la configuración anterior. Si la

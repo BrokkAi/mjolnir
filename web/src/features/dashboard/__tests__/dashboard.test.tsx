@@ -7,7 +7,7 @@ import { readSelectedWorkspaceId, useUiStore } from '../../../stores/useUiStore'
 import { BottomNav } from '../../../components/shell/BottomNav';
 import { NavContent } from '../../../components/shell/NavContent';
 import { effectiveRoute } from '../../../stores/selectors';
-import { liveRow, metadata, mockFetch } from '../../../test-utils';
+import { cursor, jsonResponse, liveRow, metadata, mockFetch } from '../../../test-utils';
 import DashboardView from '../DashboardView';
 
 function hydrate(rows: SessionRow[], overrides: Parameters<typeof metadata>[0] = {}) {
@@ -48,6 +48,70 @@ afterEach(() => {
 });
 
 describe('Workspaces dashboard', () => {
+  it('refreshes both loaded child pages when a live child parks', async () => {
+    const parent = liveRow('parent', { subagent_session_ids: ['c1', 'c2'] });
+    hydrate([parent, liveRow('c1', { title: 'Live child', subagent_parent_id: 'parent' })]);
+    let calls = 0;
+    mockFetch({ '/api/v1/viewer/sessions': url => {
+      calls++;
+      const second = new URL(url, 'http://localhost').searchParams.has('cursor');
+      const row = second ? liveRow('c2', { title: calls <= 2 ? 'Old page two' : 'Refreshed page two' }) : liveRow('c1', { title: calls <= 2 ? 'Stale child' : 'Parked child' });
+      return jsonResponse({ sessions: !second && calls > 2 ? [row, liveRow('c3', { title: 'New parked child' })] : [row], total: 3, has_more: !second, ...(second ? {} : { next_cursor: 'page-2' }) });
+    } });
+    render(<DashboardView subagentParentId="parent" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('Old page two')).toBeInTheDocument();
+    act(() => useSessionStore.setState(state => ({ sessionsById: { parent: { ...parent, subagent_session_ids: ['c1', 'c2', 'c3'] } }, childCatalogEpochs: { ...state.childCatalogEpochs, parent: (state.childCatalogEpochs.parent ?? 0) + 1 } })));
+    expect(await screen.findByText('Parked child')).toBeInTheDocument();
+    expect(screen.getByText('Refreshed page two')).toBeInTheDocument();
+    expect(screen.getByText('New parked child')).toBeInTheDocument();
+    expect(calls).toBe(4);
+  });
+
+  it.each(['pending', 'loaded', 'error'])('clears child state on leaving a %s child dashboard', async mode => {
+    hydrate([liveRow('parent', { workspace_id: 'w2', subagent_session_ids: ['c1'] })]);
+    mockFetch({ '/api/v1/viewer/sessions': () => {
+      if (mode === 'pending') return new Promise<Response>(() => {});
+      if (mode === 'error') return jsonResponse({ error: 'Child load failed' }, { status: 500 });
+      return jsonResponse({ sessions: [liveRow('c1')], total: 2, has_more: true, next_cursor: 'page-2' });
+    } });
+    const view = render(<DashboardView subagentParentId="parent" />);
+    if (mode === 'loaded') expect(await screen.findByRole('button', { name: 'Load more' })).toBeInTheDocument();
+    if (mode === 'error') expect(await screen.findByRole('alert')).toHaveTextContent('Child load failed');
+    view.rerender(<DashboardView workspaceId="w1" />);
+    expect(await screen.findByText('No sessions here yet')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('loads child pages on request, retries failures, and removes deleted children', async () => {
+    const parent = liveRow('parent', { subagent_session_ids: ['c1', 'c2'], reviewer_session_ids: [] });
+    hydrate([parent]);
+    let firstAttempts = 0;
+    let secondAttempts = 0;
+    const { urls } = mockFetch({ '/api/v1/viewer/sessions': url => {
+      const cursor = new URL(url, 'http://localhost').searchParams.get('cursor');
+      if (!cursor) {
+        if (++firstAttempts === 1) return new Response(JSON.stringify({ error: 'First page failed' }), { status: 500 });
+        return jsonResponse({ sessions: [liveRow('c1', { title: 'First child' })], total: 2, has_more: true, next_cursor: 'page-2' });
+      }
+      if (++secondAttempts === 1) return new Response(JSON.stringify({ error: 'Second page failed' }), { status: 500 });
+      return jsonResponse({ sessions: [liveRow('c2', { title: 'Second child' })], total: 2, has_more: false });
+    } });
+    render(<DashboardView subagentParentId="parent" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('First page failed');
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('First child')).toBeInTheDocument();
+    expect(urls().filter(url => url.includes('cursor=page-2'))).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Second page failed');
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Second child')).toBeInTheDocument();
+    act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, parent: { ...parent, subagent_session_ids: ['c2'] } } })));
+    expect(screen.queryByText('First child')).not.toBeInTheDocument();
+    expect(screen.getByText('Second child')).toBeInTheDocument();
+  });
+
   it('remembers a workspace across navigation and reload, and falls back when deleted', () => {
     hydrate([]);
     mockFetch({});
@@ -289,6 +353,122 @@ describe('Workspaces dashboard', () => {
     expect(screen.queryByText('Disk is almost full.')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss launch failure' }));
     expect(screen.queryByText('A session could not be started')).not.toBeInTheDocument();
+  });
+
+  it('refreshes a stale on-demand parent row so newly linked children appear', async () => {
+    hydrate([]);
+    useSessionStore.setState({ cursor: cursor(1) });
+    let parentChildren = ['c1'];
+    mockFetch({
+      '/api/v1/sessions/p/row': () =>
+        jsonResponse({
+          row: liveRow('p', {
+            title: 'Stopped parent',
+            workspace_id: 'w1',
+            lifecycle: 'suspended',
+            subagent_session_ids: parentChildren,
+          }),
+        }),
+      '/api/v1/viewer/sessions': () =>
+        jsonResponse({
+          sessions: parentChildren.map(id =>
+            liveRow(id, {
+              title: id === 'c1' ? 'First child' : 'Second child',
+              workspace_id: 'w1',
+              subagent_parent_id: 'p',
+            }),
+          ),
+          total: parentChildren.length,
+          has_more: false,
+        }),
+    });
+    render(<DashboardView subagentParentId="p" />);
+    expect(await screen.findByText('First child')).toBeInTheDocument();
+    expect(screen.queryByText('Second child')).not.toBeInTheDocument();
+
+    parentChildren = ['c1', 'c2'];
+    act(() => {
+      useSessionStore.getState().applyFrame({
+        kind: 'delta',
+        from: cursor(1),
+        cursor: cursor(2),
+        metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' },
+        sessions: [],
+        detail_changed: ['p'],
+        interned: {},
+        children_changed_parents: ['p'],
+      });
+    });
+    expect(await screen.findByText('Second child')).toBeInTheDocument();
+  });
+
+  it('shows loading instead of absent/empty copy while an excluded parent loads, and surfaces fetch errors', async () => {
+    hydrate([]);
+    let resolveParent!: (response: Response) => void;
+    mockFetch({
+      '/api/v1/sessions/p-excluded/row': () =>
+        new Promise<Response>(resolve => {
+          resolveParent = resolve;
+        }),
+      '/api/v1/viewer/sessions': () =>
+        jsonResponse({
+          sessions: [
+            liveRow('c1', { title: 'Parked child', workspace_id: 'w1', subagent_parent_id: 'p-excluded' }),
+          ],
+          total: 1,
+          has_more: false,
+        }),
+    });
+
+    const view = render(<DashboardView subagentParentId="p-excluded" />);
+    expect(screen.getByText('Loading sessions…')).toBeInTheDocument();
+    expect(screen.queryByText(/no longer available/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('No sub-agents yet')).not.toBeInTheDocument();
+
+    await act(async () =>
+      resolveParent(
+        jsonResponse({
+          row: liveRow('p-excluded', {
+            title: 'Excluded parent',
+            workspace_id: 'w1',
+            lifecycle: 'suspended',
+            subagent_session_ids: ['c1'],
+          }),
+        }),
+      ),
+    );
+    expect(await screen.findByText('Parked child')).toBeInTheDocument();
+    expect(screen.queryByText('Loading sessions…')).not.toBeInTheDocument();
+    view.unmount();
+
+    let attempts = 0;
+    mockFetch({
+      '/api/v1/sessions/p-missing/row': () => {
+        attempts += 1;
+        if (attempts === 1) return jsonResponse({ error: 'session not found' }, { status: 404 });
+        return jsonResponse({
+          row: liveRow('p-missing', {
+            title: 'Recovered parent',
+            workspace_id: 'w1',
+            lifecycle: 'suspended',
+            subagent_session_ids: ['c2'],
+          }),
+        });
+      },
+      '/api/v1/viewer/sessions': () =>
+        jsonResponse({
+          sessions: [liveRow('c2', { title: 'Recovered child', workspace_id: 'w1', subagent_parent_id: 'p-missing' })],
+          total: 1,
+          has_more: false,
+        }),
+    });
+    render(<DashboardView subagentParentId="p-missing" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the parent session:.*session not found/);
+    expect(screen.queryByText('No sub-agents yet')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: /Recovered parent/ })).toBeInTheDocument();
+    expect(screen.getByText('Recovered child')).toBeInTheDocument();
+    expect(attempts).toBe(2);
   });
 
   it('mutes and unmutes sessions from the workspace session menu and shows the Muted badge', async () => {

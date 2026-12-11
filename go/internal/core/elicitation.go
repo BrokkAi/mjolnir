@@ -24,7 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -1271,13 +1270,6 @@ func elicitationParseField(fieldID string, value any, required bool) (Elicitatio
 			if err != nil {
 				return ElicitationField{}, err
 			}
-			if defaultValue == nil {
-				chosen := options[0].Value
-				if recommended := recommendedOptions(options); len(recommended) > 0 {
-					chosen = recommended[0].Value
-				}
-				defaultValue = &chosen
-			}
 			kind = ElicitationFieldKindSingleSelect{Options: options, Default: defaultValue}
 		}
 	case "array":
@@ -1302,14 +1294,9 @@ func elicitationParseField(fieldID string, value any, required bool) (Elicitatio
 		if err != nil {
 			return ElicitationField{}, err
 		}
-		var defaultValues []string
+		defaultValues := []string{}
 		if defaults != nil {
 			defaultValues = *defaults
-		} else {
-			defaultValues = []string{}
-			for _, option := range recommendedOptions(options) {
-				defaultValues = append(defaultValues, option.Value)
-			}
 		}
 		multi := ElicitationFieldKindMultiSelect{Options: options, Default: defaultValues}
 		if multi.MinItems, err = elicitationOptionalUsize(schema, "minItems"); err != nil {
@@ -1419,21 +1406,6 @@ func isAntigravityQuestionID(id string) bool {
 		return false
 	}
 	return digits != "" && !strings.HasPrefix(digits, "0") && strings.Trim(digits, "0123456789") == ""
-}
-
-// recommendedOptions are options labelled "(Recommended)", the way Claude's
-// AskUserQuestion marks the answer it suggests. A select with no default of
-// its own starts with these picked. A single-select with none of them
-// starts with its first option picked, so every question of a form starts
-// the same way.
-func recommendedOptions(options []ElicitationOption) []ElicitationOption {
-	var recommended []ElicitationOption
-	for _, option := range options {
-		if strings.HasSuffix(strings.ToLower(strings.TrimRightFunc(option.Title, unicode.IsSpace)), "(recommended)") {
-			recommended = append(recommended, option)
-		}
-	}
-	return recommended
 }
 
 func elicitationParseStringOptions(schema jsonvalue.Object) ([]ElicitationOption, error) {

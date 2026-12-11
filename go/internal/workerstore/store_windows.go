@@ -21,7 +21,17 @@ import (
 
 // withWindowsStoreLock serializes publication, linking and collection
 // across daemons sharing an account.
-func withWindowsStoreLock(store string, fn func() error) (result error) {
+func withWindowsStoreLock(store string, fn func() error) error {
+	return withWindowsStoreLockCancelled(store, nil, fn)
+}
+
+const windowsStoreLockRetry = 25 * time.Millisecond
+
+// The SSH subcommand uses a blocking lock; local preparation may be cancelled.
+func withWindowsStoreLockCancelled(store string, cancelled func() bool, fn func() error) (result error) {
+	if cancelled != nil && cancelled() {
+		return core.ErrOperationCancelled
+	}
 	if err := os.MkdirAll(store, 0700); err != nil {
 		return err
 	}
@@ -31,10 +41,29 @@ func withWindowsStoreLock(store string, fn func() error) (result error) {
 	}
 	defer f.Close()
 	ov := new(windows.Overlapped)
-	if err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, ov); err != nil {
-		return err
+	for {
+		if cancelled != nil && cancelled() {
+			return core.ErrOperationCancelled
+		}
+		flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK)
+		if cancelled != nil {
+			flags |= windows.LOCKFILE_FAIL_IMMEDIATELY
+		}
+		err = windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, ov)
+		if err == nil {
+			break
+		}
+		if cancelled == nil || !errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			return err
+		}
+		if !core.SleepUnlessCancelled(windowsStoreLockRetry, cancelled) {
+			return core.ErrOperationCancelled
+		}
 	}
 	defer func() { result = errors.Join(result, windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, ov)) }()
+	if cancelled != nil && cancelled() {
+		return core.ErrOperationCancelled
+	}
 	return fn()
 }
 
@@ -51,17 +80,46 @@ func windowsLinkCount(path string) (count uint32, result error) {
 	return info.NumberOfLinks, nil
 }
 
-func windowsFileDigest(path string) (digest string, result error) {
+func windowsFileDigest(path string) (string, error) { return windowsFileDigestCancelled(path, nil) }
+
+func windowsFileDigestCancelled(path string, cancelled func() bool) (digest string, result error) {
 	f, err := core.OpenWindowsFile(path, windows.GENERIC_READ, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 	if err != nil {
 		return "", err
 	}
 	defer func() { result = errors.Join(result, f.Close()) }()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, cancellableWindowsReader{reader: f, cancelled: cancelled}); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type cancellableWindowsReader struct {
+	reader    io.Reader
+	cancelled func() bool
+}
+
+func (r cancellableWindowsReader) Read(p []byte) (int, error) {
+	if r.cancelled != nil && r.cancelled() {
+		return 0, core.ErrOperationCancelled
+	}
+	return r.reader.Read(p)
+}
+
+// CopyWindowsUpload removes partial bytes if copying is cancelled or fails.
+func CopyWindowsUpload(path string, input io.Reader, cancelled func() bool) (result error) {
+	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, os.Remove(path))
+		}
+	}()
+	_, copyErr := io.Copy(output, cancellableWindowsReader{reader: input, cancelled: cancelled})
+	return errors.Join(copyErr, output.Close())
 }
 
 func touchWindowsWorker(path string, now time.Time) (result error) {
@@ -240,16 +298,23 @@ func PublishAndLinkWindowsWorkerForRoot(store, upload, digest, root, sweepRoot s
 	if !windowsDigestName(digest) {
 		return errors.New("invalid worker digest")
 	}
-	return withWindowsStoreLock(store, func() error {
+	return PublishAndLinkWindowsWorkerForRootCancelled(store, upload, digest, root, sweepRoot, live, requireRoot, nil)
+}
+
+func PublishAndLinkWindowsWorkerForRootCancelled(store, upload, digest, root, sweepRoot string, live []string, requireRoot bool, cancelled func() bool) error {
+	if !windowsDigestName(digest) {
+		return errors.New("invalid worker digest")
+	}
+	return withWindowsStoreLockCancelled(store, cancelled, func() error {
 		entry := filepath.Join(store, digest, "hel.exe")
-		actual, uploadErr := windowsFileDigest(upload)
+		actual, uploadErr := windowsFileDigestCancelled(upload, cancelled)
 		if uploadErr != nil && !errors.Is(uploadErr, os.ErrNotExist) {
 			return uploadErr
 		}
 		if uploadErr == nil && actual != digest {
 			return errors.New("uploaded Mjolnir worker digest mismatch")
 		}
-		current, err := windowsFileDigest(entry)
+		current, err := windowsFileDigestCancelled(entry, cancelled)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -364,14 +429,21 @@ func LinkWindowsWorkerForRoot(store, digest, root, sweepRoot string, live []stri
 	if !windowsDigestName(digest) {
 		return errors.New("invalid worker digest")
 	}
-	return withWindowsStoreLock(store, func() error {
+	return LinkWindowsWorkerForRootCancelled(store, digest, root, sweepRoot, live, requireRoot, nil)
+}
+
+func LinkWindowsWorkerForRootCancelled(store, digest, root, sweepRoot string, live []string, requireRoot bool, cancelled func() bool) error {
+	if !windowsDigestName(digest) {
+		return errors.New("invalid worker digest")
+	}
+	return withWindowsStoreLockCancelled(store, cancelled, func() error {
 		entry := filepath.Join(store, digest, "hel.exe")
-		actual, err := windowsFileDigest(entry)
+		actual, err := windowsFileDigestCancelled(entry, cancelled)
 		if err != nil {
 			return err
 		}
 		if actual != digest {
-			return errors.New("stored Mjolnir worker digest mismatch")
+			return ErrWindowsStoreDigestMismatch
 		}
 		if err := linkWindowsEntry(entry, root, requireRoot); err != nil {
 			return err
@@ -447,6 +519,11 @@ func sweepWindowsWorkerStagingsLocked(root string, live []string) error {
 
 // WindowsFileDigest returns a SHA-256 without blocking renames.
 func WindowsFileDigest(path string) (string, error) { return windowsFileDigest(path) }
+
+// WindowsFileDigestCancelled hashes an image while observing cancellation.
+func WindowsFileDigestCancelled(path string, cancelled func() bool) (string, error) {
+	return windowsFileDigestCancelled(path, cancelled)
+}
 
 // WindowsWorkerSelfMatches hashes this running image using shared-delete access.
 func WindowsWorkerSelfMatches(expected string) (bool, error) {

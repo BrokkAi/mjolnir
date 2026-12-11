@@ -8,13 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // StopWorker stops the detached worker daemon at workerRoot without
@@ -121,6 +121,23 @@ func (ControlWorker) RunWindowsStoreOperation(executor core.CommandExecutor, loc
 	return output, err
 }
 
+// CheckLocalWindowsOwner applies the same missing-control rule as SSH.
+func (ControlWorker) CheckLocalWindowsOwner(root string) error {
+	held, err := worker.WorkerRootOwnerIsHeld(root)
+	if err != nil {
+		return fmt.Errorf("Windows worker ownership is unknown; destroy the session: %w", err)
+	}
+	if held {
+		return errors.New("Windows worker ownership is unknown; destroy the session")
+	}
+	return nil
+}
+
+// StopLocalWindowsOwner stops the identified job before local destruction.
+func (ControlWorker) StopLocalWindowsOwner(root string) error {
+	return worker.WorkerStopStop(root, worker.TermGrace)
+}
+
 func (ControlWorker) StageControlWorker(caller core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, root string) error {
 	return stageControlWorker(caller, locator, sessionID, root)
 }
@@ -174,7 +191,16 @@ func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 			return output, fmt.Errorf("invalid worker liveness %q", output.Stdout)
 		}
 	}
-	return targets.RunControl(executor, ControlWorker{}, locator, sessionID, WorkerLivenessCommand(locator, workerRoot))
+	output, err := targets.RunControl(executor, ControlWorker{}, locator, sessionID, WorkerLivenessCommand(locator, workerRoot))
+	if localWindows(locator) {
+		if err != nil {
+			return output, fmt.Errorf("worker liveness unknown; destroy the session: %w", err)
+		}
+		if output.Status != 0 {
+			return output, fmt.Errorf("worker liveness unknown; destroy the session (status %d): %s", output.Status, output.Stderr)
+		}
+	}
+	return output, err
 }
 
 // InspectWorkerReceipts reads command receipts with the root's own current

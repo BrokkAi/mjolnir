@@ -377,12 +377,13 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	); ok {
 		executor.NotifyNotice(notice)
 	}
-	if err := workerstaging.StageClaudeKeychainLogin(
+	if err := workerstaging.StageClaudeKeychainLoginForTarget(
 		&profile,
 		core.HarnessHostCurrent(),
 		profileStage,
 		launch.Environment,
 		executor,
+		backend.HostOS(),
 	); err != nil {
 		return fail(err)
 	}
@@ -718,7 +719,7 @@ func InstallBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTar
 		}
 		return workerstaging.InstallMbxShims(executor, backend, workerRoot, binary)
 	}
-	configRoots := workerstaging.BuildCacheConfigRoots(launch)
+	configRoots := workerstaging.BuildCacheConfigRootsForTarget(launch, backend.HostOS())
 	// The build cache is optional: whatever keeps the host's policy or
 	// executable from reaching the container turns the cache off for this
 	// session, with a notice, instead of blocking the session from starting.
@@ -1072,14 +1073,14 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 		launch.BridgeCommand, launch.BridgeArgs = core.FallbackLaunch(reviewer.Harness, reviewer.ExecutionPolicy)
 		launch.ExecutionPolicy = reviewer.ExecutionPolicy
 		if awsSource != nil {
-			workerstaging.ApplyAwsLaunchEnvironment(launch.Environment, targetProfileHome, awsSource)
+			workerstaging.ApplyAwsLaunchEnvironment(launch.Environment, targetProfileHome, awsSource, backend.HostOS())
 		}
 		launch.ExcludedEnvironment = slices.Clone(reviewer.ExcludedEnvironment)
 	}
 	// Read by the target-side MCP server from launch.json beside its socket,
 	// independently of how each harness starts or registers that server.
 	for _, name := range []string{core.ChildReportDirEnv, core.ChildReportLimitEnv} {
-		delete(launch.Environment, name)
+		core.RemoveEnvironmentForTarget(launch.Environment, name, backend.HostOS())
 	}
 	if subagent != nil {
 		report, err := store.LoadSubagentReport(sessionID)
@@ -1087,23 +1088,23 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 			return fail(err)
 		}
 		if report.ReportDir != nil {
-			launch.Environment[core.ChildReportDirEnv] = *report.ReportDir
-			launch.Environment[core.ChildReportLimitEnv] = strconv.FormatUint(
-				core.MaxChildReportBytes(config.Subagents.MaxConcurrent), 10)
+			core.SetEnvironmentForTarget(launch.Environment, core.ChildReportDirEnv, *report.ReportDir, backend.HostOS())
+			core.SetEnvironmentForTarget(launch.Environment, core.ChildReportLimitEnv, strconv.FormatUint(
+				core.MaxChildReportBytes(config.Subagents.MaxConcurrent), 10), backend.HostOS())
 		}
 	}
 	if subagent != nil {
-		launch.Environment[core.SessionManagedSubagentEnv] = "1"
-		delete(launch.Environment, core.SessionMessageMCPEnv)
+		core.SetEnvironmentForTarget(launch.Environment, core.SessionManagedSubagentEnv, "1", backend.HostOS())
+		core.RemoveEnvironmentForTarget(launch.Environment, core.SessionMessageMCPEnv, backend.HostOS())
 	} else {
-		delete(launch.Environment, core.SessionManagedSubagentEnv)
+		core.RemoveEnvironmentForTarget(launch.Environment, core.SessionManagedSubagentEnv, backend.HostOS())
 		// This controller grants the message-only server to every
 		// top-level session; the worker trusts only this marker. A Windows
 		// worker serves no Mjolnir MCP tools, so it gets none.
 		if backend.HostOS().IsWindows() {
-			delete(launch.Environment, core.SessionMessageMCPEnv)
+			core.RemoveEnvironmentForTarget(launch.Environment, core.SessionMessageMCPEnv, backend.HostOS())
 		} else {
-			launch.Environment[core.SessionMessageMCPEnv] = "1"
+			core.SetEnvironmentForTarget(launch.Environment, core.SessionMessageMCPEnv, "1", backend.HostOS())
 		}
 	}
 	_, attached := checkout.(core.CheckoutAttached)
@@ -1114,11 +1115,11 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 		storedHistory &&
 		session.Checkpoint == nil &&
 		session.NativeSessionID == nil {
-		launch.Environment[core.SessionRawLaunchRecordEnv] = "1"
+		core.SetEnvironmentForTarget(launch.Environment, core.SessionRawLaunchRecordEnv, "1", backend.HostOS())
 	} else {
-		delete(launch.Environment, core.SessionRawLaunchRecordEnv)
+		core.RemoveEnvironmentForTarget(launch.Environment, core.SessionRawLaunchRecordEnv, backend.HostOS())
 	}
-	workerstaging.ApplyJevSettings(&launch, &config.Jev)
+	workerstaging.ApplyJevSettingsForTarget(&launch, &config.Jev, backend.HostOS())
 	launch.AgentMailboxesEnabled = !backend.HostOS().IsWindows()
 	var subagentView *core.SubagentRecord
 	if subagent != nil {

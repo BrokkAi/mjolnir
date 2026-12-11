@@ -50,7 +50,7 @@ func TestCliImportUploadsClientHistoryToSeparateDaemonStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Hard-won: 9913663aa: the import refused its own project as outside the recorded root behind a symlink.
-	if err := os.Symlink(physical, home); err != nil {
+	if err := core.InstallDirectoryLink(physical, home); err != nil {
 		t.Fatal(err)
 	}
 	clientData := filepath.Join(root, "client-data")

@@ -131,7 +131,7 @@ func TestResumeCleanupUnlinksALinkedStagedHomeAndKeepsARealOne(t *testing.T) {
 		mkdirAll(t, workerRoot)
 		stagedHome := filepath.Join(workerRoot, "profile")
 		if linked {
-			if err := os.Symlink(profileHome, stagedHome); err != nil {
+			if err := core.InstallDirectoryLink(profileHome, stagedHome); err != nil {
 				t.Fatal(err)
 			}
 		} else {
@@ -241,7 +241,7 @@ func TestInPlaceResetUnlinksALinkedProfileHomeWithoutFollowingIt(t *testing.T) {
 	writeFile(t, filepath.Join(profileHome, "auth.json"), "{}")
 	workerRoot := filepath.Join(directory, "workers", testSession)
 	mkdirAll(t, workerRoot)
-	if err := os.Symlink(profileHome, filepath.Join(workerRoot, "profile")); err != nil {
+	if err := core.InstallDirectoryLink(profileHome, filepath.Join(workerRoot, "profile")); err != nil {
 		t.Fatal(err)
 	}
 

@@ -264,9 +264,10 @@ test('resume confirms a raw-checkout conversion and wiki restores an archive', a
   server.handle('GET', '/api/v1/wiki/sessions/wk1/brief', () => ({
     json: { markdown: '## Brief\n\nThe bug was a stale cache.' },
   }));
-  server.handle('POST', '/api/v1/wiki/sessions/wk1/restore', () => ({
-    json: { session_id: 'restored-1' },
-  }));
+  server.handle('POST', '/api/v1/wiki/sessions/wk1/restore', () => {
+    server.publishDelta({ sessions: { 'restored-1': liveSession('restored-1') } });
+    return { json: { session_id: 'restored-1' } };
+  });
   const { context, page, guards } = await guardedPage(browser, {
     viewport: PHONE,
     allowSignedOut401: true,

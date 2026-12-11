@@ -3727,7 +3727,7 @@ func buildConflictedWorktreeTar(repository string, paths []string, output io.Wri
 }
 
 func isNestedRepository(source string, metadata fs.FileInfo) (bool, error) {
-	if !metadata.IsDir() || metadata.Mode()&fs.ModeSymlink != 0 {
+	if !metadata.IsDir() || core.ModeIsLink(metadata.Mode()) {
 		return false, nil
 	}
 	// Rust's `try_exists` follows links and is false only for a missing

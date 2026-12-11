@@ -1387,7 +1387,7 @@ func bridgeExecutable(command string, environment map[string]string) (string, er
 	if strings.ContainsRune(command, filepath.Separator) || strings.ContainsRune(command, '/') {
 		return command, nil
 	}
-	path, ok := environment["PATH"]
+	path, ok := core.LookupEnvironment(environment, "PATH")
 	if !ok {
 		return exec.LookPath(command)
 	}
@@ -1436,10 +1436,7 @@ func startBridgeProcess(spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io
 	}
 	command := exec.Command(program, append(slices.Clone(spec.Args), extraArgs...)...)
 	command.Args[0] = spec.Command
-	command.Env = make([]string, 0, len(spec.Environment))
-	for name, value := range spec.Environment {
-		command.Env = append(command.Env, name+"="+value)
-	}
+	command.Env = workerRuntimeEnvironmentList(spec.Environment)
 	command.Dir = spec.Cwd
 	command.Stdin = stdinRead
 	command.Stdout = stdoutWrite
@@ -1490,7 +1487,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 		if err != nil {
 			return nil, err
 		}
-		if home, ok := launch.Environment[launch.Harness.HomeEnv()]; ok {
+		if home, ok := core.LookupEnvironment(launch.Environment, launch.Harness.HomeEnv()); ok {
 			staged, err := os.ReadFile(core.Join(home, "AGENTS.md"))
 			switch {
 			case err == nil && !utf8.Valid(staged):

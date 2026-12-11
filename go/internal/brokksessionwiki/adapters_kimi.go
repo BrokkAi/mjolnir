@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // KimiCode reads Kimi Code sessions.
@@ -288,7 +290,7 @@ func (a *KimiCode) Store() *Store {
 			}
 			continue
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if core.ModeIsLink(info.Mode()) || !info.IsDir() {
 			continue
 		}
 		path, err := kgCanonicalize(entry.dir)
@@ -637,7 +639,7 @@ func kimiSessionFiles(path string, hadError *bool) []string {
 	var files []string
 	kgTrackFile(kgJoin(path, "state.json"), &files, hadError)
 	wire := kgJoin(path, "wire.jsonl")
-	if info, err := os.Lstat(wire); !(err == nil && info.Mode()&os.ModeSymlink != 0) {
+	if info, err := os.Lstat(wire); !(err == nil && core.ModeIsLink(info.Mode())) {
 		kgTrackFile(wire, &files, hadError)
 	}
 	wires, err := nestedJSONL(kgJoin(path, "agents"))

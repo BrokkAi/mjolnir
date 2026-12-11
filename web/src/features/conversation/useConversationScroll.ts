@@ -24,14 +24,28 @@ export const STREAM_MARKDOWN_INTERVAL_MS = 100;
 
 export type FollowMode = 'following' | 'detached';
 
+/** Where `node` sits in `content`; scrolling does not change it. */
+function offsetIn(content: Element, node: Element): number {
+  return node.getBoundingClientRect().top - content.getBoundingClientRect().top;
+}
+
 export interface ConversationScrollOptions {
   sessionId: string;
   /** The transcript has loaded at least once, so the initial snap may happen. */
   hasLoaded: boolean;
   /** Changes whenever the rendered transcript may have grown. */
   contentVersion: string;
-  /** Number of earlier (stored) rows currently rendered. */
-  olderCount: number;
+  /**
+   * The transcript's `olderPrepends`: it increases only when loading earlier
+   * messages adds rows above the rendered ones.
+   */
+  prependVersion: number;
+  /**
+   * The transcript's `historyEpoch`: it advances whenever the stored-history
+   * window is replaced, which is never a prepend even if it lands together
+   * with one.
+   */
+  historyEpoch: number;
   /** Newest transcript sequence, for the read receipt. */
   latestSeq: number;
   /** Key of the assistant reply still being written, or `null`. */
@@ -82,7 +96,8 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     sessionId,
     hasLoaded,
     contentVersion,
-    olderCount,
+    prependVersion,
+    historyEpoch,
     latestSeq,
     streaming,
     canMarkRead,
@@ -123,9 +138,10 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   const frame = useRef(0);
   const snappedSession = useRef<string | null>(null);
   const previousContent = useRef(contentVersion);
-  const previousOlder = useRef(olderCount);
-  const previousHeight = useRef(0);
-  const previousTop = useRef(0);
+  const previousPrepends = useRef(prependVersion);
+  const previousEpoch = useRef(historyEpoch);
+  // The first rendered row and its offset in the content, for prepend anchoring.
+  const headRow = useRef<{ node: Element; top: number } | null>(null);
   const lastObservedContentHeight = useRef(0);
   const lastMarkedSeq = useRef(0);
   /** The receipt request in flight; replaced on a session change so a stale answer is ignored. */
@@ -199,10 +215,6 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   const onScroll = useCallback(() => {
     const element = scrollerRef.current;
     if (!element) return;
-    // Keep the prepend anchor on the live position: a reader who scrolls while
-    // an earlier-history request is in flight is restored from where they are now.
-    previousTop.current = element.scrollTop;
-    previousHeight.current = element.scrollHeight;
     const distance = distanceFromEnd(element);
     const current = stateRef.current;
     if (distance > BOTTOM_BAND_PX) {
@@ -285,21 +297,32 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     return () => observer.disconnect();
   }, [enabled, hasLoaded, sessionId, scheduleFollow, update]);
 
-  // Prepend anchoring: `olderCount` grew, so the content above the viewport
-  // grew too. The layout effect runs synchronously after the DOM commit and
-  // before paint, so restoring the delta cannot produce a visible jump.
+  // Prepend anchoring: the store reports earlier rows added above the
+  // viewport. Only an increase within the same history window counts, so a
+  // recreated cache (back at zero) or a replaced window never anchors. Earlier
+  // rows land above the row that was first, and nothing else moves that row
+  // (new output and refreshed stored pages land below it), so its shift is what
+  // the reader is moved by, from wherever they have scrolled to, even when
+  // other changes land in the same render. The layout effect runs synchronously
+  // after the DOM commit and before paint, so the correction cannot be seen.
   useLayoutEffect(() => {
     const element = scrollerRef.current;
+    const content = contentRef.current;
     // The first load of a session is snapped to the end, not anchored.
-    const prepended = olderCount > previousOlder.current && snappedSession.current === sessionId;
-    if (element) {
-      if (prepended) {
-        element.scrollTop = previousTop.current + (element.scrollHeight - previousHeight.current);
+    const prepended =
+      prependVersion > previousPrepends.current &&
+      historyEpoch === previousEpoch.current &&
+      snappedSession.current === sessionId;
+    if (element && content) {
+      const head = headRow.current;
+      if (prepended && head?.node.isConnected) {
+        element.scrollTop += offsetIn(content, head.node) - head.top;
       }
-      previousHeight.current = element.scrollHeight;
-      previousTop.current = element.scrollTop;
+      const node = content.querySelector('[data-feed-rows] > *');
+      headRow.current = node ? { node, top: offsetIn(content, node) } : null;
     }
-    previousOlder.current = olderCount;
+    previousPrepends.current = prependVersion;
+    previousEpoch.current = historyEpoch;
   });
 
   // A read receipt is a courtesy, not a correctness path: debounce it while

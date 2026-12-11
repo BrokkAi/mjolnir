@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { SquareTerminal, Trash2, X } from 'lucide-react';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { noteFrameActivity } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { bridge } from './bridge';
@@ -31,12 +31,25 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
   const visible = useDesktop(state => state.terminalOpen);
   const terminals = useDesktop(state => state.terminals);
   const height = useDesktop(state => state.terminalHeight);
-  const rows = useSessionStore(state => state.sessionsById);
   const frames = useRef(new Map<string, HTMLIFrameElement>());
   const { set, openTerminal, endTerminal } = useDesktop.getState();
-  const session = sessionId ? rows[sessionId] : undefined;
-  const running = (id: string) => rows[id]?.lifecycle === 'live' && rows[id]?.capabilities.open === true;
-  const live = sessionId !== null && running(sessionId);
+  const session = useSessionStore(state => (sessionId ? selectSessionRow(state, sessionId) : undefined));
+  const live = useSessionStore(state => {
+    const row = sessionId ? state.sessionsById[sessionId] : undefined;
+    return row?.lifecycle === 'live' && row.capabilities.open === true;
+  });
+  const stopped = useSessionStore(state =>
+    terminals
+      .filter(id => {
+        const row = state.sessionsById[id];
+        return !(row?.lifecycle === 'live' && row.capabilities.open === true);
+      })
+      .join('\n'),
+  );
+  const terminalTitles = useSessionStore(state =>
+    terminals.map(id => selectSessionRow(state, id)?.title || id).join('\0'),
+  );
+  const titles = terminalTitles ? terminalTitles.split('\0') : [];
 
   // Opening the drawer on a running session starts its shell.
   useEffect(() => {
@@ -45,7 +58,6 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
 
   // A session that stopped or was destroyed took its worker, and so its
   // shell, with it; the frame has nothing left to end.
-  const stopped = terminals.filter(id => !running(id)).join('\n');
   useEffect(() => {
     for (const id of stopped ? stopped.split('\n') : []) endTerminal(id);
   }, [stopped, endTerminal]);
@@ -136,10 +148,10 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
         </span>
       </header>
       <div className="relative min-h-0 flex-1">
-        {terminals.map(id => (
+        {terminals.map((id, index) => (
           <iframe
             key={id}
-            title={tf('Terminal for %s', rows[id]?.title || id)}
+            title={tf('Terminal for %s', titles[index] || id)}
             src={`/terminal.html#${encodeURIComponent(id)}`}
             ref={node => {
               if (node) frames.current.set(id, node);

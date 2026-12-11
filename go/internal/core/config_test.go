@@ -927,6 +927,7 @@ func TestRetiredStoppedSessionFiltersLoadAndAreDroppedOnSave(t *testing.T) {
 }
 
 func TestNestedHomeMappingKeepsConfigCredentialsAndSessionDataTogether(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "session")
 	for _, test := range []struct {
 		kind       HarnessKind
 		credential string
@@ -935,13 +936,13 @@ func TestNestedHomeMappingKeepsConfigCredentialsAndSessionDataTogether(t *testin
 		{HarnessKindMuseNative, "auth.json"},
 		{HarnessKindOpenCode, ".data/opencode/mjolnir-credentials.json"},
 	} {
-		home := Join("/private/session", test.kind.ProductLeaf())
+		home := filepath.Join(base, test.kind.ProductLeaf())
 		environment := map[string]string{"XDG_DATA_HOME": "/unrelated"}
 		test.kind.ConfigureHomeEnvironment(home, environment)
-		if environment["XDG_CONFIG_HOME"] != "/private/session" {
+		if environment["XDG_CONFIG_HOME"] != base {
 			t.Fatalf("%v config home %q", test.kind, environment["XDG_CONFIG_HOME"])
 		}
-		if want := fmt.Sprintf("/private/session/%s/.data", test.kind.ProductLeaf()); environment["XDG_DATA_HOME"] != want {
+		if want := filepath.Join(home, ".data"); environment["XDG_DATA_HOME"] != want {
 			t.Fatalf("%v data home %q", test.kind, environment["XDG_DATA_HOME"])
 		}
 		if got := test.kind.HomeFromEnvironment(environment["XDG_CONFIG_HOME"]); !samePath(got, home) {
@@ -1063,7 +1064,7 @@ func TestEveryHarnessIsPointedAtItsStagedHome(t *testing.T) {
 // unset on macOS, where the login lives in the Keychain, and set it
 // everywhere else.
 func TestOnlyClaudeOnMacosKeepsItsOwnHomeForProfileCommands(t *testing.T) {
-	home := "/home/me/.claude-work"
+	home := filepath.Join(t.TempDir(), ".claude-work")
 
 	mac := map[string]string{}
 	HarnessKindClaude.ConfigureProfileHomeEnvironment(home, HarnessHostMacOs, mac)
@@ -3553,7 +3554,7 @@ func TestStoredTurnReviewReadsAsPushAndIsNeverWritten(t *testing.T) {
 // Hard-won: 060306642: startup discovery duplicated a home containing `..`.
 func TestSetupAdditionsRecognizesEquivalentProfileHomes(t *testing.T) {
 	directory := t.TempDir()
-	root, err := filepath.EvalSymlinks(directory)
+	root, err := EvalSymlinks(directory)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1101,19 +1101,21 @@ func (c *WorkerLaunchConfig) ReviewGate() bool {
 // IsManagedSubagent: managed ownership is independent of the MCP role and
 // historical handback tools.
 func (c *WorkerLaunchConfig) IsManagedSubagent() bool {
-	return c.Environment[SessionManagedSubagentEnv] == "1"
+	value, _ := LookupEnvironment(c.Environment, SessionManagedSubagentEnv)
+	return value == "1"
 }
 
 // SubagentMCPRole: the `mj-agents` role is derived once from the launch's
 // ownership and policy so Codex and Claude expose the same tools.
 func (c *WorkerLaunchConfig) SubagentMCPRole() (SubagentMcpRole, bool) {
+	messageGrant, _ := LookupEnvironment(c.Environment, SessionMessageMCPEnv)
 	return ResolveSubagentMCPRole(
 		&c.Subagents,
 		c.IsManagedSubagent(),
 		c.Orchestrator,
 		c.HandbackTool,
 		c.AgentMailboxesEnabled,
-		c.Environment[SessionMessageMCPEnv] == "1" || c.ReviewGate(),
+		messageGrant == "1" || c.ReviewGate(),
 	)
 }
 
@@ -1172,7 +1174,7 @@ func WorkerLaunchConfigRead(path string) (WorkerLaunchConfig, error) {
 	// For the default instance that is a data-directory fingerprint, which
 	// every `mj` in the session then read as a named instance. Workers
 	// launched then keep that config across upgrades, so drop it on load.
-	delete(launch.TargetEnvironment, InstanceEnv)
+	RemoveEnvironmentForTarget(launch.TargetEnvironment, InstanceEnv, sessionHostOS(sessionHostThisMachine, SshHostOsPosix))
 	if _, ok := launch.TargetEnvironment[SessionNitroMbxEnv]; ok {
 		// Older launch files may contain remote options from the target or
 		// profile. The Nitro engine supplies them in the process env.

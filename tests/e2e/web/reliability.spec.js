@@ -255,9 +255,7 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
 
     stage('elicitation-notifications');
     await sendPrompt('live elicitation');
-    await expect(page.getByTestId('elicitation-dock')).toBeAttached();
     await expect(page.getByTestId('elicitation-sheet-body')).toBeVisible();
-    await page.getByRole('button', { name: 'Peek transcript' }).click();
     await page.getByRole('button', { name: /^Priority,/ }).click();
     await expect(page).toHaveURL(/#priority$/);
     const notification = page.locator('article[data-testid^="notification-"]').filter({ hasText: title });

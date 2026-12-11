@@ -288,7 +288,7 @@ func TestHomeAliasesContendWithoutReplacingAuthSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias := filepath.Join(root, "alias")
-	if err := os.Symlink(home, alias); err != nil {
+	if err := InstallDirectoryLink(home, alias); err != nil {
 		t.Fatal(err)
 	}
 	held, err := CredentialWriteGuardAcquire(ctx, HarnessKindCodex, filepath.Join(home, "auth.json"))
@@ -304,7 +304,13 @@ func TestHomeAliasesContendWithoutReplacingAuthSymlinks(t *testing.T) {
 	}
 	held.Release()
 	target := filepath.Join(root, "target.json")
-	if err := os.Symlink(target, filepath.Join(home, "auth.json")); err != nil {
+	// A hard link, which Windows plants in place of a symbolic link, needs
+	// its file to exist.
+	if err := os.WriteFile(target, []byte("{}"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	refusable, err := InstallFileLink(target, filepath.Join(home, "auth.json"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	earlier := `{"last_refresh":"2026-01-01T00:00:00Z"}`
@@ -318,14 +324,14 @@ func TestHomeAliasesContendWithoutReplacingAuthSymlinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := InstallCredentialsIfNewer(ctx, HarnessKindCodex, filepath.Join(alias, "auth.json"), []byte(incoming))
-		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		if refusable && (err == nil || !strings.Contains(err.Error(), "symbolic link")) {
 			t.Fatalf("error %v", err)
 		}
 		if body, _ := os.ReadFile(target); string(body) != existing {
 			t.Fatalf("target %s", body)
 		}
 		info, err := os.Lstat(filepath.Join(home, "auth.json"))
-		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		if refusable && (err != nil || info.Mode()&os.ModeSymlink == 0) {
 			t.Fatal("the link stays")
 		}
 	}

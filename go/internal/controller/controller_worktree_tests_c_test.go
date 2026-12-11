@@ -375,7 +375,7 @@ func TestAnUnmanagedConversionAcceptsACheckoutReachedThroughASymlink(t *testing.
 	linked := ManagedWorktreeSession(repository, sessionID)
 	checkout := linked.ManagedWorktree.WorktreeRoot
 	symlink := filepath.Join(t.TempDir(), "checkout")
-	requireNoError(t, os.Symlink(checkout, symlink))
+	requireNoError(t, core.InstallDirectoryLink(checkout, symlink))
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateStopped
 	session.TargetTemplateID = "local-bare"
@@ -401,7 +401,7 @@ func TestAnUnmanagedConversionAcceptsACheckoutReachedThroughASymlink(t *testing.
 func TestAPrimaryCheckoutIsRecognizedThroughASymlinkedDirectory(t *testing.T) {
 	repository := CommittedRepository(t)
 	symlink := filepath.Join(t.TempDir(), "checkout")
-	requireNoError(t, os.Symlink(repository, symlink))
+	requireNoError(t, core.InstallDirectoryLink(repository, symlink))
 	target := core.ManagedWorktreeTargetLocal{}
 
 	for _, selected := range []string{symlink, filepath.Join(symlink, "nested")} {

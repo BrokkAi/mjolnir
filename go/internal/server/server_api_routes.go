@@ -165,6 +165,7 @@ func router(state *serverState) *Router {
 		Route(get, "/push/key", pushKey).
 		Route(get, "/push/status", pushDeviceStatus).
 		Route(get, "/snapshot", snapshot).
+		Route(get, "/viewer/sessions", viewerSessions).
 		Route(get, "/sessions/{session_id}/row", sessionRow).
 		Route(get, "/sessions/{session_id}/notification-message", notificationMessage).
 		Route(get, "/conversations/{session_id}", conversation).

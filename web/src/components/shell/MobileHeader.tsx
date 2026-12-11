@@ -1,6 +1,6 @@
 import { ArrowLeft, Menu } from 'lucide-react';
 import { t, tn } from '../../l10n';
-import { useSessionStore, selectConnection, type ConnectionState } from '../../stores/useSessionStore';
+import { useSessionStore, selectConnection, selectSessionRow, type ConnectionState } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { isTopLevelRoute, useUiStore } from '../../stores/useUiStore';
 import { AttentionBadge } from './NavContent';
@@ -49,11 +49,13 @@ export function MobileHeader() {
   const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
   const navigate = useUiStore(state => state.navigate);
   const setDrawerOpen = useUiStore(state => state.setDrawerOpen);
-  const rows = useSessionStore(state => state.sessionsById);
+  const activeId = route.name === 'conversation' ? route.sessionId : ('subagentParentId' in route ? route.subagentParentId : undefined);
+  const active = useSessionStore(state => activeId ? selectSessionRow(state, activeId) : undefined);
+  const parent = useSessionStore(state => active?.subagent_parent_id ? selectSessionRow(state, active.subagent_parent_id) : undefined);
   const connection = useSessionStore(selectConnection);
   const attention = useAttentionCount();
   const shown = effectiveRoute(route, implicit, attention > 0, validRemembered);
-  const rowById = (id: string) => rows[id];
+  const rowById = (id: string) => id === active?.id ? active : id === parent?.id ? parent : undefined;
   const top = isTopLevelRoute(shown);
 
   return (

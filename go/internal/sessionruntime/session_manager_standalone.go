@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -1015,6 +1016,7 @@ func (s *StandaloneSession) skipUnreadableHistoryEvent(ctx context.Context, deta
 	ordinal := detail.EarliestAvailable
 	digest := detail.EarliestDigest
 	nowMs := core.EpochMillis()
+	skipped := l10n.Msg("1 event (%d) could not be verified and was skipped", ordinal)
 	mutation := core.MaterializedSessionMutation{
 		LastActivityAtMs: &nowMs,
 		Transcript: []core.TranscriptMutation{
@@ -1023,7 +1025,7 @@ func (s *StandaloneSession) skipUnreadableHistoryEvent(ctx context.Context, deta
 				Position:        ordinal,
 				CreatedAtMs:     nowMs,
 				LastChangedAtMs: nowMs,
-				Body:            core.TranscriptBodySystem{Text: fmt.Sprintf("1 event (%d) could not be verified and was skipped", ordinal)},
+				Body:            core.TranscriptBodySystem{Text: skipped.English(), Words: &skipped},
 			}},
 		},
 	}

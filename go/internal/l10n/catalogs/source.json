@@ -63,6 +63,13 @@
         ]
       }
     },
+    "attached directory": {
+      "Source:": {
+        "in": [
+          "internal/tui/wizards_render.go"
+        ]
+      }
+    },
     "billing class": {
       "subscription": {
         "in": [
@@ -590,6 +597,13 @@
         ]
       }
     },
+    "repository origin": {
+      "Source:": {
+        "in": [
+          "internal/tui/dialogs_render.go"
+        ]
+      }
+    },
     "repository role": {
       "Also": {
         "in": [
@@ -786,6 +800,11 @@
       }
     },
     "shell command": {
+      "%s · %d ms": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
       "Ran": {
         "in": [
           "internal/chat/chat_transcript_render.go"
@@ -794,6 +813,61 @@
       "Running": {
         "in": [
           "internal/chat/chat_transcript_render.go"
+        ]
+      },
+      "cancelled": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "done": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "failed": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "failed (exit %d)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "finished": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "interrupted": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "queued": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "signaled (%s)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "signaled (unknown signal)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "timed out": {
+        "in": [
+          "internal/transcript/projection_observation.go"
         ]
       }
     },
@@ -1082,6 +1156,26 @@
     "\n\nLeft out:\n%s": {
       "in": [
         "internal/server/server_settings.go"
+      ]
+    },
+    "\n\nerror: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\nerror: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "      (empty)": {
@@ -1647,6 +1741,12 @@
       ],
       "other": "%d hours selected"
     },
+    "%d idle sub-agent was stopped too": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "%d idle sub-agents were stopped too"
+    },
     "%d important": {
       "in": [
         "internal/tui/notify.go"
@@ -2039,6 +2139,8 @@
     "%s": {
       "in": [
         "internal/controller/controller_resume_restore.go",
+        "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_session_move.go",
         "internal/reviewhost/review_host_persist.go"
       ]
     },
@@ -2050,6 +2152,12 @@
     "%s  %s  (choices: %s)": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "%s %s": {
+      "in": [
+        "internal/core/subagent.go",
+        "internal/daemon/daemon_views.go"
       ]
     },
     "%s %s free of %s%s": {
@@ -2762,6 +2870,11 @@
         "internal/tui/ui_requests.go"
       ]
     },
+    "%s set to %s": {
+      "in": [
+        "internal/transcript/transcript.go"
+      ]
+    },
     "%s staged %s. Review and press Save to keep, or Esc to discard.": {
       "in": [
         "internal/tui/ui_requests.go"
@@ -3289,6 +3402,11 @@
     "/plan is only available while the agent is idle": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "1 event (%d) could not be verified and was skipped": {
+      "in": [
+        "internal/sessionruntime/session_manager_standalone.go"
       ]
     },
     "5H": {
@@ -3845,6 +3963,11 @@
     "An agent profile is enabled. No project bundle is configured; sessions start from a project directory, and a bundle is only needed to start from a saved set of repositories.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "An earlier pending question could not be recovered because its saved history was discarded. Ask the agent to repeat it.": {
+      "in": [
+        "internal/transcript/projection_live.go"
       ]
     },
     "An entry named %s already exists.": {
@@ -5047,12 +5170,12 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
-    "Clone %s (default branch %s) into %s on branch %s; push to %s.": {
+    "Clone %s (default branch %s) into %s on a detached head; push to %s.": {
       "in": [
         "internal/core/state_session_move.go"
       ]
     },
-    "Clone %s (default branch %s) into %s on branch a detached head; push to %s.": {
+    "Clone %s (default branch %s) into %s on branch %s; push to %s.": {
       "in": [
         "internal/core/state_session_move.go"
       ]
@@ -7166,6 +7289,11 @@
         "internal/chat/chat_active.go"
       ]
     },
+    "Earlier turns were compacted by the native harness.": {
+      "in": [
+        "internal/mjimport/import_adapter_transcript.go"
+      ]
+    },
     "Edit CPU, memory, and mounts for the next time the container is created.": {
       "in": [
         "internal/tui/actions.go"
@@ -8173,6 +8301,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "History before recovery unavailable. Earlier transcript, including events through %d, was not recovered; the agent's own conversation is intact.": {
+      "in": [
+        "internal/transcript/projection_live.go"
+      ]
+    },
     "History failed · Sync:": {
       "in": [
         "internal/tui/resume.go"
@@ -8480,6 +8613,12 @@
       "in": [
         "internal/tui/dashboard_standby.go"
       ]
+    },
+    "In-place harness swap kept %d sub-agent attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "In-place harness swap kept %d sub-agents attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message."
     },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
       "in": [
@@ -14136,6 +14275,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "Session not found": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "Session opening cancelled. Press Enter in Sessions to retry.": {
       "in": [
         "internal/cli/dashboard_run.go"
@@ -14443,6 +14587,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Shell · %s\n$ %s%s%s%s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "Show Priority": {
       "in": [
         "internal/tui/actions.go"
@@ -14683,12 +14832,6 @@
     },
     "Source is unavailable; Move will recover its saved data without starting its old harness.": {
       "in": [
-        "internal/tui/wizards_render.go"
-      ]
-    },
-    "Source:": {
-      "in": [
-        "internal/tui/dialogs_render.go",
         "internal/tui/wizards_render.go"
       ]
     },
@@ -15106,6 +15249,24 @@
       "in": [
         "internal/tui/actions.go"
       ]
+    },
+    "Suspend stopped %d idle sub-agent.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d idle sub-agents."
+    },
+    "Suspend stopped %d working sub-agent: %s.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d working sub-agents: %s."
+    },
+    "Suspend stopped %d working sub-agent: %s; %s.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d working sub-agents: %s; %s."
     },
     "Suspend with history only": {
       "in": [
@@ -15648,6 +15809,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The automatic switch to profile %s after the quota stop failed: %s.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
+    "The automatic switch to profile %s after the quota stop failed: %s. %s": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
     "The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.": {
       "in": [
         "internal/targets/targets_container_upgrade.go"
@@ -15856,6 +16027,11 @@
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": {
+      "in": [
+        "internal/core/subagent.go"
       ]
     },
     "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.": {
@@ -16394,7 +16570,7 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
-    "This session moved out of its %s target and into %s. Its branch a detached head is now %s.": {
+    "This session moved out of its %s target and into %s. Its detached head is now branch %s.": {
       "in": [
         "internal/controller/controller_resume_session.go"
       ]
@@ -16818,6 +16994,11 @@
     "Usage Dashboard…": {
       "in": [
         "internal/tui/pane_controls.go"
+      ]
+    },
+    "Usage by Role": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Usage load failed: %s\nUse Refresh to retry.": {
@@ -18109,6 +18290,11 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "bare targets have fixed host resources": {
+      "in": [
+        "internal/targets/targets_resources.go"
+      ]
+    },
     "billing: %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18900,6 +19086,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "details are in the daemon log under reference %s": {
+      "in": [
+        "internal/daemon/daemon_session_move.go"
+      ]
+    },
     "detecting agent profiles": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
@@ -19271,7 +19462,8 @@
     },
     "harness session started": {
       "in": [
-        "internal/transcript/projection_observation.go"
+        "internal/transcript/projection_observation.go",
+        "internal/transcript/transcript.go"
       ]
     },
     "history": {
@@ -23528,7 +23720,8 @@
       "in": [
         "internal/cli/api_commands.go",
         "internal/cli/main.go",
-        "internal/transcript/projection_observation.go"
+        "internal/transcript/projection_observation.go",
+        "internal/transcript/transcript.go"
       ]
     },
     "warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.": {

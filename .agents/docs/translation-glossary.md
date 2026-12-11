@@ -201,6 +201,14 @@ Chosen on 2026-12-11 by the workers who converted the command line, the doctor a
 | child (a session or agent that has a parent) | enfant | hija (*sesión hija*) | filha (*sessão filha*) |
 | fence / unfence (`mj daemon fence`) | barrière | barrera | barreira |
 | store (Mjolnir's database) | stockage | almacén | armazenamento |
+| working tree (Git's, where the text names Git's own object) | arbre de travail | árbol de trabajo | árvore de trabalho |
+| Missing (a target or profile that is no longer configured) | Manquant(e) | Inexistente (never *Ausente*, which is Away) | Inexistente (never *Ausente*, which is Away) |
+| to refresh a credential or token | renouveler | renovar (*token de renovación*; never *refrescar*) | renovar |
+| build (in a message that also says compilation) | build | build | build |
+
+A session operation in progress (`Suspending`, `Resuming`, `Moving`, `Closing`, `Destroying`) is named by its noun in all three languages (*Suspension*, *Suspensión*, *Suspensão*; *Fermeture*, *Cierre*, *Fechamento*). Session states (`Working`) stay gerunds or participles as the tables above give them.
+
+An operation's capitalised name inside a sentence (`Retry Move`, `Use Destroy`) is the command's label, capitalised: *Déplacer*, *Mover*, *Mover*. The noun of the row "move" (*déplacement*, *traslado*, *movimentação*) is for prose about the operation.
 | route (a request's path through the daemon) | trajet | ruta | rota |
 | record (an EC2 host's record) | enregistrement | registro | registro |
 | remediation (the fix a doctor check offers) | correctif | solución | correção |

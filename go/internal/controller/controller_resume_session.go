@@ -853,7 +853,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			))
 		} else {
 			resumeNotices = append(resumeNotices, l10n.Msg(
-				"This session moved out of its %s target and into %s. Its branch a detached head is now %s.",
+				"This session moved out of its %s target and into %s. Its detached head is now branch %s.",
 				previous.TargetTemplateID,
 				workspaceToRaw.worktree.WorktreeRoot,
 				workspaceToRaw.worktree.Branch,

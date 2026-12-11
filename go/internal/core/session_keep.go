@@ -205,7 +205,7 @@ func InstallSessionKeepDir(cwd, sessionID string, environment map[string]string)
 	if !utf8.ValidString(path) {
 		return "", fmt.Errorf("session keep directory %s is not Unicode", path)
 	}
-	environment[SessionKeepDirEnv] = path
+	SetEnvironmentForTarget(environment, SessionKeepDirEnv, path, sessionHostOS(sessionHostThisMachine, SshHostOsPosix))
 	return path, nil
 }
 
@@ -327,7 +327,7 @@ func refuseSymlinkedKeepPath(checkout, sessionID string) error {
 		current = rustPathPush(current, name)
 		info, err := os.Lstat(current)
 		switch {
-		case err == nil && info.Mode()&fs.ModeSymlink != 0:
+		case err == nil && ModeIsLink(info.Mode()):
 			return fmt.Errorf("refusing a symlinked session keep path %s", current)
 		case err == nil:
 		case errors.Is(err, fs.ErrNotExist):

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -26,13 +27,21 @@ import (
 // cannot lose the single-use refresh race with the host. A profile that
 // sets the variable itself stays authoritative.
 func ApplyClaudeSetupToken(environment map[string]string, kind core.HarnessKind, tokenPath string) bool {
+	target := core.SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		target = core.SshHostOsWindows
+	}
+	return ApplyClaudeSetupTokenForTarget(environment, kind, tokenPath, target)
+}
+
+func ApplyClaudeSetupTokenForTarget(environment map[string]string, kind core.HarnessKind, tokenPath string, target core.SshHostOs) bool {
 	if kind != core.HarnessKindClaude {
 		return false
 	}
-	if value, ok := environment[core.ClaudeOauthTokenEnv]; ok && strings.TrimSpace(value) != "" {
+	if value, ok := core.LookupEnvironmentForTarget(environment, core.ClaudeOauthTokenEnv, target); ok && strings.TrimSpace(value) != "" {
 		return true
 	}
-	delete(environment, core.ClaudeOauthTokenEnv)
+	core.RemoveEnvironmentForTarget(environment, core.ClaudeOauthTokenEnv, target)
 	token, ok, err := core.ReadClaudeOauthToken(tokenPath)
 	if err != nil {
 		// A stored token Hel cannot read is worth reporting, but the session
@@ -43,7 +52,7 @@ func ApplyClaudeSetupToken(environment map[string]string, kind core.HarnessKind,
 	if !ok {
 		return false
 	}
-	environment[core.ClaudeOauthTokenEnv] = token
+	core.SetEnvironmentForTarget(environment, core.ClaudeOauthTokenEnv, token, target)
 	return true
 }
 
@@ -67,10 +76,18 @@ func ApplyClaudeSetupToken(environment map[string]string, kind core.HarnessKind,
 // The setup token takes precedence: when that environment variable is
 // present, Claude never reads this file.
 func StageClaudeKeychainLogin(profile *core.HarnessProfile, host core.HarnessHost, destination string, environment map[string]string, executor core.CommandExecutor) error {
+	target := core.SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		target = core.SshHostOsWindows
+	}
+	return StageClaudeKeychainLoginForTarget(profile, host, destination, environment, executor, target)
+}
+
+func StageClaudeKeychainLoginForTarget(profile *core.HarnessProfile, host core.HarnessHost, destination string, environment map[string]string, executor core.CommandExecutor, target core.SshHostOs) error {
 	if profile.Kind != core.HarnessKindClaude || !profile.AuthScheme().UsesNativeLoginFile() {
 		return nil
 	}
-	if _, ok := core.ClaudeEnvironmentAuthFrom(environment); ok {
+	if _, ok := core.ClaudeEnvironmentAuthFromForTarget(environment, target); ok {
 		return nil
 	}
 	if _, keychain := profile.Kind.LoginStore(host, profile.Home).(core.HarnessLoginStoreMacKeychain); !keychain {
