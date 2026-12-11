@@ -255,7 +255,11 @@ func CrashedDaemonLogName(name string, launchID *string) (string, bool) {
 		return "", false
 	}
 	if launchID != nil && ValidLaunchID(*launchID) {
-		return fmt.Sprintf("mj-daemon-%s-%s%s.log", parsed.Started, *launchID, crashedLogMark), true
+		segment := ""
+		if parsed.Segment > 0 {
+			segment = fmt.Sprintf(".%d", parsed.Segment)
+		}
+		return fmt.Sprintf("mj-daemon-%s-%s%s%s.log", parsed.Started, *launchID, segment, crashedLogMark), true
 	}
 	return CrashedLogName(name)
 }
@@ -273,7 +277,7 @@ func WithoutCrashedMark(name string) (string, bool) {
 }
 
 // LogName is what a managed log file's name says. This is the one reader of
-// the `mj-<kind>-<time>-<pid>[.crashed].log` shape; log retention and the
+// the `mj-<kind>-<time>-<pid>[.<segment>][.crashed].log` shape; log retention and the
 // previous-daemon report both read names through it. Archived daemon logs
 // may carry a launch ID instead of a PID.
 type LogName struct {
@@ -281,6 +285,7 @@ type LogName struct {
 	// older `mj-<time>-<pid>.log` names, which carried no kind.
 	Kind    *string
 	Started string
+	Segment uint64
 	// Pid is nil when the identity field is a launch ID or does not parse.
 	Pid *uint32
 	// LaunchID is the launch ID when the identity field is one, as in an
@@ -312,6 +317,11 @@ func ParseLogName(name string) *LogName {
 	default:
 		return nil
 	}
+	if identity, suffix, found := strings.Cut(pid, "."); found {
+		if segment, err := strconv.ParseUint(suffix, 10, 64); err == nil && segment > 0 {
+			pid, parsed.Segment = identity, segment
+		}
+	}
 	// Rust's u32 parse accepts one leading `+`.
 	if value, err := strconv.ParseUint(strings.TrimPrefix(pid, "+"), 10, 32); err == nil {
 		narrowed := uint32(value)
@@ -327,6 +337,7 @@ func ParseLogName(name string) *LogName {
 // log, read from its file name.
 type DaemonLogName struct {
 	Started string
+	Segment uint64
 	// Pid is nil for an archived log keyed by launch ID instead of PID.
 	Pid *uint32
 	// LaunchID is the launch ID of an archived log from an identified launch.
@@ -342,7 +353,7 @@ func ParseDaemonLogName(name string) *DaemonLogName {
 	if parsed == nil || parsed.Kind == nil || *parsed.Kind != "daemon" {
 		return nil
 	}
-	return &DaemonLogName{Started: parsed.Started, Pid: parsed.Pid, LaunchID: parsed.LaunchID, Crashed: parsed.Crashed}
+	return &DaemonLogName{Started: parsed.Started, Segment: parsed.Segment, Pid: parsed.Pid, LaunchID: parsed.LaunchID, Crashed: parsed.Crashed}
 }
 
 // writeAll is Rust's write_all: a short write without an error is one.

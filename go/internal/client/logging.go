@@ -260,13 +260,15 @@ func (f *deferredLogFile) Flush() error {
 // rotatingLogFile is touched only by the log worker. The mutex protects its
 // published path, never the descriptor.
 type rotatingLogFile struct {
-	directory string
-	kind      ProcessKind
-	now       func() time.Time
-	file      *deferredLogFile
-	opened    time.Time
-	mu        sync.Mutex
-	path      string
+	directory  string
+	kind       ProcessKind
+	now        func() time.Time
+	file       *deferredLogFile
+	opened     time.Time
+	launchPath string
+	segment    uint64
+	mu         sync.Mutex
+	path       string
 }
 
 func (f *rotatingLogFile) currentPath() string {
@@ -283,7 +285,11 @@ func (f *rotatingLogFile) Write(b []byte) (int, error) {
 				core.DiagnosticStderr("Mjolnir could not close diagnostic log: %s", err)
 			}
 		}
-		path := filepath.Join(f.directory, logFilenameAt(f.kind, now))
+		if f.launchPath == "" {
+			f.launchPath = f.file.path
+		}
+		f.segment++
+		path := fmt.Sprintf("%s.%d.log", strings.TrimSuffix(f.launchPath, ".log"), f.segment)
 		f.file = &deferredLogFile{path: path}
 		f.opened = now
 	}
@@ -402,7 +408,7 @@ func currentDaemonPID(dataDir string) (uint32, bool) {
 
 // parseLogFilename parses a managed Mjolnir log filename (already known to
 // start with `mj-` and end with `.log`) into its process kind and PID. The
-// current format is `mj-<kind>-<timestamp>-<pid>.log`; the pre-existing
+// current format is `mj-<kind>-<timestamp>-<pid>[.<segment>].log`; the pre-existing
 // format `mj-<timestamp>-<pid>.log` (no kind, three `-`-separated parts) is
 // treated as kind `cli` so its retention matches today's short CLI
 // invocations. The PID is nil when it cannot be parsed, which keeps the file
@@ -427,16 +433,6 @@ func parseLogFilename(name string) (kind ProcessKind, pid *uint32, ok bool) {
 		return 0, nil, false
 	}
 	return kind, parsed.Pid, true
-}
-
-// logTimestamp is the start timestamp in a managed log filename, in either
-// format.
-func logTimestamp(name string) (string, bool) {
-	parsed := core.ParseLogName(name)
-	if parsed == nil {
-		return "", false
-	}
-	return parsed.Started, true
 }
 
 // DaemonLogPath is the newest diagnostic log of the daemon with pid under
@@ -607,6 +603,7 @@ func DaemonLogPathSince(dataDir string, pid uint32, startedAt *time.Time, exclud
 	}
 	var latestTime *time.Time
 	latestPath := ""
+	var latestName *core.DaemonLogName
 	found := false
 	for _, entry := range entries {
 		name := entry.Name()
@@ -625,8 +622,12 @@ func DaemonLogPathSince(dataDir string, pid uint32, startedAt *time.Time, exclud
 			continue
 		}
 		path := filepath.Join(directory, name)
-		if !found || daemonLogCandidateAfter(timestamp, path, latestTime, latestPath) {
-			latestTime, latestPath, found = timestamp, path, true
+		newer := !found || daemonLogCandidateAfter(timestamp, path, latestTime, latestPath)
+		if found && parsed.Started == latestName.Started {
+			newer = parsed.Segment > latestName.Segment
+		}
+		if newer {
+			latestTime, latestPath, latestName, found = timestamp, path, parsed, true
 		}
 	}
 	return latestPath, found, nil
@@ -647,75 +648,69 @@ func daemonLogCandidateAfter(candidate *time.Time, path string, previousTime *ti
 }
 
 func pruneLogs(directory string, retain int, protectedPID *uint32) error {
-	recent := time.Now().Add(-recentLogWindow).UTC().Format(core.LogTimestampFormat)
-	return pruneLogsSince(directory, retain, protectedPID, recent)
+	return pruneLogsSince(directory, retain, protectedPID, time.Now().Add(-recentLogWindow))
 }
 
-// pruneLogsSince prunes each kind to its newest retain logs, keeping as well
-// those whose filename timestamp is at or after recent (up to
-// recentLogLimit) and those of processes still running, which may still be
-// writing.
-func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent string) error {
+func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent time.Time) error {
 	return pruneLogsSinceExcept(directory, retain, protectedPID, recent, "")
 }
 
 func pruneLogsForRotation(directory string, retain int, current string) error {
-	recent := time.Now().Add(-recentLogWindow).UTC().Format(core.LogTimestampFormat)
 	var protected *uint32
 	if pid, ok := currentDaemonPID(filepath.Dir(directory)); ok {
 		protected = &pid
 	}
-	return pruneLogsSinceExcept(directory, retain, protected, recent, current)
+	return pruneLogsSinceExcept(directory, retain, protected, time.Now().Add(-recentLogWindow), current)
 }
 
-func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, recent, current string) error {
+func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, recent time.Time, current string) error {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return fmt.Errorf("read Mjolnir log directory %s: %w", directory, err)
 	}
-	logsByKind := map[ProcessKind][]string{}
+	type logFile struct {
+		path     string
+		modified time.Time
+	}
+	logsByKind := map[ProcessKind][]logFile{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !utf8.ValidString(name) {
+		path := filepath.Join(directory, name)
+		if !utf8.ValidString(name) || path == current || !strings.HasPrefix(name, "mj-") || !strings.HasSuffix(name, ".log") {
 			continue
 		}
-		if filepath.Join(directory, name) == current || !strings.HasPrefix(name, "mj-") || !strings.HasSuffix(name, ".log") {
-			continue
-		}
-		// A file whose kind cannot be parsed falls back to `cli`, the same
-		// group a malformed-but-managed name would have landed in before
-		// filenames carried a kind.
 		kind, pid, ok := parseLogFilename(name)
 		if !ok {
 			kind, pid = ProcessKindCli, nil
 		}
-		// An archived log belongs to a process that has already exited. A live
-		// process with the same PID is a different launch, so it must not keep
-		// the archived log alive through either check below.
-		archived := kind == ProcessKindCrashedDaemon
-		if !archived && pid != nil && protectedPID != nil && *pid == *protectedPID && (current == "" || *pid != uint32(os.Getpid())) {
-			// Never prune the current daemon's own log, regardless of kind
-			// or age; it may still be writing to it.
+		if kind != ProcessKindCrashedDaemon && pid != nil && ((protectedPID != nil && *pid == *protectedPID) || ProcessIsAlive(*pid)) {
 			continue
 		}
-		if !archived && pid != nil && (current == "" || *pid != uint32(os.Getpid())) && ProcessIsAlive(*pid) {
-			// A process that is still running may still be writing its log.
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		logsByKind[kind] = append(logsByKind[kind], filepath.Join(directory, name))
+		if err != nil {
+			return fmt.Errorf("inspect Mjolnir log %s: %w", path, err)
+		}
+		logsByKind[kind] = append(logsByKind[kind], logFile{path, info.ModTime()})
 	}
 	for _, logs := range logsByKind {
-		sort.Strings(logs)
-		startedRecently := 0
-		for _, path := range logs {
-			if started, ok := logTimestamp(filepath.Base(path)); ok && started >= recent {
-				startedRecently++
+		sort.Slice(logs, func(i, j int) bool {
+			if logs[i].modified.Equal(logs[j].modified) {
+				return logs[i].path < logs[j].path
+			}
+			return logs[i].modified.Before(logs[j].modified)
+		})
+		recentCount := 0
+		for _, log := range logs {
+			if !log.modified.Before(recent) {
+				recentCount++
 			}
 		}
-		keep := max(retain, min(startedRecently, recentLogLimit))
-		remove := max(len(logs)-keep, 0)
-		for _, path := range logs[:remove] {
-			if err := removeExpiredLog(path); err != nil {
+		keep := max(retain, min(recentCount, recentLogLimit))
+		for _, log := range logs[:max(len(logs)-keep, 0)] {
+			if err := removeExpiredLog(log.path); err != nil {
 				return err
 			}
 		}

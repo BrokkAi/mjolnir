@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -102,9 +103,8 @@ type logName struct {
 
 // When the daemon with `pid` last wrote its tracing log, which the daemon
 // already keeps current: the cheapest record of when it was last alive.
-func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]struct{}, exitedAt *time.Time) []string {
+func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]struct{}) []string {
 	var anchor *core.DaemonLogName
-	var upper string
 	if name != nil {
 		if name.name == nil || filepath.Base(*name.name) != *name.name || strings.ContainsAny(*name.name, `/\`) {
 			return nil
@@ -113,14 +113,6 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]
 		if anchor == nil || anchor.Crashed || anchor.Pid == nil || *anchor.Pid != pid {
 			return nil
 		}
-		// The next claimed launch with this PID bounds this launch, including
-		// the daemon performing recovery when the OS has reused the PID.
-		for claimedName := range claimed {
-			other := core.ParseDaemonLogName(claimedName)
-			if other != nil && !other.Crashed && other.Pid != nil && *other.Pid == pid && other.Started > anchor.Started && (upper == "" || other.Started < upper) {
-				upper = other.Started
-			}
-		}
 	}
 	var selected []string
 	for _, log := range daemonLogs(dataDir) {
@@ -128,23 +120,14 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]
 		if parsed.Pid == nil || *parsed.Pid != pid || parsed.Crashed {
 			continue
 		}
-		// The recorded name identifies this launch even if the host clock
-		// moved backwards before the waiter recorded the exit.
-		named := name != nil && filepath.Base(path) == *name.name
-		if exitedAt != nil && !named {
-			if started, err := time.Parse(core.LogTimestampFormat, parsed.Started); err == nil && started.After(*exitedAt) {
-				continue
-			}
-		}
 		if anchor != nil {
-			if parsed.Started < anchor.Started || (upper != "" && parsed.Started >= upper) {
+			if parsed.Started != anchor.Started {
 				continue
 			}
 			if _, found := client.NamedDaemonLog(dataDir, filepath.Base(path)); !found {
 				continue
 			}
-		}
-		if _, taken := claimed[filepath.Base(path)]; taken && !named {
+		} else if _, taken := claimed[filepath.Base(path)]; taken {
 			continue
 		}
 		selected = append(selected, path)
@@ -172,27 +155,27 @@ func lastLoggedAt(paths []string) (time.Time, bool) {
 // archived name carries its launch ID where a PID would otherwise let a later
 // launch claim it by reusing that PID. Returns the new paths.
 func keepCrashedLogs(paths []string, launchID *string) []string {
-	kept := []string{}
-	if len(paths) > 1 {
-		paths = []string{slices.Max(paths)}
+	if len(paths) == 0 {
+		return nil
 	}
-	for _, path := range paths {
-		file := filepath.Base(path)
-		if !utf8.ValidString(file) {
-			continue
+	path := slices.MaxFunc(paths, func(a, b string) int {
+		left, right := core.ParseDaemonLogName(filepath.Base(a)), core.ParseDaemonLogName(filepath.Base(b))
+		if left != nil && right != nil && left.Started == right.Started && left.Pid != nil && right.Pid != nil && *left.Pid == *right.Pid {
+			return cmp.Compare(left.Segment, right.Segment)
 		}
-		crashed, ok := core.CrashedDaemonLogName(file, launchID)
-		if !ok {
-			continue
-		}
-		destination := filepath.Join(filepath.Dir(path), crashed)
-		if err := os.Rename(path, destination); err != nil {
-			slog.Warn("could not keep the crashed daemon's log under its crashed name", "log", path, "error", err)
-			continue
-		}
-		kept = append(kept, destination)
+		return strings.Compare(a, b)
+	})
+	file := filepath.Base(path)
+	crashed, ok := core.CrashedDaemonLogName(file, launchID)
+	if !utf8.ValidString(file) || !ok {
+		return nil
 	}
-	return kept
+	destination := filepath.Join(filepath.Dir(path), crashed)
+	if err := os.Rename(path, destination); err != nil {
+		slog.Warn("could not keep the crashed daemon's log under its crashed name", "log", path, "error", err)
+		return nil
+	}
+	return []string{destination}
 }
 
 func rfc3339(timeArg time.Time) string {
@@ -268,7 +251,7 @@ func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.
 			if previousLaunch != nil && previousLaunch.Pid == metadata.Pid && previousLaunch.LogFile != nil {
 				name = &logName{name: previousLaunch.LogFile}
 			}
-			paths := selectedLogs(dataDir, metadata.Pid, name, claimed, nil)
+			paths := selectedLogs(dataDir, metadata.Pid, name, claimed)
 			var lastSeen *time.Time
 			if at, ok := lastLoggedAt(paths); ok {
 				lastSeen = &at
@@ -386,15 +369,7 @@ func reportExitRecord(dataDir string, record *core.DaemonExitRecord, previous *s
 			name.name = matchedLaunch.LogFile
 		}
 	}
-	var exitedAt *time.Time
-	if parsed, err := time.Parse(time.RFC3339Nano, record.ExitedAt); err == nil {
-		// Waiter exit timestamps have second precision. Keep the whole second.
-		if parsed.Format(time.RFC3339) == record.ExitedAt {
-			parsed = parsed.Add(time.Second - time.Nanosecond)
-		}
-		exitedAt = &parsed
-	}
-	paths := selectedLogs(dataDir, previousPid, name, claimed, exitedAt)
+	paths := selectedLogs(dataDir, previousPid, name, claimed)
 	var lastSeen *time.Time
 	if at, ok := lastLoggedAt(paths); ok {
 		lastSeen = &at
