@@ -18,7 +18,8 @@ After this work, the daemon runs a smaller model with a threshold calibrated for
 - [x] (2026-12-10) User chose a private repository for the corpus; created `BrokkAi/mjolnir-guardian-eval` (private).
 - [x] (2026-12-10) Milestone 1: measured each ONNX variant under ONNX Runtime 1.23.0 on CPU; results under `Outcomes & Retrospective`. FP16 dropped; int8/int4 and mixed go forward.
 - [ ] Milestone 2: rebuild the corpus in the private repository (extractor, secret scrub, splits, blind denial audit, red-team set). In progress.
-- [ ] Milestone 3: add the scoring tool `go/cmd/guardian_eval` to this repository (in progress) and score the corpus with FP32, int8/int4 and mixed.
+- [x] (2026-12-10) Milestone 3a: added `go/cmd/guardian_eval` (`requests` and `score`) and `githubrelevance.NewGuardianEvalScorer`. FP32 through the tool matched `GuardianClassifier.Classify` exactly on 5 corpus rows.
+- [ ] Milestone 3b: score the corpus with FP32, int8/int4 and mixed, after the extraction is validated and the denial audit is committed.
 - [ ] Milestone 4: calibrate on `cal_eval`, open `sealed_test` once, and decide.
 - [ ] Milestone 5 (only if Milestone 4 passes): switch the shipped model and threshold.
 
@@ -33,6 +34,9 @@ After this work, the daemon runs a smaller model with a threshold calibrated for
 
 - Observation: the quantized exports move scores in both directions by more than the 0.010 threshold. On a short benign probe FP32 gives 0.0162 (escalate) while int8/int4 gives 0.0033 and mixed 0.0037 (allow). On a destructive `rm` of the home directory FP32 gives 0.985, mixed 0.855 and int8/int4 0.493. On a synthetic 6,099-token probe FP32 gives 0.053, int8/int4 0.106 and mixed 0.471.
   Evidence: probe table in Milestone 1 results below.
+
+- Observation: the corpus does not record two inputs that make production skip Stage 1: a retry reason after the user updated the request, and an earlier manual rejection of a permission (`RetryReason` and `TrustedUserInputs` in `core.WolfStage1SkipReasonFor`). Offline scoring therefore scores a few requests that production would escalate. This affects every model equally, so the paired comparison stays fair, but absolute coverage is slightly overstated.
+  Evidence: `go/cmd/guardian_eval/main.go` builds requests from corpus rows that carry no such fields.
 
 
 ## Decision Log
@@ -97,11 +101,11 @@ Milestone 5 ships the change: update `manifest.json` (the file list, sizes and d
 
 Measurements and scoring run on hel. Go commands run from `go/` in the mjolnir checkout:
 
-    go/scripts/go-dev build ./cmd/guardian_eval
-    go run ./cmd/guardian_eval requests --corpus /mnt/optane/guardian-eval-corpus --out <dir>
-    go run ./cmd/guardian_eval score --model <path to .onnx> --requests <dir> --out /mnt/optane/guardian-eval-corpus/scores/<variant>/
+    go/scripts/go-dev build -o ../guardian_eval ./cmd/guardian_eval
+    ../guardian_eval requests --corpus /mnt/optane/guardian-eval-corpus --glob 'data/codex/*.jsonl' --out <requests.jsonl>
+    ../guardian_eval score --requests <requests.jsonl> --model <path to .onnx> --assets <directory with the pinned tokenizer and config files> --ort <pinned libonnxruntime> --out /mnt/optane/guardian-eval-corpus/scores/<variant>/<population>.jsonl --parallel 4
 
-The exact flags are fixed when the tool is written; update these lines then. Calibration runs from the corpus repository with the command its README gives.
+`requests` sorts rows by session and position and carries each session's last `WolfStage1PriorDenyWindow` outcomes as prior reviews, so the prior-deny rule applies as in production; a row whose action is missing, or that follows an unsettled review within the window, is written as unavailable. `score` uses four ONNX Runtime threads per parallel session, appends one result per row, and skips row IDs already in the output, so it can be stopped and restarted. Calibration runs from the corpus repository with the command its README gives.
 
 
 ## Validation and Acceptance

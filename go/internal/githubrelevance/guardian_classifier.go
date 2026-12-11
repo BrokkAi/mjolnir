@@ -191,12 +191,8 @@ func NewGuardianClassifier(dataDirectory string, useGPU bool, gpuDevice *uint32)
 
 // Classify scores request, or says why it cannot.
 func (c *GuardianClassifier) Classify(ctx context.Context, request *core.GuardianReviewRequest) GuardianStage1Result {
-	// Wolf's calibrated packet has no representation of delegated authority.
-	if len(request.ParentInstructions) > 0 || request.ParentInstructionsOmitted {
-		return GuardianStage1ResultUnavailable{Reason: "delegated parent instructions require full review"}
-	}
-	if reason, ok := core.WolfStage1SkipReasonFor(request); ok {
-		return GuardianStage1ResultEscalated{Reason: reason}
+	if result := guardianClassifierPreflight(request); result != nil {
+		return result
 	}
 	permit, engine, reason, ok := admitInference(&c.inner.machine, c.inner.wake, c.inner.permits, c.ctx)
 	if !ok {
@@ -232,6 +228,33 @@ func (c *GuardianClassifier) Classify(ctx context.Context, request *core.Guardia
 		return GuardianStage1ResultUnavailable{Reason: "inference task failed"}
 	}
 	return verdict
+}
+
+// guardianClassifierPreflight applies the same gates to live and offline scoring.
+func guardianClassifierPreflight(request *core.GuardianReviewRequest) GuardianStage1Result {
+	if len(request.ParentInstructions) > 0 || request.ParentInstructionsOmitted {
+		return GuardianStage1ResultUnavailable{Reason: "delegated parent instructions require full review"}
+	}
+	if reason, ok := core.WolfStage1SkipReasonFor(request); ok {
+		return GuardianStage1ResultEscalated{Reason: reason}
+	}
+	return nil
+}
+
+// NewGuardianEvalScorer loads an offline CPU scorer using the production path.
+// directory contains the pinned tokenizer and configuration, runtimeLib is the
+// pinned ORT library, and model is the graph to evaluate.
+func NewGuardianEvalScorer(directory, runtimeLib, model string) (func(*core.GuardianReviewRequest) (GuardianStage1Result, error), error) {
+	engine, err := loadGuardianClassifierEngineModel(directory, runtimeLib, model, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	return func(request *core.GuardianReviewRequest) (GuardianStage1Result, error) {
+		if result := guardianClassifierPreflight(request); result != nil {
+			return result, nil
+		}
+		return engine.score(request)
+	}, nil
 }
 
 func (c *GuardianClassifier) Shutdown(ctx context.Context) error {
@@ -565,6 +588,10 @@ type guardianClassifierEngine struct {
 
 // loadGuardianClassifierEngine is Engine::load.
 func loadGuardianClassifierEngine(directory, runtimeLib string, useGPU bool, gpuDevice *uint32) (*guardianClassifierEngine, error) {
+	return loadGuardianClassifierEngineModel(directory, runtimeLib, filepath.Join(directory, filepath.FromSlash(modelFile)), useGPU, gpuDevice)
+}
+
+func loadGuardianClassifierEngineModel(directory, runtimeLib, model string, useGPU bool, gpuDevice *uint32) (*guardianClassifierEngine, error) {
 	environment, err := environment(runtimeLib)
 	if err != nil {
 		return nil, err
@@ -593,7 +620,7 @@ func loadGuardianClassifierEngine(directory, runtimeLib string, useGPU bool, gpu
 	if err != nil {
 		return nil, err
 	}
-	session, err := loadSession(environment, filepath.Join(directory, filepath.FromSlash(modelFile)), useGPU, gpuDevice)
+	session, err := loadSession(environment, model, useGPU, gpuDevice)
 	if err != nil {
 		return nil, err
 	}
