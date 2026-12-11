@@ -1,7 +1,7 @@
 ---
 title: Dépannage
 description: Diagnostiquer la configuration de Mjolnir, l'authentification, le PATH, les touches du terminal, les cibles, l'accès web, les points de contrôle et la récupération.
-sourceHash: "9e0cfff498e0"
+sourceHash: "b15f778994c4"
 ---
 
 Commencez par le diagnostic de Mjolnir lui-même. Ses vérifications partagent le
@@ -540,7 +540,11 @@ Lorsque les corrections intégrées ne suffisent pas, recueillez :
 Ne définissez `MJ_DATA_DIR` que si vous remplacez délibérément ce répertoire de
 données de la plateforme. Les échecs de connexion au worker comprennent
 l'enregistrement de sortie du worker et la fin de `worker.log` lorsque Mjolnir
-peut encore joindre la cible : conservez donc la chaîne d'erreurs complète.
+peut encore joindre la cible : conservez donc la chaîne d'erreurs complète. Sous
+Linux et macOS, un nouveau démarrage du worker conserve le journal de
+l'exécution précédente sous le nom `worker.previous.log`, à côté du `worker.log`
+courant ; sous Windows, chaque démarrage écrit son propre
+`worker-launch-<id>.log`.
 
 Ne joignez pas à une issue les fichiers d'authentification bruts des harness,
 les jetons GitHub, les clés privées TLS, les archives de récupération ni un
