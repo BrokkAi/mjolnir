@@ -232,6 +232,40 @@ click Other, write Valkey: Ok({"question_0_custom": String("Valkey")})
 recorded form: second click lands on "✎ Other"; Ok({"question_0": String("Memcached")}), answered=false, now on question 1, response=None
 with Dragonfly after Memcached: second click lands on "3  Dragonfly"; Ok({"question_0": String("Dragonfly")}), answered=false, now on question 1, response=None
 
+=== bottom anchored reflow does not close the question (40x30) ===
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+╭ × Question 1/1 · 1 unanswered ───────╮
+│ QUESTION  Question                   │
+│Question 1                            │
+│Prompt 1                              │
+│                                      │
+│Input requested                       │
+│›  1  Alpha                           │
+│    Choose alpha                      │
+│  2  Beta                             │
+│○ 3  Other                            │
+│  Confirm option 1     Decline        │
+│  Cancel                              │
+│Option 1 chosen — Enter or Confirm sen│
+╰──────────────────────────────────────╯
+nearby close: None
+answer: Ok({"question_0": String("alpha")})
+
 === multi-select repeated click needs Enter (100x14) ===
 ╭ × Question 1/1 · 0 unanswered ───────────────────────────────────────────────────────────────────╮
 │ QUESTION  Question                                                                               │

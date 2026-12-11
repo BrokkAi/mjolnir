@@ -1003,6 +1003,66 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	if dashboard.ViewingPriority() {
 		t.Fatal("later Go to Session click did not open the session")
 	}
+
+	// A newer card below the active form can move under the same click too.
+	other := runningSession()
+	other.ID = "session-2"
+	dashboard.state.Mut().Sessions.Insert(other.ID, other)
+	(*dashboard.sessionDetails.Mut())[other.ID] = &SessionDetail{}
+	secondRequest := question(other.ID)
+	longPreview := strings.Repeat("preview content ", 46)
+	firstKind := request.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+	firstKind.Options[0].Preview = &longPreview
+	request.Fields[0].Kind = firstKind
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	mutableSessionDetail(dashboard, other.ID).pendingElicitations = []core.ElicitationRequest{secondRequest}
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	firstForm := wiretypes.CardFormElicitation(&request, 10)
+	secondForm := wiretypes.CardFormElicitation(&secondRequest, 20)
+	cards.Insert("session-1", wiretypes.NotificationCard{SinceMs: 10, Badge: core.NotificationKindNeedsInput, Form: &firstForm})
+	cards.Insert(other.ID, wiretypes.NotificationCard{SinceMs: 20, Badge: core.NotificationKindNeedsInput, Form: &secondForm})
+	dashboard.SetNotificationCards(&cards)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "session-1"})
+	active, answers = formChat("session-1", request)
+	chats = map[string]*chat.ActiveChat{"session-1": active}
+	lines = terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("older form is not shown")
+	}
+	form = *dashboard.notifications.formArea
+	label = point(lines[form.Min.Y:form.Max.Y], "Second")
+	clickAt = uv.Pos(form.Min.X+1, form.Min.Y+label.Y)
+	route(leftButtonDown, clickAt)
+	route(leftButtonUp, clickAt)
+	lines = terminal.drawCombined(dashboard, chats)
+	if !anyLineContains(lines, "›  2  Second") {
+		t.Fatalf("older card option was not picked:\n%s", strings.Join(lines, "\n"))
+	}
+	otherOpen, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: other.ID})
+	if !ok || otherOpen.Dx() == 0 {
+		t.Fatalf("newer card button is not visible:\n%s", strings.Join(lines, "\n"))
+	}
+	target = uv.Pos(otherOpen.Min.X+1, otherOpen.Min.Y)
+	if target != clickAt {
+		t.Fatalf("newer button did not move beside click %v -> %v:\n%s", clickAt, target, strings.Join(lines, "\n"))
+	}
+	if owns, ok := dashboard.NotificationFormMouseOwnership(chats, mouseAt(leftButtonDown, target)); !ok || !owns {
+		t.Fatal("the form did not claim the reflowed target before selection routing")
+	}
+	route(leftButtonDown, target)
+	route(leftButtonUp, target)
+	terminal.drawCombined(dashboard, chats)
+	route(leftButtonDown, target)
+	route(leftButtonUp, target)
+	if !dashboard.ViewingPriority() || !active.HasElicitation() {
+		t.Fatal("newer card click interrupted the pending request")
+	}
+	if len(dashboard.priorityEntries(PriorityTabDecisions)) != 2 {
+		t.Fatal("newer card click changed the decision deck")
+	}
+	noAnswer(t, answers)
 }
 
 func TestDecisionsFormFallsBackBelowItsMinimumAndKeepsDraft(t *testing.T) {

@@ -652,8 +652,8 @@ type optionClick struct {
 	at     time.Time
 }
 
-// absorbsNearbyAction extends the guarded burst when reflow places an action
-// under or beside the option's last click.
+// absorbsNearbyAction extends the guarded burst when reflow places another
+// target under or beside the option's last click.
 func (v *elicitationView) absorbsNearbyAction(x, y int, now time.Time) bool {
 	first := v.lastOptionClick
 	if first == nil || now.Sub(first.at) > DoubleClickInterval ||
@@ -1175,8 +1175,11 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 				first.at = now
 				return nil
 			}
-			if action, ok := result.Action.(InteractionActivate[elicitationControl]); ok && action.ID.kind != elicitationControlKindField &&
-				d.view.absorbsNearbyAction(event.X, event.Y, now) {
+			// Option picks and companion text remain actionable; everything
+			// else at the reflowed cell belongs to the original click burst.
+			_, editing := result.Action.(InteractionEdit[elicitationControl])
+			companion := clicked && !option
+			if !option && !companion && !editing && d.view.absorbsNearbyAction(event.X, event.Y, now) {
 				return nil
 			}
 		}

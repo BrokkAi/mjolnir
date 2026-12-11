@@ -737,6 +737,47 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			double.currentQuestion+1, elOptionResponseDebug(response)))
 	}
 	elAppendGoldenState(&output, "Claude second click after reflow picks its current target", elRenderedInPane(double, 100, 20), steps)
+	// The conversation card is bottom anchored. Collapsing a focused preview
+	// can move its close control onto the option's old screen cell.
+	closeRequest := elPairedRequest(1, false)
+	closeKind := closeRequest.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+	preview := strings.Repeat("preview content ", 13)
+	closeKind.Options[1].Preview = &preview
+	closeRequest.Fields[0].Kind = closeKind
+	closeDialog := newElicitationDialog(closeRequest)
+	elKey(closeDialog, tea.KeyDown, 0)
+	const closeWidth, closeHeight = 40, 30
+	drawBottom := func() (*uv.Buffer, int) {
+		buffer := uv.NewBuffer(closeWidth, closeHeight)
+		frame := NewFrame(buffer)
+		height := min(closeDialog.naturalHeight(closeWidth), closeHeight)
+		top := closeHeight - height
+		surfaces := NewFrameSurfaces()
+		renderElicitationIn(frame, closeDialog, &surfaces, uv.Rect(0, top, closeWidth, height), true)
+		return buffer, top
+	}
+	beforeClose, _ := drawBottom()
+	optionRow := -1
+	for y := range beforeClose.Height() {
+		if _, ok := elFind(elBufferRow(beforeClose, y, 0, closeWidth), "Alpha"); ok {
+			optionRow = y
+			break
+		}
+	}
+	if optionRow < 0 {
+		t.Fatal("Alpha is not visible")
+	}
+	closeAt := start.Add(DoubleClickInterval * 12)
+	elClickCellAt(closeDialog, 2, optionRow, closeAt)
+	afterClose, closeTop := drawBottom()
+	if optionRow != closeTop {
+		t.Fatalf("close control did not move onto option: option=%d close=%d", optionRow, closeTop)
+	}
+	closeResponse := elClickCellAt(closeDialog, 2, closeTop, closeAt.Add(DoubleClickInterval/2))
+	if closeResponse != nil {
+		t.Fatalf("nearby close cancelled: %v", closeResponse)
+	}
+	elAppendGoldenState(&output, "bottom anchored reflow does not close the question", afterClose, []string{"nearby close: " + elOptionResponseDebug(closeResponse), "answer: " + pageAnswer(closeDialog)})
 	multiClick := newElicitationDialog(elPairedRequest(1, true))
 	multiColumn, multiRow := elLabelCell(t, multiClick, "Alpha")
 	multiAt := start.Add(DoubleClickInterval * 10)

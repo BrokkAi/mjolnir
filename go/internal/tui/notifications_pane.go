@@ -1402,9 +1402,6 @@ func (d *DashboardState) NotificationFormMouseOwnership(chats map[string]*chat.A
 		return false, false
 	}
 	area := d.notifications.formArea
-	if area == nil {
-		return false, false
-	}
 	session, form := d.NotificationFormSession()
 	if !form {
 		return false, false
@@ -1417,14 +1414,29 @@ func (d *DashboardState) NotificationFormMouseOwnership(chats map[string]*chat.A
 		return surface == chat.ElicitationSurfaceNotification, surface == chat.ElicitationSurfaceNotification
 	}
 	position := mouse.Mouse()
-	if rectContains(*area, position.X, position.Y) {
-		// A notch the form cannot scroll belongs to the stream behind it.
-		if wheel, isWheel := mouse.(tea.MouseWheelMsg); isWheel {
-			return active.ElicitationHandlesWheelIn(chat.ElicitationSurfaceNotification, wheel), true
+	if area == nil || !rectContains(*area, position.X, position.Y) {
+		_, press := mouse.(tea.MouseClickMsg)
+		_, release := mouse.(tea.MouseReleaseMsg)
+		if (press || release) && position.Button == tea.MouseLeft && d.ChatInputAvailable(session) && active.HasLiveComposer() &&
+			active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
+			return true, true
 		}
-		return active.ElicitationComponentHandlesMouseIn(chat.ElicitationSurfaceNotification, position), true
+		return false, false
 	}
-	return false, false
+	// The selection engine must not take a message cell that reflowed under
+	// an option click before the dialog can apply its burst guard.
+	_, press := mouse.(tea.MouseClickMsg)
+	_, release := mouse.(tea.MouseReleaseMsg)
+	if (press || release) && position.Button == tea.MouseLeft && d.ChatInputAvailable(session) && active.HasLiveComposer() &&
+		!active.ElicitationComponentHandlesMouseIn(chat.ElicitationSurfaceNotification, position) &&
+		active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
+		return true, true
+	}
+	// A notch the form cannot scroll belongs to the stream behind it.
+	if wheel, isWheel := mouse.(tea.MouseWheelMsg); isWheel {
+		return active.ElicitationHandlesWheelIn(chat.ElicitationSurfaceNotification, wheel), true
+	}
+	return active.ElicitationComponentHandlesMouseIn(chat.ElicitationSurfaceNotification, position), true
 }
 
 // HandleNotificationFormEvent applies notification input to the owning
@@ -1435,13 +1447,8 @@ func (d *DashboardState) HandleNotificationFormEvent(
 ) (chat.EventResult[chat.ChatEventOutcome], bool) {
 	var none chat.EventResult[chat.ChatEventOutcome]
 	_, mouse := event.(tea.MouseMsg)
-	if d.ModalOpen() || (mouse && d.ComponentPointerCaptured()) {
+	if d.ModalOpen() {
 		return none, false
-	}
-	if mouse {
-		if _, captured := d.ConversationPointerSession(chats); captured {
-			return none, false
-		}
 	}
 	session, form := d.NotificationFormSession()
 	if !form {
@@ -1467,24 +1474,22 @@ func (d *DashboardState) HandleNotificationFormEvent(
 	if !active.HasElicitation() {
 		return none, false
 	}
-	if mouseEvent, isMouse := event.(tea.MouseMsg); isMouse && !d.priorityScrollUnseen() && !d.notificationPresentationChanged() {
+	if mouseEvent, isMouse := event.(tea.MouseMsg); isMouse {
 		position := mouseEvent.Mouse()
 		_, press := mouseEvent.(tea.MouseClickMsg)
 		_, release := mouseEvent.(tea.MouseReleaseMsg)
 		outside := d.notifications.formArea == nil || !rectContains(*d.notifications.formArea, position.X, position.Y)
-		if outside && (press || release) && position.Button == tea.MouseLeft {
-			entries := d.notificationEntries()
-			if len(entries) > 0 {
-				for _, gesture := range d.notifications.controls {
-					if !entries[0].matches(&gesture.identity) {
-						continue
-					}
-					area, exists := d.surfaceForm.ControlArea(gesture.control())
-					if exists && rectContains(area, position.X, position.Y) && active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
-						return chat.EventResultHandled[chat.ChatEventOutcome](), true
-					}
-				}
-			}
+		if outside && (press || release) && position.Button == tea.MouseLeft &&
+			active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
+			return chat.EventResultHandled[chat.ChatEventOutcome](), true
+		}
+	}
+	if mouse && d.ComponentPointerCaptured() {
+		return none, false
+	}
+	if mouse {
+		if _, captured := d.ConversationPointerSession(chats); captured {
+			return none, false
 		}
 	}
 	var routed bool
