@@ -1897,12 +1897,13 @@ func withDaemonHandoffMoveHint(err error) error {
 	return err
 }
 
-// withClearResourcesHint: the daemon owns the bare-target refusal text; the
-// flag that resolves it is specific to this command line, so it is added
-// here. A Move that named a size with flags needs the opposite advice: the
-// fixed host sizes itself.
+// withClearResourcesHint: the daemon owns the bare-target refusal and names
+// it with a code; the flag that resolves it is specific to this command
+// line, so it is added here. A Move that named a size with flags needs the
+// opposite advice: the fixed host sizes itself.
 func withClearResourcesHint(err error, sizedByFlags bool) error {
-	if !strings.Contains(err.Error(), core.BareTargetFixedResources) {
+	var failure *client.HttpApiError
+	if !errors.As(err, &failure) || failure.Code == nil || *failure.Code != core.BareTargetFixedResourcesCode {
 		return err
 	}
 	if sizedByFlags {

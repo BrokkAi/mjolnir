@@ -272,6 +272,17 @@ func (d *DashboardState) settlePriorityView(
 	focused bool,
 ) (int, *streamContext, *priorityStream, int, int) {
 	state := d.notifications.priority.current()
+	// Whether the person is still on the card they chose, and whether they
+	// asked the window to move, decide below what a window that has left
+	// the active card does.
+	live := state.active != nil && *state.active == deck[active].key()
+	scrolled := state.scrollPending || state.scrollToEnd
+	// A resolved active card leaves the last card standing in for it. That
+	// stand-in is the card the keyboard is on now: a newer card arriving
+	// below must not take its place.
+	if key := deck[active].key(); state.active != nil && *state.active != key {
+		state.active = &key
+	}
 	height := inner.Dy()
 	layout := func(active int) (*streamContext, *priorityStream) {
 		context := &streamContext{
@@ -288,6 +299,12 @@ func (d *DashboardState) settlePriorityView(
 	}
 	context, stream := layout(active)
 
+	// A tab opens on its newest card, the last.
+	opening := !state.opened
+	if opening {
+		state.opened = true
+		state.reveal = true
+	}
 	// Bring the active card into view when asked to, with the least scrolling;
 	// else keep what the person was reading under the window, whatever above
 	// it grew or went away; then keep the window inside the stream.
@@ -295,6 +312,10 @@ func (d *DashboardState) settlePriorityView(
 	toEnd := state.scrollToEnd
 	switch {
 	case revealed:
+		// The card revealed is the one the keyboard is on from now: a newer
+		// card arriving below must not take its place.
+		key := deck[active].key()
+		state.active = &key
 		span := stream.spans[active]
 		scroll := state.scroll
 		inWindow := func(row int) bool { return row >= scroll && row < scroll+height }
@@ -305,8 +326,9 @@ func (d *DashboardState) settlePriorityView(
 			scroll = min(max(scroll, span.end-height), span.reveal)
 		default:
 			// A card taller than the viewport opens at its top, unless its
-			// top is already in view; typing keeps its Quick reply in view.
-			if !inWindow(span.reveal) {
+			// top is already in view and the person was reading there (a tab
+			// that is opening was not); typing keeps its Quick reply in view.
+			if opening || !inWindow(span.reveal) {
 				scroll = span.reveal
 			}
 			if state.revealInput && span.reply >= scroll+height {
@@ -333,8 +355,18 @@ func (d *DashboardState) settlePriorityView(
 	}
 
 	// The keyboard acts on the active card, so it must be one the person can
-	// see: when the window has left it, the topmost card in view takes over.
-	if span := stream.spans[active]; !revealed && (span.end <= state.scroll || span.start >= state.scroll+height) {
+	// see. When cards around it grew or shrank while the person stayed on it,
+	// the window follows it back into view: a keystroke never lands on a card
+	// they did not choose. When they scrolled away, or the card resolved, the
+	// topmost card in view takes over.
+	if span := stream.spans[active]; !revealed && live && !scrolled && (span.end <= state.scroll || span.start >= state.scroll+height) {
+		if span.end-span.reveal <= height {
+			state.scroll = min(max(state.scroll, span.end-height), span.reveal)
+		} else {
+			state.scroll = span.reveal
+		}
+		state.scroll = min(max(state.scroll, 0), maxScroll)
+	} else if span := stream.spans[active]; !revealed && (span.end <= state.scroll || span.start >= state.scroll+height) {
 		next := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll })
 		if next < 0 {
 			next = len(deck) - 1
@@ -358,8 +390,8 @@ func (d *DashboardState) settlePriorityView(
 		}
 	}
 
-	// Remember the card at the top of the window. An unmoved stream with no
-	// chosen card stays unanchored, so a new card arriving at its head shows.
+	// Remember the card at the top of the window, so the view keeps its place
+	// as cards above it grow or resolve and new ones arrive below.
 	state.anchor = nil
 	if state.scroll > 0 || state.active != nil {
 		if index := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll }); index >= 0 {
