@@ -644,12 +644,6 @@ func TestMuseRegistrationRejectsMoreThanOneWorkspaceRootBeforePersisting(t *test
 
 func TestRegistrationRejectsAStartCommitItCannotHonour(t *testing.T) {
 	for _, name := range []string{"short_sha", "bad_branch", "raw", "no_isolated_workspace"} {
-		if name == "raw" && !core.LocalSessionsAvailable {
-			// #1291: the raw case runs on a local bare target, which a
-			// Windows controller treats as a Windows session: it refuses
-			// `branch` there before it reads `at`.
-			continue
-		}
 		controller := registrationController(registrationConfig())
 		controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
 		options := launchOptions(nil)
@@ -668,6 +662,9 @@ func TestRegistrationRejectsAStartCommitItCannotHonour(t *testing.T) {
 			options.Branch = ctlStr("HEAD")
 			expected = "`branch`"
 		case "raw":
+			// Only `at` is under test. A Windows target refuses `branch`
+			// before it reads `at` (#1791), which its own tests cover.
+			options.Branch = nil
 			options.ProjectDirectory = ctlStr(core.LocalPathFixture("/project"))
 			expected = "requires a bundle-backed session"
 		case "no_isolated_workspace":
