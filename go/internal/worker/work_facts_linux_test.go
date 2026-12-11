@@ -1,4 +1,7 @@
 // Port of the Linux-only tests in mj-worker/src/work_facts.rs.
+//
+// Linux only: they read the process table in /proc. A Windows worker's
+// process work facts are #1797.
 
 package worker
 

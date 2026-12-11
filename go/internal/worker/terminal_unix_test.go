@@ -12,6 +12,7 @@ import (
 )
 
 func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	registry, err := NewTerminalRegistry()
 	if err != nil {
 		t.Fatal(err)
@@ -54,6 +55,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 // before the restart.
 // Hard-won: 69fc70a7: terminal IDs were reused across Kimi connection restarts.
 func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
 	eventsQueue := newRuntimeEventQueue(16)
 	cwd, err := os.Getwd()
 	if err != nil {
