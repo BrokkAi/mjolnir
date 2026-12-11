@@ -36,6 +36,58 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv("MJ_TEST_FAKE_NODE") == "1" {
+		if len(os.Args) > 2 && os.Args[2] == "ci" {
+			if path := os.Getenv("MJ_TEST_INSTALL_COUNTER"); path != "" {
+				f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0666)
+				if err != nil {
+					panic(err)
+				}
+				if _, err := f.WriteString("x"); err != nil {
+					panic(err)
+				}
+				f.Close()
+			}
+			if path := os.Getenv("MJ_TEST_BLOCK_NPM"); path != "" {
+				if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0666); err != nil {
+					panic(err)
+				}
+				time.Sleep(time.Hour)
+				os.Exit(1)
+			}
+			pkg := filepath.Join("node_modules", "@brokkai", "codex-acp")
+			if err := os.MkdirAll(pkg, 0777); err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(filepath.Join(pkg, "package.json"), []byte(`{"bin":{"codex-acp":"dist/index.js"}}`), 0666); err != nil {
+				panic(err)
+			}
+			if err := os.MkdirAll(filepath.Join(pkg, "dist"), 0777); err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(filepath.Join(pkg, "dist", "index.js"), []byte("fake bridge"), 0666); err != nil {
+				panic(err)
+			}
+			provider := windowsManagedProvider(".", core.HarnessKindCodex)
+			if err := os.MkdirAll(filepath.Dir(provider), 0777); err != nil {
+				panic(err)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				panic(err)
+			}
+			data, err := os.ReadFile(exe)
+			if err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(provider, data, 0777); err != nil {
+				panic(err)
+			}
+			os.Exit(0)
+		}
+		if len(os.Args) > 2 && os.Args[2] == "install-scripts" {
+			fmt.Println(`{"allowScripts":[]}`)
+			os.Exit(0)
+		}
 		if len(os.Args) > 1 && os.Args[1] == "--version" {
 			if block := os.Getenv("MJ_TEST_BLOCK_NODE_PROBE"); block != "" {
 				if err := os.WriteFile(block+".started", nil, 0600); err != nil {

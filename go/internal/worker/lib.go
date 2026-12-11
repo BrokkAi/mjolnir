@@ -32,9 +32,9 @@ import (
 )
 
 // DefaultWorkerLogFilter is the default diagnostics filter: it includes the
-// local Jev and Mjolnir guardian decision trails. An explicit RUST_LOG
-// overrides it.
-const DefaultWorkerLogFilter = "warn,mj_jev=info,mj_guardian=info"
+// local Jev and Mjolnir guardian decision trails, and managed Windows launch
+// selection. An explicit RUST_LOG overrides it.
+const DefaultWorkerLogFilter = "warn,mj_jev=info,mj_guardian=info,mj_harness_install=info"
 
 // pathTryExists is Path::try_exists: false only for a path that is not
 // there (it follows symlinks, so a dangling one is not there), an error for

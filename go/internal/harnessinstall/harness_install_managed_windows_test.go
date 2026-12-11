@@ -1,0 +1,224 @@
+//go:build windows
+
+package harnessinstall
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"golang.org/x/sys/windows"
+)
+
+func windowsFakeInstallEnvironment(t *testing.T, root string) map[string]string {
+	t.Helper()
+	nodeRoot, err := core.ManagedNodeCacheRoot(map[string]string{"LocalAppData": root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := filepath.Join(nodeRoot, "node-v"+core.NodeVersion+"-win-x64")
+	npm := filepath.Join(node, "node_modules", "npm", "bin")
+	if err := os.MkdirAll(npm, 0777); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(node, "node.exe"), data, 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(node, core.LeaseFile), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"npm-cli.js", "npx-cli.js"} {
+		if err := os.WriteFile(filepath.Join(npm, name), nil, 0666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return map[string]string{"LocalAppData": root, "Path": node, "MJ_TEST_FAKE_NODE": "1", "MJ_TEST_INSTALL_COUNTER": filepath.Join(root, "counter"), "SystemRoot": os.Getenv("SystemRoot")}
+}
+
+func TestConcurrentFirstUsePublishesOneCompleteInstallWindows(t *testing.T) {
+	t.Setenv("PATHEXT", ".CMD;.BAT")
+	root := t.TempDir()
+	env := windowsFakeInstallEnvironment(t, root)
+	env["PATHEXT"] = ".CMD;.BAT"
+	cache, err := core.ManagedHarnessCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	installs := make([]*ManagedHarness, 2)
+	errs := make([]error, 2)
+	for i := range installs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			installs[i], errs[i] = resolveAt(cache, core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, env)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer installs[i].Release()
+	}
+	if data, err := os.ReadFile(env["MJ_TEST_INSTALL_COUNTER"]); err != nil || string(data) != "x" {
+		t.Fatalf("install count %q: %v", data, err)
+	}
+	if installs[0].Command != installs[1].Command {
+		t.Fatal("different installations")
+	}
+}
+
+func TestWindowsMissingHarnessLeaseRepublishesPartialInstall(t *testing.T) {
+	root := t.TempDir()
+	env := windowsFakeInstallEnvironment(t, root)
+	cache, err := core.ManagedHarnessCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := resolveAt(cache, core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := first.InstallRoot()
+	first.Release()
+	if err := os.Remove(filepath.Join(install, core.LeaseFile)); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(install, "partial-marker")
+	if err := os.WriteFile(stale, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := resolveAt(cache, core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repaired.Release()
+	if data, err := os.ReadFile(env["MJ_TEST_INSTALL_COUNTER"]); err != nil || string(data) != "xx" {
+		t.Fatalf("install count %q: %v", data, err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("partial tree survived: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(install, core.LeaseFile)); err != nil {
+		t.Fatalf("replacement lease missing: %v", err)
+	}
+}
+
+func TestCancellingAnInstallStopsNpmAndLeavesACacheTheNextInstallCompletesWindows(t *testing.T) {
+	root := t.TempDir()
+	env := windowsFakeInstallEnvironment(t, root)
+	cache, err := core.ManagedHarnessCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(root, "npm.pid")
+	env["MJ_TEST_BLOCK_NPM"] = pidFile
+	token, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := core.WithPreparationCancellation(context.Background(), token)
+	result := make(chan error, 1)
+	go func() {
+		install, err := resolveAtAsync(ctx, cache, core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, env)
+		if install != nil {
+			install.Release()
+		}
+		result <- err
+	}()
+	var pid int
+	for {
+		if data, err := os.ReadFile(pidFile); err == nil {
+			pid, err = strconv.Atoi(string(data))
+			if err == nil {
+				break
+			}
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("npm did not start: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	process, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(process)
+	cancel()
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("cancel result: %v", err)
+	}
+	if state, err := windows.WaitForSingleObject(process, 5000); err != nil || state != windows.WAIT_OBJECT_0 {
+		t.Fatalf("npm process still running: %d %v", state, err)
+	}
+	if _, err := os.Stat(core.ManagedHarnessInstallDir(cache, core.HarnessKindCodex)); !os.IsNotExist(err) {
+		t.Fatalf("cancelled install published: %v", err)
+	}
+	delete(env, "MJ_TEST_BLOCK_NPM")
+	install, err := resolveAt(cache, core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install.Release()
+}
+
+func TestWindowsMuseBridgeUsesVerifiedNativeProvider(t *testing.T) {
+	artifact, err := runtimeArtifact("muse", "windows-x86_64")
+	if err != nil || artifact.Filename != "muse-x86-windows.exe" || !strings.HasSuffix(artifact.URL, "file=muse-x86-windows.exe") {
+		t.Fatalf("Windows Muse artifact: %+v, %v", artifact, err)
+	}
+	body := []byte("verified native Muse fixture")
+	digest := sha256.Sum256(body)
+	artifact.URL = harnessTestArtifactServer(t, body) + "/muse"
+	artifact.Sha256 = fmt.Sprintf("%x", digest)
+	install := t.TempDir()
+	if err := installMuseArtifact(context.Background(), install, artifact, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	provider := filepath.Join(install, "bin", "muse.exe")
+	if actual, err := os.ReadFile(provider); err != nil || string(actual) != string(body) {
+		t.Fatalf("installed Muse %q: %v", actual, err)
+	}
+	pkg := filepath.Join(install, "node_modules", "@brokkai", "muse-acp")
+	if err := os.MkdirAll(filepath.Join(pkg, "bin"), 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "package.json"), []byte(`{"bin":{"muse-acp":"bin/muse-acp.cjs"}}`), 0666); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(pkg, "bin", "muse-acp.cjs")
+	if err := os.WriteFile(script, nil, 0666); err != nil {
+		t.Fatal(err)
+	}
+	node := &ManagedNodeRuntime{Node: filepath.Join(install, "node.exe")}
+	managed, err := buildManagedHarness(install, core.HarnessKindMuse, core.ExecutionPolicyConfiguredApprovals, map[string]string{"PATH": install}, node, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer managed.Release()
+	if managed.Command != node.Node || len(managed.Args) == 0 || managed.Args[0] != script || managed.Environment["MUSE_CLI"] != provider {
+		t.Fatalf("Muse launch: command=%q args=%q provider=%q", managed.Command, managed.Args, managed.Environment["MUSE_CLI"])
+	}
+	if err := validateEntrypoint(install, core.Pin(core.HarnessKindMuse), core.HarnessKindMuse); err != nil {
+		t.Fatal(err)
+	}
+}

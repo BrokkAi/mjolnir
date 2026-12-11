@@ -342,6 +342,17 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err != nil {
 		return fail(err)
 	}
+	_, windowsTarget := targets.WindowsTargetOf(backend)
+	if windowsTarget && profile.Kind == core.HarnessKindCodex {
+		removed, err := workerstaging.FilterWindowsCodexFilesystemGrants(profileStage)
+		if err != nil {
+			return fail(err)
+		}
+		if len(removed) > 0 {
+			slog.Info("omitted Linux filesystem grants from Windows Codex session", "session_id", sessionID, "paths", removed)
+			executor.NotifyNotice(fmt.Sprintf("Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s", len(removed), strings.Join(removed, ", ")))
+		}
+	}
 	var stagedProfile StagedWorkerProfile
 	if awsSource != nil {
 		credentials, err := targets.Obtain(sessionID, awsSource, executor)

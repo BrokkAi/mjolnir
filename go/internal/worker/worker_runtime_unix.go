@@ -3004,6 +3004,10 @@ type profileCapabilities struct {
 	reviewTools     bool
 }
 
+// GitHub CLI and slopcop credential wrappers are shell scripts. A Windows
+// implementation belongs to #1796.
+func supportsPOSIXCredentialWrappers() bool { return runtime.GOOS != "windows" }
+
 // applyProfileConfiguration runs the profile configurators that write the
 // live harness home (Phase B of a staged reload, after the old bridge is
 // retired), then links the build cache configuration. baseEnvironment is
@@ -3020,6 +3024,7 @@ func applyProfileConfiguration(
 	status *async.WatchCell[preparationSnapshot],
 ) (profileRegistration bool, boundaryMailboxHookAvailable bool, mailboxDeliveryMode *core.MailboxDeliveryMode, err error) {
 	credentialsEndpoint, credentialsErr := credentialEndpoint(config)
+
 	credentialHome := func() (string, error) {
 		if credentialsErr != nil {
 			return "", errors.New(credentialsErr.Error())
@@ -3078,6 +3083,26 @@ func applyProfileConfiguration(
 	// Do not advertise profile integrations while their endpoints and
 	// platform registrations are unavailable.
 	if !workerIntegrationRegistrationsReady() {
+		if config.Harness == core.HarnessKindClaude && credentialsErr == nil {
+			home, ok := core.LookupEnvironment(config.Environment, "HOME")
+			if !ok {
+				home, ok = core.LookupEnvironment(baseEnvironment, "HOME")
+			}
+			if !ok {
+				home, ok = core.LookupEnvironment(config.Environment, "USERPROFILE")
+			}
+			if !ok {
+				home, ok = core.LookupEnvironment(baseEnvironment, "USERPROFILE")
+			}
+			if ok {
+				if err := excludeDefaultClaudeInstructions(root, config.SessionID, credentialsEndpoint.Home, &home); err != nil {
+					return false, false, nil, err
+				}
+			}
+		}
+		if !supportsToolCache() {
+			return false, false, nil, nil
+		}
 		return false, false, nil, linkCache()
 	}
 
@@ -3478,8 +3503,10 @@ func prepareHarnessPrivate(
 	for _, name := range []string{core.SessionGitConfigIncludePath, core.SessionManagedSubagentEnv, core.SessionRawLaunchRecordEnv, core.SessionMessageMCPEnv, core.SessionProjectToolsRoots} {
 		delete(sessionEnvironment, name)
 	}
-	if err := restoreMbxLauncher(root, workerHome, sessionEnvironment); err != nil {
-		return nil, err
+	if supportsToolCache() {
+		if err := restoreMbxLauncher(root, workerHome, sessionEnvironment); err != nil {
+			return nil, err
+		}
 	}
 	noGithubCredentials := config.NoGithubCredentials
 	var gitConfigInclude *string
@@ -3522,8 +3549,10 @@ func prepareHarnessPrivate(
 			}
 		}()
 		tokenPath := filepath.Join(root, "github-token")
-		if err := configureGitSetup(setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
-			return nil, err
+		if supportsPOSIXCredentialWrappers() {
+			if err := configureGitSetup(setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
+				return nil, err
+			}
 		}
 		if initialLaunch && noGithubCredentials {
 			// There is no running harness to protect on worker startup. A
@@ -3532,10 +3561,12 @@ func prepareHarnessPrivate(
 				return nil, err
 			}
 		}
-		if slopcopErr != nil {
-			slog.Warn("slopcop wrapper not installed", "error", slopcopErr)
-		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome); err != nil {
-			return nil, err
+		if supportsPOSIXCredentialWrappers() {
+			if slopcopErr != nil {
+				slog.Warn("slopcop wrapper not installed", "error", slopcopErr)
+			} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome); err != nil {
+				return nil, err
+			}
 		}
 		retainChangedEnvironment(gitEnvironment, explicitEnvironment, baseEnvironment)
 		return gitEnvironment, nil

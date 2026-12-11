@@ -152,9 +152,6 @@ func prepareHarnessPrivateLaunch(ctx context.Context, harness core.HarnessKind, 
 }
 
 func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec, linkCache bool) (*PreparedHarnessLaunch, error) {
-	if runtime.GOOS == "windows" && policy == core.HarnessRuntimePolicyManaged {
-		return nil, errors.New("managed harness installation is not yet supported on Windows workers; install the harness on PATH and run with Ambient policy")
-	}
 	if spec.Environment == nil {
 		spec.Environment = map[string]string{}
 	}
@@ -186,9 +183,6 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		environment[name] = path
 		removeEnvKey(spec.Environment, name)
 		spec.Environment[name] = path
-	}
-	if runtime.GOOS == "windows" {
-		return prepareWindowsLaunch(spec, environment)
 	}
 	if linkCache && supportsToolCache() {
 		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
@@ -243,8 +237,8 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	}
 	spec.Command = located.Command
 	spec.Args = located.Args
-	maps.Copy(spec.Environment, located.Environment)
-	maps.Copy(environment, located.Environment)
+	applyEnvOverrides(spec.Environment, located.Environment)
+	applyEnvOverrides(environment, located.Environment)
 	launch.managed = located.Managed
 	if located.Managed != nil {
 		launch.usesBridgeProviders = true
@@ -271,8 +265,8 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			return nil, err
 		}
 		if ok {
-			spec.Environment["CODEX_PATH"] = found
-			environment["CODEX_PATH"] = found
+			applyEnvOverrides(spec.Environment, map[string]string{"CODEX_PATH": found})
+			applyEnvOverrides(environment, map[string]string{"CODEX_PATH": found})
 		}
 	}
 	launch.Spec = spec
@@ -370,38 +364,6 @@ func launchEnvironment(ctx context.Context, overrides map[string]string) (map[st
 		}
 	}
 	return environment, nil
-}
-
-// prepareWindowsLaunch is prepare_platform_launch on Windows: no managed
-// runtime and no build cache links; the harness command must already be on
-// the PATH.
-func prepareWindowsLaunch(spec AcpSupervisorSpec, environment map[string]string) (*PreparedHarnessLaunch, error) {
-	if supportsToolCache() {
-		if err := toolCachePrepare(spec.Cwd, environment); err != nil {
-			return nil, err
-		}
-	}
-	requested := spec.Command
-	if !filepath.IsAbs(requested) && len(workerRuntimePathComponents(requested)) > 1 {
-		requested = core.Join(spec.Cwd, requested)
-	}
-	found, ok := findWindowsCommand(requested, environment)
-	if !ok {
-		return nil, fmt.Errorf("harness command %s not found", requested)
-	}
-	spec.Command = found
-	return &PreparedHarnessLaunch{Spec: spec, environment: environment}, nil
-}
-
-// findWindowsCommand is mj-harness-install's Windows find_command: a command
-// with a directory part must itself be executable, a bare name is searched
-// on the environment's PATH (named in any case).
-func findWindowsCommand(command string, environment map[string]string) (string, bool) {
-	if filepath.IsAbs(command) || len(workerRuntimePathComponents(command)) > 1 {
-		return command, harnessinstall.IsExecutableFile(command)
-	}
-	path, pathOK := core.LookupEnvironment(environment, "PATH")
-	return harnessinstall.FindExecutableOnPath(command, path, pathOK)
 }
 
 // resolveRelativePathEntries joins every relative PATH entry onto cwd, as
@@ -596,7 +558,7 @@ func resolveCommand(command string, environment map[string]string) (string, erro
 		return "", err
 	}
 	if !ok {
-		return "", errors.New("runtime command is not executable on the selected PATH")
+		return "", fmt.Errorf("runtime command %s is not executable on the selected PATH", command)
 	}
 	return found, nil
 }

@@ -83,6 +83,10 @@ var (
 	mcodePackageJSON []byte
 	//go:embed assets/harnesses/mcode/package-lock.json
 	mcodePackageLock []byte
+	//go:embed assets/harnesses/muse/package.json
+	musePackageJSON []byte
+	//go:embed assets/harnesses/muse/package-lock.json
+	musePackageLock []byte
 	//go:embed assets/harnesses/dsh/package.json
 	dshPackageJSON []byte
 	//go:embed assets/harnesses/dsh/package-lock.json
@@ -856,6 +860,10 @@ func FindCommandPath(command string, environment map[string]string) (string, boo
 		if !ok {
 			return "", false, errors.New("runtime PATH is unavailable")
 		}
+		if runtime.GOOS == "windows" {
+			selected, found := FindExecutableOnPath(command, path, true)
+			return selected, found, nil
+		}
 		selected = ""
 		for _, directory := range filepath.SplitList(path) {
 			if candidate := filepath.Join(directory, command); EntrypointIsExecutable(candidate) {
@@ -987,7 +995,11 @@ func resolveAtAsyncUsingNode(ctx context.Context, root string, harness core.Harn
 	if err != nil {
 		return nil, err
 	}
-	if !complete {
+	if complete {
+		if runtime.GOOS == "windows" {
+			slog.Info("managed harness cache hit", "target", "mj_harness_install", "harness", harness.ID(), "path", install)
+		}
+	} else {
 		baked, err := tryBakedHarness(harness, executionPolicy, environment, &managedNode)
 		if err != nil {
 			return nil, err
@@ -1061,6 +1073,59 @@ func tryBakedHarness(harness core.HarnessKind, executionPolicy core.ExecutionPol
 	return managed, nil
 }
 
+// windowsBridgeScript resolves the exact npm package bin, not npm's cmd shim.
+func windowsBridgeScript(install string, harness core.HarnessKind) (string, error) {
+	var pkg, bin string
+	switch harness {
+	case core.HarnessKindCodex:
+		pkg, bin = "@brokkai/codex-acp", "codex-acp"
+	case core.HarnessKindClaude:
+		pkg, bin = "@agentclientprotocol/claude-agent-acp", "claude-agent-acp"
+	case core.HarnessKindMcode:
+		pkg, bin = "@minimax-ai/code", "mcode"
+	case core.HarnessKindMuse:
+		pkg, bin = "@brokkai/muse-acp", "muse-acp"
+	default:
+		return "", fmt.Errorf("%s has no npm bridge", harness.DisplayName())
+	}
+	root := filepath.Join(install, "node_modules", filepath.FromSlash(pkg))
+	data, err := os.ReadFile(filepath.Join(root, "package.json"))
+	if err != nil {
+		return "", err
+	}
+	var manifest struct {
+		Bin json.RawMessage `json:"bin"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return "", err
+	}
+	var script string
+	if json.Unmarshal(manifest.Bin, &script) != nil {
+		var bins map[string]string
+		if err := json.Unmarshal(manifest.Bin, &bins); err != nil {
+			return "", err
+		}
+		script = bins[bin]
+	}
+	if !filepath.IsLocal(filepath.FromSlash(script)) {
+		return "", fmt.Errorf("invalid npm bin for %s: %q", pkg, script)
+	}
+	return filepath.Join(root, filepath.FromSlash(script)), nil
+}
+
+func windowsManagedProvider(install string, harness core.HarnessKind) string {
+	switch harness {
+	case core.HarnessKindClaude:
+		return filepath.Join(install, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	case core.HarnessKindCodex:
+		return filepath.Join(install, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe")
+	case core.HarnessKindMuse:
+		return filepath.Join(install, "bin", "muse.exe")
+	default:
+		return ""
+	}
+}
+
 // buildManagedHarness is the launch of the installation at install; lease,
 // leasePath and cacheRoot are nil for a baked installation. On failure it
 // releases lease but not managedNode, which the caller owns.
@@ -1094,6 +1159,14 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		launchEnvironment["MUSE_CLI"] = filepath.Join(install, selected.Entrypoint)
 	}
 	cliEntrypoint := filepath.Join(install, selected.CLIEntrypoint)
+	if runtime.GOOS == "windows" {
+		if provider := windowsManagedProvider(install, harness); provider != "" {
+			cliEntrypoint = provider
+			if harness == core.HarnessKindMuse {
+				launchEnvironment["MUSE_CLI"] = provider
+			}
+		}
+	}
 	// Point each bridge at the separately pinned CLI.
 	switch harness {
 	case core.HarnessKindCodex:
@@ -1115,6 +1188,24 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 	var command string
 	var args []string
 	switch {
+	case runtime.GOOS == "windows" && (harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindMcode || harness == core.HarnessKindMuse):
+		script, err := windowsBridgeScript(install, harness)
+		if err != nil {
+			dropLease()
+			return nil, err
+		}
+		if managedNode == nil {
+			dropLease()
+			return nil, errors.New("managed Node runtime is missing")
+		}
+		node := managedNode.Node
+		slog.Info("selected managed Windows bridge", "target", "mj_harness_install", "node", node, "script", script)
+		bridgeArgs, err := nativeACPArgs(harness, executionPolicy, environment)
+		if err != nil {
+			dropLease()
+			return nil, err
+		}
+		command, args = node, append([]string{script}, bridgeArgs...)
 	case harness == core.HarnessKindMuse && EntrypointIsExecutable(filepath.Join(install, "node_modules/.bin/muse-acp")):
 		command, args = filepath.Join(install, "node_modules/.bin/muse-acp"), []string{}
 	case harness == core.HarnessKindMuse:
@@ -1311,6 +1402,9 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		err = installGrok(ctx, staging, environment)
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		err = installMuseBinary(ctx, staging, environment)
+		if err == nil && runtime.GOOS == "windows" && harness == core.HarnessKindMuse {
+			err = installNpm(ctx, staging, musePackageJSON, musePackageLock, harness, environment, managedNode)
+		}
 	case core.HarnessKindOpenCode:
 		err = installOpencode(ctx, staging, environment)
 	case core.HarnessKindAntigravity:
@@ -1323,14 +1417,19 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	if err != nil {
 		return err
 	}
-	if err := relativizeInternalLinks(staging, staging); err != nil {
-		return err
+	if runtime.GOOS != "windows" {
+		if err := relativizeInternalLinks(staging, staging); err != nil {
+			return err
+		}
 	}
 	if err := validateEntrypoint(staging, selected, harness); err != nil {
 		return fmt.Errorf("install managed %s package: %w", harness.DisplayName(), err)
 	}
 	if harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindDsh {
 		cli := filepath.Join(staging, selected.CLIEntrypoint)
+		if runtime.GOOS == "windows" {
+			cli = windowsManagedProvider(staging, harness)
+		}
 		probe, err := nodeEntrypointCommand(cli, []string{"--version"}, environment, managedNode)
 		if err != nil {
 			return err
@@ -1663,11 +1762,19 @@ func installMuseBinary(ctx context.Context, staging string, environment map[stri
 	if err != nil {
 		return err
 	}
+	return installMuseArtifact(ctx, staging, artifact, environment)
+}
+
+func installMuseArtifact(ctx context.Context, staging string, artifact RuntimeArtifact, environment map[string]string) error {
 	bin := filepath.Join(staging, "bin")
 	if err := os.MkdirAll(bin, 0o777); err != nil {
 		return err
 	}
-	muse := filepath.Join(bin, "muse")
+	name := "muse"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	muse := filepath.Join(bin, name)
 	if err := downloadVerifiedAsync(ctx, artifact.URL, muse, artifact.Sha256, environment); err != nil {
 		return err
 	}
@@ -3313,6 +3420,19 @@ func completePublishedInstall(path string, harness core.HarnessKind, selected co
 }
 
 func validateEntrypoint(path string, selected core.HarnessPin, harness core.HarnessKind) error {
+	if runtime.GOOS == "windows" && (harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindMcode || harness == core.HarnessKindMuse) {
+		script, err := windowsBridgeScript(path, harness)
+		if err != nil {
+			return err
+		}
+		if !EntrypointIsExecutable(script) {
+			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), script)
+		}
+		if provider := windowsManagedProvider(path, harness); provider != "" && !EntrypointIsExecutable(provider) {
+			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), provider)
+		}
+		return nil
+	}
 	entries := []string{selected.Entrypoint}
 	if selected.CLIEntrypoint != selected.Entrypoint {
 		entries = append(entries, selected.CLIEntrypoint)
@@ -3332,7 +3452,7 @@ func validateEntrypoint(path string, selected core.HarnessPin, harness core.Harn
 
 func EntrypointIsExecutable(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+	return err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0o111 != 0)
 }
 
 func openLock(path string) (*os.File, error) {

@@ -677,3 +677,53 @@ func TestStagingReproducesTheSkillsTreeTheSyncWillPush(t *testing.T) {
 		t.Fatal("the managed mj skill kept the user's copy")
 	}
 }
+
+func TestWindowsCodexStagingOmitsOnlyPosixFilesystemGrants(t *testing.T) {
+	home := t.TempDir()
+	config := `model = "example"
+[permissions.personal]
+extends = ":workspace"
+[permissions.personal.filesystem]
+"/home/user/cache" = "write"
+"/mnt/data" = "read"
+":workspace_roots" = "write"
+"~/cache" = "write"
+"relative/path" = "read"
+"C:\\cache" = "write"
+"//server/share" = "read"
+[other]
+value = "preserved"
+`
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := FilterWindowsCodexFilesystemGrants(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(removed, []string{"/home/user/cache", "/mnt/data"}) {
+		t.Fatalf("removed %q", removed)
+	}
+	data, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if _, err := toml.Decode(string(data), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["model"] != "example" || result["other"].(map[string]any)["value"] != "preserved" {
+		t.Fatalf("unrelated settings changed: %v", result)
+	}
+	fs := result["permissions"].(map[string]any)["personal"].(map[string]any)["filesystem"].(map[string]any)
+	for _, key := range []string{":workspace_roots", "~/cache", "relative/path", `C:\cache`, "//server/share"} {
+		if _, ok := fs[key]; !ok {
+			t.Errorf("missing %q", key)
+		}
+	}
+	for _, key := range removed {
+		if _, ok := fs[key]; ok {
+			t.Errorf("kept %q", key)
+		}
+	}
+}
