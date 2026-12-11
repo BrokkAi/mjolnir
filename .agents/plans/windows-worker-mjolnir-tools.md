@@ -32,6 +32,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 - [ ] (2026-12-11) Added local-file streaming input to the shared Windows store runner for the memory-seed subcommand; each confirmed-miss retry reopens the file. The Windows seed implementation and live memory proof remain pending.
 - [x] (2026-12-11) Switched the Windows case-sensitive authorization fixture to the shared long-path, share-delete opener after it landed on master.
 - [ ] (2026-12-11) Memory replica and baseline paths use target OS syntax; direct seeding and live memory checks remain pending.
+- [ ] (2026-12-11) Ported review capture and hook tests to Windows and enabled the platform-neutral capture implementation; the live review gate and harness enforcement checks remain pending.
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/9f349803de056c639c9da6c792711633/recon.md`, not checked in); plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/dba2eb3b72e9353b7820ed909f8a6de9/windows-tools-review.md` of that session's clone).
@@ -45,6 +46,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 ## Surprises & Discoveries
 
 - Observation: Windows can give consecutive utility cache accesses equal clock readings, so timestamp-only eviction can remove the entry just used. One lock-owned sequence now orders cache accesses; wall time still determines expiry.
+- Observation: Git for Windows passes a local drive-path push destination to a hook with doubled backslashes. The hook normalizes drive and UNC separators on Windows before comparing destinations, and hashes the configured fetch URL for existing stacked-review identity; different destinations remain distinct.
 
 - Observation: Windows private profiles now pass ownership checks, so the whole harness integration profile phase and staged `gh` rules stay behind the same readiness predicate. Audit: `.mj/agents/79cc29417dfe786cd8d042d9b279e3b5/profile-gate-audit.md`.
 
@@ -92,6 +94,11 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 - Decision: form memory replica and baseline paths with target OS path helpers, passing the OS through launch and synchronization. The relevant call sites in worker_binary_launch.go and worker_launch.go were otherwise unassigned and are included under the standing ownership rule.
   Date/Author: 2026-12-11, tools implementer.
+- Proposed (pending user check-in): retain master's remote classifier, raw fetch/push equality and receipt hash. On Windows only, an additional comparison accepts unambiguous equivalent drive or UNC paths, while URL, device and verbatim paths stay exact. The receipt continues to hash the configured fetch spelling.
+  Date/Author: 2026-12-11, parent recommendation; speculative scratch only.
+
+- Decision: retain the independent Go capture and self-contained shell hook, with one documented destination-identity rule and a cross-implementation test. Normalize separators only in Windows drive and UNC paths; Unix paths keep their exact bytes. Exact destination strings match even when relative, while stacked receipt identities require non-relative destinations.
+  Date/Author: 2026-12-11, parent after review.
 
 - Decision: fail closed on Windows path authorization by folding only the drive or volume prefix; compare all ordinary components by exact spelling and retain case-distinct additional directories. This supersedes the case-insensitive comparison choice. Two spellings of the same path on ordinary NTFS can consequently be denied; #1969 tracks comparison by filesystem identity.
   Date/Author: 2026-12-10, parent session as the safe default while the user is away.
