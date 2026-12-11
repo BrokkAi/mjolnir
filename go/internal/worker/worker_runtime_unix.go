@@ -3106,16 +3106,12 @@ func applyProfileConfiguration(
 	// platform registrations are unavailable.
 	if !workerIntegrationRegistrationsReady() {
 		if config.Harness == core.HarnessKindClaude && credentialsErr == nil {
-			home, ok := core.LookupEnvironment(config.Environment, "HOME")
-			if !ok {
-				home, ok = core.LookupEnvironment(baseEnvironment, "HOME")
+			environment := maps.Clone(baseEnvironment)
+			if environment == nil {
+				environment = map[string]string{}
 			}
-			if !ok {
-				home, ok = core.LookupEnvironment(config.Environment, "USERPROFILE")
-			}
-			if !ok {
-				home, ok = core.LookupEnvironment(baseEnvironment, "USERPROFILE")
-			}
+			maps.Copy(environment, config.Environment)
+			home, ok := homeFromEnvironment(environment)
 			if ok {
 				if err := excludeDefaultClaudeInstructions(root, config.SessionID, credentialsEndpoint.Home, &home); err != nil {
 					return false, false, nil, err

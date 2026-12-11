@@ -21,9 +21,10 @@ func TestWindowsClaudeProfileExcludesGlobalInstructionsWithoutCacheLink(t *testi
 	root := filepath.Join(base, ".local", "share", "hel", "workers", "session")
 	profile := filepath.Join(base, ".local", "share", "hel", "profiles", "session")
 	user := filepath.Join(base, "user")
+	otherHome := filepath.Join(base, "other-home")
 	xdg := filepath.Join(base, "config")
 	machine := filepath.Join(base, "machine")
-	for _, dir := range []string{root, profile, user, xdg, machine} {
+	for _, dir := range []string{root, profile, user, otherHome, xdg, machine, filepath.Join(user, ".claude")} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -31,10 +32,13 @@ func TestWindowsClaudeProfileExcludesGlobalInstructionsWithoutCacheLink(t *testi
 	if err := os.WriteFile(filepath.Join(machine, "config.toml"), []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(user, ".claude", "CLAUDE.md"), []byte("host instructions"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	config := launchConfig(profile)
 	config.SessionID, config.Harness = "session", core.HarnessKindClaude
-	config.Environment = map[string]string{core.HarnessKindClaude.HomeEnv(): profile, "HOME": user, "XDG_CONFIG_HOME": xdg, "MJ_MBX_CONFIG_DIR": machine}
-	_, _, _, err := applyProfileConfiguration(context.Background(), root, &config, profileCapabilities{}, map[string]string{}, nil, nil)
+	config.Environment = map[string]string{core.HarnessKindClaude.HomeEnv(): profile, "HOME": otherHome, "XDG_CONFIG_HOME": xdg, "MJ_MBX_CONFIG_DIR": machine}
+	_, _, _, err := applyProfileConfiguration(context.Background(), root, &config, profileCapabilities{}, map[string]string{"USERPROFILE": user}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +54,9 @@ func TestWindowsClaudeProfileExcludesGlobalInstructionsWithoutCacheLink(t *testi
 	}
 	if !slices.Contains(settings.Excludes, filepath.Join(user, ".claude", "CLAUDE.md")) {
 		t.Fatalf("exclusions: %q", settings.Excludes)
+	}
+	if slices.Contains(settings.Excludes, filepath.Join(otherHome, ".claude", "CLAUDE.md")) {
+		t.Fatalf("excluded HOME instead of USERPROFILE: %q", settings.Excludes)
 	}
 	if _, err := os.Lstat(filepath.Join(xdg, "mbx", "config.toml")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("cache link exists: %v", err)

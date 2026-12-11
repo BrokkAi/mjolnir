@@ -14,6 +14,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M2 round 5: Claude instruction exclusion uses the worker's home resolver over the merged launch environment, including Windows USERPROFILE precedence.
+
 - [x] (2026-12-11) M2 round 4: merged native credential launchers and current master, including the worker store move and shared Node shebang parser. Windows managed bridges pass interpreter flags through the shared parser; native installer and credential tests pass.
 
 - [x] (2026-12-11) M1 CI follow-up: Windows skips the two not-yet-available native artifact metadata checks and three Linux-image shell fixtures; the same five tests still run on Linux.
