@@ -1073,9 +1073,7 @@ func (t *lifecycleTask) run() {
 	var cancelled, cancelledForFailure bool
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		if active, ok := owner.lifecycle[sessionID]; ok {
-			status := active.control.state.Load()
-			cancelled = status == uint32(lifecycleCancelled) || status == uint32(lifecycleCancelledForShutdown) || status == uint32(lifecycleCancelledForFailure)
-			cancelledForFailure = status == uint32(lifecycleCancelledForFailure)
+			cancelled, cancelledForFailure = active.control.cancelState()
 			if cause, found := active.control.cancelCause(); found {
 				cancelCause = cause
 			}

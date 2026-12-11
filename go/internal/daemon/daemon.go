@@ -118,7 +118,21 @@ func (l *LifecycleControl) RequestCancelForFailure(cause string) bool {
 }
 
 func (l *LifecycleControl) cancelledForFailure() bool {
-	return l.state.Load() == uint32(lifecycleCancelledForFailure)
+	_, forFailure := l.cancelState()
+	return forFailure
+}
+
+// cancelState answers from one read whether a cancel was accepted and
+// whether a failure asked for it, so a reader never combines two states.
+func (l *LifecycleControl) cancelState() (accepted bool, forFailure bool) {
+	switch uint8(l.state.Load()) {
+	case lifecycleCancelled, lifecycleCancelledForShutdown:
+		return true, false
+	case lifecycleCancelledForFailure:
+		return true, true
+	default:
+		return false, false
+	}
 }
 
 func (l *LifecycleControl) cancelForShutdown() bool {
@@ -174,8 +188,8 @@ func (l *LifecycleControl) isCommitted() bool {
 }
 
 func (l *LifecycleControl) cancelAccepted() bool {
-	state := l.state.Load()
-	return state == uint32(lifecycleCancelled) || state == uint32(lifecycleCancelledForShutdown) || state == uint32(lifecycleCancelledForFailure)
+	accepted, _ := l.cancelState()
+	return accepted
 }
 
 func (l *LifecycleControl) cancelCause() (string, bool) {
