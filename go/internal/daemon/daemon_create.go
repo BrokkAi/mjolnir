@@ -976,6 +976,11 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 			control = NewLifecycleControl()
 		}
 	}
+	if recoveryOperation != nil && core.TestHooksEnabled() {
+		if err := core.ReachTestHook("windows_create_replay_before_admission"); err != nil {
+			return err
+		}
+	}
 	recovering := recoveryOperation != nil
 	scheduledAt := time.Now()
 	automatic := recovering || inputs.child != nil
@@ -995,6 +1000,15 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 	}
 	result, err := r.admitLifecycle(ctx, sessionID, lifecycleKindCreate, start,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			if recovering {
+				matches, err := matchesCreateIntent(sessionID, *recoveryOperation)
+				if err != nil {
+					return nil, err
+				}
+				if !matches {
+					return daemonLifecycleResultDone{}, nil
+				}
+			}
 			if inputs.preparedConfig != nil {
 				if core.TestHooksEnabled() {
 					if err := core.ReachTestHook("fresh_create_before_controller_load"); err != nil {
@@ -1286,6 +1300,20 @@ func (r *RuntimeState) recoverCreates(ctx, shutdown context.Context, intents []s
 
 type recoveredCreateStarter func(context.Context, string, LifecycleControl, createInputs, *string) error
 
+// matchesCreateIntent checks ownership of the exact durable create attempt.
+func matchesCreateIntent(sessionID, operationID string) (bool, error) {
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil {
+		return false, err
+	}
+	for _, intent := range intents {
+		if intent.SessionID == sessionID && intent.OperationID == operationID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Recover the bootstrap snapshot once, after startup admission is released.
 func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, operationID string, inputs createInputs, start recoveredCreateStarter) {
 	goLogged("recover Windows create", func() {
@@ -1344,16 +1372,9 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			settlement.queueAutomatic = true
 			started, err := r.admitLifecycleMode(recoveryCtx, id, lifecycleKindCreate, settlement, nil, admissionModeFreshRequest, false,
 				boxedLifecycleWork(func(ctx context.Context, _ *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-					intents, err := store.LoadSessionCreateIntents()
+					found, err := matchesCreateIntent(sessionID, operationID)
 					if err != nil {
 						return nil, err
-					}
-					found := false
-					for _, intent := range intents {
-						if intent.SessionID == sessionID && intent.OperationID == operationID {
-							found = true
-							break
-						}
 					}
 					if !found {
 						return daemonLifecycleResultDone{}, nil

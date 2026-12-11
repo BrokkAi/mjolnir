@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [x] Round 24: admitted create replay rechecks its exact durable intent before mutation, sharing the failed-replay settlement check.
+
 - [x] Master merge audit: phone Destroy records the typed destruction failure; failed-startup raw errors clear any previous lifecycle failure kind.
 
 - [x] Fresh Windows Create carries its checked registration configuration into provisioning while loading current session state after lifecycle admission; its review finding was overridden by the parent.

@@ -4,8 +4,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +24,13 @@ import (
 func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.T) {
 	for _, replay := range []bool{false, true} {
 		for _, oldHost := range []bool{false, true} {
-			for _, mode := range []string{"normal", "repointed", "preparation-failure"} {
+			for _, mode := range []string{"normal", "repointed", "preparation-failure", "destroy-race"} {
 				repointed := mode == "repointed"
 				failedPreparation := mode == "preparation-failure"
+				destroyRace := mode == "destroy-race"
+				if destroyRace && (!replay || oldHost) {
+					continue
+				}
 				if failedPreparation && (!replay || !oldHost) {
 					continue
 				}
@@ -42,6 +48,9 @@ func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.
 				}
 				if failedPreparation {
 					name += "-preparation-failure-retry"
+				}
+				if destroyRace {
+					name += "-destroy-race"
 				}
 				t.Run(name, func(t *testing.T) {
 					if !isolatedTestStore(t, daemonTestsModule) {
@@ -63,10 +72,14 @@ func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.
 						t.Setenv("MJ_TEST_FAIL_CREATE_PREPARATION", "1")
 					}
 					t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-					if repointed {
+					if repointed || destroyRace {
 						core.EnableTestHooks()
 						t.Setenv("MJ_CHAOS_ISOLATED", "1")
-						t.Setenv("MJ_TEST_HOOK", "windows_create_prepared")
+						hook := "windows_create_prepared"
+						if destroyRace {
+							hook = "windows_create_replay_before_admission"
+						}
+						t.Setenv("MJ_TEST_HOOK", hook)
 						t.Setenv("MJ_TEST_HOOK_DIR", root)
 					}
 					script := `#!/bin/sh
@@ -115,6 +128,9 @@ esac
 					newTarget := config.Targets["winbox"]
 					runtime := core.TargetRuntimeSettingsFromTemplate(newTarget)
 					session.TargetRuntime = &runtime
+					if destroyRace {
+						session.Target = core.TargetLocatorSshBare{Host: "new.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+					}
 					if oldHost {
 						session.Target = core.TargetLocatorSshBare{Host: "old.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
 						old := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old.test", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces"}
@@ -218,6 +234,64 @@ esac
 					}
 					if err := os.WriteFile(filepath.Join(root, "allow"), nil, 0600); err != nil {
 						t.Fatal(err)
+					}
+					if destroyRace {
+						if matches, err := matchesCreateIntent(session.ID, intents[0].OperationID); err != nil || !matches {
+							t.Fatalf("expected create intent: %v, %v", matches, err)
+						}
+						if matches, err := matchesCreateIntent(session.ID, "another-operation"); err != nil || matches {
+							t.Fatalf("different create intent matched: %v, %v", matches, err)
+						}
+						pollDaemonTest(t, daemonTestWait, "replay before admission", func() bool {
+							_, err := os.Stat(filepath.Join(root, "windows_create_replay_before_admission.reached"))
+							return err == nil
+						})
+						destroy, err := state.startOrJoinLifecycle(ctx, session.ID, lifecycleKindForceDestroy,
+							func(_ context.Context, _ *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+								loaded, err := controller.ControllerLoad()
+								if err != nil {
+									return nil, err
+								}
+								loaded.SettleFailedDestroy(id)
+								return nil, errors.New("destroy failed during fixture")
+							})
+						if err != nil {
+							t.Fatal(err)
+						}
+						_, err = runtimeStateWaitLifecycleResult(ctx, destroy)
+						destroy.Close()
+						if err == nil {
+							t.Fatal("destroy unexpectedly succeeded")
+						}
+						before, err := store.ReadDurableSessionRecord(session.ID)
+						if err != nil || before == nil || before.State != core.SessionStateError || before.FailureKind() != core.SessionFailureDestruction {
+							t.Fatalf("failed destroy settlement: %+v, %v", before, err)
+						}
+						if present, err := store.HasSessionCreateIntent(session.ID); err != nil || present {
+							t.Fatalf("create intent after destroy: %v, %v", present, err)
+						}
+						commandsBefore, err := os.ReadFile(filepath.Join(root, "commands"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(root, "windows_create_replay_before_admission.continue"), nil, 0600); err != nil {
+							t.Fatal(err)
+						}
+						pollDaemonTest(t, daemonTestWait, "stale replay finishes", func() bool {
+							return withOwner(state, func(owner *runtimeStateOwner) bool {
+								active := owner.lifecycle[session.ID]
+								return active != nil && active.kind == lifecycleKindCreate && !active.isRunning()
+							})
+						})
+						after, err := store.ReadDurableSessionRecord(session.ID)
+						if err != nil || after == nil || after.State != core.SessionStateError || after.FailureKind() != core.SessionFailureDestruction || after.LastError == nil || before.LastError == nil || *after.LastError != *before.LastError || !reflect.DeepEqual(after.Target, before.Target) {
+							t.Fatalf("stale replay changed failed destroy: before=%+v after=%+v err=%v", before, after, err)
+						}
+						commandsAfter, err := os.ReadFile(filepath.Join(root, "commands"))
+						if err != nil || string(commandsAfter) != string(commandsBefore) {
+							t.Fatalf("stale replay contacted host: before=%s after=%s err=%v", commandsBefore, commandsAfter, err)
+						}
+						return
 					}
 					expectedHost := "new"
 					if repointed {
