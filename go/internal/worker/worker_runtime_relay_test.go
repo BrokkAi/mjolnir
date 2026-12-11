@@ -5845,6 +5845,7 @@ func TestACodexResumeLaunchesItsBridgeOnTheAcceptedModel(t *testing.T) {
 	config := launchConfig(filepath.Join(temp, "profile"))
 	config.Cwd = temp
 	config.BridgeCommand = stubRuntimeBridge(t, temp)
+	config.HarnessRuntime = core.HarnessRuntimePolicyImage
 	config.Environment["CODEX_CONFIG"] = `{"default_permissions":"project","tui":"never"}`
 	expectDaemonLaunchFailure(t, root, config)
 
@@ -5880,6 +5881,7 @@ func TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel(t *testing.T) {
 		config := launchConfig(filepath.Join(temp, "profile"))
 		config.Cwd = temp
 		config.BridgeCommand = stubRuntimeBridge(t, temp)
+		config.HarnessRuntime = core.HarnessRuntimePolicyImage
 		config.InitialModel = runtimeRelayString("gpt-6-luna")
 		expectDaemonLaunchFailure(t, root, config)
 		model, ok := runtimeRelayPinnedCodexConfig(t, root)["model"].(string)
@@ -5994,6 +5996,7 @@ func TestAWorkerPassesTheExcludedVariablesToItsBridge(t *testing.T) {
 	config := launchConfig(filepath.Join(temp, "profile"))
 	config.Cwd = temp
 	config.BridgeCommand = stubRuntimeBridge(t, temp)
+	config.HarnessRuntime = core.HarnessRuntimePolicyImage
 	config.ExcludedEnvironment = []string{"CODEX_API_KEY", "OPENAI_API_KEY"}
 	// As a target setting would put it there, past the controller.
 	config.Environment["OPENAI_API_KEY"] = "sk-svcacct-target"
