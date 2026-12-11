@@ -55,12 +55,15 @@ func finishAcpSupervisor(err error) error {
 func workerLaunchLeaf(
 	leaf func(name, about string, hidden bool, declare func(flags *pflag.FlagSet), command func() workerCommand) *cobra.Command,
 	path func(flags *pflag.FlagSet, target *string, id, help string),
+	flag func(flags *pflag.FlagSet, target *bool, id, help string, hidden bool),
 	launch *workerCommandLaunch,
 ) *cobra.Command {
 	return leaf("launch", "Launch a detached native worker", false,
 		func(flags *pflag.FlagSet) {
 			path(flags, &launch.root, "root", "")
 			path(flags, &launch.config, "config", "")
+			flag(flags, &launch.acceptEnclosingJob, "accept-enclosing-job",
+				"Start the worker inside the enclosing job when the job does not allow breakaway", false)
 		}, func() workerCommand { return *launch })
 }
 
@@ -76,9 +79,13 @@ func launchDetachedWorker(launch workerCommandLaunch) error {
 		return err
 	}
 	command := exec.Command(executable, "worker", "run", "--root", launch.root, "--config", launch.config)
-	pid, err := core.SpawnDetachedWorkerWindows(command, log)
+	pid, stayedInJob, err := core.SpawnDetachedWorkerWindows(command, log, launch.acceptEnclosingJob)
 	if err != nil {
 		return err
+	}
+	if stayedInJob {
+		slog.Warn("the Windows job around this launch does not allow breakaway, so the worker runs inside it and ends with it",
+			"pid", pid)
 	}
 	return writeStdout([]byte(fmt.Sprintf("%d\n", pid)))
 }

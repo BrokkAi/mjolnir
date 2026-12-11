@@ -279,7 +279,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		keepBuild := false
 		defer func() {
 			if !keepBuild {
-				os.RemoveAll(built.BuildDir)
+				core.RemoveAllLeftover(built.BuildDir, core.LeftoverScratch)
 			}
 		}()
 		if measurement != nil {

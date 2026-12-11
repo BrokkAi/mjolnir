@@ -1212,16 +1212,16 @@ func writeLaunchRecordTemp(parent string, record LaunchRecord) (string, error) {
 	}
 	if _, err := file.Write(data); err != nil {
 		file.Close()
-		os.Remove(file.Name())
+		core.RemoveLeftover(file.Name(), core.LeftoverScratch)
 		return "", err
 	}
 	if err := file.Sync(); err != nil {
 		file.Close()
-		os.Remove(file.Name())
+		core.RemoveLeftover(file.Name(), core.LeftoverScratch)
 		return "", err
 	}
 	if err := file.Close(); err != nil {
-		os.Remove(file.Name())
+		core.RemoveLeftover(file.Name(), core.LeftoverScratch)
 		return "", err
 	}
 	return file.Name(), nil
@@ -1252,7 +1252,7 @@ func RecordLaunch(runner GitCommandRunner, checkout string, sessionID string) er
 		return err
 	}
 	if err := os.Rename(temporary, path); err != nil {
-		os.Remove(temporary)
+		core.RemoveLeftover(temporary, core.LeftoverScratch)
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
@@ -1285,7 +1285,7 @@ func RecordLaunchIfAbsent(runner GitCommandRunner, checkout string, sessionID st
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temporary)
+	defer core.RemoveLeftover(temporary, core.LeftoverScratch)
 	// Persist without replacing a record a concurrent launch wrote first.
 	if err := os.Link(temporary, path); err != nil {
 		if errors.Is(err, fs.ErrExist) {
@@ -3092,7 +3092,7 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 	defer func() {
 		published.Close()
 		if !keep {
-			os.Remove(published.Name())
+			core.RemoveLeftover(published.Name(), core.LeftoverScratch)
 		}
 	}()
 	// A snapshot has one pack artifact; ignore repository-configured
@@ -3233,13 +3233,13 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 	if err != nil {
 		return DeltaEstimate{}, fmt.Errorf("create Git delta estimate directory: %w", err)
 	}
-	defer os.RemoveAll(temp)
+	defer core.RemoveAllLeftover(temp, core.LeftoverScratch)
 	packBytes := func(tips []string, exclusions []string, name string) (uint64, error) {
 		pack, err := writeSnapshotPack(runner, checkout, tips, exclusions, gitJoin(temp, name))
 		if err != nil || pack == "" {
 			return 0, err
 		}
-		defer os.Remove(pack)
+		defer core.RemoveLeftover(pack, core.LeftoverScratch)
 		info, err := os.Stat(pack)
 		if err != nil {
 			return 0, err
@@ -3601,7 +3601,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 	defer func() {
 		if !succeeded {
 			for _, pack := range pendingPacks {
-				os.Remove(pack)
+				core.RemoveLeftover(pack, core.LeftoverScratch)
 			}
 		}
 	}()
@@ -3928,7 +3928,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		// completes.
 		defer func() {
 			if err != nil {
-				os.Remove(owned)
+				core.RemoveLeftover(owned, core.LeftoverScratch)
 			}
 		}()
 	}

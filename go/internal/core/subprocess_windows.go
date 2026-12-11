@@ -466,53 +466,61 @@ func WaitForProcessExitByBirth(pid uint32, processBirth string, timeout time.Dur
 // long as it lives. exec.Cmd cannot express a handle list, so the process is
 // created here; only the program, arguments, working directory and environment
 // of command are used.
-func SpawnDetachedWorkerWindows(command *exec.Cmd, logPath string) (uint32, error) {
+//
+// The child leaves the job this process runs in (CREATE_BREAKAWAY_FROM_JOB),
+// so that an SSH server ending its session's job does not end the worker.
+// When that job does not allow it, the launch fails, because a worker that
+// ends with the session is a failure the caller must see. A caller whose own
+// daemon shares this job passes acceptEnclosingJob: the worker then starts
+// inside the job and ends with it, as the daemon does, and stayedInJob says
+// so. Only the innermost job is read: it decides whether the flag is allowed.
+func SpawnDetachedWorkerWindows(command *exec.Cmd, logPath string, acceptEnclosingJob bool) (pid uint32, stayedInJob bool, err error) {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer log.Close()
 	logHandle := windows.Handle(log.Fd())
 	if err := windows.SetHandleInformation(logHandle, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
-		return 0, fmt.Errorf("make the worker log inheritable: %w", err)
+		return 0, false, fmt.Errorf("make the worker log inheritable: %w", err)
 	}
 	nulName, err := windows.UTF16PtrFromString("NUL")
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	inheritable := windows.SecurityAttributes{InheritHandle: 1}
 	inheritable.Length = uint32(unsafe.Sizeof(inheritable))
 	nul, err := windows.CreateFile(nulName, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
 		&inheritable, windows.OPEN_EXISTING, 0, 0)
 	if err != nil {
-		return 0, fmt.Errorf("open NUL for the worker: %w", err)
+		return 0, false, fmt.Errorf("open NUL for the worker: %w", err)
 	}
 	defer windows.CloseHandle(nul)
 
 	commandLine, err := windowsCommandLine(command)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	environment := windowsEnvironmentBlock(command)
 	var directory *uint16
 	if command.Dir != "" {
 		if directory, err = windows.UTF16PtrFromString(command.Dir); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 
 	handles := [2]windows.Handle{nul, logHandle}
 	attributes, err := windows.NewProcThreadAttributeList(1)
 	if err != nil {
-		return 0, fmt.Errorf("initialize the process attribute list: %w", err)
+		return 0, false, fmt.Errorf("initialize the process attribute list: %w", err)
 	}
 	defer attributes.Delete()
 	if err := attributes.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]),
 		unsafe.Sizeof(handles)); err != nil {
-		return 0, fmt.Errorf("list the handles the worker inherits: %w", err)
+		return 0, false, fmt.Errorf("list the handles the worker inherits: %w", err)
 	}
 	var startup windows.StartupInfoEx
 	startup.StartupInfo.Cb = uint32(unsafe.Sizeof(startup))
@@ -521,8 +529,19 @@ func SpawnDetachedWorkerWindows(command *exec.Cmd, logPath string) (uint32, erro
 	startup.StartupInfo.StdOutput = handles[1]
 	startup.StartupInfo.StdErr = handles[1]
 	startup.ProcThreadAttributeList = attributes.List()
-	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_NO_WINDOW |
-		windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_BREAKAWAY_FROM_JOB)
+	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP)
+	if acceptEnclosingJob {
+		breakaway, stays, err := enclosingJobBreakaway()
+		if err != nil {
+			return 0, false, err
+		}
+		if breakaway {
+			flags |= windows.CREATE_BREAKAWAY_FROM_JOB
+		}
+		stayedInJob = stays
+	} else {
+		flags |= windows.CREATE_BREAKAWAY_FROM_JOB
+	}
 	var environmentPointer *uint16
 	if environment != nil {
 		flags |= windows.CREATE_UNICODE_ENVIRONMENT
@@ -534,13 +553,39 @@ func SpawnDetachedWorkerWindows(command *exec.Cmd, logPath string) (uint32, erro
 	runtime.KeepAlive(handles)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-			return 0, fmt.Errorf("enclosing Windows Job Object does not allow CREATE_BREAKAWAY_FROM_JOB: %w", err)
+			return 0, false, fmt.Errorf("enclosing Windows Job Object does not allow CREATE_BREAKAWAY_FROM_JOB: %w", err)
 		}
-		return 0, fmt.Errorf("spawn detached worker: %w", err)
+		return 0, false, fmt.Errorf("spawn detached worker: %w", err)
 	}
 	_ = windows.CloseHandle(process.Process)
 	_ = windows.CloseHandle(process.Thread)
-	return process.ProcessId, nil
+	return process.ProcessId, stayedInJob, nil
+}
+
+// enclosingJobBreakaway reads how a child of this process can leave the job
+// this process runs in. breakaway is whether CREATE_BREAKAWAY_FROM_JOB is
+// allowed (always true outside a job, where it does nothing); stays is
+// whether the child cannot leave and so ends with the job. A job that only
+// allows silent breakaway needs no flag, and the flag is refused there.
+func enclosingJobBreakaway() (breakaway, stays bool, err error) {
+	var inJob int32
+	result, _, callError := procIsProcessInJob.Call(uintptr(windows.CurrentProcess()), 0, uintptr(unsafe.Pointer(&inJob)))
+	if result == 0 {
+		return false, false, fmt.Errorf("check whether this process runs in a job: %w", callError)
+	}
+	if inJob == 0 {
+		return true, false, nil
+	}
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	// A null job handle names the job of the calling process.
+	if err := windows.QueryInformationJobObject(0, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)), nil); err != nil {
+		return false, false, fmt.Errorf("query the job this process runs in: %w", err)
+	}
+	flags := limits.BasicLimitInformation.LimitFlags
+	allowed := flags&windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0
+	silent := flags&windows.JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK != 0
+	return allowed, !allowed && !silent, nil
 }
 
 // windowsCommandLine is the program and arguments of command as one

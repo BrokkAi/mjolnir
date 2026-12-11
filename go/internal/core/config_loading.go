@@ -885,7 +885,7 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 		return SyncDirectory(parent)
 	}()
 	if err != nil {
-		os.Remove(temporary)
+		RemoveLeftover(temporary, LeftoverScratch)
 	}
 	return err
 }

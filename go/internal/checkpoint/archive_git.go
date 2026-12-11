@@ -2843,7 +2843,7 @@ func importCommittedBundle(runner GitCommandRunner, repository string, data []by
 		return fmt.Errorf("create temporary Git bundle in %s: %w", repository, err)
 	}
 	path := bundle.Name()
-	defer os.Remove(path)
+	defer core.RemoveLeftover(path, core.LeftoverScratch)
 	if _, err := bundle.Write(data); err != nil {
 		_ = bundle.Close()
 		return fmt.Errorf("write temporary Git bundle: %w", err)

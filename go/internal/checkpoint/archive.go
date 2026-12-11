@@ -465,7 +465,7 @@ func installArchive(path string, manifest *core.ArchiveManifest, payloads []pend
 	defer func() {
 		if !installed {
 			temporary.Close()
-			os.Remove(temporary.Name())
+			core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		}
 	}()
 	if err := restrictArchivePermissions(temporary.Name()); err != nil {
@@ -1626,7 +1626,7 @@ func writeZip(output *os.File, spoolParent string, manifest *core.ArchiveManifes
 	if err != nil {
 		return fmt.Errorf("create ZIP compression spool: %w", err)
 	}
-	defer os.RemoveAll(spool)
+	defer core.RemoveAllLeftover(spool, core.LeftoverScratch)
 	var entries []streamEntry
 	for index := range payloads {
 		payload := &payloads[index]
@@ -1701,7 +1701,7 @@ func discardCompressed(compressed []*os.File) {
 	for index, file := range compressed {
 		if file != nil {
 			file.Close()
-			os.Remove(file.Name())
+			core.RemoveLeftover(file.Name(), core.LeftoverScratch)
 			compressed[index] = nil
 		}
 	}
@@ -1790,7 +1790,7 @@ func compressStreamEntry(entry *streamEntry, directory string) (*os.File, error)
 	}
 	discard := func() {
 		temporary.Close()
-		os.Remove(temporary.Name())
+		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 	}
 	writer := newArchiveZipWriter(temporary)
 	if err := writePayloadEntry(writer, entry); err != nil {

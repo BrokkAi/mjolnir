@@ -364,7 +364,7 @@ func relayDBInspectReadOnly(root string, includeEvents bool) (*relayInspectImage
 		}
 		// Removed after the connection closes: deferred calls run last in,
 		// first out.
-		defer os.RemoveAll(temp)
+		defer core.RemoveAllLeftover(temp, core.LeftoverScratch)
 		copied := filepath.Join(temp, core.RelayDBFile)
 		if err := relayDBCopyFile(path, copied); err != nil {
 			return nil, fmt.Errorf("copy relay database for inspection: %w", err)

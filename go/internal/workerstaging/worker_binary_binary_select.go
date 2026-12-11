@@ -393,7 +393,7 @@ func DownloadWorker(url, expectedSHA256, triple string) (string, error) {
 	}
 	if err := prepare(); err != nil {
 		temporary.Close()
-		os.Remove(temporary.Name())
+		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		return "", rustIOError(err)
 	}
 	return PublishCachedWorker(temporary, directory, digest)

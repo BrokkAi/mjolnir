@@ -1515,7 +1515,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 			}
 			instructionFile = file.Name()
 			// The instruction file lives as long as this bridge.
-			defer os.Remove(instructionFile)
+			defer core.RemoveLeftover(instructionFile, core.LeftoverScratch)
 			if _, err := file.WriteString(text); err != nil {
 				file.Close()
 				return nil, err
