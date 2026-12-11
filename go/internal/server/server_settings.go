@@ -519,17 +519,6 @@ func capabilities(state *serverState) core.ProfileCapabilitiesSnapshot {
 	return *snapshot.ProfileCapabilities.Get()
 }
 
-func guardianGPUs(ctx context.Context, state *serverState, page []string) []core.GuardianGpuDevice {
-	if !slices.Equal(page, []string{"guardian"}) || state.subagent == nil {
-		return nil
-	}
-	stats, err := state.subagent.GuardianStats(ctx)
-	if err != nil {
-		return nil
-	}
-	return stats.AvailableGpus
-}
-
 // renderSettingsPage is `POST /api/v1/settings/page`. Extractors:
 // Json<SettingsPageRequest> (body limit maxSettingsBodyBytes).
 func renderSettingsPage(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
@@ -545,12 +534,7 @@ func renderSettingsPage(ctx context.Context, state *serverState, r *http.Request
 		return nil, err
 	}
 	settings := settingsIn(request.Language)
-	gpus := guardianGPUs(ctx, state, request.Path)
 	capabilities := capabilities(state)
-	// Discovery reads the configuration file.
-	if slices.Equal(request.Path, []string{"guardian"}) {
-		client.SetGuardianGpus(&draft, gpus)
-	}
 	unreachable := discover(settings, &draft, &capabilities, state.subagent)
 	page, err := renderSettingsDraft(settings, draft, request.Path, unreachable)
 	if err != nil {
@@ -582,7 +566,6 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, err
 	}
 	settings := settingsIn(request.Language)
-	gpus := guardianGPUs(ctx, state, request.Page)
 	capabilities := capabilities(state)
 	if action, ok := request.Edit.(client.SettingsEditAction); ok {
 		var response settingsEditResponse
@@ -604,9 +587,6 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	// Discovery reads the configuration file, and an edit may expand `~`
 	// against this user's home directory.
 	before := incoming
-	if slices.Equal(request.Page, []string{"guardian"}) {
-		client.SetGuardianGpus(&before, gpus)
-	}
 	unreachable := discover(settings, &before, &capabilities, nil)
 	draft := cloneValue(before)
 	result, refusal := settings.Apply(&draft, request.Page, request.Edit)
@@ -987,28 +967,11 @@ func saveSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	defer admission.Release()
 	settings := settingsIn(request.Language)
-	gpus := guardianGPUs(ctx, state, request.Page)
 	document, err := saveDraftSettings(settings, original, draft, request.Page, ptr(capabilities(state)))
 	if err != nil {
 		return nil, err
 	}
-	rendered := document
-	if slices.Equal(document.Page.Path, []string{"guardian"}) {
-		saved, err := settingsValue(document.Draft)
-		if err != nil {
-			return nil, newApiError(http.StatusInternalServerError, err.Error())
-		}
-		client.SetGuardianGpus(&saved, gpus)
-		if page, err := renderSettingsDraft(settings, saved, []string{"guardian"}, nil); err == nil {
-			rendered.Page = page
-		}
-		raw, err := settingsRaw(saved)
-		if err != nil {
-			return nil, newApiError(http.StatusInternalServerError, err.Error())
-		}
-		rendered.Draft = raw
-	}
-	return JSONResponse(http.StatusOK, rendered), nil
+	return JSONResponse(http.StatusOK, document), nil
 }
 
 func saveDraftSettings(settings client.SettingsText, original, draft any, page []string, capabilities *core.ProfileCapabilitiesSnapshot) (settingsDocument, error) {

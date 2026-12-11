@@ -4438,6 +4438,11 @@
         "internal/tui/review_settings.go"
       ]
     },
+    "Automatic": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": {
       "in": [
         "internal/profilecatalog/profile_catalog.go"
@@ -5231,6 +5236,11 @@
     "Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "Clear a configured GPU index to allow automatic WebGPU selection. DirectML uses the default adapter. Takes effect when the background server next starts.": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Clear hidden index flags and move eligible worktrees inside the clone": {
@@ -6747,11 +6757,6 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Default (GPU %d)": {
-      "in": [
-        "internal/client/settings_schema.go"
-      ]
-    },
     "Default (on)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -8240,12 +8245,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "GPU %d (not currently detected)": {
-      "in": [
-        "internal/client/settings_schema.go"
-      ]
-    },
-    "GPU %d: %s": {
+    "GPU %d (configured)": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -17748,11 +17748,6 @@
     "Whether this session is reviewed before push (`push`) or not (`off`). Omitted follows `[review]`: review runs when reviewers are configured": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "Which GPU device index to use for the local classifier when GPU acceleration is enabled. Blank uses the default GPU (0). Takes effect when the background server next starts.": {
-      "in": [
-        "internal/client/settings_schema.go"
       ]
     },
     "Which machine this runtime runs on.": {
