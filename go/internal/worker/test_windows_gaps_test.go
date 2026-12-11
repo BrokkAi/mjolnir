@@ -17,6 +17,7 @@ const (
 	windowsLacksSessionWrappers    = "#1796: a session's gh, git and slopcop wrappers are POSIX scripts, which only a POSIX shell runs; a Windows harness's own shell does not"
 	windowsLacksOwnerOnlyModes     = "#1788: Windows has no owner-only file modes; an owner-only ACL is #1788"
 	windowsLacksWorkerIntegrations = "#1798: a Windows worker serves no Mjolnir MCP tools, sub-agent socket or mailbox hooks"
+	windowsLacksHarnessResolution  = "#1792: a Windows worker runs the harness command it finds on PATH; it probes no built-in bridge's version and selects no Node or image runtime (prepareWindowsLaunch)"
 	windowsLacksToolCaches         = "a Windows worker links no shared build-tool caches (supportsToolCache): their launchers are POSIX scripts"
 	windowsLacksNativeDsh          = "#1825: a Windows worker does not launch DSH"
 	windowsLacksNativeAntigravity  = "#1825: a Windows worker does not launch Antigravity, and Windows does not remove the open database files this test removes under it"
