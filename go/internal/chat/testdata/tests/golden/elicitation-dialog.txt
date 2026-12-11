@@ -15,8 +15,8 @@
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Option 1 chosen — Enter or Next continues. · Alt+←/→ steps                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -37,8 +37,8 @@
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -59,8 +59,8 @@
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm     Previous     Decline     Cancel                                                     │
 │                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 submitted: Accept { content: {"question_01_note": String("Use a third AWS billing account"), "question_02": String("CI"), "question_03": String("BedrockCI")} }
@@ -83,8 +83,8 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -105,8 +105,8 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -127,8 +127,8 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm     Previous     Decline     Cancel                                                     │
 │                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -149,8 +149,8 @@ harness: Ok(Accept { content: {"question_01": String("Use a third AWS billing ac
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm     Previous     Decline     Cancel                                                     │
 │                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 submitted: Accept { content: {"question_0_custom": String("Keep TTLs short"), "question_1": StringArray(["linux", "macos"]), "question_1_custom": String("freebsd")} }
@@ -173,8 +173,8 @@ harness: Ok(Accept { content: {"question_0_custom": String("Keep TTLs short"), "
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Option 1 chosen — Enter or Next continues. · Alt+←/→ steps                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 submitted: Accept { content: {"question_0": String("Redis"), "question_0_custom": String("Valkey")} }
@@ -196,8 +196,8 @@ submitted: Accept { content: {"question_0": String("Redis"), "question_0_custom"
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Space picks Redis: Ok({"question_0": String("Redis")})
@@ -225,8 +225,8 @@ click Other, write Valkey: Ok({"question_0_custom": String("Valkey")})
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Option 3 chosen — Enter or Next continues. · Alt+←/→ steps                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 recorded form: second click lands on "✎ Other"; Ok({"question_0": String("Memcached")}), answered=false, now on question 1, response=None
@@ -249,8 +249,8 @@ with Dragonfly after Memcached: second click lands on "3  Dragonfly"; Ok({"quest
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Option 2 chosen — Enter or Next continues. · Alt+←/→ steps                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 double-click on Memcached with a one-cell drift: answered=true, now on question 2
@@ -273,8 +273,8 @@ back to question 1, click Other: Ok({"question_0": String("Memcached")}), answer
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter on Memcached, nothing picked, Other blank: Ok({})
@@ -291,8 +291,8 @@ Enter on Memcached, nothing picked, Other holds Valkey: Ok({"question_0_custom":
 │  2  Beta                                                                                         │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm     Decline     Cancel                                                                  │
 │                                                                                                  │
+│  Confirm     Decline     Cancel                                                                  │
 │Alt+1-9 or Space choose option · Enter confirms                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter on Alpha, nothing picked: error="Required choice is required"
@@ -309,8 +309,8 @@ Space then Enter: Some(Accept { content: {"question_0": String("alpha")} })
 │  2  Beta                                                                                         │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm option 1     Decline     Cancel                                                         │
 │                                                                                                  │
+│  Confirm option 1     Decline     Cancel                                                         │
 │Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Down only moves: Err("Required choice is required")
@@ -328,8 +328,8 @@ Alt+2 clears: Err("Required choice is required")
 │›  2  Beta                                                                                        │
 │    Choose beta                                                                                   │
 │○ 3  Other                                                                                        │
-│  Confirm option 2     Decline     Cancel                                                         │
 │                                                                                                  │
+│  Confirm option 2     Decline     Cancel                                                         │
 │Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 move away keeps Other: Ok({"question_0__other": String("draft")})
@@ -342,12 +342,12 @@ Alt+2 replaces Other: Ok({"question_0": String("beta")})
 │Prompt 1                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
+│›  1  Alpha                                                                                       │
 │  2  Beta                                                                                         │
 │○ 3  Other                                                                                        │
 │    Type your own answer instead of choosing an option above.                                     │
 │>                                                                                                 │
 │  Confirm option 1     Decline     Cancel                                                         │
-│                                                                                                  │
 │Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 still confirmed: true
@@ -359,14 +359,14 @@ Enter: Some(Accept { content: {"question_0": String("alpha")} })
 │plan-line-00                                                                                      │
 │plan-line-01                                                                                      │
 │plan-line-02                                                                                      │
+│plan-line-03                                                                                      │
 │1/1  Architecture (required)                                                                      │
 │›  1  Implement                                                                                   │
 │  2  Revise                                                                                       │
 │    Describe what the agent should change                                                         │
 │>                                                                                                 │
 │  Confirm option 1     Decline     Cancel                                                         │
-│                                                                                                  │
-│PgUp/PgDn scroll · Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                     │
+│Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 still confirmed: true
 Enter: Some(Accept { content: {"question_0": String("implement")} })
@@ -377,14 +377,14 @@ Enter: Some(Accept { content: {"question_0": String("implement")} })
 │plan-line-00                                                                                      │
 │plan-line-01                                                                                      │
 │plan-line-02                                                                                      │
+│plan-line-03                                                                                      │
 │1/1  Architecture (required)                                                                      │
 │  1  Implement                                                                                    │
 │›  2  Revise                                                                                      │
 │    Describe what the agent should change                                                         │
 │> x                                                                                               │
 │  Confirm option 2     Decline     Cancel                                                         │
-│                                                                                                  │
-│PgUp/PgDn scroll · Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                     │
+│Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 other confirmed: false; Ok({"question_0__other": String("x")})
 detail confirmed: false; Ok({"feedback": String("x"), "question_0": String("revise")})
@@ -406,8 +406,8 @@ detail confirmed: false; Ok({"feedback": String("x"), "question_0": String("revi
 │  8  Option 8                                                                                     │
 │  9  Option 9                                                                                     │
 │›  10  Option 10                                                                                  │
-│  Confirm option 10     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Confirm option 10     Decline     Cancel                                                        │
 │Option 10 chosen — Enter or Confirm sends it.                                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -418,12 +418,12 @@ detail confirmed: false; Ok({"feedback": String("x"), "question_0": String("revi
 │Prompt 1                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
+│☐ 1  Alpha                                                                                        │
 │☐ 2  Beta                                                                                         │
 │☒ 3  Other                                                                                        │
 │    Type your own answer instead of choosing an option above.                                     │
 │> other                                                                                           │
 │  Confirm     Decline     Cancel                                                                  │
-│                                                                                                  │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 answer: Ok({"question_0__other": String("other")})
@@ -439,8 +439,8 @@ answer: Ok({"question_0__other": String("other")})
 │  2  Yes, and don't ask again for `cargo test` commands                                           │
 │  3  No                                                                                           │
 │                                                                                                  │
-│  Confirm     Decline     Cancel turn                                                             │
 │                                                                                                  │
+│  Confirm     Decline     Cancel turn                                                             │
 │Alt+1-9 or Space choose option · Enter confirms                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 action: Some(Decline)
@@ -456,11 +456,51 @@ action: Some(Decline)
 │  2  Yes, and don't ask again for `cargo test` commands                                           │
 │  3  No                                                                                           │
 │                                                                                                  │
-│  Confirm     Decline     Cancel turn                                                             │
 │                                                                                                  │
+│  Confirm     Decline     Cancel turn                                                             │
 │Alt+1-9 or Space choose option · Enter confirms                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 skip: Ok(Decline)
+
+=== narrow permission wraps its actions (30x12) ===
+╭ × Question 1/1 · 1 unanswer╮
+│ PERMISSION  Tool permission│
+│Permission (required)       │
+│                            │
+│Claude Code requests        │
+│permission:                 │
+│  1  Yes                    │
+│  2  Yes, and don't ask     │
+│  Confirm     Decline       │
+│  Cancel turn               │
+│PgUp/PgDn scroll · Alt+1-9 o│
+╰────────────────────────────╯
+last action: Some(Cancel)
+
+=== capped permission reveals the focused action (30x5) ===
+╭ × PERMISSION · Tool permiss╮
+│Permission (required)       │
+│  1  Yes                    │
+│  Cancel turn               │
+╰────────────────────────────╯
+last action: Some(Cancel)
+
+=== click clears the required error (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ PERMISSION  Tool permission                                                                      │
+│Permission (required)                                                                             │
+│                                                                                                  │
+│Claude Code requests permission:                                                                  │
+│Run cargo test                                                                                    │
+│›  1  Yes                                                                                         │
+│  2  Yes, and don't ask again for `cargo test` commands                                           │
+│  3  No                                                                                           │
+│                                                                                                  │
+│                                                                                                  │
+│  Confirm option 1     Decline     Cancel turn                                                    │
+│Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+error after click: none
 
 === Claude permission requires a deliberate pick (100x14) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
@@ -473,8 +513,8 @@ skip: Ok(Decline)
 │  2  Yes, and don't ask again for `cargo test` commands                                           │
 │  3  No                                                                                           │
 │                                                                                                  │
-│  Confirm     Decline     Cancel turn                                                             │
 │                                                                                                  │
+│  Confirm     Decline     Cancel turn                                                             │
 │Permission is required                                                                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter with nothing picked: response=None, error="Permission is required"
@@ -499,8 +539,8 @@ Space, Down, Enter: Some(Accept { content: {"choice": String("allow-once")} })
 │  2  No, and block this host in the future                                                        │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm     Cancel turn                                                                         │
 │                                                                                                  │
+│  Confirm     Cancel turn                                                                         │
 │Alt+1-9 or Space choose option · Enter confirms                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 skip: Err("this permission request offers no one-time rejection to skip with; choose one of its options, or cancel to stop the turn")
@@ -537,12 +577,12 @@ focused value=[Multi({}), Text(TextInput { value: "custom draft", cursor: 12, ki
 │plan-line-17                                                                                      │
 │plan-line-18                                                                                      │
 │plan-line-19                                                                                      │
+│plan-line-20                                                                                      │
 │1/1  Architecture (required)                                                                      │
 │›  1  Implement                                                                                   │
 │    Approve and continue                                                                          │
 │  2  Revise                                                                                       │
 │  Confirm option 1     Decline     Cancel                                                         │
-│                                                                                                  │
 │PgUp/PgDn scroll · Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 focus index=0
@@ -550,6 +590,7 @@ focus index=0
 === plan review after paging to the end (100x30) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
 │ QUESTION  Plan review                                                                            │
+│plan-line-59                                                                                      │
 │plan-line-60                                                                                      │
 │plan-line-61                                                                                      │
 │plan-line-62                                                                                      │
@@ -575,7 +616,6 @@ focus index=0
 │    Approve and continue                                                                          │
 │  2  Revise                                                                                       │
 │  Confirm option 1     Decline     Cancel                                                         │
-│                                                                                                  │
 │PgUp/PgDn scroll · Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 focus index=0
@@ -607,8 +647,8 @@ focus index=0
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm     Decline     Cancel                                                                  │
 │                                                                                                  │
+│  Confirm     Decline     Cancel                                                                  │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 field value=Boolean(true)
@@ -640,8 +680,8 @@ field value=Boolean(true)
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm     Decline     Cancel                                                                  │
 │                                                                                                  │
+│  Confirm     Decline     Cancel                                                                  │
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 field value=Boolean(true)
@@ -652,14 +692,14 @@ field value=Boolean(true)
 │plan-line-00                                                                                      │
 │plan-line-01                                                                                      │
 │plan-line-02                                                                                      │
+│plan-line-03                                                                                      │
 │1/1  Architecture (required)                                                                      │
 │  1  Implement                                                                                    │
 │›  2  Revise                                                                                      │
 │    Describe what the agent should change                                                         │
 │>                                                                                                 │
 │  Confirm option 2     Decline     Cancel                                                         │
-│                                                                                                  │
-│PgUp/PgDn scroll · Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                     │
+│Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 first Space: Ok({"question_0": String("revise")}); text=""
 second Space: Ok({"question_0": String("revise")}); text=" "
@@ -671,12 +711,12 @@ second Space: Ok({"question_0": String("revise")}); text=" "
 │Prompt 1                                                                                          │
 │                                                                                                  │
 │Input requested                                                                                   │
+│  1  Alpha                                                                                        │
 │  2  Beta                                                                                         │
 │● 3  Other                                                                                        │
 │    Type your own answer instead of choosing an option above.                                     │
 │>                                                                                                 │
 │  Confirm     Decline     Cancel                                                                  │
-│                                                                                                  │
 │Alt+1-9 or Space choose option · Enter confirms                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Space on Alpha, then Space on Other: text="", Other picked=true
@@ -705,12 +745,12 @@ second Space: text=" "
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
+│                                                                                                  │
 │1/1  Architecture (required)                                                                      │
 │›  1  Implement                                                                                   │
 │    Approve and continue                                                                          │
 │  2  Revise                                                                                       │
 │  Confirm option 1     Decline     Cancel                                                         │
-│                                                                                                  │
 │Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -736,13 +776,13 @@ second Space: text=" "
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
+│                                                                                                  │
 │1/1  Architecture (required)                                                                      │
 │›  1  Implement                                                                                   │
 │  2  Revise                                                                                       │
 │    Describe what the agent should change                                                         │
 │>                                                                                                 │
 │  Confirm option 1     Decline     Cancel                                                         │
-│                                                                                                  │
 │Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -768,13 +808,13 @@ second Space: text=" "
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
+│                                                                                                  │
 │1/1  Architecture (required)                                                                      │
 │  1  Implement                                                                                    │
 │›  2  Revise                                                                                      │
 │    Describe what the agent should change                                                         │
 │> add a regression test                                                                           │
 │  Confirm option 2     Decline     Cancel                                                         │
-│                                                                                                  │
 │Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 action: Some(Accept { content: {"feedback": String("add a regression test"), "question_0": String("revise")} })
@@ -806,8 +846,8 @@ action: Some(Accept { content: {"feedback": String("add a regression test"), "qu
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 display fields=3
@@ -839,8 +879,8 @@ display fields=3
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 display fields=3
@@ -862,8 +902,8 @@ display fields=3
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm     Previous     Decline     Cancel                                                     │
 │                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -884,8 +924,8 @@ display fields=3
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │Alt+1-9 or Space choose option · Enter confirms · Alt+←/→ steps                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -906,8 +946,8 @@ display fields=3
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm     Previous     Decline     Cancel                                                     │
 │                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Enter confirm · Esc go back                                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -928,8 +968,8 @@ display fields=3
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│  Confirm     Previous     Decline     Cancel                                                     │
 │                                                                                                  │
+│  Confirm     Previous     Decline     Cancel                                                     │
 │Enter confirm · Esc go back                                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 action: Some(Cancel)

@@ -1658,10 +1658,10 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 │  Question  podman  codex-1           ││┃ │                                                                         │ │
 │  │ Choose a path                     ││┃ │>                                                                        │ │
 │  │                                   ││┃ │  Confirm     Decline     Cancel                                         │ │
-│                                      ││┃ │                                                                         │ │
 │                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1704,10 +1704,10 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 │  Question  podman  codex-1           ││┃ │                                                                         │ │
 │  │ Choose a path                     ││┃ │>                                                                        │ │
 │  │                                   ││┃ │  Confirm     Decline     Cancel                                         │ │
-│                                      ││┃ │                                                                         │ │
 │                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1800,10 +1800,10 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 │  Question  podman  codex-1           ││┃ │                                                                         │ │
 │  │ Choose a path                     ││┃ │>                                                                        │ │
 │  │                                   ││┃ │  Confirm     Decline     Cancel                                         │ │
-│                                      ││┃ │                                                                         │ │
 │                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1833,10 +1833,10 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 │  Question  podman  codex-1           ││┃ │                                                                         │ │
 │  │ Choose a path                     ││┃ │>                                                                        │ │
 │  │                                   ││┃ │  Confirm     Decline     Cancel                                         │ │
-│                                      ││┃ │                                                                         │ │
 │                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │

@@ -930,6 +930,47 @@ func TestGoldenElicitationDialog(t *testing.T) {
 		elAppendGoldenState(&output, c.label, elRenderedInPane(dialog, 100, 14),
 			[]string{"skip: " + elResultResponseDebug(skip, skipErr)})
 		if c.skip {
+			narrow := newElicitationDialog(request)
+			narrowBuffer := elRenderedInPane(narrow, 30, 12)
+			narrowColumn, narrowRow, found := 0, 0, false
+			for y := 0; y < narrowBuffer.Height() && !found; y++ {
+				narrowColumn, found = elFind(elBufferRow(narrowBuffer, y, 0, narrowBuffer.Width()), "Cancel turn")
+				narrowRow = y
+			}
+			if !found {
+				t.Fatal("wrapped Cancel turn is not visible")
+			}
+			narrowResponse := elClickCellAt(narrow, narrowColumn, narrowRow, time.Now())
+			elAppendGoldenState(&output, "narrow permission wraps its actions", narrowBuffer, []string{"last action: " + elOptionResponseDebug(narrowResponse)})
+			capped := newElicitationDialog(request)
+			elRenderedInPane(capped, 30, 5)
+			elKey(capped, tea.KeyTab, 0)
+			elKey(capped, tea.KeyTab, 0)
+			cappedBuffer := elRenderedInPane(capped, 30, 5)
+			cappedColumn, cappedRow, cappedFound := 0, 0, false
+			for y := 0; y < cappedBuffer.Height() && !cappedFound; y++ {
+				cappedColumn, cappedFound = elFind(elBufferRow(cappedBuffer, y, 0, cappedBuffer.Width()), "Cancel turn")
+				cappedRow = y
+			}
+			if !cappedFound {
+				t.Fatal("focused wrapped action is hidden in a capped pane")
+			}
+			cappedResponse := elClickCellAt(capped, cappedColumn, cappedRow, time.Now())
+			elAppendGoldenState(&output, "capped permission reveals the focused action", cappedBuffer, []string{"last action: " + elOptionResponseDebug(cappedResponse)})
+			cleared := newElicitationDialog(request)
+			elKey(cleared, tea.KeyEnter, 0)
+			if cleared.error == nil {
+				t.Fatal("blank required permission did not report an error")
+			}
+			elClickQuestionButton(t, cleared, "Yes")
+			clearedError := "none"
+			if cleared.error != nil {
+				clearedError = *cleared.error
+			}
+			if cleared.error != nil {
+				t.Fatalf("click retained error: %s", clearedError)
+			}
+			elAppendGoldenState(&output, "click clears the required error", elRenderedInPane(cleared, 100, 14), []string{"error after click: " + clearedError})
 			unpicked := newElicitationDialog(request)
 			unpickedSubmit := elKey(unpicked, tea.KeyEnter, 0)
 			errorText := "none"
