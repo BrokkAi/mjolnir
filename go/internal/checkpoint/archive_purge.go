@@ -159,7 +159,7 @@ func (s *StagedUntrackedPurge) Destination() string {
 // value). It is a no-op once the archive is installed or discarded.
 func (s *StagedUntrackedPurge) Discard() {
 	if s.temporary != "" {
-		os.Remove(s.temporary)
+		core.RemoveLeftover(s.temporary, core.LeftoverScratch)
 		s.temporary = ""
 	}
 }
@@ -174,7 +174,7 @@ func (s *StagedUntrackedPurge) Discard() {
 func (s *StagedUntrackedPurge) Install() (ArchiveUntrackedPurgeReport, error) {
 	temporary := s.temporary
 	s.temporary = ""
-	defer os.Remove(temporary)
+	defer core.RemoveLeftover(temporary, core.LeftoverScratch)
 	destination := s.destination
 	parent := filepath.Dir(destination)
 	if err := os.Link(temporary, destination); err != nil {
@@ -536,7 +536,7 @@ func stageRewrittenArchive(sourceArchive, destinationArchive string, manifest *c
 	defer func() {
 		if !keep {
 			temporary.Close()
-			os.Remove(temporary.Name())
+			core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		}
 	}()
 	if err := restrictArchivePermissions(temporary.Name()); err != nil {
@@ -781,7 +781,7 @@ func notesForRepository(sourceArchive string, manifest *core.ArchiveManifest, re
 	}
 	defer func() {
 		spool.Close()
-		os.Remove(spool.Name())
+		core.RemoveLeftover(spool.Name(), core.LeftoverScratch)
 	}()
 	reader := bufio.NewReader(spool)
 	isGit, err := bundlePrefixIsGit(reader)
@@ -838,7 +838,7 @@ func spoolBundle(sourceArchive string, descriptor *core.PayloadDescriptor, cance
 	defer func() {
 		if !keep {
 			spool.Close()
-			os.Remove(spool.Name())
+			core.RemoveLeftover(spool.Name(), core.LeftoverScratch)
 		}
 	}()
 	whole := sha256.New()

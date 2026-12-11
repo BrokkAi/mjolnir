@@ -619,7 +619,7 @@ func synthesizeMirrorArchiveInner(
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			os.RemoveAll(directory)
+			core.RemoveAllLeftover(directory, core.LeftoverScratch)
 		}
 	}()
 	native := []core.NativeArtifact{}

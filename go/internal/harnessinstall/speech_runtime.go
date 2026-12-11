@@ -246,7 +246,7 @@ func (m *speechManifest) ensure(ctx context.Context, environment map[string]stri
 	if err != nil {
 		return SpeechRuntime{}, err
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	staged, _ := m.runtimeAt(staging, engine)
 	for _, directory := range []string{filepath.Dir(staged.Encoder), filepath.Dir(staged.Program)} {
 		if err := os.MkdirAll(directory, 0o777); err != nil {

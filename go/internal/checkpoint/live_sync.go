@@ -623,7 +623,7 @@ func ReplaceWhole(source string, destination string) error {
 	defer func() {
 		copied.Close()
 		if !committed {
-			os.Remove(copied.Name())
+			core.RemoveLeftover(copied.Name(), core.LeftoverScratch)
 		}
 	}()
 	input, err := os.Open(source)

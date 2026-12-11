@@ -81,7 +81,7 @@ func PrewarmProfileContent(config *core.Config, session *core.SessionRecord, pro
 	if err != nil {
 		return nil, fmt.Errorf("create profile prewarm staging: %w", rustIOError(err))
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	stage := pathJoin(staging, "profile")
 	if err := StageProfile(&profile, core.CanonicalSkillSources(profile.Kind), stage); err != nil {
 		return nil, err

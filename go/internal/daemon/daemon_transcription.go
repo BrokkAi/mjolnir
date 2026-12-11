@@ -372,7 +372,7 @@ func (r *RuntimeState) transcribeLocally(ctx context.Context, audio []byte) (str
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(directory)
+	defer core.RemoveAllLeftover(directory, core.LeftoverScratch)
 	recording := filepath.Join(directory, "audio.wav")
 	if err := os.WriteFile(recording, audio, 0o600); err != nil {
 		return "", err
