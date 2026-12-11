@@ -4,6 +4,8 @@ package workerstaging
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -93,6 +95,9 @@ func TestWindowsMemorySeedWarnsWhenPublishedStageCleanupIsBlocked(t *testing.T) 
 	if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 2, bytes.NewReader(stream)); err != nil {
 		t.Fatal(err)
 	}
+	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 2, nil); err != nil {
+		t.Fatal(err)
+	}
 	stale := filepath.Join(root, ".memory-seed-stage-"+testMemorySeedBoot+"-1")
 	if err := os.Mkdir(stale, 0o700); err != nil {
 		t.Fatal(err)
@@ -122,13 +127,60 @@ func TestWindowsMemorySeedWarnsWhenPublishedStageCleanupIsBlocked(t *testing.T) 
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(previous)
-	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 2, nil); err != nil {
+	if err := core.WindowsMemorySeedWithLogger("stage", destination, testMemorySeedBoot, 3, bytes.NewReader(stream), slog.With("session_id", "session-local")); err != nil {
+		t.Fatalf("staging failed because an older stage was held: %v", err)
+	}
+	for _, want := range []string{"could not remove superseded project memory seed stages", "session-local", "destination="} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("local pre-stage warning lacks %q: %s", want, logs.String())
+		}
+	}
+	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 1, nil); err == nil || !strings.Contains(err.Error(), "superseded") {
+		t.Fatalf("older stage was not fenced: %v", err)
+	}
+	logs.Reset()
+	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 3, nil); err != nil {
 		t.Fatalf("publication failed after its live rename: %v", err)
 	}
 	if !strings.Contains(logs.String(), "could not remove superseded project memory seed stages") {
-		t.Fatalf("missing cleanup warning: %s", logs.String())
+		t.Fatalf("missing post-publish cleanup warning: %s", logs.String())
 	}
 	if got, err := os.ReadFile(filepath.Join(destination, "note")); err != nil || string(got) != "new seed" {
 		t.Fatalf("published seed = %q, %v", got, err)
+	}
+	// Feed the actual helper warning through the SSH runner framing to the
+	// daemon installer, which must retain it on a successful publication.
+	helperWarning := logs.String()
+	logs.Reset()
+	worker := filepath.Join(root, "worker.exe")
+	if err := os.WriteFile(worker, StampedWorker([]byte("worker")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	executor := &workerTestExecutor{}
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		args := strings.Join(command.Args, " ")
+		switch {
+		case strings.Contains(args, "windows-store"):
+			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		case strings.Contains(args, "windows-memory-seed") && strings.Contains(args, "publish"):
+			return core.CommandOutput{Stderr: []byte("hel-run-start\n" + helperWarning + "\nhel-run-exit: 0\n")}, nil
+		default:
+			return core.CommandOutput{}, fmt.Errorf("unexpected command: %v", command.Args)
+		}
+	}
+	executor.executeWithStdin = func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		if _, err := io.Copy(io.Discard, input); err != nil {
+			return core.CommandOutput{}, err
+		}
+		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}}
+	if err := InstallWindowsMemorySeed(executor, locator, "session-test", worker, source, "target-seed"); err != nil {
+		t.Fatalf("SSH seed publication failed: %v", err)
+	}
+	for _, want := range []string{"could not remove superseded project memory seed stages", "session-test", "target-seed"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("daemon warning lacks %q: %s", want, logs.String())
+		}
 	}
 }

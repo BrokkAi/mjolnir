@@ -22,6 +22,12 @@ const ProjectMemorySeedCompleteMarker = ".memory-seed-complete"
 // Windows daemon calls it directly; the SSH worker subcommand calls the same
 // function with its stdin as input.
 func WindowsMemorySeed(operation, destination, boot string, sequence uint64, input io.Reader) error {
+	return WindowsMemorySeedWithLogger(operation, destination, boot, sequence, input, slog.Default())
+}
+
+// WindowsMemorySeedWithLogger reports cleanup warnings through logger.
+func WindowsMemorySeedWithLogger(operation, destination, boot string, sequence uint64, input io.Reader, logger *slog.Logger) error {
+	logger = logger.With("destination", destination)
 	if operation != "stage" && operation != "publish" && operation != "discard" {
 		return fmt.Errorf("unknown project memory seed operation %q", operation)
 	}
@@ -88,7 +94,7 @@ func WindowsMemorySeed(operation, destination, boot string, sequence uint64, inp
 	switch operation {
 	case "stage":
 		if err := sweepWindowsMemorySeedStages(parent, boot, sequence, false); err != nil {
-			return err
+			logger.Warn("could not remove superseded project memory seed stages", "error", err)
 		}
 		// A retry may replace its own incomplete stage after a crash.
 		if err := os.RemoveAll(staging); err != nil {
@@ -151,13 +157,13 @@ func WindowsMemorySeed(operation, destination, boot string, sequence uint64, inp
 		}
 		if hadPrevious {
 			if err := os.RemoveAll(previousSeed); err != nil {
-				slog.Warn("could not remove previous project memory seed", "path", previousSeed, "error", err)
+				logger.Warn("could not remove previous project memory seed", "path", previousSeed, "error", err)
 			}
 		}
 		// This is garbage collection and best-effort invalidation, not the
 		// publication fence; cross-boot ordering is tracked by #1863.
 		if err := sweepWindowsMemorySeedStages(parent, boot, sequence, true); err != nil {
-			slog.Warn("could not remove superseded project memory seed stages", "error", err)
+			logger.Warn("could not remove superseded project memory seed stages", "error", err)
 		}
 		return nil
 	case "discard":

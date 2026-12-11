@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -16,7 +17,7 @@ import (
 // InstallWindowsMemorySeed is the creation-time Windows seed path. The
 // refresh and reload paths remain disabled until their Windows lifecycle
 // milestones arrange the seed outside their own critical sections.
-func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source, seed, destination string) error {
+func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, source, seed, destination string) error {
 	windows, ok := targets.WindowsTargetOf(locator)
 	if !ok {
 		return errors.New("Windows project memory seed requires a Windows target")
@@ -31,11 +32,12 @@ func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.Targe
 	}
 	sequence := memorySeedStagingCounter.Add(1)
 	if windows.Local() {
-		if err := core.WindowsMemorySeed("stage", destination, boot, sequence, bytes.NewReader(stream)); err != nil {
+		logger := slog.With("session_id", sessionID)
+		if err := core.WindowsMemorySeedWithLogger("stage", destination, boot, sequence, bytes.NewReader(stream), logger); err != nil {
 			return err
 		}
-		if err := core.WindowsMemorySeed("publish", destination, boot, sequence, nil); err != nil {
-			if discardErr := core.WindowsMemorySeed("discard", destination, boot, sequence, nil); discardErr != nil {
+		if err := core.WindowsMemorySeedWithLogger("publish", destination, boot, sequence, nil, logger); err != nil {
+			if discardErr := core.WindowsMemorySeedWithLogger("discard", destination, boot, sequence, nil, logger); discardErr != nil {
 				slog.Warn("project memory seed cleanup failed", "error", discardErr)
 			}
 			return err
@@ -68,7 +70,7 @@ func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.Targe
 			return err
 		}
 		output, err := runner.RunWithInput(args("stage"), archive.Name())
-		return windowsMemorySeedResult("stage", output, err)
+		return windowsMemorySeedResult("stage", sessionID, destination, output, err)
 	}()
 	if runner == nil {
 		return stageErr
@@ -76,14 +78,14 @@ func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.Targe
 	runner.executor = executor
 	if stageErr == nil {
 		output, publishErr := runner.Run(args("publish"))
-		stageErr = windowsMemorySeedResult("publish", output, publishErr)
+		stageErr = windowsMemorySeedResult("publish", sessionID, destination, output, publishErr)
 	}
 	if stageErr != nil {
 		// Cleanup is read-only with respect to the store: never publish a
 		// helper or wait for its lock after the installation has failed.
 		runner.executor = windowsMemorySeedCleanupExecutor{CommandExecutor: executor}
 		output, discardErr := runner.run(args("discard"), false, false)
-		if discardErr = windowsMemorySeedResult("discard", output, discardErr); discardErr != nil {
+		if discardErr = windowsMemorySeedResult("discard", sessionID, destination, output, discardErr); discardErr != nil {
 			slog.Warn("project memory seed cleanup failed", "error", discardErr)
 		}
 	}
@@ -96,12 +98,15 @@ func (e windowsMemorySeedCleanupExecutor) Execute(command *core.CommandSpec) (co
 	return e.CommandExecutor.ExecuteCleanup(command)
 }
 
-func windowsMemorySeedResult(operation string, output core.CommandOutput, err error) error {
+func windowsMemorySeedResult(operation, sessionID, destination string, output core.CommandOutput, err error) error {
 	if err != nil {
 		return fmt.Errorf("%s Windows project memory seed: %w", operation, err)
 	}
 	if output.Status != 0 {
 		return fmt.Errorf("%s Windows project memory seed exited %d: %s", operation, output.Status, output.Stderr)
+	}
+	if warning := strings.TrimSpace(string(output.Stderr)); warning != "" {
+		slog.Warn("Windows project memory seed helper warning", "session_id", sessionID, "destination", destination, "operation", operation, "detail", warning)
 	}
 	return nil
 }

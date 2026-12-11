@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Seed cleanup warnings are best effort before staging and after publication, and successful SSH helper warnings reach the daemon with session and destination. Live memory proof remains pending.
+
 - [ ] (2026-12-11) Speculative review fix: completed seed publication is reported as success when later stage or local input cleanup fails; native handle-contention test confirms the warning. Awaiting the memory-seed check-in decision; cross-boot fencing remains #1863.
 
 - [ ] (2026-12-11) Sequence publication is synced before the seed swap; native tests cover interruption after recording, moving aside, and renaming, with same-sequence retries, later attempts and torn-record recovery. Live memory proof remains pending.

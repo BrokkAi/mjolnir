@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,10 @@ import (
 )
 
 func TestWindowsMemorySeedInstallStreamsThroughSharedRunner(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
 	root := t.TempDir()
 	seed := filepath.Join(root, "source")
 	if err := os.Mkdir(seed, 0o700); err != nil {
@@ -53,14 +58,19 @@ func TestWindowsMemorySeedInstallStreamsThroughSharedRunner(t *testing.T) {
 			t.Fatalf("seed length=%d: %v", len(body), err)
 		}
 		events = append(events, "stage")
-		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		return core.CommandOutput{Stderr: []byte("hel-run-start\nWARN stale stage blocked\n\nhel-run-exit: 0\n")}, nil
 	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}}
-	if err := InstallWindowsMemorySeed(executor, locator, source, seed, `.local\share\hel\profile\.hel-memory-seed`); err != nil {
+	if err := InstallWindowsMemorySeed(executor, locator, "session-test", source, seed, `.local\share\hel\profile\.hel-memory-seed`); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(events, ","); got != "ensure,stage,publish" {
 		t.Fatalf("seed operations = %s", got)
+	}
+	for _, want := range []string{"stale stage blocked", "session-test", "operation=stage"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("stage warning lacks %q: %s", want, logs.String())
+		}
 	}
 }
 
@@ -78,7 +88,7 @@ func TestWindowsMemorySeedInstallLocalUsesInProcessOperation(t *testing.T) {
 	}
 	destination := filepath.Join(root, "profile", ".hel-memory-seed")
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
-	if err := InstallWindowsMemorySeed(&workerTestExecutor{}, locator, "", seed, destination); err != nil {
+	if err := InstallWindowsMemorySeed(&workerTestExecutor{}, locator, "session-test", "", seed, destination); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(destination, "MEMORY.md"))
@@ -125,7 +135,7 @@ func TestWindowsMemorySeedFailedStageCleansWithoutPublishing(t *testing.T) {
 		return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\nstage failed\nhel-run-exit: 1\n")}, nil
 	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}}
-	err := InstallWindowsMemorySeed(executor, locator, source, seed, `.local\share\hel\profile\.hel-memory-seed`)
+	err := InstallWindowsMemorySeed(executor, locator, "session-test", source, seed, `.local\share\hel\profile\.hel-memory-seed`)
 	if err == nil || !strings.Contains(err.Error(), "stage failed") {
 		t.Fatalf("stage error lost: %v", err)
 	}
