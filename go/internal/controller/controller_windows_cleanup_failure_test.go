@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -10,6 +11,86 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+func TestBorrowerLossContinuesThroughOtherEnvironments(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_BORROWER_MULTIPLE_LOSS") {
+		return
+	}
+	installIsolatedWriter(t)
+	for index, failOther := range []bool{false, true} {
+		parentID := fmt.Sprintf("%032x", 100+index*3)
+		childID := fmt.Sprintf("%032x", 101+index*3)
+		otherID := fmt.Sprintf("%032x", 102+index*3)
+		machine, err := core.NewMachineID("lost-machine")
+		requireNoError(t, err)
+		parent := store.CheckpointTestSession(parentID)
+		parent.State, parent.Checkpoint = core.SessionStateRunning, nil
+		parent.TargetTemplateID, parent.MachineID = "lost-win", &machine
+		parent.Target = core.TargetLocatorSshBare{Host: "lost.test", Workspace: ".local/share/hel/workspaces/" + parentID}
+		win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "lost.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+		runtime := core.TargetRuntimeSettingsFromTemplate(win)
+		parent.TargetRuntime = &runtime
+		requireNoError(t, store.SaveSession(&parent))
+		child := parent
+		child.ID = childID
+		child.Target = core.TargetLocatorSshBare{Host: "lost.test", Workspace: ".local/share/hel/workspaces/" + parentID, WorkerID: &childID}
+		relation := failedSubagentRelation(childID)
+		relation.ParentSessionID, relation.RequestKey = parentID, "multi-"+childID
+		requireNoError(t, store.SaveSubagentSession(&child, &relation))
+		other := store.CheckpointTestSession(otherID)
+		other.State, other.Checkpoint = core.SessionStateRunning, nil
+		other.TargetTemplateID = "other-posix"
+		other.Target = core.TargetLocatorSshBare{Host: "other.test", Workspace: ".local/share/hel/workspaces/" + otherID}
+		posix := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+		otherRuntime := core.TargetRuntimeSettingsFromTemplate(posix)
+		other.TargetRuntime = &otherRuntime
+		requireNoError(t, store.SaveSession(&other))
+		execDatabase(t, fmt.Sprintf(`INSERT INTO environment_workers (lease_id,environment_id,worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,target_template_id,runtime_json,machine_id,data_root)
+			SELECT 'other-%s',environment_id,'%s',kind,host,resource_id,address,workspace,'%s',workspace_storage,borrowed_from,target_template_id,runtime_json,machine_id,data_root FROM environment_workers WHERE worker_session_id='%s'`, childID, childID, childID, otherID))
+		state, err := store.LoadState()
+		requireNoError(t, err)
+		config := core.DefaultConfig()
+		config.Targets["other-posix"] = posix
+		controller := Controller{Config: config, State: state}
+		loss := &ConfirmedTargetLoss{target: parent.Target, machineID: parent.MachineID, targetTemplateID: parent.TargetTemplateID}
+		stopped, cleaned := false, false
+		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			args := strings.Join(command.Args, " ")
+			if strings.Contains(args, "other.test") {
+				if strings.Contains(command.Purpose, "stop Mjolnir") {
+					stopped = true
+				}
+				if strings.Contains(command.Purpose, "remove a stopped borrowed") {
+					cleaned = true
+					if failOther {
+						return core.CommandOutput{}, errors.New("other host cleanup failed")
+					}
+				}
+				return core.CommandOutput{}, nil
+			}
+			if command.Purpose == "detect target platform" {
+				return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+			}
+			return core.CommandOutput{Status: 1}, nil
+		}}
+		var outcome DestroyOutcome
+		err = store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
+			var err error
+			outcome, err = controller.ForceDestroySessionWithLoss(ctx, childID, executor, BranchDispositionKeep, loss)
+			return err
+		})
+		if !stopped || !cleaned {
+			t.Fatalf("other host skipped: stop=%v cleanup=%v err=%v", stopped, cleaned, err)
+		}
+		if failOther {
+			if err == nil || !strings.Contains(err.Error(), "other host cleanup failed") || !controller.State.Sessions.ContainsKey(childID) {
+				t.Fatalf("other failure: %v", err)
+			}
+		} else if err != nil || len(outcome.Warnings) == 0 || controller.State.Sessions.ContainsKey(childID) {
+			t.Fatalf("lost warning: outcome=%+v err=%v", outcome, err)
+		}
+	}
+}
 
 func TestDestroyMissingPinOnlyIgnoresConfirmedLostPlacement(t *testing.T) {
 	if !isolatedEnvironmentChild(t, "MJ_TEST_WINDOWS_LOST_CLEANUP") {

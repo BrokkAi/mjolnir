@@ -116,6 +116,22 @@ func HasSessionCreateIntent(sessionID string) (bool, error) {
 	return hasCreateIntentWith(connection, sessionID)
 }
 
+// DelayCreateRecovery records a preparation failure only while this intent
+// still owns an unfinished create. when is the current time: updating the
+// visible error intentionally advances the session revision. The retry tick
+// waits until 30 seconds have elapsed since that revision, not until a future
+// time stored in updated_at. Tests may supply an earlier time to age a retry.
+func DelayCreateRecovery(sessionID, operationID, reason string, when time.Time) error {
+	_, err := submitDatabaseWrite("delay_create_recovery", func(connection *Connection) (struct{}, error) {
+		_, err := connection.Exec(`UPDATE sessions SET updated_at = ?3, last_error = ?4
+			WHERE session_id = ?1 AND state IN ('provisioning', 'disconnected')
+			AND EXISTS (SELECT 1 FROM session_create_intents WHERE session_id = ?1 AND operation_id = ?2)`,
+			sessionID, operationID, core.FormatChronoRFC3339(when), reason)
+		return struct{}{}, err
+	})
+	return err
+}
+
 func hasCreateIntentWith(connection Queryer, sessionID string) (bool, error) {
 	var exists bool
 	err := connection.QueryRow(

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,6 +78,123 @@ func TestWindowsCreateInventoryIncludesProspectiveOwnedHost(t *testing.T) {
 		if err := config.Save(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestInterruptedCreatePreparationRetriesAfterHostReturns(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "new.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("retry create preparation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("retry-create-preparation", workspace.ID, core.SessionStateProvisioning)
+	session.TargetTemplateID = "winbox"
+	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("intents=%v err=%v", intents, err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	var calls atomic.Int32
+	done := make(chan error, 1)
+	start := func(_ context.Context, id string, _ LifecycleControl, _ createInputs, _ *string) error {
+		if calls.Add(1) == 1 {
+			return errors.New("host temporarily unreachable")
+		}
+		record, err := store.ReadDurableSessionRecord(id)
+		if err == nil {
+			record.State = core.SessionStateRunning
+			record.LastError = nil
+			err = store.SaveLifecycleSession(record)
+		}
+		done <- err
+		return err
+	}
+	if _, err := state.recoverCreatesUsing(t.Context(), t.Context(), intents, start); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, daemonTestWait, "durable retry state", func() bool {
+		record, _ := store.ReadDurableSessionRecord(session.ID)
+		return record != nil && record.LastError != nil && strings.Contains(*record.LastError, "temporarily unreachable")
+	})
+	state.resumeInterruptedCreatesUsing(t.Context(), start)
+	if calls.Load() != 1 {
+		t.Fatal("retry ignored the backoff")
+	}
+	if err := store.DelayCreateRecovery(session.ID, intents[0].OperationID, "host temporarily unreachable", time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	state.resumeInterruptedCreatesUsing(t.Context(), start)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(daemonTestWait):
+		t.Fatal("create was not retried after host returned")
+	}
+	record, err := store.ReadDurableSessionRecord(session.ID)
+	if err != nil || record == nil || record.State != core.SessionStateRunning {
+		t.Fatalf("record=%+v err=%v", record, err)
+	}
+	remaining, err := store.LoadSessionCreateIntents()
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("intents=%v err=%v", remaining, err)
+	}
+	if err := store.DelayCreateRecovery(session.ID, intents[0].OperationID, "stale failure", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	record, err = store.ReadDurableSessionRecord(session.ID)
+	if err != nil || record == nil || record.State != core.SessionStateRunning || record.LastError != nil {
+		t.Fatalf("stale backoff changed completed create: %+v, %v", record, err)
+	}
+}
+
+func TestInterruptedCreateUnavailablePinSurfacesStartupFailure(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "new.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("unavailable pinned worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("create-unavailable-pin", workspace.ID, core.SessionStateProvisioning)
+	session.TargetTemplateID = "winbox"
+	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("intents=%v err=%v", intents, err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	start := func(context.Context, string, LifecycleControl, createInputs, *string) error {
+		return fmt.Errorf("pinned worker unavailable: %w", workerstaging.ErrWindowsWorkerNeedsPreparation)
+	}
+	if _, err := state.recoverCreatesUsing(t.Context(), t.Context(), intents, start); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, daemonTestWait, "visible startup failure", func() bool {
+		record, _ := store.ReadDurableSessionRecord(session.ID)
+		return record != nil && record.State == core.SessionStateError && record.LastError != nil && strings.Contains(*record.LastError, "pinned worker unavailable")
+	})
+	remaining, err := store.LoadSessionCreateIntents()
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("intents=%v err=%v", remaining, err)
 	}
 }
 

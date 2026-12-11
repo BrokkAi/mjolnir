@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type createDefaults int
@@ -938,6 +939,14 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 			}
 		}
 		inputs.preparedWindowsHosts = &hosts
+		if inputs.releasePreparation != nil {
+			if control.Cancelled.Load() {
+				return context.Canceled
+			}
+			inputs.releasePreparation()
+			inputs.releasePreparation = nil
+			control = NewLifecycleControl()
+		}
 	}
 	recovering := recoveryOperation != nil
 	scheduledAt := time.Now()
@@ -1283,6 +1292,77 @@ func (r *RuntimeState) recoverCreates(ctx, shutdown context.Context, intents []s
 
 type recoveredCreateStarter func(context.Context, string, LifecycleControl, createInputs, *string) error
 
+func (r *RuntimeState) queueWindowsCreateRecovery(ctx, shutdown context.Context, id, operationID string, inputs createInputs, start recoveredCreateStarter) {
+	attempt, refusal := r.sessionGate().TryStart(id, core.BackgroundWorkWorkerPreparation)
+	if refusal != nil {
+		return
+	}
+	goLogged("recover Windows create", func() {
+		defer attempt.Release()
+		var retry *createInputs
+		inputs.retryCreate = func(next createInputs) { retry = &next }
+		inputs.releasePreparation = attempt.Release
+		err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
+			control := NewLifecycleControl()
+			control.Cancelled = attempt.Cancellation()
+			return start(recoveryCtx, id, control, inputs, &operationID)
+		})
+		if retry != nil && !attempt.Cancelled() {
+			attempt.Release()
+			r.queueWindowsCreateRecovery(ctx, shutdown, id, operationID, *retry, start)
+			return
+		}
+		if err == nil || errors.Is(err, context.Canceled) || attempt.Cancelled() {
+			return
+		}
+		if errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+			r.failUnfinishedProvisioning(ctx, id, errorChainText(err))
+			return
+		}
+		if delayErr := store.DelayCreateRecovery(id, operationID, errorChainText(err), time.Now()); delayErr != nil {
+			slog.Warn("could not record create recovery backoff", "session_id", id, "error", delayErr)
+		}
+		slog.Warn("Windows create preparation failed; retry in 30s", "session_id", id, "error", err)
+	})
+}
+
+// The existing startup-cleanup tick also owns retrying unfinished creates.
+// Their durable intent survives a failed pre-admission host preparation.
+func (r *RuntimeState) resumeInterruptedCreates(ctx context.Context) {
+	goLogged("retry interrupted creates", func() { r.resumeInterruptedCreatesUsing(ctx, r.startCreateLifecycle) })
+}
+
+func (r *RuntimeState) resumeInterruptedCreatesUsing(ctx context.Context, start recoveredCreateStarter) {
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil {
+		slog.Warn("could not list interrupted creates", "error", err)
+		return
+	}
+	for _, intent := range intents {
+		record, err := store.ReadDurableSessionRecord(intent.SessionID)
+		if err != nil {
+			slog.Warn("could not read interrupted create", "session_id", intent.SessionID, "error", err)
+			continue
+		}
+		if record == nil || store.CreateIntentIsStale(record) || record.LastError == nil {
+			continue
+		}
+		if updated, err := time.Parse(time.RFC3339Nano, record.UpdatedAt); err == nil && time.Since(updated) < 30*time.Second {
+			continue
+		}
+		running := withOwner(r, func(owner *runtimeStateOwner) bool {
+			active := owner.lifecycle[intent.SessionID]
+			return active != nil && active.isRunning()
+		})
+		if running {
+			continue
+		}
+		if _, err := r.recoverCreatesUsing(ctx, ctx, []store.SessionCreateIntent{intent}, start); err != nil && ctx.Err() == nil {
+			slog.Warn("could not retry interrupted create", "session_id", intent.SessionID, "error", err)
+		}
+	}
+}
+
 func (r *RuntimeState) recoverCreatesUsing(ctx, shutdown context.Context, intents []store.SessionCreateIntent, start recoveredCreateStarter) (map[string]struct{}, error) {
 	owned := map[string]struct{}{}
 	for _, intent := range intents {
@@ -1328,14 +1408,7 @@ func (r *RuntimeState) recoverCreatesUsing(ctx, shutdown context.Context, intent
 		operationID := intent.OperationID
 		id := intent.SessionID
 		inputs.retryCreate = func(next createInputs) {
-			goLogged("retry Windows create preparation", func() {
-				err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
-					return start(recoveryCtx, id, NewLifecycleControl(), next, &operationID)
-				})
-				if err != nil && !errors.Is(err, context.Canceled) {
-					slog.Warn("could not retry Windows create preparation", "session_id", id, "error", err)
-				}
-			})
+			r.queueWindowsCreateRecovery(ctx, shutdown, id, operationID, next, start)
 		}
 		hosts, err := windowsCreateHosts(ctx, id)
 		if err != nil {
@@ -1344,14 +1417,7 @@ func (r *RuntimeState) recoverCreatesUsing(ctx, shutdown context.Context, intent
 		inputs.preparedWindowsHosts = &hosts
 		owned[id] = struct{}{}
 		if !hosts.empty() {
-			goLogged("recover Windows create", func() {
-				err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
-					return start(recoveryCtx, id, NewLifecycleControl(), inputs, &operationID)
-				})
-				if err != nil && !errors.Is(err, context.Canceled) {
-					slog.Warn("could not resume Windows create", "session_id", id, "error", err)
-				}
-			})
+			r.queueWindowsCreateRecovery(ctx, shutdown, id, operationID, inputs, start)
 			continue
 		}
 		if err := start(ctx, id, NewLifecycleControl(), inputs, &operationID); err != nil {
@@ -1402,6 +1468,7 @@ type createInputs struct {
 	preparedController    *controller.Controller
 	destinationRetry      int
 	retryCreate           func(createInputs)
+	releasePreparation    func()
 }
 
 // Tells a create that its phone was told the session exists.

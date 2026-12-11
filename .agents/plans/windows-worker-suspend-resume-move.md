@@ -16,7 +16,7 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
 - [x] (2026-12-11) Milestone 1: capture and real-worker live-sync tests ported and passed natively on Windows; SQLite and large-append tests passed.
 - [ ] Milestone 2: Go raw-record and owned-root cleanups use the read-only host-store runner; native Windows cleanup tests cover long paths, read-only and absent files, stop-before-remove, sharing retries and runner markers. Managed-harness Milestone 2 is on master; the live SSH destroy, mirror and delta checks remain pending. Suspend preflight remains guarded until Milestone 3.
-- [ ] Round-10 fixes: confirmed loss distinguishes a borrowed child's matching remote failure from other-host and database failures; retry and startup replay prepare the prospective Windows destination and detect a repointed template before reservation. Review pending.
+- [ ] Round-11 fixes: a failed startup create preparation remains retryable on the cleanup tick with backoff, and borrowed-worker cleanup continues past a matching lost placement to later environments. Review pending.
 - [ ] Milestone 3: suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
 
 
@@ -35,6 +35,9 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 
 ## Decision Log
+
+- Decision: interrupted create preparation failures leave the durable create intent for the existing startup-cleanup retry tick. A conditional store update records the failure and backoff without overwriting a changed lifecycle; the tick uses the existing per-session worker-preparation slot. Definitively unavailable pinned builds settle the existing startup failure. `store/database_session_create.go` owns the conditional intent update. Borrowed-worker teardown handles confirmed-loss failures one environment at a time and continues to reachable environments.
+  Date/Author: 2026-12-11, parent after round-10 review.
 
 - Decision: a confirmed lost placement permits best-effort destroy to report that placement's remote cleanup failure as a warning, including a missing pinned helper. Other placements, unconfirmed loss, cancellation and local database failures retain the session. Retry Launch and interrupted-create replay prepare the recorded retirement hosts and prospective owned Windows destination before admission. A changed destination is prepared again and the checked controller configuration is carried into provisioning; failure to prepare the destination stops the attempt before reservation. After retiring the old owned placement, `controller_provisioning.go` replaces its recorded Windows SSH connection with the selected destination and clears the old host's tool-cache placement; its other access settings still pass the existing comparison.
   Date/Author: 2026-12-11, user and parent after round-9 review.
@@ -219,6 +222,8 @@ Live tests use only the isolated instance and scratch directories under `%TEMP%`
 - On minastirith, an aged, unlinked store entry survives actual store collection after preparation and runs the owned-root cleanup. A daemon-level destroy regression drives collection between preparation and cleanup and confirms the session is removed.
 
 - Round-10 native tests passed for raw and owned-root cleanup, sharing failures, store preparation and lost-placement destroy. The create-recovery regressions exercise absent and old recorded targets, a configured independent child, and destination changes after preparation for both Retry Launch and startup replay; each failure after reservation removes the prepared destination's owned roots.
+
+- Round-11 tests exercise a preparation that fails then retries after its backoff, an unavailable pin that becomes a visible startup failure, and borrowed-worker cleanup where a lost placement is followed by a reachable placement, including failure on that second host.
 
 - Native Windows tests and daemon inventory tests exercise recorded SSH placements after a target template is repointed or removed, for Windows and POSIX. A missing startup pin leaves a Windows session in Error with restart guidance; a cancelled phone create stops a blocked worker upload.
 

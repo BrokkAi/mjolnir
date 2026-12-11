@@ -4215,29 +4215,35 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 			return DestroyOutcome{}, errors.New("session has no environment binding")
 		}
 		var environmentCleanup error
-		lostEnvironmentWorker := false
 		switch {
 		case !owns:
-			environmentCleanup = stopBorrower(ctx, sessionID, &c.Config, executor)
-			var remoteErr environmentWorkerRemoteError
-			if loss != nil && errors.As(environmentCleanup, &remoteErr) {
-				placement := &remoteErr.environment.Placement
-				owner := c.State.Sessions.GetShared(remoteErr.environment.OwnerSessionID)
-				lostEnvironmentWorker = owner != nil && loss.StillMatches(owner, &c.Config) &&
-					reflect.DeepEqual(placement.Target, loss.target) &&
-					optionalMachineIDEqual(placement.MachineID, loss.machineID) &&
-					placement.TargetTemplateID == loss.targetTemplateID &&
-					workerSharesPlacement(placement, &remoteErr.worker)
+			var onFailure func(environmentWorkerRemoteError) bool
+			if loss != nil {
+				onFailure = func(remoteErr environmentWorkerRemoteError) bool {
+					placement := &remoteErr.environment.Placement
+					owner := c.State.Sessions.GetShared(remoteErr.environment.OwnerSessionID)
+					matched := owner != nil && loss.StillMatches(owner, &c.Config) &&
+						reflect.DeepEqual(placement.Target, loss.target) &&
+						optionalMachineIDEqual(placement.MachineID, loss.machineID) &&
+						placement.TargetTemplateID == loss.targetTemplateID &&
+						workerSharesPlacement(placement, &remoteErr.worker)
+					if !matched {
+						return false
+					}
+					_, err := outcome.cleanup(remoteErr, &session, "session environment", cleanup, executor, true)
+					return err == nil
+				}
 			}
+			environmentCleanup = stopBorrowerWithLoss(ctx, sessionID, &c.Config, executor, onFailure)
 		case loss != nil:
 			_, _, environmentCleanup = retireInactiveEnvironments(ctx, &session, &c.Config, executor, branch, CheckoutDispositionRemove, loss)
 		default:
 			environmentCleanup = destroySessionEnvironments(ctx, &session, &c.Config, executor, branch)
 		}
-		if loss != nil && environmentCleanup != nil && !lostEnvironmentWorker {
+		if loss != nil && environmentCleanup != nil {
 			return DestroyOutcome{}, environmentCleanup
 		}
-		if _, err := outcome.cleanup(environmentCleanup, &session, "session environment", cleanup, executor, lostEnvironmentWorker); err != nil {
+		if _, err := outcome.cleanup(environmentCleanup, &session, "session environment", cleanup, executor, false); err != nil {
 			return DestroyOutcome{}, err
 		}
 		rawErr := c.removeRawLaunchRecord(&session, executor)
