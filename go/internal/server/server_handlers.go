@@ -385,9 +385,12 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 		for _, id := range parent.ReviewerSessionIDs {
 			reviewerSet[id] = struct{}{}
 		}
+		// Clients render the children the live feed carries; like scope=search,
+		// return only the ones it omits so no page is spent on duplicates.
+		feedScope := browserFeedScopeOf(snapshot)
 		for _, id := range parent.SubagentSessionIDs {
 			_, reviewer := reviewerSet[id]
-			if (kind == "reviewer" && !reviewer) || (kind == "subagent" && reviewer) {
+			if (kind == "reviewer" && !reviewer) || (kind == "subagent" && reviewer) || feedScope.includes(id) {
 				continue
 			}
 			if row, ok := snapshot.Sessions.Get(id); ok {

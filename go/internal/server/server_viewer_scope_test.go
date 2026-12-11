@@ -123,11 +123,16 @@ func TestDecisionClosureRemovesStoppedSession(t *testing.T) {
 func TestViewerSessionsFiltersAndChildren(t *testing.T) {
 	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
 		parent := feedRow(t, "parent", "running")
-		parent.SubagentSessionIDs = []string{"worker", "reviewer"}
+		parent.SubagentSessionIDs = []string{"live-worker", "worker", "reviewer"}
 		parent.ReviewerSessionIDs = []string{"reviewer"}
-		worker := feedRow(t, "worker", "running")
+		// A running child is in the live feed, so the children catalog omits it.
+		liveWorker := feedRow(t, "live-worker", "running")
+		liveWorker.SubagentParentID = &parent.ID
+		worker := feedRow(t, "worker", "parked")
+		worker.State = "parked"
 		worker.SubagentParentID = &parent.ID
-		reviewer := feedRow(t, "reviewer", "running")
+		reviewer := feedRow(t, "reviewer", "parked")
+		reviewer.State = "parked"
 		reviewer.SubagentParentID = &parent.ID
 		a := feedRow(t, "a", "suspended")
 		a.State = "suspended"
@@ -138,7 +143,7 @@ func TestViewerSessionsFiltersAndChildren(t *testing.T) {
 		b := a
 		b.ID = "b"
 		b.UpdatedAt = "2026-01-01"
-		s.Sessions = ViewerSessionsFromRows([]ViewerSession{parent, worker, reviewer, a, b})
+		s.Sessions = ViewerSessionsFromRows([]ViewerSession{parent, liveWorker, worker, reviewer, a, b})
 	}, nil)
 	cookie := loginCookie(t, app.handler)
 	for _, tc := range []struct {
@@ -365,7 +370,8 @@ func TestViewerSessionsCursorPagination(t *testing.T) {
 			rows = append(rows, row)
 		}
 		for _, id := range parent.SubagentSessionIDs {
-			row := feedRow(t, id, "running")
+			row := feedRow(t, id, "parked")
+			row.State = "parked"
 			row.SubagentParentID = &parent.ID
 			row.Title = id
 			rows = append(rows, row)

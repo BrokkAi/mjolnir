@@ -41,7 +41,7 @@ function installCommonRoutes(server, { transcripts = {}, extra } = {}) {
       ...(scope === 'search' ? [] : [row.lifecycle, row.state, row.activity, row.question_message, row.launch_error, row.storage_problem, ...(row.preview || [])])]
       .some(value => typeof value === 'string' && value.toLowerCase().includes(needle));
     let selected = rows.filter(row => {
-      if (scope === 'children') return (parent.subagent_session_ids || []).includes(row.id) &&
+      if (scope === 'children') return (parent.subagent_session_ids || []).includes(row.id) && excluded(row) &&
         (!kind || ((parent.reviewer_session_ids || []).includes(row.id) === (kind === 'reviewer')));
       if (q.get('workspace_id') && row.workspace_id !== q.get('workspace_id')) return false;
       if (scope === 'search') return excluded(row) && matches(row);
