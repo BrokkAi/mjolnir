@@ -69,11 +69,18 @@ func TestWindowsMuseWritesAuthenticationUnderStagedHome(t *testing.T) {
 		t.Skip("set MJ_TEST_MUSE_EXE to the pinned managed Windows Muse executable")
 	}
 	root := t.TempDir()
-	home := filepath.Join(root, "config", "muse")
+	if err := os.MkdirAll(filepath.Join(root, "component"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	configRoot := root + `\component\..\config`
+	home := configRoot + `\muse`
 	environment := map[string]string{}
 	core.HarnessKindMuseNative.ConfigureStagedHomeEnvironmentForTarget(home, core.SshHostOsWindows, environment)
-	if got := environment["XDG_CONFIG_HOME"]; got != filepath.Dir(home) {
-		t.Fatalf("config root %q, want %q", got, filepath.Dir(home))
+	if got := environment["XDG_CONFIG_HOME"]; got != configRoot {
+		t.Fatalf("config root %q, want %q", got, configRoot)
+	}
+	if got := environment["XDG_DATA_HOME"]; got != home+`\.data` {
+		t.Fatalf("data root %q, want %q", got, home+`\.data`)
 	}
 	command := exec.Command(muse, "auth", "set", "--api-key-stdin")
 	command.Env = os.Environ()

@@ -14,6 +14,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M2 round 6: target parent and join preserve textual dot components; shared memory-path tests, POSIX symlink resolution and native Windows Muse home coverage pass.
+
 - [x] (2026-12-11) M2 round 5: Claude instruction exclusion uses the worker's home resolver over the merged launch environment, including Windows USERPROFILE precedence.
 
 - [x] (2026-12-11) M2 round 4: merged native credential launchers and current master, including the worker store move and shared Node shebang parser. Windows managed bridges pass interpreter flags through the shared parser; native installer and credential tests pass.
@@ -77,6 +79,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: keep target paths textual through the shared SSH parent and join helpers so symlinks are resolved before `..` by the target filesystem. POSIX target text also keeps backslashes as filename characters on a Windows controller. Both Muse XDG roots derive from the same staged home. Parent, M2 round 5 review, 2026-12-11; the tools track's memory paths share these helpers.
 
 - Decision: merge the native Windows credential launchers into M2, retaining inherited-variable exclusion and the local managed-cache fixture; defer cold-cache recovery preparation to M4 (#2015). Use master's single `ReadNodeEntrypoint` parser for Windows bridge interpreter flags (#1985). Repository owner via M2 review check-in, 2026-12-11.
 

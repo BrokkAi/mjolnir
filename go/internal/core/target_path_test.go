@@ -3,6 +3,8 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 )
@@ -92,6 +94,9 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 	}
 	if got := TextForSSH(SshHostOsPosix, "a/b"); got != "a/b" {
 		t.Errorf("text = %q", got)
+	}
+	if got := TextForSSH(SshHostOsPosix, `a\b`); got != `a\b` {
+		t.Errorf("POSIX target backslash: %q", got)
 	}
 }
 
@@ -247,9 +252,75 @@ func TestParentForSSHUsesTargetSeparators(t *testing.T) {
 		{SshHostOsWindows, `C:\muse`, `C:\`},
 		{SshHostOsWindows, `C:/profile/muse`, `C:\profile`},
 		{SshHostOsPosix, `/profile\\name/muse`, `/profile\\name`},
+		{SshHostOsPosix, `/work/link/../muse/`, `/work/link/..`},
+		{SshHostOsPosix, `/work/./muse`, `/work/.`},
+		{SshHostOsPosix, `/`, `/`},
+		{SshHostOsWindows, `C:\work\link\..\muse\`, `C:\work\link\..`},
+		{SshHostOsWindows, `C:\work\.\muse`, `C:\work\.`},
+		{SshHostOsWindows, `C:\`, `C:\`},
+		{SshHostOsWindows, `\\server\share\`, `\\server\share\`},
+		{SshHostOsWindows, `\\?\C:\`, `\\?\C:\`},
+		{SshHostOsWindows, `\\?\Volume{abc}\muse`, `\\?\Volume{abc}\`},
+		{SshHostOsWindows, `\\?\UNC\server\share\folder\muse`, `\\?\UNC\server\share\folder`},
 	} {
 		if got := ParentForSSH(tc.os, tc.path); got != tc.want {
 			t.Errorf("ParentForSSH(%s, %q) = %q, want %q", tc.os, tc.path, got, tc.want)
 		}
+	}
+}
+
+func TestJoinAndStripForSSHPreserveComponents(t *testing.T) {
+	for _, tc := range []struct {
+		os                             SshHostOs
+		base, relative, joined, suffix string
+	}{
+		{SshHostOsPosix, `/work/link/..`, `./muse/.data`, `/work/link/.././muse/.data`, `./muse/.data`},
+		{SshHostOsWindows, `C:\work\link\..`, `.\muse\.data`, `C:\work\link\..\.\muse\.data`, `./muse/.data`},
+	} {
+		if got := JoinForSSH(tc.os, tc.base, tc.relative); got != tc.joined {
+			t.Errorf("JoinForSSH(%q, %q) = %q, want %q", tc.base, tc.relative, got, tc.joined)
+		}
+		if got, ok := StripPrefixForSSH(tc.os, tc.joined, tc.base); !ok || got != tc.suffix {
+			t.Errorf("StripPrefixForSSH(%q, %q) = %q, %v", tc.joined, tc.base, got, ok)
+		}
+	}
+}
+
+func TestNestedHomeForSSHPreservesTextualParents(t *testing.T) {
+	for _, tc := range []struct {
+		os                 SshHostOs
+		home, config, data string
+	}{
+		{SshHostOsPosix, `/work/link/../muse`, `/work/link/..`, `/work/link/../muse/.data`},
+		{SshHostOsWindows, `C:\work\link\..\muse`, `C:\work\link\..`, `C:\work\link\..\muse\.data`},
+	} {
+		environment := map[string]string{}
+		HarnessKindMuseNative.ConfigureHomeEnvironmentForTarget(tc.home, tc.os, environment)
+		if environment["XDG_CONFIG_HOME"] != tc.config || environment["XDG_DATA_HOME"] != tc.data {
+			t.Errorf("%s home %q: config=%q data=%q", tc.os, tc.home, environment["XDG_CONFIG_HOME"], environment["XDG_DATA_HOME"])
+		}
+	}
+}
+
+func TestNestedHomeForSSHFollowsSymlinkBeforeParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixture exercises POSIX symlink resolution")
+	}
+	root := t.TempDir()
+	work, child := filepath.Join(root, "work"), filepath.Join(root, "data", "child")
+	for _, dir := range []string{work, child} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(child, filepath.Join(work, "link")); err != nil {
+		t.Fatal(err)
+	}
+	home := work + "/link/../muse"
+	environment := map[string]string{}
+	HarnessKindMuseNative.ConfigureHomeEnvironmentForTarget(home, SshHostOsPosix, environment)
+	resolved, err := filepath.EvalSymlinks(environment["XDG_CONFIG_HOME"])
+	if err != nil || resolved != filepath.Join(root, "data") {
+		t.Fatalf("config parent %q resolved to %q: %v", environment["XDG_CONFIG_HOME"], resolved, err)
 	}
 }
