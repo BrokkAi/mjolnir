@@ -59,7 +59,7 @@ func (r RuntimeKind) Name() string {
 	panic(fmt.Sprintf("unknown runtime kind %d", int(r)))
 }
 
-func (r RuntimeKind) Label() string {
+func (r RuntimeKind) Label() string { //l10n:ignore a container runtime's name, the same in every language
 	switch r {
 	case RuntimeKindBare:
 		return "Bare"

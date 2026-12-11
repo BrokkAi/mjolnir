@@ -520,7 +520,7 @@ const (
 )
 
 // String is the Rust variant name, as `{:?}` prints it.
-func (s GithubSpelling) String() string {
+func (s GithubSpelling) String() string { //l10n:ignore debug form for logs and test failures
 	switch s {
 	case GithubSpellingShorthand:
 		return "Shorthand"
@@ -549,7 +549,7 @@ const (
 )
 
 // String is the Rust variant name, as `{:?}` prints it.
-func (h GithubHost) String() string {
+func (h GithubHost) String() string { //l10n:ignore debug form for logs and test failures
 	switch h {
 	case GithubHostGithubCom:
 		return "GithubCom"

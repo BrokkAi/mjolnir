@@ -1033,7 +1033,7 @@ type JevConfig struct {
 func DefaultJevConfig() JevConfig { return JevConfig{Enabled: true} }
 
 // String is Rust's Debug for JevConfig, which never shows the key.
-func (j JevConfig) String() string {
+func (j JevConfig) String() string { //l10n:ignore debug form for logs and test failures
 	return fmt.Sprintf("JevConfig { enabled: %t, fastino_key_set: %t }", j.Enabled, j.FastinoKey != nil)
 }
 

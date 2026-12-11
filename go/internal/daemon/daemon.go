@@ -616,7 +616,7 @@ func daemonCloseRoute(session *core.SessionRecord, ownsEnvironment bool) closeRo
 }
 
 // String names the route the way a close preview reports it.
-func (r closeRoute) String() string {
+func (r closeRoute) String() string { //l10n:ignore debug form for logs and test failures
 	switch r {
 	case closeRouteBorrower:
 		return "borrowed"

@@ -611,7 +611,7 @@ type readerHome struct {
 	dataVersion int64
 }
 
-func (r *reader) String() string {
+func (r *reader) String() string { //l10n:ignore debug form for logs and test failures
 	if r.home == nil {
 		return "Reader { home: None, .. }"
 	}

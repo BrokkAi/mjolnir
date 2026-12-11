@@ -679,7 +679,7 @@ func terminalWaitError(err error) error {
 		if failure.Status == http.StatusServiceUnavailable {
 			return fmt.Errorf("%w: %w", DaemonTransportLost{}, err)
 		}
-		return DaemonRefusal{Message: failure.Message}
+		return refusalOf(failure)
 	}
 	if IsTransportError(err) {
 		return fmt.Errorf("%w: %w", DaemonTransportLost{}, err)

@@ -595,7 +595,7 @@ const (
 )
 
 // String is the variant's name, as Rust's derived Debug writes it.
-func (k SessionActivityKind) String() string {
+func (k SessionActivityKind) String() string { //l10n:ignore debug form for logs and test failures
 	switch k {
 	case SessionActivityKindExpecting:
 		return "Expecting"
