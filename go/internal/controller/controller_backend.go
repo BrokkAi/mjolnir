@@ -612,7 +612,7 @@ func waitForSSHReady(executor core.CommandExecutor, probe *core.CommandSpec, tim
 	started := now()
 	for {
 		if executor.CancellationRequested() {
-			return errors.New("cancelled while waiting for SSH on the new instance")
+			return core.OperationCancelled("cancelled while waiting for SSH on the new instance")
 		}
 		var failure string
 		output, err := executor.Execute(probe)

@@ -498,15 +498,18 @@ func TestSettingsReviewAutoconfigureReturnsPresetDraftWithoutSaving(t *testing.T
 	}
 }
 
-func TestSettingsGuardianPageInjectsDetectedGpus(t *testing.T) {
-	if !inIsolatedStore(t, "TestSettingsGuardianPageInjectsDetectedGpus") {
+func TestSettingsGuardianPageClearsGpuDevice(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsGuardianPageClearsGpuDevice") {
 		return
 	}
 	server := newTestServer(t, anySnapshot())
-	server.options.SetSubagentBackend(&viewerTestBackend{guardianGPUs: []core.GuardianGpuDevice{{Index: 2, Name: "Test GPU"}}})
+	server.options.SetSubagentBackend(&viewerTestBackend{})
 	app := serve(server.options)
 	cookie := loginCookie(t, app)
-	_, draft := client.DraftOpen(&core.Config{})
+	configuration := &core.Config{}
+	index := uint32(7)
+	configuration.Guardian.GpuDevice = &index
+	_, draft := client.DraftOpen(configuration)
 	page := mustMarshal(t, jsonvalue.Object{
 		{Key: "path", Value: []any{"guardian"}},
 		{Key: "draft", Value: draft},
@@ -532,15 +535,26 @@ func TestSettingsGuardianPageInjectsDetectedGpus(t *testing.T) {
 	if valueMember(gpu, "control") != "choice" {
 		t.Fatalf("control = %v, want choice", valueMember(gpu, "control"))
 	}
-	found := false
 	choices, _ := valueMember(gpu, "choices").([]any)
+	labels := map[string]bool{}
 	for _, choice := range choices {
-		if valueMember(choice, "label") == "GPU 2: Test GPU" {
-			found = true
+		if label, ok := valueMember(choice, "label").(string); ok {
+			labels[label] = true
 		}
 	}
-	if !found {
-		t.Fatalf("no choice offers the detected GPU: %s", body)
+	if len(choices) != 2 || !labels["Automatic"] || !labels["GPU 7 (configured)"] {
+		t.Fatalf("unexpected choices: %s", body)
+	}
+	edit := mustMarshal(t, jsonvalue.Object{
+		{Key: "draft", Value: draft}, {Key: "page", Value: []any{"guardian"}},
+		{Key: "edit", Value: mustParse(t, `{"kind":"set","path":["guardian","gpu_device"],"choice":null}`)},
+	})
+	status, body = settingsRequest(app, cookie, "/api/v1/settings/edit", &edit)
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	if got := valueMember(valueMember(valueMember(mustParse(t, body), "draft"), "guardian"), "gpu_device"); got != nil {
+		t.Fatalf("gpu_device = %v", got)
 	}
 }
 

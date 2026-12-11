@@ -300,7 +300,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 			}
 			if operation.QuotaStopReason != nil && !operation.QueueAdmissionFinished {
 				if executor.CancellationRequested() {
-					return errors.New("move cancelled during queue admission; destination retained")
+					return core.OperationCancelled("move cancelled during queue admission; destination retained")
 				}
 				commandID, command, err := quotaMoveContinuationCommand(operation)
 				if err != nil {
@@ -327,7 +327,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 					continue
 				}
 				if executor.CancellationRequested() {
-					return errors.New("move cancelled during queue admission; destination retained")
+					return core.OperationCancelled("move cancelled during queue admission; destination retained")
 				}
 				var command core.RelayCommand
 				switch queued.Kind.Kind {
@@ -358,7 +358,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 	if captured != nil {
 		for _, mail := range deferredMailCommandsFromMailbox(captured.mailbox) {
 			if executor.CancellationRequested() {
-				return errors.New("move cancelled during queue admission; destination retained")
+				return core.OperationCancelled("move cancelled during queue admission; destination retained")
 			}
 			if _, err := relay.SubmitAccepted(ctx, mail.V0, mail.V1); err != nil {
 				return err

@@ -693,51 +693,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					runtime.Gosched()
 					continue
 				}
-				startedSessionID := startedAction.sessionID
-				// Registration turned review off for a session it cannot
-				// review; tell whoever asked for it.
-				var startedNotices []string
-				if startedAction.reviewNotice != nil {
-					startedNotices = append(startedNotices, *startedAction.reviewNotice)
-				}
-				if startedAction.capacityWarning != nil {
-					startedNotices = append(startedNotices, *startedAction.capacityWarning)
-				}
-				var startedNotice *string
-				if len(startedNotices) != 0 {
-					joined := strings.Join(startedNotices, "\n")
-					startedNotice = &joined
-				}
-				var publication error
-				if _, known := actionCancellations[startedAction.actionID]; !known {
-					publication = errors.New("phone action completed before its provisional session was published")
-				} else {
-					publication = trackStartedPhoneSession(activeActions, actionSessions, startedAction.actionID, startedSessionID)
-				}
-				if publication == nil {
-					requestDaemonControllerReload(daemonRuntime, "new session publication")
-				}
-				if publication != nil {
-					if actionControl, found := actionCancellations[startedAction.actionID]; found {
-						actionControl.requestCancel("phone action publication failed")
-					}
-				}
-				// The phone asked for a session, and now there is one to
-				// point at: that is what its request was waiting for.
-				var outcome server.ActionOutcome
-				if publication == nil {
-					outcome = server.ActionOutcomeAccepted{ID: &startedSessionID, Notice: startedNotice}
-				} else {
-					// Publication fails only for reasons this loop
-					// words itself -- a race for the new session, or
-					// an action that ended first -- so the text is
-					// already safe and specific enough to send.
-					outcome = server.ActionOutcomeRefused{Refusal: core.RefusalPrecondition(publication.Error())}
-				}
-				actionReplies.resolve(startedAction.actionID, outcome)
-				if !startedAction.published.Send(async.Result[struct{}]{Err: publication}) {
-					slog.Debug("phone new-session publication reply dropped after client disconnect", "action_id", startedAction.actionID)
-				}
+				publishPhoneActionStart(startedAction, activeActions, actionSessions, actionCancellations, &actionReplies, daemonRuntime)
 			case <-actionDone.Ready():
 				completed, received, closed := actionDone.TryRecv()
 				if !received {
@@ -910,8 +866,56 @@ type phoneActionSpawn struct {
 	done                 *async.Unbounded[phoneActionDone]
 }
 
-// spawnPhoneAction runs one admitted phone action on a task of its own, as
-// Rust's `mj_core::runtime::spawn` does: the control loop never waits for it.
+// publishPhoneActionStart handles the publication event on the phone control loop.
+func publishPhoneActionStart(startedAction phoneActionStarted, activeActions map[string]struct{}, actionSessions map[uint64]string, actionCancellations map[uint64]phoneActionControl, actionReplies *pendingActionReplies, daemonRuntime *RuntimeState) {
+	startedSessionID := startedAction.sessionID
+	// Registration turned review off for a session it cannot
+	// review; tell whoever asked for it.
+	var startedNotices []string
+	if startedAction.reviewNotice != nil {
+		startedNotices = append(startedNotices, *startedAction.reviewNotice)
+	}
+	if startedAction.capacityWarning != nil {
+		startedNotices = append(startedNotices, *startedAction.capacityWarning)
+	}
+	var startedNotice *string
+	if len(startedNotices) != 0 {
+		joined := strings.Join(startedNotices, "\n")
+		startedNotice = &joined
+	}
+	var publication error
+	if _, known := actionCancellations[startedAction.actionID]; !known {
+		publication = errors.New("phone action completed before its provisional session was published")
+	} else {
+		publication = trackStartedPhoneSession(activeActions, actionSessions, startedAction.actionID, startedSessionID)
+	}
+	if publication == nil {
+		requestDaemonControllerReload(daemonRuntime, "new session publication")
+	}
+	if publication != nil {
+		if actionControl, found := actionCancellations[startedAction.actionID]; found {
+			actionControl.requestCancelForFailure(publication.Error())
+		}
+	}
+	// The phone asked for a session, and now there is one to
+	// point at: that is what its request was waiting for.
+	var outcome server.ActionOutcome
+	if publication == nil {
+		outcome = server.ActionOutcomeAccepted{ID: &startedSessionID, Notice: startedNotice}
+	} else {
+		// Publication fails only for reasons this loop
+		// words itself -- a race for the new session, or
+		// an action that ended first -- so the text is
+		// already safe and specific enough to send.
+		outcome = server.ActionOutcomeRefused{Refusal: core.RefusalPrecondition(publication.Error())}
+	}
+	actionReplies.resolve(startedAction.actionID, outcome)
+	if !startedAction.published.Send(async.Result[struct{}]{Err: publication}) {
+		slog.Debug("phone new-session publication reply dropped after client disconnect", "action_id", startedAction.actionID)
+	}
+}
+
+// spawnPhoneAction runs an admitted phone action without blocking the control loop.
 func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 	// The action outlives the control loop's turn, and a daemon shutdown
 	// stops it through its control, not through this context.

@@ -2532,6 +2532,11 @@ func targetsSeconds(duration time.Duration) string {
 // ErrOperationCancelled identifies an operation stopped by cancellation.
 var ErrOperationCancelled = errors.New("operation cancelled")
 
+// OperationCancelled retains an existing cancellation message and its identity.
+func OperationCancelled(message string) error {
+	return &cancelledOperationError{message: message}
+}
+
 type cancelledOperationError struct {
 	message string
 	cause   error

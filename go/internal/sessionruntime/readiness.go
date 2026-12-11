@@ -947,7 +947,7 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 	}
 	for {
 		if executor.CancellationRequested() {
-			return none, errors.New("operation cancelled while connecting to the worker relay")
+			return none, core.OperationCancelled("operation cancelled while connecting to the worker relay")
 		}
 		// A connection that finished is used before any probe is read.
 		for {
