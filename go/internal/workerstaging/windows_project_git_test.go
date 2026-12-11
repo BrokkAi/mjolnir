@@ -131,7 +131,12 @@ func TestProjectPreparationDoesNotConsumeValidationDeadline(t *testing.T) {
 	}}
 	executor := &projectDeadlineExecutor{workerTestExecutor: fake, deadline: core.NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(500 * time.Millisecond)}
 	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}}
+	attempts := 0
 	value, err := WithPreparedProject(executor, template, func() (string, error) {
+		attempts++
+		if attempts == 1 {
+			return "", ErrWindowsProjectHelperNotPublished
+		}
 		if executor.CancellationRequested() {
 			return "", errors.New("validation deadline consumed by preparation")
 		}
@@ -139,5 +144,51 @@ func TestProjectPreparationDoesNotConsumeValidationDeadline(t *testing.T) {
 	})
 	if err != nil || value != "validated" || downloads.Load() != 1 || published != 1 {
 		t.Fatalf("value=%q err=%v downloads=%d published=%d", value, err, downloads.Load(), published)
+	}
+}
+
+func TestProjectInspectionDoesNotPrepareWhenStartupPinUnavailable(t *testing.T) {
+	testProjectInspectionFailure(t, true)
+}
+
+func TestProjectInspectionDoesNotPrepareOnTransportFailure(t *testing.T) {
+	testProjectInspectionFailure(t, false)
+}
+
+func testProjectInspectionFailure(t *testing.T, missingPin bool) {
+	const isolated = "MJ_TEST_PROJECT_INSPECTION_FAILURE"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	entries := map[WorkerBinarySourceKey]WorkerBinarySourceResult{}
+	if !missingPin {
+		entries[WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}] = WorkerBinarySourceResult{Availability: WorkerBinaryAvailabilityRemote{SHA256: strings.Repeat("a", 64)}}
+	}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: entries})
+	commands := 0
+	host := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		commands++
+		if command.Purpose == "detect target platform" {
+			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		}
+		if !missingPin && strings.Contains(command.Args[len(command.Args)-1], `"windows-git"`) {
+			return core.CommandOutput{Status: 255, Stderr: []byte("connection lost")}, nil
+		}
+		t.Fatalf("unexpected preparation: %+v", command)
+		return core.CommandOutput{}, nil
+	}}
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}}
+	ssh := core.SshTargetFromSshConnection(&template.SSH)
+	_, err := WithPreparedProject(host, template, func() (struct{}, error) { return struct{}{}, NewProjectGit(host, &ssh).Validate(`C:\checkout`) })
+	want := 2
+	if missingPin {
+		want = 1
+	}
+	if err == nil || errors.Is(err, ErrWindowsProjectHelperNotPublished) || commands != want {
+		t.Fatalf("missingPin=%t err=%v commands=%d", missingPin, err, commands)
+	}
+	if missingPin && !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		t.Fatalf("pin failure was not preserved: %v", err)
 	}
 }

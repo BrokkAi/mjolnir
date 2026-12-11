@@ -9,6 +9,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+// ErrWindowsProjectHelperNotPublished is a confirmed absent host helper; it
+// excludes an unavailable local pin and SSH transport failures.
+var ErrWindowsProjectHelperNotPublished = errors.New("Windows project helper is not published")
+
 func windowsProjectLocator(ssh *core.SshTarget) *core.TargetsTargetLocator {
 	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
 }
@@ -53,7 +57,11 @@ func (p *ProjectGit) run(executor core.CommandExecutor, request core.WindowsGitR
 	}
 	copy := *p.runner
 	copy.executor = executor
-	return copy.run([]string{"windows-git", "--request", encoded}, false, true)
+	output, err := copy.run([]string{"windows-git", "--request", encoded}, false, true)
+	if errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		return output, fmt.Errorf("%w: %w", ErrWindowsProjectHelperNotPublished, err)
+	}
+	return output, err
 }
 
 // Validate performs project validation using the same runner as Git discovery.
@@ -94,20 +102,19 @@ func PrepareProjectTemplate(executor core.CommandExecutor, template core.TargetT
 	return PrepareProjectHost(executor, windowsProjectLocator(&ssh))
 }
 
-// WithPreparedProject prepares outside the caller's validation deadline and
-// retries once if collection removes the helper before the read begins.
+// WithPreparedProject validates read-only first. Only a confirmed absent host
+// helper triggers preparation outside the validation deadline and one retry.
 func WithPreparedProject[T any](executor core.CommandExecutor, template core.TargetTemplate, validate func() (T, error)) (T, error) {
-	for attempt := 0; ; attempt++ {
-		untimed := core.NewWithoutDeadline(executor)
-		err := PrepareProjectTemplate(untimed, template)
-		untimed.End()
-		if err != nil {
-			var zero T
-			return zero, err
-		}
-		result, err := validate()
-		if attempt != 0 || !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
-			return result, err
-		}
+	result, err := validate()
+	if !errors.Is(err, ErrWindowsProjectHelperNotPublished) {
+		return result, err
 	}
+	untimed := core.NewWithoutDeadline(executor)
+	err = PrepareProjectTemplate(untimed, template)
+	untimed.End()
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return validate()
 }

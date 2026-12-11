@@ -1046,3 +1046,50 @@ func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
 		return err == nil && record != nil && record.State == core.SessionStateError && record.LastError != nil && strings.Contains(*record.LastError, want)
 	})
 }
+
+func TestFreshWindowsCreateRejectsMalformedProjectBeforeHostContact(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n: > \"$MJ_TEST_INVALID_PROJECT_CONTACT\"\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "contact")
+	t.Setenv("MJ_TEST_INVALID_PROJECT_CONTACT", marker)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("invalid project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	if !state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context())) {
+		t.Fatal("catalog already set")
+	}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	path := "relative/project"
+	request := client.CreateSessionRequest{WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(path), ProjectDirectory: &path, TargetTemplateID: "winbox", Subagents: &policy, AdditionalMounts: []core.AdditionalMount{}, Title: "invalid"}
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+	defer publisher.Drop()
+	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication)
+	if err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Fatalf("invalid project: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("target contacted: %v", err)
+	}
+}

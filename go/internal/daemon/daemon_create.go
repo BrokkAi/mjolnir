@@ -793,6 +793,12 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			return client.RegisteredSession{}, nil, nil, err
 		}
 	}
+	// Reject invalid input before destination preparation contacts the host.
+	if request.ProjectDirectory != nil {
+		if err := core.ValidateAbsoluteInput(*request.ProjectDirectory); err != nil {
+			return client.RegisteredSession{}, nil, nil, err
+		}
+	}
 	// A Windows destination is published before admission and its checked
 	// configuration is carried through registration and provisioning.
 	unpreparedWindows := errors.New("Windows destination requires preparation")
@@ -939,7 +945,7 @@ prepareDestination:
 			config = retryConfig
 			goto prepareDestination
 		}
-		if errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) && missingProjectHelperRetries == 0 {
+		if errors.Is(err, workerstaging.ErrWindowsProjectHelperNotPublished) && missingProjectHelperRetries == 0 {
 			missingProjectHelperRetries++
 			goto prepareDestination
 		}

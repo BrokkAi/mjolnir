@@ -19,14 +19,18 @@ type projectPreflightHost struct {
 	t            *testing.T
 	present      bool
 	publications int
+	commands     int
+	ensures      int
 }
 
 func (h *projectPreflightHost) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	h.commands++
 	line := command.Args[len(command.Args)-1]
 	switch {
 	case command.Purpose == "detect target platform":
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 	case command.Purpose == "verify shared Mjolnir worker":
+		h.ensures++
 		if !h.present {
 			return core.CommandOutput{Status: 1}, nil
 		}
@@ -37,7 +41,7 @@ func (h *projectPreflightHost) Execute(command *core.CommandSpec) (core.CommandO
 		return core.CommandOutput{}, nil
 	case strings.Contains(line, `"windows-git"`):
 		if !h.present {
-			h.t.Fatal("Git ran before helper publication")
+			return core.CommandOutput{Status: 1, Stderr: []byte("not found")}, nil
 		}
 		fields := strings.Fields(line)
 		request, err := core.DecodeWindowsGitRequest(strings.Trim(fields[len(fields)-1], `"`))
@@ -96,10 +100,21 @@ func TestWindowsProjectPreflightAndDiscoveryPrepareMissingHelper(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Targets["win"] = template
 	host := &projectPreflightHost{t: t}
+	invalid := "relative/path"
+	if _, err := runNewPreflightWithExecutor(config, "", "win", &invalid, host); err == nil || host.commands != 0 {
+		t.Fatalf("invalid preflight: %v, commands=%d", err, host.commands)
+	}
+	if _, _, err := mjimport.AcceptDirectory(template, invalid, host); err == nil || host.commands != 0 {
+		t.Fatalf("invalid discovery: %v, commands=%d", err, host.commands)
+	}
 	directory := `C:\checkout`
 	result, err := runNewPreflightWithExecutor(config, "", "win", &directory, host)
 	if err != nil || result.ProjectDirectory == nil || *result.ProjectDirectory != directory || host.publications != 1 {
 		t.Fatalf("preflight=%+v err=%v publications=%d", result, err, host.publications)
+	}
+	ensures := host.ensures
+	if _, err := runNewPreflightWithExecutor(config, "", "win", &directory, host); err != nil || host.ensures != ensures {
+		t.Fatalf("warm preflight: %v, ensures=%d, want=%d", err, host.ensures, ensures)
 	}
 	host.present = false
 	id, _, err := mjimport.AcceptDirectory(template, directory, host)

@@ -29,10 +29,14 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 ## Decision Log
 
+- Decision: inspect the project read-only first, then prepare the pinned helper outside the validation deadline only on a confirmed unpublished helper, and retry once. A missing startup pin or transport failure is not a publication miss. Fresh create retains pre-admission preparation for rollback, after the existing pure input check.
+  Rationale: owner selected `inspect_first_then_land` after the round 3 check-in; a warm preflight must not take the store lock.
+  Date/Author: 2026-12-11, owner and parent.
+
 - Windows Move is currently refused; when it is enabled, destination validation must prepare the pinned helper outside admission before using the read-only Git runner.
   Date/Author: 2026-12-11, parent.
 
-- Decision: all project preflight and catalog discovery use the same prepare-then-validate wrapper, which pauses the validation deadline during helper preparation; fresh create reuses its existing pre-admission helper preparation and retries the entire admission once after a confirmed missing helper. Local Windows project handling remains direct and unchanged. Git execution and validation select Windows in shared target/staging code, not at each caller.
+- Decision: project preflight and catalog discovery share the same inspect-then-prepare wrapper, which pauses the validation deadline only during required helper preparation; fresh create reuses its existing pre-admission helper preparation and retries the entire admission once after a confirmed missing helper. Local Windows project handling remains direct and unchanged. Git execution and validation select Windows in shared target/staging code, not at each caller.
   Date/Author: 2026-12-11, parent and implementer.
 
 - Use `cmd /d /u /c "set USERPROFILE"` and parse the exact variable name, case-insensitively. It does not interpolate the value into a command line. Windows architecture parsing is shared by both platform-probe callers.
