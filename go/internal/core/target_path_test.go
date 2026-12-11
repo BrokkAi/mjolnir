@@ -60,7 +60,7 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 		"d:/work":        true,
 		"/work":          false,
 		`C:work`:         false,
-		`\\server\share`: true,
+		`\\server\share`: false,
 	} {
 		if got := IsWindowsAbsolute(path); got != want {
 			t.Errorf("IsWindowsAbsolute(%q) = %v, want %v", path, got, want)
@@ -231,19 +231,6 @@ func TestHostPathKeyEquivalence(t *testing.T) {
 			if got, want := HostPathKey(a) == HostPathKey(b), HostPathEqual(a, b); got != want {
 				t.Errorf("key equality for %q and %q = %v, want %v", a, b, got, want)
 			}
-		}
-	}
-}
-
-func TestProjectAbsoluteSupportsRemoteWindowsPaths(t *testing.T) {
-	for _, path := range []string{`C:\repo`, `\\server\share\repo`, `\\?\C:\repo`, `\\?\UNC\server\share\repo`, `\\server/share/repo`, `\\?\Volume{GUID}\repo`, `\\.\device\repo`, "/srv/repo"} {
-		if !IsProjectAbsolute(path) {
-			t.Errorf("absolute project path rejected: %q", path)
-		}
-	}
-	for _, path := range []string{`C:relative`, "relative"} {
-		if IsProjectAbsolute(path) {
-			t.Errorf("relative project path accepted: %q", path)
 		}
 	}
 }

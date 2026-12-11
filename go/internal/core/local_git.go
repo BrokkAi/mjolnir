@@ -395,8 +395,9 @@ func ResolveGitPath(directory string, output string) (string, error) {
 	if value == "" || strings.HasPrefix(value, "--") || len(lines) > 1 {
 		return "", fmt.Errorf("Git returned an invalid path: %s", debugString(output))
 	}
-	// A Windows target's Git may print a drive, UNC or device path. Keep
-	// the target's absolute path rather than joining it on this host.
+	// A Windows target's Git prints a drive path (`C:/repo/.git`); this
+	// controller's path rules would read it as a relative name, so keep Git's
+	// text.
 	if IsWindowsAbsolute(value) {
 		return value, nil
 	}
