@@ -567,6 +567,33 @@ describe('session store: snapshot and stream frames', () => {
     }
   });
 
+  it('lets a newer lookup replace a queued retry, so its raced 404 reads nothing more', async () => {
+    vi.useFakeTimers();
+    try {
+      sessions().applySnapshot(snapshot([], { sequence: 1 }));
+      const release = retainSessionDetail('s1');
+      const answers: Array<(response: Response) => void> = [];
+      mockFetch({ '/api/v1/sessions/s1/row': () => new Promise<Response>(resolve => { answers.push(resolve); }) });
+      const first = sessions().ensureSessionDetail('s1');
+      await vi.advanceTimersByTimeAsync(0);
+      sessions().applyFrame(delta(1, 2, { detail_changed: ['s1'] }));
+      answers[0](jsonResponse({ error: 'busy' }, { status: 500 }));
+      await expect(first).rejects.toThrow('busy');
+      expect(sessions().details.s1?.retry).toBeDefined();
+      const retry = sessions().ensureSessionDetail('s1', { force: true });
+      await vi.advanceTimersByTimeAsync(0);
+      sessions().applyFrame(delta(2, 3, { detail_changed: ['s1'] }));
+      answers[1](jsonResponse({ error: 'gone' }, { status: 404 }));
+      await expect(retry).rejects.toThrow('gone');
+      await vi.advanceTimersByTimeAsync(DETAIL_RETRY_BACKOFF_MS);
+      expect(answers).toHaveLength(2);
+      expect(sessions().missingSessions.s1).toBeUndefined();
+      release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('cancels a pending detail retry on sign-out', async () => {
     vi.useFakeTimers();
     try {

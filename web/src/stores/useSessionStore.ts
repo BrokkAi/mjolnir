@@ -682,7 +682,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     let reject!: (error: unknown) => void;
     const fetching = new AbortController();
     const token = { promise: new Promise<void>((ok, fail) => { resolve = ok; reject = fail; }), abort: () => fetching.abort() };
-    set(state => ({ details: { ...state.details, [id]: { ...state.details[id], epoch, request: token, error: undefined } } }));
+    // This read replaces any queued retry: its own outcome decides whether to read again.
+    set(state => {
+      const details = { ...state.details };
+      putDetail(details, id, { ...state.details[id], epoch, request: token, error: undefined, retry: undefined }, Boolean(state.sessionsById[id]));
+      return { details };
+    });
     const authoritative = () => generation === bootGeneration && get().details[id]?.request === token;
     void (async () => {
       try {
