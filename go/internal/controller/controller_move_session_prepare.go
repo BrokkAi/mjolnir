@@ -251,7 +251,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		selection.AdditionalMounts = &mounts
 	}
 	if destinationNotice != nil {
-		executor.NotifyNotice(*destinationNotice)
+		executor.NotifyNotice(destinationNotice.English())
 	}
 	// The environment decision and the destination size are one decision,
 	// so one function makes both and the sealed selection is what it

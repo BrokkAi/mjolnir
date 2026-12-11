@@ -813,7 +813,7 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 		transcript, err = state.browser.ProjectConversation(ctx, sessionID)
 		if err != nil {
 			slog.Error("could not project conversation", "error", err)
-			return nil, newApiError(http.StatusInternalServerError, "could not create conversation")
+			return nil, newApiErrorf(http.StatusInternalServerError, "could not create conversation")
 		}
 		projectedOnDemand = transcript != nil
 	}
@@ -839,8 +839,15 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 		WindowStartSeq:  transcript.WindowStartSeq,
 		Reset:           reset,
 	}
+	// The conversation is projected once for every viewer, in English; a line
+	// the daemon recorded with its words is worded for this request's reader.
+	reader := requestLocalizer(ctx)
 	for _, entry := range transcript.Entries {
 		if reset || query.AfterSeq == nil || entry.UpdatedSeq > *query.AfterSeq {
+			if entry.Words != nil {
+				worded := entry.WordedIn(reader)
+				entry = &worded
+			}
 			response.Entries = append(response.Entries, entry)
 		}
 	}

@@ -1058,7 +1058,7 @@ func TestScopedLogCaptureKeepsACallsiteFirstReachedWithoutASubscriber(t *testing
 	temp := t.TempDir()
 	logPath := filepath.Join(temp, "worker.log")
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	slog.SetDefault(slog.New(slog.DiscardHandler))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

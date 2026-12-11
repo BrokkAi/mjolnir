@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -652,18 +653,18 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				default:
 					actionReplies.accept(actionID, action, reply)
 				}
-				noticeAction := ""
+				noticeAction := phoneNoticeNone
 				switch action.(type) {
 				case server.ControllerActionSetConfig:
-					noticeAction = "Configuration change"
+					noticeAction = phoneNoticeConfigurationChange
 				case server.ControllerActionInterruptTurn, server.ControllerActionInterruptAll:
-					noticeAction = "Cancellation"
+					noticeAction = phoneNoticeCancellation
 				case server.ControllerActionCancelShell:
-					noticeAction = "Shell cancellation"
+					noticeAction = phoneNoticeShellCancellation
 				case server.ControllerActionRemoveQueuedPrompt:
-					noticeAction = "Queued prompt removal"
+					noticeAction = phoneNoticeQueuedPromptRemoval
 				case server.ControllerActionRespondElicitation:
-					noticeAction = "Answer"
+					noticeAction = phoneNoticeAnswer
 				default:
 				}
 				lifecycleFailurePrefix := ""
@@ -898,8 +899,8 @@ type phoneActionSpawn struct {
 	upgradeWork    *core.UpgradeWork
 	admissionReply *async.OneshotSender[server.ActionOutcome]
 	// noticeAction names the action in the conversation notice of its
-	// failure; empty for an action that records none.
-	noticeAction string
+	// failure; phoneNoticeNone for an action that records none.
+	noticeAction phoneNoticeAction
 	// lifecycleFailurePrefix is the prefix a failed close records, or empty.
 	lifecycleFailurePrefix string
 	sessions               sessionruntime.SessionManagerControl
@@ -951,11 +952,12 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 				reason:  failure.reason,
 			}, spawn.lifecycleFailurePrefix)
 		}
-		var noticeSession, noticeText string
-		notices := failure != nil && spawn.noticeAction != "" && spawn.sessionID != nil
+		var noticeSession string
+		var noticeWords l10n.Message
+		notices := failure != nil && spawn.noticeAction != phoneNoticeNone && spawn.sessionID != nil
 		if notices {
 			noticeSession = *spawn.sessionID
-			noticeText = failure.conversationNotice(spawn.noticeAction, spawn.actionID)
+			noticeWords = failure.conversationNotice(spawn.noticeAction, spawn.actionID)
 		}
 		// Commit the notice's identity before the action result
 		// becomes visible, so a following action cannot leave
@@ -963,7 +965,7 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 		pendingNotice := false
 		if notices {
 			persisted, joinErr := core.SpawnBlocking(func() error {
-				_, err := store.EnqueueSessionNotice(noticeSession, noticeText)
+				_, err := store.EnqueueSessionNoticeOf(noticeSession, noticeWords)
 				return err
 			}).Join(context.Background())
 			switch {
@@ -991,7 +993,7 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 					if err != nil {
 						return err
 					}
-					_, err = session.Submit(actionCtx, commandID, core.RelayCommandRecordNotice{Text: noticeText})
+					_, err = session.Submit(actionCtx, commandID, core.RecordNoticeOf(noticeWords))
 					return err
 				}()
 				if recorded != nil {

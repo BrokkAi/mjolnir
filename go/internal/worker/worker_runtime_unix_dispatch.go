@@ -696,7 +696,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 					return guard.TurnContext().SessionID()
 				})
 				slog.Info("Jev request invalidated", "target", "mj_jev", "generation", generation,
-					"phase", "replied", "session", session,
+					"phase", "replied", "session_id", session,
 					"reason", "evidence_or_lifecycle_changed", "outcome", "cancelled")
 				abortVerdicts()
 				verdictGeneration = nil
@@ -770,7 +770,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 					return nil, err
 				}
 				slog.Info("Jev classification skipped", "target", "mj_jev", "generation", generation,
-					"phase", "replied", "outcome", "skipped", "session", session,
+					"phase", "replied", "outcome", "skipped", "session_id", session,
 					"reason", "classifier_unavailable")
 			}
 		}

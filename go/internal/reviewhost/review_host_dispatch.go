@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -594,7 +595,7 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 		s.Step(event.SessionID, event.Epoch, event.Step)
 	case HostEventInterrupted:
 		for _, sessionID := range event.Interrupted {
-			s.RecordNotice(sessionID, "Review was cancelled when Mjolnir restarted; request review again.")
+			s.RecordNotice(sessionID, l10n.Msg("Review was cancelled when Mjolnir restarted; request review again."))
 		}
 	case HostEventRestoreGroups:
 		return s.restoreGroups(ctx, event)

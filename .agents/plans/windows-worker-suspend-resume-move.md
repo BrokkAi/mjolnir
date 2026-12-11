@@ -53,6 +53,9 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
   Date/Author: 2026-12-10, parent session.
 - Decision: the Antigravity workspace URI item of #1942 is out of scope; Antigravity is not supported on Windows workers until issue #1825.
   Date/Author: 2026-12-10, parent session.
+- Decision: before this plan lifts the Windows resume refusal (`EnsureSupportedOnWindowsTarget`, `go/internal/controller/controller.go`), Resume's worker root reset (`resetWorkerRoot`, `go/internal/controller/controller_resume_restore.go`) must fence any earlier launch from that root. Use the launch identity of issue #1981 or an equivalent fence. Add a native test in which a launch paused before it takes `worker.lock` races Resume, and show that only the launch Resume made can own the root.
+  Rationale: the upgrade track found that a Windows worker launched in the background counts as dead until it takes `worker.lock`. A relaunch on the same root is safe, because Windows refuses to delete a lock file another process holds open, so every launch contends for the same file. Resume, however, resets the root before it stages the new worker. An earlier launch that has not yet taken the lock could then run against the reset root, possibly with an older binary or launch arguments. The upgrade track leaves Resume unfenced because Resume is refused on Windows today.
+  Date/Author: 2026-12-10, parent session.
 
 
 ## Outcomes & Retrospective

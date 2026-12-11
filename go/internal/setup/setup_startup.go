@@ -38,7 +38,7 @@ func RunSetup(configPath string, instanceData string, projectDirectory *string, 
 			if cwd != nil {
 				if source, stripped, err := core.DiscoverProjectSource(*cwd, executor); err == nil {
 					if stripped {
-						slog.Warn(core.HTTPUserinfoRemoved)
+						slog.Warn("credentials removed from HTTP Git URL", "notice", core.HTTPUserinfoRemoved)
 					}
 					repository = &source
 				}

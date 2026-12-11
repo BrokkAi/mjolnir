@@ -213,7 +213,7 @@ func (l Language) Name() string {
 // translation covers the terminal interface; before that only naming it in
 // the configuration selects it, so nobody is handed a partly translated
 // interface for having a matching locale.
-var detected = []Language{}
+var detected = []Language{"fr", "es", "pt-BR"}
 
 // The process's language is decided here and nowhere else, from two facts:
 // what the configuration asks for and what the environment prefers.

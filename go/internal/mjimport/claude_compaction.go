@@ -526,8 +526,8 @@ func claudeLocatePinnedCLI(ctx context.Context, host map[string]string) (*claude
 		core.LocalHarnessRuntime(), core.HarnessKindClaude, policy, command, args, host)
 	endScope()
 	if ctx.Err() != nil {
-		if err == nil && located.Managed != nil {
-			located.Managed.Release()
+		if err == nil {
+			located.Release()
 		}
 		return nil, errors.New("locating the pinned Claude Code was cancelled")
 	}
@@ -535,9 +535,7 @@ func claudeLocatePinnedCLI(ctx context.Context, host map[string]string) (*claude
 		return nil, fmt.Errorf("prepare the pinned Claude Code: %w", err)
 	}
 	if located.CLIEntrypoint == nil {
-		if located.Managed != nil {
-			located.Managed.Release()
-		}
+		located.Release()
 		return nil, errors.New("the pinned Claude Code installation names no CLI")
 	}
 	environment := make(map[string]string, len(located.Environment))
@@ -654,8 +652,8 @@ func newClaudePrintCompactionBackend(ctx context.Context, cli string, host map[s
 
 // Close releases the install lease (Rust's Drop).
 func (b *ClaudePrintCompactionBackend) Close() {
-	if b.installation != nil && b.installation.Managed != nil {
-		b.installation.Managed.Release()
+	if b.installation != nil {
+		b.installation.Release()
 	}
 	b.installation = nil
 }
