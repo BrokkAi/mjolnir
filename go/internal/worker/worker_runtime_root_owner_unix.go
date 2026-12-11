@@ -110,12 +110,18 @@ func WorkerRootOwnerFromReexec(root string, fd int) (*WorkerRootOwner, error) {
 	return owner, nil
 }
 
-// PrepareStartup clears the previous diagnostics and redirects stderr into
-// worker.log. Only the owner may replace the shared diagnostic log or
-// startup records.
+// PrepareStartup redirects stderr into worker.log. A fresh start first copies
+// the previous run's worker.log, which may end in a panic trace, to
+// worker.previous.log, then truncates worker.log in place. Copying rather
+// than renaming keeps worker.log where it is throughout, so it never goes
+// missing or keeps the previous run's output. Only the owner may replace the
+// shared diagnostic log or startup records.
 func (o *WorkerRootOwner) PrepareStartup(reexec bool) error {
 	if !reexec {
 		o.ClearStartupRecords()
+		if err := o.keepPreviousLog(); err != nil {
+			core.DiagnosticStderr("Mjolnir: could not keep the previous worker.log: %v", err)
+		}
 	}
 	flags := os.O_CREATE | os.O_WRONLY
 	if reexec {
@@ -134,4 +140,17 @@ func (o *WorkerRootOwner) PrepareStartup(reexec bool) error {
 		core.DiagnosticStderr("Mjolnir: could not redirect worker log: %v", err)
 	}
 	return nil
+}
+
+// keepPreviousLog replaces worker.previous.log with a copy of worker.log. The
+// worker logs at warn by default, so the file is small.
+func (o *WorkerRootOwner) keepPreviousLog() error {
+	body, err := os.ReadFile(filepath.Join(o.root, "worker.log"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return core.AtomicWriteExisting(filepath.Join(o.root, "worker.previous.log"), body)
 }
