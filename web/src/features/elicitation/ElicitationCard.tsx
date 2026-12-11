@@ -105,6 +105,15 @@ export function ElicitationCard({
     stepRef.current?.focus();
   }, [currentStep]);
 
+  // A failed Next or submit that stays on this step reports beside the actions,
+  // just below the field errors. Focus that message so the browser brings both
+  // into view, even when the shortcut was pressed near the top of the card.
+  const messageRef = useRef<HTMLParagraphElement>(null);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  useEffect(() => {
+    if (failedAttempts > 0) messageRef.current?.focus();
+  }, [failedAttempts]);
+
   const setValue = (fieldId: string, value: string | boolean | string[] | undefined) => {
     setDraft(state => ({
       ...state,
@@ -132,6 +141,7 @@ export function ElicitationCard({
     if (Object.keys(stepErrors).length) {
       setErrors(stepErrors);
       setStatusMessage(t('Answer the highlighted field before continuing.'));
+      setFailedAttempts(count => count + 1);
       return false;
     }
     setErrors({});
@@ -163,6 +173,7 @@ export function ElicitationCard({
       useUiStore.getState().setElicitationSubmission(session.id, request.id, { status: 'error', error: text });
       setActionError(text);
       setStatusMessage(null);
+      setFailedAttempts(count => count + 1);
     }
   };
 
@@ -171,7 +182,8 @@ export function ElicitationCard({
     if (Object.keys(allErrors).length) {
       setErrors(allErrors);
       const step = firstInvalidStep(request, draft.values);
-      if (step != null) setDraft(state => ({ ...state, step }));
+      if (step != null && step !== currentStep) setDraft(state => ({ ...state, step }));
+      else setFailedAttempts(count => count + 1);
       setStatusMessage(t('Answer the highlighted fields before submitting.'));
       return;
     }
@@ -289,11 +301,11 @@ export function ElicitationCard({
   );
 
   const message = displayedError ? (
-    <p role="alert" className="mb-2 break-words rounded-lg border border-danger/50 bg-danger/10 px-3 py-2 text-sm text-danger">
+    <p ref={messageRef} tabIndex={-1} role="alert" className="mb-2 break-words focus:outline-none rounded-lg border border-danger/50 bg-danger/10 px-3 py-2 text-sm text-danger">
       {displayedError}
     </p>
   ) : displayedStatus ? (
-    <p role="status" className="mb-2 text-sm text-muted">
+    <p ref={messageRef} tabIndex={-1} role="status" className="mb-2 text-sm text-muted focus:outline-none">
       {displayedStatus}
     </p>
   ) : null;

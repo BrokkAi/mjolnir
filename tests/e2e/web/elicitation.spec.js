@@ -267,7 +267,7 @@ test('submitting a Detail companion answer sends the option and its detail', asy
   }
 });
 
-test('Next brings the next question into view after scrolling to the actions', async ({ browser }) => {
+test('a failed shortcut and a step change bring what they show into view', async ({ browser }) => {
   const longSelect = (id, title) => ({
     id,
     kind: 'single_select',
@@ -289,6 +289,14 @@ test('Next brings the next question into view after scrolling to the actions', a
   try {
     await openAskingConversation(page);
     const dialog = page.getByTestId('elicitation-inline-card');
+    // Ctrl+Enter at the top of the card with nothing picked fails; its message
+    // sits with the actions below the twelve choices.
+    await dialog.focus();
+    await page.keyboard.press('Control+Enter');
+    const failure = dialog.getByText('Answer the highlighted field before continuing.');
+    await expect(failure).toBeInViewport({ ratio: 1 });
+    await expect(failure).toBeFocused();
+
     await dialog.locator('label', { hasText: 'First choice 1' }).first().click();
     // Next sits at the end of the card, below the twelve choices.
     await dialog.getByRole('button', { name: 'Next' }).click();
