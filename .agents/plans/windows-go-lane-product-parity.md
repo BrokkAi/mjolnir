@@ -94,6 +94,9 @@ After this plan, someone can dispatch the Windows lane on master and see it gree
 - Observation: a run must not be dispatched at a merge that combines a rename with another agent's new callers of the old name. 83c5d810a moved `POSIXShell` to core while bb57fc58a, merged in the same push, called `sessionruntime.POSIXShell`, so master's controller and daemon tests did not build until 8d1f3eb4a, and run 48651494916 was cancelled. When several agents push to master, grep for the old name after every merge.
   Evidence: `undefined: sessionruntime.POSIXShell` at controller_worktree_tests_b_test.go:817.
 
+- Observation: Git for Windows' shell is an MSYS program, and the MSYS runtime parses its Windows command line itself: it takes `'` as a quote and treats backslashes its own way, so a word holding `'` (Go wraps an argument in double quotes only when it holds a space) or a script holding POSIX quoting such as `'\''` reaches the shell altered. Text a fixture hands that shell, arguments or scripts, must travel in the environment (`MJ_FAKE_ARG_<i>` in the fake-command launcher; `eval "$MJ_REMOTE_SCRIPT"` in the build cache's SSH install stand-in). Other fixtures that pass a script to `core.POSIXShell` with `-c` work while their text holds no such quoting; move them the same way when one does.
+  Evidence: runs 48666878017 (`quote'and$dollar` arrived as `quoteand$dollar`) and 48677980313 (`unexpected EOF while looking for matching` quote).
+
 ## Decision Log
 
 - Decision: remove the lane's package exclusion list entirely once the last package passed, instead of keeping an empty list.
