@@ -1046,9 +1046,14 @@ func (c *OpenAiClient) fetchModelsResponse(ctx context.Context) (*modelsResponse
 		}
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		body, _ := io.ReadAll(response.Body)
+		var providerError struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(response.Body).Decode(&providerError)
 		status := httpStatusText(response.StatusCode)
-		slog.Warn(fmt.Sprintf("model discovery failed (HTTP %s): %s", status, body))
+		slog.Warn("model discovery failed", "status", status, "error", providerError.Error.Message)
 		return nil, fmt.Errorf("model discovery failed (HTTP %s)", status)
 	}
 	var parsed modelsResponse

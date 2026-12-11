@@ -110,12 +110,16 @@ func WorkerRootOwnerFromReexec(root string, fd int) (*WorkerRootOwner, error) {
 	return owner, nil
 }
 
-// PrepareStartup clears the previous diagnostics and redirects stderr into
+// PrepareStartup preserves the previous log and redirects stderr into
 // worker.log. Only the owner may replace the shared diagnostic log or
 // startup records.
 func (o *WorkerRootOwner) PrepareStartup(reexec bool) error {
 	if !reexec {
 		o.ClearStartupRecords()
+		if err := os.Rename(filepath.Join(o.root, "worker.log"), filepath.Join(o.root, "worker.previous.log")); err != nil && !os.IsNotExist(err) {
+			core.DiagnosticStderr("Mjolnir: could not preserve worker.log; retaining inherited stderr: %v", err)
+			return nil
+		}
 	}
 	flags := os.O_CREATE | os.O_WRONLY
 	if reexec {

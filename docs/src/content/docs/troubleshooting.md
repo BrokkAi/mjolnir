@@ -475,7 +475,8 @@ When the built-in remediation is not enough, collect:
 Set `MJ_DATA_DIR` only when you intentionally override that platform data
 directory. Worker connection failures include the worker exit record and the
 tail of `worker.log` when Mjolnir can still reach the target, so preserve the
-complete error chain.
+complete error chain. A fresh worker start preserves the preceding run in
+`worker.previous.log` alongside the current `worker.log`.
 
 Do not attach raw harness authentication files, GitHub tokens, TLS private
 keys, recovery archives, or a full profile home to an issue. Paths and
