@@ -292,6 +292,10 @@ func (o *DatabaseWriterOwner) shutdownInner() error {
 	if o.thread == nil {
 		return nil
 	}
+	// Close admission before the shutdown marker: new writes of either kind
+	// find no writer and are refused at once, while prompts already accepted
+	// drain before the writer stops.
+	clearDatabaseWriter(o.writer.id)
 	o.writer.promptHistoryMu.Lock()
 	o.writer.promptHistoryClosed = true
 	o.writer.promptHistoryMu.Unlock()

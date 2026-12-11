@@ -1514,5 +1514,17 @@ describe('applyTranscriptResponse keeps the server row order', () => {
     );
     expect(next.orderedIds).toEqual(['thought:5', 'tool:2', 'tool:8', 'thought:7']);
     expect(next.entriesById['thought:5'].lines).toEqual(['edited']);
+    // Neither the first load nor an increment starts a new window.
+    expect([loaded.historyEpoch, next.historyEpoch]).toEqual([0, 0]);
+
+    // A live reset (compaction, regrouping) replaces the rows on screen: a new
+    // window, so an earlier page requested against the old one is dropped and
+    // the scroll view does not anchor across it.
+    const reset = applyTranscriptResponse(
+      { ...next, loadingOlder: true },
+      transcript({ latest_seq: 10, reset: true, entries: [entry(9, { stable_id: 'thought:9' })] }),
+    );
+    expect(reset.historyEpoch).toBe(1);
+    expect(reset.loadingOlder).toBe(false);
   });
 });

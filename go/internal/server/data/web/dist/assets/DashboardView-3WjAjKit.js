@@ -1,4 +1,4 @@
-import{r as g,j as n}from"./react-CYB-yf_v.js";import{u as J}from"./useViewerSessionsPage-DaHidQSM.js";import{c as X,u as T,a as f,t as i,b as $,d as b,e as q,f as B,g as Y,s as P,h as ee,i as te,A as ne,P as se,T as F,X as I}from"./index-B2Gld5JI.js";import{c as ie,E as re,U as ae,R as de}from"./copySessionId-DeSQQCvm.js";import{o as oe,n as le}from"./notificationsLogic-FEzOGLth.js";import{M as ce}from"./message-square-C53OfYn7.js";import{C as V}from"./chevron-right-2p2tVwUT.js";/**
+import{r as g,j as n}from"./react-CYB-yf_v.js";import{u as J}from"./useViewerSessionsPage-C60Nb4Uk.js";import{c as X,u as T,a as f,t as i,b as $,d as b,e as q,f as B,g as Y,s as P,h as ee,i as te,A as ne,P as se,T as F,X as I}from"./index-nJxaJ78Y.js";import{c as ie,E as re,U as ae,R as de}from"./copySessionId-BJhvdcuj.js";import{o as oe,n as le}from"./notificationsLogic-B2XuvkrN.js";import{M as ce}from"./message-square-DaQF5LKJ.js";import{C as V}from"./chevron-right-Z-apbGaA.js";/**
  * @license lucide-react v0.511.0 - ISC
  *
  * This source code is licensed under the ISC license.

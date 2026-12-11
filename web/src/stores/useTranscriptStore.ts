@@ -50,7 +50,12 @@ export interface CachedTranscript {
   /** Where the next older page starts; `null` until the first page is read. */
   historyCursor: TranscriptCursor | null;
   hasMoreHistory: boolean;
-  /** Incremented whenever the stored-history window resets across a mode change. */
+  /**
+   * Incremented whenever the rendered window is replaced: a live/history mode
+   * change, a disjoint stored-history refresh, or a live reset. An earlier page
+   * requested against the old window is discarded, and the conversation scroll
+   * never anchors across it.
+   */
   historyEpoch: number;
   /**
    * Increases each time loading earlier messages adds visible rows above the
@@ -109,6 +114,8 @@ export function applyTranscriptResponse(
   response: BrowserTranscript,
 ): CachedTranscript {
   const replace = response.reset || !cached.hasLoaded || cached.historyLoaded;
+  // Replacing rows already on screen starts a new window; the first load does not.
+  const newWindow = cached.historyLoaded || (response.reset && cached.hasLoaded);
   // The server owns row order: grouping can place a newer row before older collapsed ones.
   // A reset replaces the order with the response's; an increment keeps the cached order and
   // appends rows it has not seen, in the order the server listed them.
@@ -131,8 +138,8 @@ export function applyTranscriptResponse(
     olderItems: cached.historyLoaded ? [] : cached.olderItems,
     historyCursor: cached.historyLoaded ? null : cached.historyCursor,
     hasMoreHistory: cached.historyLoaded ? true : cached.hasMoreHistory,
-    historyEpoch: cached.historyLoaded ? cached.historyEpoch + 1 : cached.historyEpoch,
-    loadingOlder: cached.historyLoaded ? false : cached.loadingOlder,
+    historyEpoch: newWindow ? cached.historyEpoch + 1 : cached.historyEpoch,
+    loadingOlder: newWindow ? false : cached.loadingOlder,
     hasLoaded: true,
     historyLoaded: false,
     historyStale: false,
