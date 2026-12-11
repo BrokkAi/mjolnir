@@ -184,7 +184,14 @@ func RunLauncher(name string, args []string) int {
 		fmt.Fprintf(os.Stderr, "mj: %s: cannot find its own executable: %v\n", name, err) //l10n:ignore agent-facing
 		return 1
 	}
-	l := &launcher{name: name, self: self, bin: filepath.Dir(self), env: launcherEnvironmentOf(os.Environ()), stderr: os.Stderr}
+	return RunLauncherAt(name, self, args)
+}
+
+// RunLauncherAt runs the current worker's policy for a launcher in a setup.
+// The stable Windows bootstrap passes the original launcher's path when it
+// delegates to the worker executable installed at the session root.
+func RunLauncherAt(name, executable string, args []string) int {
+	l := &launcher{name: name, self: executable, bin: filepath.Dir(executable), env: launcherEnvironmentOf(os.Environ()), stderr: os.Stderr}
 	return l.run(args)
 }
 

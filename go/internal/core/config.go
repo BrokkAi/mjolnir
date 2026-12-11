@@ -2912,7 +2912,7 @@ func ConfigUpdateWithLocalTargetsAt[T any](path string, edit func(*Config) (T, e
 		return Config{}, zero, err
 	}
 	guard := &ConfigReadGuard{lock: lock, path: path}
-	defer guard.Close()
+	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	return ConfigUpdateLocked(guard, edit)
 }
 
@@ -2960,7 +2960,7 @@ func ConfigUpdateTo[T any](path string, edit func(*Config) (T, error)) (Config, 
 		var zero T
 		return Config{}, zero, err
 	}
-	defer lock.Close()
+	defer lock.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	return configUpdateToLocked(path, edit)
 }
 
@@ -3044,7 +3044,7 @@ func (c Config) SaveTo(path string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer lock.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	return c.saveToLocked(path)
 }
 

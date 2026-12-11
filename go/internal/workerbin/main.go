@@ -35,7 +35,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 // cli is the worker's command line (Rust's clap-derived `Cli`; cli.go
@@ -230,6 +230,10 @@ type workerCommandWindowsStore struct {
 type workerCommandLaunch struct {
 	root   string //nolint:unused // read in main_windows.go
 	config string //nolint:unused // read in main_windows.go
+	// acceptEnclosingJob starts the worker inside the job that encloses the
+	// launcher when that job does not let a process leave it, instead of
+	// failing. A local launch passes it: the daemon that asked shares the job.
+	acceptEnclosingJob bool //nolint:unused // read in main_windows.go
 }
 
 // workerCommandProxy proxies JSON-lines between stdio and a detached worker.
@@ -626,6 +630,9 @@ func Main() int {
 	// A Windows session's `gh`, `git`, `git-ssh` and `slopcop` are links of
 	// this executable (worker.LauncherName); started under one of those names
 	// it is that launcher and nothing else.
+	if status, handled := windowsSessionLauncherEntry(os.Args); handled {
+		return status
+	}
 	if name, ok := worker.LauncherName(os.Args[0]); ok {
 		return worker.RunLauncher(name, os.Args[1:])
 	}
@@ -729,9 +736,9 @@ func workerMain(argv []string) int {
 		_ = os.Stdout.Sync()
 		return 1
 	}
-	if errors.Is(err, workerstaging.ErrWindowsStoreDigestMismatch) {
+	if errors.Is(err, workerstore.ErrWindowsStoreDigestMismatch) {
 		core.DiagnosticStderr("%v", err)
-		return workerstaging.WindowsStoreDigestMismatchExitCode
+		return workerstore.WindowsStoreDigestMismatchExitCode
 	}
 	var refused exportRefused
 	if errors.As(err, &refused) {
@@ -1113,7 +1120,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return exportError(err)
 		}
-		defer fetched.Close()
+		defer fetched.Close() //nolint:errcheck // anonymous spool already read back; closing discards it
 		if err := core.ReachTestHook("fetch_source_ready"); err != nil {
 			return err
 		}

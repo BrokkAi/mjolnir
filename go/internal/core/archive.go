@@ -1660,11 +1660,11 @@ func NativeArtifactDataOpenFile(path string) (*os.File, error) {
 	}
 	info, err := file.Stat()
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		return nil, errors.New("native artifact is not a regular file")
 	}
 	return file, nil
@@ -1690,7 +1690,7 @@ func (a *NativeArtifact) Size() (uint64, error) {
 		if err != nil {
 			return 0, err
 		}
-		defer file.Close()
+		defer file.Close() //nolint:errcheck // read-only handle
 		info, err := file.Stat()
 		if err != nil {
 			return 0, err

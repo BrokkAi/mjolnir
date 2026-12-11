@@ -414,7 +414,7 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	if err != nil {
 		return fmt.Errorf("create managed harness upgrade staging: %w", rustIOError(err))
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	localConfig := pathJoin(staging, "launch.json")
 	if err := launch.Write(localConfig); err != nil {
 		return err
@@ -493,7 +493,7 @@ func prepareContainerHarnessForUpgrade(executor core.CommandExecutor, locator *c
 	if err != nil {
 		return rustIOError(err)
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	name, ok := pathFileName(staging)
 	if !ok {
 		return errors.New("harness staging directory has no name")

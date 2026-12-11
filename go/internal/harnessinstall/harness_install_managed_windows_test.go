@@ -210,7 +210,7 @@ func TestWindowsMuseBridgeUsesVerifiedNativeProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(pkg, "bin", "muse-acp.cjs")
-	if err := os.WriteFile(script, nil, 0666); err != nil {
+	if err := os.WriteFile(script, []byte("#!/usr/bin/env -S node --no-warnings\n"), 0666); err != nil {
 		t.Fatal(err)
 	}
 	node := &ManagedNodeRuntime{Node: filepath.Join(install, "node.exe")}
@@ -219,7 +219,7 @@ func TestWindowsMuseBridgeUsesVerifiedNativeProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer managed.Release()
-	if managed.Command != node.Node || len(managed.Args) == 0 || managed.Args[0] != script || managed.Environment["MUSE_CLI"] != provider {
+	if managed.Command != node.Node || len(managed.Args) < 2 || managed.Args[0] != "--no-warnings" || managed.Args[1] != script || managed.Environment["MUSE_CLI"] != provider {
 		t.Fatalf("Muse launch: command=%q args=%q provider=%q", managed.Command, managed.Args, managed.Environment["MUSE_CLI"])
 	}
 	if err := validateEntrypoint(install, core.Pin(core.HarnessKindMuse), core.HarnessKindMuse); err != nil {

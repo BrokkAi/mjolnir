@@ -65,7 +65,7 @@ func loginTerminalConnection(ctx context.Context, profile string, cols uint16, r
 	if err != nil {
 		return err
 	}
-	defer terminal.Close()
+	defer terminal.Close() //nolint:errcheck // closes the output stream's response body; nothing is written
 	terminalInput := terminal.Input()
 	// send delivers one update to the pane, which closes by ending ctx.
 	send := func(update loginTerminalUpdate) error {
@@ -219,7 +219,7 @@ func startActiveLogin(profile string, generation uint64) (*activeLogin, error) {
 // terminal, or from standard output where there is none.
 func loginPaneScreenSize() (width, height int, err error) {
 	if tty, openErr := os.Open("/dev/tty"); openErr == nil {
-		defer tty.Close()
+		defer tty.Close() //nolint:errcheck // read-only handle
 		return term.GetSize(tty.Fd())
 	}
 	return term.GetSize(os.Stdout.Fd())

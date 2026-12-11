@@ -531,11 +531,11 @@ func tryStartLock(path string, shared bool) (*core.FileLock, error) {
 	}
 	locked, err := core.TryLockFile(file, shared)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, l10n.Errorf("lock daemon startup: %w", err)
 	}
 	if !locked {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, nil
 	}
 	return core.NewFileLock(file), nil
@@ -930,11 +930,11 @@ func writeLauncherMetadata(metadata *client.DaemonMetadata) error {
 		return l10n.Errorf("create %s: %w", temporary, err)
 	}
 	if _, err := file.Write(body); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := file.Close(); err != nil {
@@ -1677,7 +1677,7 @@ func prepareDaemonLog(path string) error {
 	if err != nil {
 		return l10n.Errorf("open daemon log %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // opened only to create and restrict the log; nothing is written
 	info, err := file.Stat()
 	if err != nil {
 		return err
@@ -1729,7 +1729,7 @@ func waiterLaunchIsUnclaimed(path string) bool {
 	if err != nil {
 		return false
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	if locked, err := core.TryLockFile(file, false); err != nil || !locked {
 		return false
 	}
@@ -3677,7 +3677,7 @@ func launchLogTail(path string, offset uint64) (string, error) {
 	if err != nil {
 		return "", l10n.Errorf("open daemon log %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	info, err := file.Stat()
 	if err != nil {
 		return "", err

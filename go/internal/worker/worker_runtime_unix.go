@@ -676,14 +676,18 @@ type preparationStepBudget struct {
 	timeout   time.Duration
 }
 
-// newPreparationStepBudget starts a step. Under a preparation writer (ctx
-// from preparationWriterTrack) it is also the step the gate names.
+// newPreparationStepBudget starts a step; zero timeout leaves it unbounded.
+// Under a preparation writer it is also the step the gate names.
 func newPreparationStepBudget(ctx context.Context, step string, timeout time.Duration) preparationStepBudget {
 	startedAt := time.Now()
 	if gate, ok := ctx.Value(activePreparationKey{}).(*preparationGate); ok {
 		gate.setStep(step, startedAt)
 	}
-	return preparationStepBudget{step: step, startedAt: startedAt, deadline: startedAt.Add(timeout), timeout: timeout}
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = startedAt.Add(timeout)
+	}
+	return preparationStepBudget{step: step, startedAt: startedAt, deadline: deadline, timeout: timeout}
 }
 
 func (b *preparationStepBudget) remaining() time.Duration {
@@ -2540,7 +2544,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 func acceptControlConnections(ctx context.Context, listener *core.LocalListener, accepted func(net.Conn)) error {
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
 	defer stop()
-	defer listener.Close()
+	defer listener.Close() //nolint:errcheck // listener: closing it cannot lose data
 	// A peer is authenticated off the accept loop, so one that stalls its
 	// handshake cannot hold up the others (Rust finishes each in its own task).
 	var finishing sync.WaitGroup
@@ -2627,9 +2631,19 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 		value, err := operation(stepCtx)
 		return result{value, err}
 	})
-	timer := time.NewTimer(budget.remaining())
-	defer timer.Stop()
+	var timeout <-chan time.Time
+	var cancelled <-chan struct{}
+	if budget.deadline.IsZero() {
+		cancelled = ctx.Done()
+	} else {
+		timer := time.NewTimer(budget.remaining())
+		defer timer.Stop()
+		timeout = timer.C
+	}
 	select {
+	case <-cancelled:
+		var zero T
+		return zero, fmt.Errorf("worker preparation step %s cancelled", budget.step)
 	case <-task.Done():
 		outcome, err := task.Join(context.Background())
 		if err != nil {
@@ -2637,7 +2651,7 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 			return zero, err
 		}
 		return outcome.value, outcome.err
-	case <-timer.C:
+	case <-timeout:
 		var zero T
 		return zero, budget.deadlineError()
 	}
@@ -2672,8 +2686,12 @@ func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparat
 	if ctx.Err() != nil {
 		return cancelled()
 	}
-	timer := time.NewTimer(time.Until(budget.deadline))
-	defer timer.Stop()
+	var timeout <-chan time.Time
+	if !budget.deadline.IsZero() {
+		timer := time.NewTimer(time.Until(budget.deadline))
+		defer timer.Stop()
+		timeout = timer.C
+	}
 	select {
 	case <-ctx.Done():
 		return cancelled()
@@ -2684,7 +2702,7 @@ func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparat
 			return zero, fmt.Errorf("worker preparation step %s stopped: %w", budget.step, joinErr)
 		}
 		return outcome.value, outcome.err
-	case <-timer.C:
+	case <-timeout:
 		stepCancel()
 		return zero, budget.deadlineError()
 	}
@@ -3442,6 +3460,18 @@ func prepareHarnessPrivate(
 	relay *RelayCell,
 	status *async.WatchCell[preparationSnapshot],
 	recordLaunchBaseline bool,
+) (*preparedHarnessEnvironment, error) {
+	return prepareHarnessPrivateWithLoginTimeout(ctx, root, config, relay, status, recordLaunchBaseline, localPreparationStepTimeout)
+}
+
+func prepareHarnessPrivateWithLoginTimeout(
+	ctx context.Context,
+	root string,
+	config *core.WorkerLaunchConfig,
+	relay *RelayCell,
+	status *async.WatchCell[preparationSnapshot],
+	recordLaunchBaseline bool,
+	loginTimeout time.Duration,
 ) (_ *preparedHarnessEnvironment, err error) {
 	// setup is the launch's Git setup generation while this function holds
 	// it. Every exit but the successful return, which hands it to the
@@ -3467,7 +3497,7 @@ func prepareHarnessPrivate(
 	if role, ok := config.SubagentMCPRole(); ok {
 		subagentRole = &role
 	}
-	loginBudget, err := preparationStep(ctx, root, status, "login-resolve", localPreparationStepTimeout)
+	loginBudget, err := preparationStep(ctx, root, status, "login-resolve", loginTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -3533,6 +3563,11 @@ func prepareHarnessPrivate(
 		personConfigHome = &value
 	}
 	initialLaunch := status != nil
+	type launcherRequest struct {
+		bin   string
+		names []string
+	}
+	var launchers []launcherRequest
 	gitSetupHandoff := newStepHandoff((*gitSetup).remove)
 	// The step owns the environment it edits (Rust moves it into the
 	// closure): a cancelled preparation assigns sessionEnvironment while the
@@ -3555,8 +3590,15 @@ func prepareHarnessPrivate(
 				gitSetupHandoff.deliver(setup)
 			}
 		}()
+		install := launcherInstaller(installLaunchers)
+		if sessionLaunchersArePrograms {
+			install = func(bin string, names ...string) error {
+				launchers = append(launchers, launcherRequest{bin: bin, names: slices.Clone(names)})
+				return nil
+			}
+		}
 		tokenPath := filepath.Join(root, "github-token")
-		if err := configureGitSetup(setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
+		if err := configureGitSetupWithInstaller(stepCtx, setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials, install); err != nil {
 			return nil, err
 		}
 		if initialLaunch && noGithubCredentials {
@@ -3568,7 +3610,7 @@ func prepareHarnessPrivate(
 		}
 		if slopcopErr != nil {
 			slog.Warn("slopcop wrapper not installed", "error", slopcopErr)
-		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome); err != nil {
+		} else if err := configureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome, install); err != nil {
 			return nil, err
 		}
 		retainChangedEnvironment(gitEnvironment, explicitEnvironment, baseEnvironment)
@@ -3579,6 +3621,45 @@ func prepareHarnessPrivate(
 		return nil, err
 	}
 	setup, _ = gitSetupHandoff.take()
+	if sessionLaunchersArePrograms {
+		// Only store work waits without a deadline. The setup remains owned by
+		// its writer until installation finishes or cancellation releases it.
+		launcherBudget, err := preparationStep(ctx, root, status, "launcher-preparation", 0)
+		if err != nil {
+			return nil, err
+		}
+		launcherHandoff := newStepHandoff((*gitSetup).remove)
+		storePath := config.WindowsWorkerStore
+		ownedSetup := setup
+		setup = nil
+		_, err = boundedBlockingPreparationStep(ctx, &launcherBudget, func(stepCtx context.Context) (_ struct{}, err error) {
+			defer func() {
+				if err != nil {
+					ownedSetup.remove()
+				} else {
+					launcherHandoff.deliver(ownedSetup)
+				}
+			}()
+			if err := stepCtx.Err(); err != nil {
+				return struct{}{}, err
+			}
+			install, err := sessionLauncherInstaller(stepCtx, root, storePath, ownedSetup)
+			if err != nil {
+				return struct{}{}, err
+			}
+			for _, request := range launchers {
+				if err := install(request.bin, request.names...); err != nil {
+					return struct{}{}, err
+				}
+			}
+			return struct{}{}, nil
+		})
+		if err != nil {
+			launcherHandoff.abandon()
+			return nil, err
+		}
+		setup, _ = launcherHandoff.take()
+	}
 	// Persist only explicit and Mjolnir-generated overrides, never shell
 	// exports.
 	config.Environment = maps.Clone(sessionEnvironment)
@@ -5906,7 +5987,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	candidatesHanded := false
 	defer func() {
 		if candidatesDir != nil && !candidatesHanded {
-			candidatesDir.Close()
+			candidatesDir.Close() //nolint:errcheck // directory handle: nothing is written through it
 		}
 	}()
 	// sweepRetired: a committed reload renames the candidate before the
@@ -5922,7 +6003,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		candidatesHanded = true
 		candidates, candidateID := candidatesDir, *request.CandidateID
 		go func() {
-			defer candidates.Close()
+			defer candidates.Close() //nolint:errcheck // directory handle: nothing is written through it
 			sweepRetiredCandidateIn(candidates, candidateID)
 		}()
 	}

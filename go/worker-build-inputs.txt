@@ -27,3 +27,4 @@ go/internal/worker
 go/internal/workerbin
 go/internal/workermcp
 go/internal/workerreview
+go/internal/workerstore

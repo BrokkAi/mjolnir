@@ -14,6 +14,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M2 round 4: merged native credential launchers and current master, including the worker store move and shared Node shebang parser. Windows managed bridges pass interpreter flags through the shared parser; native installer and credential tests pass.
+
 - [x] (2026-12-11) M1 CI follow-up: Windows skips the two not-yet-available native artifact metadata checks and three Linux-image shell fixtures; the same five tests still run on Linux.
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/66414dddf1921dc29a7ef9093860ef1b/recon.md`, not checked in) and the parent's artifact checks; plan written.
@@ -40,7 +42,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Surprises & Discoveries
 
-- Master gained native Windows credential launchers (#1994). The scratch merge keeps those launchers with M2's inherited-variable exclusions and local managed-cache fixture. A native comparison found Git Bash can bypass the launcher through PATH; #2018 tracks it. The cold-cache recovery review finding is tracked in #2015 pending the owner's check-in decision.
+- Master gained native Windows credential launchers (#1994). The merge keeps those launchers with M2's inherited-variable exclusions and local managed-cache fixture. A native comparison found Git Bash can bypass the launcher through PATH; #2018 tracks it. The cold-cache recovery review finding is deferred to M4 under #2015.
 
 - M2 review found Codex can select any named permissions profile and inherited Git environment variables can be reintroduced by launch composition. The staged filter now visits every permissions profile; the credential-free setup records removed names in the existing supervisor exclusion list, including inherited indexed Git config and GitHub tokens.
 
@@ -73,6 +75,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: merge the native Windows credential launchers into M2, retaining inherited-variable exclusion and the local managed-cache fixture; defer cold-cache recovery preparation to M4 (#2015). Use master's single `ReadNodeEntrypoint` parser for Windows bridge interpreter flags (#1985). Repository owner via M2 review check-in, 2026-12-11.
 
 - Decision: use the tools track's shared `core.ParentForSSH` for target profile homes. Credential-free launch carries its removed variable names through the existing `ExcludedEnvironment` mechanism in `worker_runtime.go` and its launch setup, including names inherited from the worker process and its resolved login environment. Parent, 2026-12-11, after M2 round 2.
 

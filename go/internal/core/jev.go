@@ -755,7 +755,7 @@ func jevAppend(directory string, record *JevDecision, limit uint64) error {
 		return err
 	}
 	if _, err := file.Write(encoded); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	return file.Close()
@@ -831,7 +831,7 @@ func jevReadFiles(directory, session string, id *string) (DecisionPage, error) {
 				records[record.ID] = record
 			}
 		}()
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		if readErr != nil {
 			return DecisionPage{}, readErr
 		}

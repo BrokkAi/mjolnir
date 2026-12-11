@@ -179,7 +179,7 @@ func readWalHeader(path string, header *[32]byte) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	_, err = io.ReadFull(file, header[:])
 	return err
 }

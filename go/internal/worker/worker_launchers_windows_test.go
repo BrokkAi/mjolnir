@@ -82,7 +82,13 @@ func TestPowerShellAndCmdRunTheSessionLaunchers(t *testing.T) {
 	command := exec.Command("cmd.exe")
 	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /s /c "where git & type ` + input + ` | git -C ` + project + ` credential fill"`}
 	output, _ = run(command)
-	if first, _, _ := strings.Cut(output, "\r\n"); first != filepath.Join(bin, "git.exe") {
+	// `where` prints the long spelling of a path whose temporary directory the
+	// runner names by its 8.3 short form (`RUNNER~1`), so compare the files,
+	// not the text.
+	first, _, _ := strings.Cut(output, "\r\n")
+	resolved, resolvedErr := os.Stat(first)
+	expected, expectedErr := os.Stat(filepath.Join(bin, "git.exe"))
+	if resolvedErr != nil || expectedErr != nil || !os.SameFile(resolved, expected) {
 		t.Fatalf("cmd.exe resolves git to %q, want %q:\n%s", first, filepath.Join(bin, "git.exe"), output)
 	}
 	if strings.Contains(output, "secret") || strings.Contains(output, "password=") {

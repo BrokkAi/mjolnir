@@ -1,10 +1,12 @@
 package workerstaging
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,32 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+func TestWindowsStoreRunnerPassesReopenableInput(t *testing.T) {
+	payload := bytes.Repeat([]byte("seed"), 32*1024)
+	path := filepath.Join(t.TempDir(), "seed.tar")
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	executor := &workerTestExecutor{executeWithStdin: func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		calls++
+		if !strings.Contains(strings.Join(command.Args, " "), "--hel-run") {
+			t.Fatalf("missing worker framing: %+v", command)
+		}
+		body, err := io.ReadAll(input)
+		if err != nil || !bytes.Equal(body, payload) {
+			t.Fatalf("input size=%d err=%v", len(body), err)
+		}
+		return core.CommandOutput{Stdout: []byte("result"), Stderr: []byte("hel-run-start\nnotice\nhel-run-exit: 0\n")}, nil
+	}}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	runner := &WindowsStoreRunner{executor: executor, locator: locator, executable: "worker.exe", readOnly: true}
+	output, err := runner.RunWithInput([]string{"seed"}, path)
+	if err != nil || calls != 1 || string(output.Stdout) != "result" || string(output.Stderr) != "notice" {
+		t.Fatalf("output=%+v calls=%d err=%v", output, calls, err)
+	}
+}
 
 func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
 	for _, tc := range []struct {

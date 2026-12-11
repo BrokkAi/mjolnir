@@ -2537,7 +2537,7 @@ func ensureManagedWorktreeExcluded(executor core.CommandExecutor, target core.Ma
 			text = "\n" + text
 		}
 		if _, err := file.WriteString(text); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		return file.Close()
@@ -2806,7 +2806,7 @@ func publishManagedCloneMoveKeep(worktree *core.ManagedWorktree, sessionID strin
 	if root == nil {
 		return errors.New("restored clone is missing")
 	}
-	defer root.Close()
+	defer root.Close() //nolint:errcheck // read-only handle
 	created, err := root.CreateDirAll(parent)
 	if err != nil {
 		return err

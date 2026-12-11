@@ -271,7 +271,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err != nil {
 		return fail(fmt.Errorf("create worker staging directory: %w", rustIOError(err)))
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	seedStage := filepath.Join(staging, "project-memory-seed")
 	if launch.ProjectMemory != nil {
 		if err := workerstaging.StageMemorySeed(launch.ProjectMemory, seedStage); err != nil {

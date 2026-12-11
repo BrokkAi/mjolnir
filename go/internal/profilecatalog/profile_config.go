@@ -690,7 +690,7 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 	}
 	// Rust's TempDir drop. The executor below has waited for the worker, and
 	// killed its process group when cancelled, before this removes it.
-	defer os.RemoveAll(root)
+	defer core.RemoveAllLeftover(root, core.LeftoverSecret)
 	// The staged home and the probe spec carry the profile's logins and
 	// environment.
 	if runtime.GOOS != "windows" {
