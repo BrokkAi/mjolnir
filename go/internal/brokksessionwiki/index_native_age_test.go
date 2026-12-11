@@ -752,8 +752,9 @@ func TestStaleAliasInventoryPreservesConcurrentInsertsAndUpdates(t *testing.T) {
 		t.Fatalf("no key ending in %q", suffix)
 		return ""
 	}
-	old := keyEnding("/old")
-	recent := keyEnding("/recent")
+	// A key is a directory on this machine, spelled with its separator.
+	old := keyEnding(string(filepath.Separator) + "old")
+	recent := keyEnding(string(filepath.Separator) + "recent")
 	deletion.observe(recent)
 	parsing.observe(old)
 	source := filepath.Join(home, "sessions/%2Fwork/old/chat_history.jsonl")
