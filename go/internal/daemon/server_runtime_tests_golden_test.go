@@ -77,6 +77,7 @@ func TestNewPreflightRejectsABareProjectWithoutAGitHead(t *testing.T) {
 }
 
 func TestGoldenPhoneNewSessionPreflight(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	var out strings.Builder
 
 	// A fresh primary checkout: the source tree may itself be a linked

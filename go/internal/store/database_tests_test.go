@@ -910,7 +910,7 @@ func TestNormalizedStateRoundTripPreservesChildrenAndOrder(t *testing.T) {
 		Commit:       strings.Repeat("a", 40),
 		Branch:       dtPtr("town/run-123"),
 	}
-	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/var/lib/hel/workers/session-1"}
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/var/lib/hel/workers/session-1")}
 	state.EnvironmentOwners.Insert(record.ID, record.ID)
 	state.Sessions.Insert(record.ID, record)
 	state.MountHistory.Insert("local", []string{"/recent", "/older"})

@@ -141,6 +141,7 @@ func TestAResumePreflightsTheWorkerBinaryBeforeCompacting(t *testing.T) {
 }
 
 func TestLostBundleSessionsReachResumeCompatibilityBeforeTheRecordChanges(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	// Resume reads the session's saved record, so the test needs its own store.
 	directory := t.TempDir()
 	if _, ok := os.LookupEnv(failedLostBundleResumeChild); !ok {
