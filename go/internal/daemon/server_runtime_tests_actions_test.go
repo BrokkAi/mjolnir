@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -320,5 +321,25 @@ func TestCorrelatedPromptReplyWaitsForRelaySubmissionWithoutDelayingLegacyAdmiss
 	}
 	if !reflect.DeepEqual(got, server.AcceptedOutcome()) {
 		t.Fatalf("legacy reply = %#v, want %#v", got, server.AcceptedOutcome())
+	}
+}
+
+// A failed action's notice is stored in the conversation for every reader, and
+// the refusal's own sentence inside it is worded with it: a French notice does
+// not hold an English clause.
+func TestAFailedActionNoticeWordsTheRefusalItReportsInTheReadersLanguage(t *testing.T) {
+	refusal := core.RefusalPreconditionf("unknown session")
+	failure := phoneActionFailureOf(refusal)
+	notice := failure.conversationNotice(phoneNoticeConfigurationChange, 7)
+	if got, want := notice.English(), "Configuration change failed: unknown session"; got != want {
+		t.Errorf("the English notice is %q, want %q", got, want)
+	}
+	french := l10n.For("fr")
+	if got, want := notice.In(french), french.F("Configuration change failed: %s", french.T("unknown session")); got != want || got == notice.English() {
+		t.Errorf("the French notice is %q, want %q", got, want)
+	}
+	plain := phoneActionFailureOf(core.RefusalPrecondition("written without words"))
+	if got := plain.conversationNotice(phoneNoticeCancellation, 7).English(); got != "Cancellation failed: written without words" {
+		t.Errorf("a refusal without words gives %q", got)
 	}
 }

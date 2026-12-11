@@ -3446,7 +3446,7 @@ func prepareHarnessPrivate(
 	// Podman supplies its provisioned config path separately because root
 	// worker processes can have HOME=/root.
 	var workerHome *string
-	if home, ok := os.LookupEnv("HOME"); ok {
+	if home, ok := homeFromProcess(); ok {
 		workerHome = &home
 	}
 	baseEnvironment, err := boundedPreparationStep(ctx, &loginBudget, func(ctx context.Context) (map[string]string, error) {

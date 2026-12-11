@@ -1,7 +1,7 @@
 ---
 title: Cycle de vie des sessions
 description: Créer, mettre en file d'attente, détacher, sauvegarder par point de contrôle, arrêter, reprendre, importer et récupérer des sessions Mjolnir.
-sourceHash: "0bef08746170"
+sourceHash: "4b682d48dd22"
 ---
 
 Une session Mjolnir est une conversation durable associée à la cible sur laquelle s'exécute son harness de code. Le tableau de bord peut aller et venir : le worker côté cible détient la file d'attente durable des prompts et le journal des événements, tandis que le démon propre à chaque utilisateur détient l'orchestration des connexions, du cycle de vie et des points de contrôle, ainsi qu'une projection locale de cet état.
@@ -162,7 +162,7 @@ pour la session de cette ligne et sans déplacer la sélection :
 - **Copier l'ID de session**, la même copie que ci-dessus.
 - **Créer une session avec ces paramètres** démarre immédiatement une nouvelle session de premier niveau,
   sans boîte de dialogue, en reprenant le profil, l'environnement d'exécution, l'espace de travail, le projet,
-  les répertoires attachés, les choix de délégation et le remplacement du modèle d'oracle, le paramètre de relecture, les refus de GitHub
+  les répertoires attachés, les choix de délégation et le remplacement du modèle de l'oracle, le paramètre de relecture, les refus de GitHub
   et de la mémoire du projet, et la taille du conteneur de la session. Elle laisse de côté le
   titre, la conversation, le lien vers le parent et tout arbre de travail géré, pour lequel elle
   en demande un nouveau. Un modèle ou un effort choisi dans la session n'est pas
