@@ -35,12 +35,24 @@ type TurnDiagnostic struct {
 }
 
 // TurnDiagnosticFromACP is the diagnostic of an ACP error response.
-func TurnDiagnosticFromACP(err *acp.RPCError) TurnDiagnostic {
+func TurnDiagnosticFromACP(harness HarnessKind, err *acp.RPCError) TurnDiagnostic {
 	code := acpErrorCodeText(err.Code)
 	diagnostic := TurnDiagnostic{Message: err.Message, Code: &code}
 	if len(err.Data) > 0 {
 		if data, parseErr := jsonvalue.Parse(err.Data); parseErr == nil && data != nil {
 			diagnostic.enrich(data)
+		}
+	}
+	// ACP v1 leaves this server error code available to other bridges.
+	if harness == HarnessKindCodex && err.Code == -32003 {
+		code := "quota_exceeded"
+		diagnostic.Code = &code
+		if data, parseErr := jsonvalue.Parse(err.Data); parseErr == nil {
+			// This is the bridge's computed recovery time, not a meter's
+			// individual reset from a quota snapshot.
+			if reset, ok := jvString(jvGet(data, "resetsAt")); ok {
+				diagnostic.ResetAt = &reset
+			}
 		}
 	}
 	return diagnostic
