@@ -41,9 +41,11 @@ test('the app signs in to the local daemon and follows it across a restart', { s
   // engine that is a registry pull. This test runs no container, so it names
   // them only to say never to pull.
   const never = (engine: string) => `[targets.${engine}]\nkind = "${engine}"\nimage = "ghcr.io/brokkai/mjolnir/session-base:latest"\npull_policy = "never"\n`;
+  // The test reads English text from the window and from `mj`. Left on `auto`,
+  // both follow the computer's language and nothing here matches on a French one.
   await writeFile(
     join(config, 'config.toml'),
-    `version = 23\n\n[phone]\nbind = "127.0.0.1:${port}"\ntailscale_detect = false\n\n[targets.localhost]\nkind = "bare"\n\n${never('podman')}\n${never('docker')}`,
+    `version = 23\nlanguage = "en"\n\n[phone]\nbind = "127.0.0.1:${port}"\ntailscale_detect = false\n\n[targets.localhost]\nkind = "bare"\n\n${never('podman')}\n${never('docker')}`,
   );
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
@@ -74,6 +76,16 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     assert.match((await status.textContent()) ?? '', /This computer/);
     await page.getByText('No sessions yet', { exact: true }).waitFor();
     assert.equal(page.url().startsWith('mj://app/'), true);
+
+    // This daemon has no workspace yet, and a new session belongs to one. New
+    // session makes the first one and opens the form, instead of sending the
+    // person to the command line.
+    await page.getByRole('button', { name: /^New session/ }).click();
+    await page.getByRole('heading', { name: 'New session', exact: true }).first().waitFor();
+    const listed = JSON.parse(await mj('workspaces', 'list', '--json')) as { workspaces: { name: string }[] };
+    assert.deepEqual(listed.workspaces.map(workspace => workspace.name), ['workspace']);
+    await page.getByTitle('Back to the conversation (Esc)').click();
+    await page.getByText('No sessions yet', { exact: true }).waitFor();
 
     // A screen served by the web viewer's own component, through the app's protocol.
     await page.getByTitle('Targets').click();
