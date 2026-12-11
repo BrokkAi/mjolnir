@@ -48,36 +48,15 @@ type primarySelection struct {
 	backend  server.SubagentBackend
 }
 
-// copiedDrawPolicy prefers native-capable harnesses when Mjolnir is already
-// unavailable. Inner creation still validates the requested policy and reports
-// the downgrade; like provider creation, config may change between reads (#1970).
-func (r *RuntimeState) copiedDrawPolicy(ctx context.Context, config *core.Config, requested *core.SubagentPolicy, targetID string) (*core.SubagentPolicy, error) {
-	if requested == nil || !requested.UsesMjolnir() {
-		return requested, nil
+// copiedDrawPolicy prefers native-capable harnesses when no straightforward
+// choice is configured for Mjolnir, matching the baseline copy preflight
+// without invoking catalog discovery. Inner creation still validates the
+// requested policy (including pinned overrides) and reports any downgrade.
+func copiedDrawPolicy(config *core.Config, requested *core.SubagentPolicy) *core.SubagentPolicy {
+	if requested != nil && requested.UsesMjolnir() && len(config.Subagents.EffectiveChoices(*requested, core.SubagentTaskTypeStraightforward)) == 0 {
+		return &core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 	}
-	probeID := ""
-	for id, profile := range config.EnabledProfiles() {
-		if profile.Kind.SupportsDelegationTools() && (probeID == "" || id < probeID) {
-			probeID = id
-		}
-	}
-	if probeID == "" {
-		return requested, nil
-	}
-	catalog, installed := r.profileCatalog.Get()
-	if !installed {
-		panic("catalog installed before serving")
-	}
-	err := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, config, probeID, requested, targetID)
-	if err == nil {
-		return requested, nil
-	}
-	if refusal, ok := core.RefusalOf(err); ok {
-		if code, coded := refusal.Code(); coded && code == core.ChoiceUnavailableCode {
-			return &core.SubagentPolicy{Mode: core.SubagentPolicyNative}, nil
-		}
-	}
-	return nil, err
+	return requested
 }
 
 func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults) (client.RegisteredSession, error) {
@@ -125,10 +104,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			request.ProfileID = profileID
 		}
 		if request.ProviderOfProfile != nil {
-			drawPolicy, err := r.copiedDrawPolicy(ctx, &config, request.Subagents, request.TargetTemplateID)
-			if err != nil {
-				return client.RegisteredSession{}, err
-			}
+			drawPolicy := copiedDrawPolicy(&config, request.Subagents)
 			selected, notice, err := server.ResolveCopiedSessionPlacement(ctx, backend, &config, *request.ProviderOfProfile, drawPolicy, request.TargetTemplateID)
 			if err != nil {
 				return client.RegisteredSession{}, err
