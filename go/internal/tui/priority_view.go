@@ -288,14 +288,22 @@ func (d *DashboardState) settlePriorityView(
 	}
 	context, stream := layout(active)
 
+	// A tab opens on its newest card, the last.
+	if !state.opened {
+		state.opened = true
+		state.reveal = true
+	}
 	// Bring the active card into view when asked to, with the least scrolling;
 	// else keep what the person was reading under the window, whatever above
 	// it grew or went away; then keep the window inside the stream.
 	revealed := state.reveal
-	following := !state.scrollToEnd && !state.scrollPending && !revealed && !state.scrolledUp
-	toEnd := state.scrollToEnd || following
+	toEnd := state.scrollToEnd
 	switch {
 	case revealed:
+		// The card revealed is the one the keyboard is on from now: a newer
+		// card arriving below must not take its place.
+		key := deck[active].key()
+		state.active = &key
 		span := stream.spans[active]
 		scroll := state.scroll
 		inWindow := func(row int) bool { return row >= scroll && row < scroll+height }
@@ -327,28 +335,16 @@ func (d *DashboardState) settlePriorityView(
 	}
 	state.reveal, state.revealInput, state.scrollPending, state.scrollToEnd = false, false, false, false
 	maxScroll := max(len(stream.rows)-height, 0)
-	last := deck[len(deck)-1].key()
 	if toEnd {
 		state.scroll = maxScroll
-		// A card that has just arrived at the end, or ends a stream shown
-		// for the first time, opens at its top when it is taller than the
-		// window: its question is read before its answer controls. Once it
-		// is the end, following it keeps the bottom in view.
-		if span := stream.spans[len(deck)-1]; following && last != state.bottom && span.end-span.reveal > height {
-			state.scroll = span.reveal
-		}
 	} else {
 		state.scroll = min(max(state.scroll, 0), maxScroll)
 	}
-	state.bottom = last
 
 	// The keyboard acts on the active card, so it must be one the person can
 	// see: when the window has left it, the topmost card in view takes over.
 	if span := stream.spans[active]; !revealed && (span.end <= state.scroll || span.start >= state.scroll+height) {
 		next := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll })
-		if toEnd {
-			next = len(deck) - 1
-		}
 		if next < 0 {
 			next = len(deck) - 1
 		}
@@ -371,15 +367,14 @@ func (d *DashboardState) settlePriorityView(
 		}
 	}
 
-	// Remember the card at the top of the window, so a view the person
-	// scrolled up keeps its place as cards above it grow or resolve.
+	// Remember the card at the top of the window, so the view keeps its place
+	// as cards above it grow or resolve and new ones arrive below.
 	state.anchor = nil
 	if state.scroll > 0 || state.active != nil {
 		if index := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll }); index >= 0 {
 			state.anchor = &priorityScrollAnchor{key: deck[index].key(), offset: state.scroll - stream.spans[index].start}
 		}
 	}
-	state.scrolledUp = state.scroll != maxScroll
 	return active, context, stream, state.scroll, maxScroll
 }
 

@@ -1184,18 +1184,11 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 				newQuestion := "new-question"
 				race.SetQuestionMessage("q1", &newQuestion, true)
 			} else {
-				// A newer card arrives above q1.
+				// A newer card arrives below q1; the window stays where it
+				// was, so the release still lands on the card pressed.
 				race.SetDecisionCards([]core.DecisionCard{decisionAt("dec_new", "q2", 1<<40)})
 			}
 			drawn(race, 140, 50)
-			if !replaceTarget {
-				// A card that a newer one displaces moves down the stream with its
-				// buttons, so the press no longer lies under the pointer: the
-				// click is cancelled, not delivered to the card that moved
-				// into its place.
-				requireDashboardAction(t, race.HandleMouse(mouseAt(leftButtonUp, button)), DashboardActionNone{}, label)
-				continue
-			}
 			switch action := race.HandleMouse(mouseAt(leftButtonUp, button)).(type) {
 			case DashboardActionOpen:
 				if action.SessionID != "q1" {

@@ -80,13 +80,9 @@ type priorityTabState struct {
 	// scrollToEnd asks the next frame to pin the viewport to the stream's end,
 	// even if promoting the newly visible card expands an inline form.
 	scrollToEnd bool
-	// scrolledUp is whether the last frame left the viewport above the
-	// stream's end. While it is false the viewport follows the end, so a new
-	// card arriving at the bottom shows.
-	scrolledUp bool
-	// bottom is the card that ended the stream at the last frame, so that
-	// following the end can tell a card that just arrived there.
-	bottom priorityCardKey
+	// opened is whether the tab has drawn a frame. Its first frame reveals
+	// the stream's last card, the newest.
+	opened bool
 }
 
 // priorityScrollAnchor is a position in the stream that survives the stream
@@ -204,7 +200,6 @@ func (d *DashboardState) ShowSession() {
 			state := d.notifications.priority.current()
 			key := deck[d.priorityActiveIndex(deck)].key()
 			state.active = &key
-			state.scrolledUp = true
 			// Newer cards that arrive while the person is away must not move
 			// what they come back to.
 			if state.anchor == nil {

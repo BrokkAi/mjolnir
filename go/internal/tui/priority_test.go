@@ -168,9 +168,12 @@ func TestPriorityDrawsEveryCardInFullAndTheViewportIsAWindowOfTheStream(t *testi
 	if cards := count(tall, "Go to Session"); cards < 3 || count(tall, "Quick reply:") < cards-1 {
 		t.Fatalf("%d cards with buttons and %d Quick replies:\n%s", cards, count(tall, "Quick reply:"), strings.Join(tall, "\n"))
 	}
+	// A tab opening in a short viewport also opens on the newest card, with a
+	// mark for the rest of the stream above it.
+	dashboard.notifications.priority = priorityState{}
 	short := newRatatuiTestTerminal(100, 12).drawPriority(dashboard, map[string]*chat.ActiveChat{})
 	if !anyLineContains(short, "Question body for waiter 24?") || !anyLineContains(short, "▐") {
-		t.Fatalf("a short viewport shows the head of the same stream, with a mark for what is below:\n%s", strings.Join(short, "\n"))
+		t.Fatalf("a short viewport opens on the newest card of the same stream, with a mark for the rest:\n%s", strings.Join(short, "\n"))
 	}
 }
 
@@ -314,8 +317,8 @@ func TestPriorityRemembersItsStateAcrossGoToSession(t *testing.T) {
 	// active card or the scroll over, and coming back finds them as left.
 	dashboard.SetPriorityTab(PriorityTabDecisions)
 	drawn(dashboard, 140, 50)
-	if tab := dashboard.notifications.priority.current(); tab.active != nil || tab.scrolledUp {
-		t.Fatalf("the Decisions tab starts from %#v", *tab)
+	if deck, tab := dashboard.priorityDeck(), dashboard.notifications.priority.current(); tab.active == nil || *tab.active != deck[len(deck)-1].key() {
+		t.Fatalf("the Decisions tab did not open on its own newest card: %#v", *tab)
 	}
 	dashboard.HandleKey(altKey('['))
 	dashboard.HandleKey(altKey('g'))
@@ -1576,7 +1579,6 @@ func TestAResolvedDecisionLeavesTheWindowBesideWhereItSat(t *testing.T) {
 			if check.anchor {
 				terminal.drawPriority(dashboard, chats)
 				state.anchor = &priorityScrollAnchor{key: priorityCardKey{sessionID: "q1", decisionID: "dec_3"}}
-				state.scrolledUp = true
 			} else {
 				dashboard.focusPriorityCard(priorityCardKey{sessionID: "q1", decisionID: "dec_3"})
 				state.reveal = true
@@ -3170,42 +3172,37 @@ func TestPriorityScrollbarStaysAtBottomWhenSeekingExpandsInlineForm(t *testing.T
 	}
 }
 
-func TestPriorityFollowsBottomOnlyWhileAtBottom(t *testing.T) {
+func TestPriorityOpensOnTheNewestCardAndStaysPut(t *testing.T) {
 	d := priorityDashboard()
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35)})
 	terminal := newRatatuiTestTerminal(100, 14)
 	state := d.notifications.priority.current()
 	active := func() string { return d.priorityDeck()[d.priorityActiveIndex(d.priorityDeck())].decisionID() }
-	// A card taller than the window that ends a fresh stream opens at its
-	// top, so its question is read before its answer controls.
+	// A tab opens on its newest card, the last; one taller than the window
+	// opens at its top, so its question is read before its answer controls.
 	terminal.drawPriority(d, nil)
 	fresh, ok := d.notifications.scrollbar.Geometry()
-	if !ok || fresh.MaxScroll == 0 || state.scroll >= fresh.MaxScroll || active() != "dec_1" {
+	if !ok || fresh.MaxScroll == 0 || state.scroll >= fresh.MaxScroll || state.active == nil || active() != "dec_1" {
 		t.Fatalf("fresh stream: scroll %d of %d, active %q", state.scroll, fresh.MaxScroll, active())
 	}
-	// Scrolling down to the end stays there: following the end keeps its
-	// bottom in view instead of returning to its top.
+	// Scrolling down to its controls stays there.
 	d.scrollNotification(1000)
 	terminal.drawPriority(d, nil)
 	terminal.drawPriority(d, nil)
 	if state.scroll != fresh.MaxScroll {
 		t.Fatalf("the end did not hold: scroll %d of %d", state.scroll, fresh.MaxScroll)
 	}
-	// A tall card arriving at the end while the window follows it opens at
-	// its top and becomes the active card.
+	// A newer card lands below: neither the window nor the keyboard moves.
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35), decisionAt("dec_3", "d1", 50)})
 	terminal.drawPriority(d, nil)
-	arrived, _ := d.notifications.scrollbar.Geometry()
-	if active() != "dec_3" || arrived.MaxScroll <= fresh.MaxScroll || state.scroll <= fresh.MaxScroll || state.scroll >= arrived.MaxScroll {
-		t.Fatalf("arrival: scroll %d of %d (was end %d), active %q", state.scroll, arrived.MaxScroll, fresh.MaxScroll, active())
+	if state.scroll != fresh.MaxScroll || active() != "dec_1" {
+		t.Fatalf("arrival moved the window to %d (was %d) or the keyboard to %q", state.scroll, fresh.MaxScroll, active())
 	}
-	// A window the person scrolled up stays put when a card arrives.
-	d.scrollNotification(-5)
+	// Returning to the default card, as Skip does, opens the newest at its top.
+	d.clearPriorityActive()
 	terminal.drawPriority(d, nil)
-	scrolled := state.scroll
-	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35), decisionAt("dec_3", "d1", 50), decisionAt("dec_4", "d2", 60)})
-	terminal.drawPriority(d, nil)
-	if got := state.scroll; got != scrolled {
-		t.Fatalf("arrival moved scrolled-up view from %d to %d", scrolled, got)
+	arrived, _ := d.notifications.scrollbar.Geometry()
+	if active() != "dec_3" || state.scroll <= fresh.MaxScroll || state.scroll >= arrived.MaxScroll {
+		t.Fatalf("default card: scroll %d of %d, active %q", state.scroll, arrived.MaxScroll, active())
 	}
 }
