@@ -1124,12 +1124,19 @@ func (t *lifecycleTask) run() {
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		}
 	}
-	if moved, ok := result.Value.(daemonLifecycleResultMove); !handedOff && !failed && ok && moved.value.Outcome == "failed" {
-		var detail string
-		if moved.value.PublicError != nil {
+	if moved, ok := result.Value.(daemonLifecycleResultMove); !handedOff && !failed && ok {
+		detail := ""
+		if moved.cause != nil {
+			detail = errorChainText(moved.cause)
+		} else if moved.value.PublicError != nil {
 			detail = *moved.value.PublicError
 		}
-		slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", detail)
+		switch {
+		case moved.value.Outcome == "failed", moved.value.Outcome == "cancelled" && moved.cause != nil && !lifecycleCancellationOnly(moved.cause):
+			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", detail)
+		case moved.value.Outcome == "cancelled":
+			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", detail)
+		}
 	}
 	var failureNotice *string
 	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted {

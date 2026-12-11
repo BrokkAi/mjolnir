@@ -270,7 +270,7 @@ func (s *teSourceStop) deadOrLive() {
 	message := "source stop was interrupted"
 	operation.Error = &message
 	requireNoError(t, store.SaveMoveOperation(operation))
-	outcome, err := teTimeout(t, 15*time.Second, "recover_move_managed_controlled", func(ctx context.Context) (core.MoveOutcome, error) {
+	outcome, err := teTimeout(t, 15*time.Second, "recover_move_managed_controlled", func(ctx context.Context) (MoveResult, error) {
 		return controller.RecoverMoveManagedControlled(ctx, admission, *operation, executor, &channels.Control)
 	})
 	requireNoError(t, err)
@@ -361,7 +361,7 @@ func (s *teSourceStop) reconcile() {
 			canceller <- nil
 		}()
 	}
-	recovered, err := teTimeout(t, 15*time.Second, mode+": source-stop reconciliation must finish", func(ctx context.Context) (core.MoveOutcome, error) {
+	recovered, err := teTimeout(t, 15*time.Second, mode+": source-stop reconciliation must finish", func(ctx context.Context) (MoveResult, error) {
 		return controller.RecoverMoveManagedControlled(ctx, admission, *operation, cancellable, &channels.Control)
 	})
 	requireNoError(t, err)

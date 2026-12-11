@@ -361,6 +361,8 @@ func (s *settledMoveCancellation) Error() string {
 	return s.message
 }
 
+func (s *settledMoveCancellation) Is(target error) bool { return target == core.ErrOperationCancelled }
+
 func outcome(operationID string, selection *core.MoveSelection, status string, errorArg *string, recovery *string) core.MoveOutcome {
 	var profileID, targetTemplateID string
 	if selection.ProfileID != nil {

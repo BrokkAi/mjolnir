@@ -746,3 +746,8 @@ func StartSourceRelayManager(ctx context.Context, sourceRelay string) *sessionru
 func FakeWorkerDispatcher() string {
 	return core.FakeWorkerDispatcher()
 }
+
+// FinishMoveResultInTest settles a Move with the test lifecycle's worker permit.
+func FinishMoveResultInTest(ctx context.Context, c *Controller, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor) (MoveResult, error) {
+	return c.finishMoveResult(ctx, operation, result, executor)
+}

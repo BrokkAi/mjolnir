@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -525,6 +527,107 @@ func TestPhonePublicationFailureLogsCauseInBothOrderings(t *testing.T) {
 					t.Fatalf("missing phone publication cause:\n%s", logs.String())
 				}
 			})
+		})
+	}
+}
+
+// Hard-won: #1989: cancelled cross-target Moves hid destination cleanup failures.
+func TestCancelledCrossTargetMoveLogsCleanupFailure(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, cleanupFailure := range []bool{false, true} {
+		name := "clean"
+		if cleanupFailure {
+			name = "cleanup-failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			id := "move-" + name
+			session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateStopped)
+			if err := store.SaveSession(&session); err != nil {
+				t.Fatal(err)
+			}
+			operation := controller.SourceRecoveryOperation(&session)
+			operation.OperationID = id
+			operation.Phase = core.MovePhaseRestoring
+			if cleanupFailure {
+				runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS})
+				operation.PreparedDestination = &core.PreparedMoveDestination{Runtime: runtime, State: core.PreparedDestinationStateCreated{InstanceID: "i-0123456789abcdef0"}}
+			}
+			if err := store.SaveMoveOperation(&operation); err != nil {
+				t.Fatal(err)
+			}
+			state := testRuntimeStateLoadingTheStore(t)
+			control := NewLifecycleControl()
+			ready, release := make(chan struct{}), make(chan struct{})
+			result, err := state.startOrJoinLifecycleControlled(t.Context(), id, lifecycleKindMove, nil, nil, &control,
+				func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+					close(ready)
+					<-release
+					finished, err := state.runMoveControllerWork(ctx, id, control, func(ctx context.Context, loaded controller.Controller, _ *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
+						executor := controller.NewRecordingProcessExecutor(controller.WorkerCheckpoint{})
+						executor.Cancelled.Store(true)
+						if cleanupFailure {
+							purpose := "terminate exact EC2 session instance"
+							executor.FailPurpose = &purpose
+						}
+						return controller.FinishMoveResultInTest(ctx, &loaded, &operation, async.Result[struct{}]{Err: core.ErrOperationCancelled}, executor)
+					})
+					if err != nil {
+						return nil, err
+					}
+					wrappedJSON, err := json.Marshal(finished)
+					if err != nil {
+						return nil, err
+					}
+					outcomeJSON, err := json.Marshal(finished.MoveOutcome)
+					if err != nil {
+						return nil, err
+					}
+					if !bytes.Equal(wrappedJSON, outcomeJSON) {
+						return nil, errors.New("Move diagnostic changed outcome JSON")
+					}
+					return daemonLifecycleResultMove{value: finished.MoveOutcome, cause: finished.Cause}, nil
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-ready
+			if err := state.CancelLifecycleWithIntent(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			close(release)
+			value, err := runtimeStateWaitLifecycleResult(t.Context(), result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			moved, ok := value.(daemonLifecycleResultMove)
+			if !ok || moved.value.Outcome != "cancelled" {
+				t.Fatalf("outcome = %#v", value)
+			}
+			want := "level=DEBUG msg=\"lifecycle operation cancelled\""
+			if cleanupFailure {
+				want = "level=ERROR msg=\"lifecycle operation failed\""
+			}
+			found := false
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if strings.Contains(line, "session_id="+id) && strings.Contains(line, want) {
+					if !cleanupFailure || strings.Contains(line, "terminate exact EC2 session instance failed in this test") {
+						found = true
+					}
+				}
+				if !cleanupFailure && strings.Contains(line, "session_id="+id) && (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) {
+					t.Errorf("unexpected warning or error: %s", line)
+				}
+			}
+			if !found {
+				t.Fatalf("missing Move terminal log:\n%s", logs.String())
+			}
 		})
 	}
 }

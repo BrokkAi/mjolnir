@@ -60,9 +60,9 @@ type moveSourceStopProbe struct {
 	checkpointOnly bool
 }
 
-func (c *Controller) RecoverMoveManagedControlled(ctx context.Context, admission *core.SessionAdmission, operation core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+func (c *Controller) RecoverMoveManagedControlled(ctx context.Context, admission *core.SessionAdmission, operation core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (MoveResult, error) {
 	id := operation.Selection.SessionID
-	return store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (core.MoveOutcome, error) {
+	return store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (MoveResult, error) {
 		err := c.recoverMoveManagedBody(ctx, admission, &operation, executor, manager)
 		return c.finishMoveResultWithSubagentRecovery(
 			ctx,

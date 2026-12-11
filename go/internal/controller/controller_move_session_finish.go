@@ -61,25 +61,31 @@ func (c *Controller) moveKeepSelection(source *core.SessionRecord, selection *co
 	return core.NewMoveKeep(directory, selection.SkipKeepPaths)
 }
 
+// MoveResult keeps the diagnostic cause separate from the caller's outcome.
+type MoveResult struct {
+	core.MoveOutcome
+	Cause error `json:"-"`
+}
+
 // FinishMoveResult has no context, so a prepared-destination cleanup it runs
 // cannot find the caller's worker permit; a caller that holds one calls
 // finishMoveResult with the context that carries it.
-func (c *Controller) FinishMoveResult(operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
+func (c *Controller) FinishMoveResult(operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor) (MoveResult, error) {
 	return c.finishMoveResult(context.Background(), operation, result, executor)
 }
 
-func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
+func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor) (MoveResult, error) {
 	id := operation.Selection.SessionID
 	latest, err := store.LoadSessionRecord(id)
 	if err != nil {
-		return core.MoveOutcome{}, err
+		return MoveResult{}, err
 	}
 	if latest == nil {
-		return core.MoveOutcome{}, errors.New("Move session disappeared")
+		return MoveResult{}, errors.New("Move session disappeared")
 	}
 	record := c.State.Sessions.GetMut(id)
 	if record == nil {
-		return core.MoveOutcome{}, errors.New("Move session missing from controller")
+		return MoveResult{}, errors.New("Move session missing from controller")
 	}
 	record.State = latest.State
 	committedParkedBoot := operation.Phase == core.MovePhaseDestinationStarting &&
@@ -94,17 +100,17 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 				(executor.ShutdownInterrupted() || !core.UpgradeGate().IsOpen()))) {
 		// Handoff cancellation is not user cancellation. Leave the durable
 		// phase active so the next daemon resumes the accepted Move.
-		return outcome(
+		return MoveResult{MoveOutcome: outcome(
 			operation.OperationID,
 			&operation.Selection,
 			"interrupted",
 			nil,
 			moveFinishPtr("Move will continue after the daemon upgrade"),
-		), nil
+		), Cause: result.Err}, nil
 	}
 	saved, err := store.LoadMoveOperation(operation.Selection.SessionID)
 	if err != nil {
-		return core.MoveOutcome{}, err
+		return MoveResult{}, err
 	}
 	if saved != nil && saved.OperationID == operation.OperationID {
 		operation.PreparedDestination = saved.PreparedDestination
@@ -120,21 +126,21 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		recorded := message
 		operation.Error = &recorded
 		if err := c.saveInPlaceMoveOutcome(operation); err != nil {
-			return core.MoveOutcome{}, err
+			return MoveResult{}, err
 		}
-		return outcome(
+		return MoveResult{MoveOutcome: outcome(
 			operation.OperationID,
 			&operation.Selection,
 			"interrupted",
 			&message,
 			moveFinishPtr("Move is awaiting its worker's reload outcome; retry to reconnect"),
-		), nil
+		), Cause: result.Err}, nil
 	}
 	hasGeneration := false
 	if result.Err != nil {
 		generation, err := store.LoadSuspendGeneration(id)
 		if err != nil {
-			return core.MoveOutcome{}, err
+			return MoveResult{}, err
 		}
 		hasGeneration = generation != nil
 	}
@@ -162,15 +168,15 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 			operation.Error = &recorded
 			operation.UpdatedAt = now()
 			if err := store.SaveMoveOperation(operation); err != nil {
-				return core.MoveOutcome{}, err
+				return MoveResult{}, err
 			}
-			return outcome(
+			return MoveResult{MoveOutcome: outcome(
 				operation.OperationID,
 				&operation.Selection,
 				"interrupted",
 				&message,
 				moveFinishPtr("Move source stop is still pending; recovery will reconcile when the source is reachable."),
-			), nil
+			), Cause: result.Err}, nil
 		}
 	}
 	settledReloadError := operation.InPlace &&
@@ -183,11 +189,11 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		operation.PreparedDestination != nil &&
 		operation.PreparedDestination.OwnsResource() {
 		if err := executor.BeginResumableWork(); err != nil {
-			return core.MoveOutcome{}, err
+			return MoveResult{}, err
 		}
 		cleaned := c.CleanupPreparedMoveDestination(ctx, operation, executor)
 		if err := executor.EndResumableWork("Move control transition"); err != nil {
-			return core.MoveOutcome{}, err
+			return MoveResult{}, err
 		}
 		if cleaned != nil {
 			resultErr = &core.CleanupError{Message: fmt.Sprintf("EC2 destination cleanup is pending and will retry automatically: %s: %s", alternateErrorText(cleaned), resultErr), Wrapped: resultErr, Primary: resultErr, Cleanup: cleaned}
@@ -201,7 +207,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	}
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return core.MoveOutcome{}, errors.New("Move outcome session is missing")
+		return MoveResult{}, errors.New("Move outcome session is missing")
 	}
 	failClosingSource := core.OutcomeFailsClosingSource(
 		operation,
@@ -264,11 +270,11 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		releasedHandoffs, _ = forgetUnsealedMoveArchives(operation, sourceLive)
 		generation, err := store.LoadSuspendGeneration(sessionID)
 		if err != nil {
-			return core.MoveOutcome{}, err
+			return MoveResult{}, err
 		}
 		recoveryText := failedMoveRecovery(operation, &c.State, generation != nil)
 		errorMessage := alternateErrorText(resultErr)
-		slog.Warn("session move did not finish",
+		slog.Debug("session move did not finish",
 			"session_id", sessionID,
 			"reference", operation.OperationID,
 			"phase", phase,
@@ -299,7 +305,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	}
 	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, failClosingSource)
 	if err != nil {
-		return core.MoveOutcome{}, err
+		return MoveResult{}, err
 	}
 	// Every terminal result releases the process-local queue hold before
 	// `MoveMutationGuard::drop` can turn it back into a pending hold.
@@ -319,7 +325,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	}
 	record = c.State.Sessions.GetMut(sessionID)
 	if record == nil {
-		return core.MoveOutcome{}, errors.New("Move outcome session")
+		return MoveResult{}, errors.New("Move outcome session")
 	}
 	record.LastError = lastError
 	record.UpdatedAt = operation.UpdatedAt
@@ -336,7 +342,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	// before the daemon records the failure notice. Raw worker diagnostics,
 	// such as a settled post-commit reload failure, are not published.
 	finished.PublicError = publicError
-	return finished, nil
+	return MoveResult{MoveOutcome: finished, Cause: resultErr}, nil
 }
 
 // Whether the session's worker exposes the durable sub-agent request
@@ -358,10 +364,10 @@ func (c *Controller) SourceHasRequestQueue(id string) bool {
 	return sessionruntime.WorkerSubagentQueueEnabled(&policy, session.HarnessKind, handbackTool, true)
 }
 
-func (c *Controller) finishMoveResultWithSubagentRecovery(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+func (c *Controller) finishMoveResultWithSubagentRecovery(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (MoveResult, error) {
 	finished, err := c.finishMoveResult(ctx, operation, result, executor)
 	if err != nil {
-		return core.MoveOutcome{}, err
+		return MoveResult{}, err
 	}
 	if !operation.InPlace ||
 		(operation.Phase != core.MovePhaseFailed && operation.Phase != core.MovePhaseCancelled) {

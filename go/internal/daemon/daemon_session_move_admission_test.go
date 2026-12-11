@@ -549,9 +549,9 @@ func TestAHandoffDoesNotWaitForASlowPathMoveCopy(t *testing.T) {
 		result, err := state.startAutomaticLifecycle(t.Context(), "moving-session", lifecycleKindMove,
 			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 				outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
-					func(_ context.Context, _ controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+					func(_ context.Context, _ controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
 						if err := executor.BeginResumableWork(); err != nil {
-							return core.MoveOutcome{}, err
+							return controller.MoveResult{}, err
 						}
 						_, copied := executor.Execute(&copyCommand)
 						select {
@@ -560,17 +560,17 @@ func TestAHandoffDoesNotWaitForASlowPathMoveCopy(t *testing.T) {
 						}
 						resumed := executor.EndResumableWork("Move control transition")
 						if copied == nil && resumed == nil {
-							return admissionOutcome("completed"), nil
+							return controller.MoveResult{MoveOutcome: admissionOutcome("completed")}, nil
 						}
 						if core.UpgradeGate().IsOpen() {
-							return core.MoveOutcome{}, errors.New("the copy stopped without a handoff")
+							return controller.MoveResult{}, errors.New("the copy stopped without a handoff")
 						}
-						return admissionOutcome("interrupted"), nil
+						return controller.MoveResult{MoveOutcome: admissionOutcome("interrupted")}, nil
 					})
 				if err != nil {
 					return nil, err
 				}
-				return daemonLifecycleResultMove{value: outcome}, nil
+				return daemonLifecycleResultMove{value: outcome.MoveOutcome, cause: outcome.Cause}, nil
 			})
 		admissionUnwrap(t, err)
 		admissionWaitForFile(t, filepath.Join(directory, "pid"), result)
@@ -693,16 +693,16 @@ func TestAHandoffWaitsForAFastPathMove(t *testing.T) {
 		result, err := state.startAutomaticLifecycle(t.Context(), "moving-session", lifecycleKindMove,
 			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 				outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
-					func(_ context.Context, _ controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+					func(_ context.Context, _ controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
 						if _, err := executor.Execute(&swap); err != nil {
-							return core.MoveOutcome{}, err
+							return controller.MoveResult{}, err
 						}
-						return admissionOutcome("completed"), nil
+						return controller.MoveResult{MoveOutcome: admissionOutcome("completed")}, nil
 					})
 				if err != nil {
 					return nil, err
 				}
-				return daemonLifecycleResultMove{value: outcome}, nil
+				return daemonLifecycleResultMove{value: outcome.MoveOutcome, cause: outcome.Cause}, nil
 			})
 		admissionUnwrap(t, err)
 		admissionWaitForFile(t, filepath.Join(directory, "pid"), result)

@@ -920,6 +920,7 @@ type daemonLifecycleResultDeferredCleanup struct{}
 
 type daemonLifecycleResultMove struct {
 	value core.MoveOutcome
+	cause error
 }
 
 type daemonLifecycleResultPark struct {
