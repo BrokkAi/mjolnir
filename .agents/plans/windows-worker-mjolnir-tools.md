@@ -12,6 +12,14 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [x] (2026-12-11) Reviewer close prepares the daemon-pinned Windows cleanup helper on the recorded host before entering child teardown; a native SSH fixture exercises publication after a daemon upgrade and removal of the reviewer worker and profile. The long-receipt hook fixture sizes its path from the actual Windows temp directory.
+
+- [x] (2026-12-11) The pre-push hook uses the shared Git long-path setting for its own Git calls. A native Windows stacked-receipt push exercises a loose ref beyond MAX_PATH with the calling Git configured to disable long paths.
+
+- [x] (2026-12-11) Windows SSH borrowed-worker cleanup uses the typed cleanup plan and the read-only pinned worker, targeting only the child worker and profile. On minastirith, an unreviewed push of e8caf682 was refused, request_review returned clean, and the same commit pushed to the disposable bare remote; the reviewer worker, profile and report paths were absent afterwards. The isolated daemon was stopped and its PID exited.
+
+- [x] (2026-12-11) Windows review preparation uses the shared Git long-path arguments; native gate-startup tests cover long session-start refs.
+
 - [ ] (2026-12-11) Windows-to-POSIX fetch translates the source path at the daemon boundary, retains the original in the response, and uses the existing worker arguments.
 
 - [ ] (2026-12-11) Windows export of a missing installed worker fails visibly; the target-operations owner plan replaces that fallback. Before enabling Windows Move, port the parked Move rollback receipt inspection to Windows target operations.
@@ -131,6 +139,12 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (2026-12-11): apply the shared core.longpaths Git configuration inside the self-contained review hook as well as the worker Git runner; a caller need not carry the worker’s setting into the hook. The hook keeps its own Git commands and does not change the environment of any earlier hook.
+
+- Decision (parent, 2026-12-11): route Windows SSH borrowed-child cleanup through the existing typed cleanup plan and read-only pinned-store runner. Stop the child before deleting only its worker and profile roots; never touch the parent checkout or upload during cleanup. This extends the target-operations cleanup-plan owner.
+
+- Decision (2026-12-11): review preparation uses checkpoint.HostGitArguments like other host Git operations. Native Windows startup tests found that Git cannot create the long session-start refs under an ordinary profile path unless core.longpaths is enabled. The shared helper owns that setting; checkpoint/archive_git.go and its test helper are supporting changes not assigned to another Windows track.
 
 - Decision (parent, 2026-12-11): use the existing store-fetch protocol for Windows-to-POSIX transfers: map the Windows drive to the first POSIX component and retain the original source for the response; UNC is deferred to #2046. Record the source OS in the in-memory fetched path from the layout used to read it, so a later session move cannot change its interpretation. This adds the needed field to checkpoint/archive_fetch.go, which no parallel plan owns.
 

@@ -584,9 +584,6 @@ func primarySupervisorSpec(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 // gated primary, installs the before-push hook; it returns notices for the
 // user.
 func prepareReviewGate(launch *core.WorkerLaunchConfig) ([]string, error) {
-	if runtime.GOOS == "windows" {
-		return nil, errors.New("review gate is not yet supported on Windows workers")
-	}
 	if !launch.PreparesReview() {
 		return []string{}, nil
 	}

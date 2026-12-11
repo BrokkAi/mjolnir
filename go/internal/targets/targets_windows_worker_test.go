@@ -96,8 +96,7 @@ func TestAWindowsWorkerIsStartedControlledAndReachedByRunningHelExeDirectly(t *t
 	// What has no Windows form says so before it builds anything.
 	_, clearErr := ClearRelayStatePlan(locator, windowsWorkerSession)
 	_, resetErr := InPlaceWorkerResetPlan(locator, windowsWorkerSession, "profile")
-	_, borrowedErr := BorrowedWorkerCleanupPlan(locator, windowsWorkerSession)
-	for _, refused := range []error{clearErr, resetErr, borrowedErr} {
+	for _, refused := range []error{clearErr, resetErr} {
 		if refused == nil || !strings.HasSuffix(refused.Error(), "is not yet supported on Windows targets") {
 			t.Fatalf("%v", refused)
 		}

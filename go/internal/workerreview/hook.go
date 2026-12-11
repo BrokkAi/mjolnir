@@ -25,6 +25,8 @@ const marker = "# mj-review-gate"
 // script is the pre-push hook Mjolnir installs.
 const script = `#!/bin/sh
 # mj-review-gate
+# The worker uses the same Git setting for its review-ref operations.
+git() { command git -c ` + checkpoint.HostGitLongPathsConfig + ` "$@"; }
 hooks_dir=$(dirname "$0")
 tmp=$(mktemp "${TMPDIR:-/tmp}/mj-review-gate.XXXXXXXXXX") || exit 1
 trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff"' 0
