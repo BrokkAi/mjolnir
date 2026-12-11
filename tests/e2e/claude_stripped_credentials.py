@@ -295,6 +295,22 @@ def resume_windows_process(process):
         raise OSError(f"NtResumeProcess failed with NTSTATUS {status:#x}")
 
 
+def windows_job_active(job):
+    class Accounting(ctypes.Structure):
+        _fields_ = [("TotalUserTime", ctypes.c_longlong), ("TotalKernelTime", ctypes.c_longlong),
+                    ("ThisPeriodTotalUserTime", ctypes.c_longlong), ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+                    ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+                    ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                                 wintypes.DWORD, wintypes.LPVOID]
+    kernel.QueryInformationJobObject.restype = wintypes.BOOL
+    info = Accounting()
+    if not kernel.QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return info.ActiveProcesses != 0
+
+
 def stop_windows_process_tree(child):
     if child.job is None:
         return
@@ -369,15 +385,35 @@ class Jsonl:
         raise AssertionError(f"no matching message; stderr: {''.join(self.stderr)[-800:]}")
 
     def close(self):
-        if os.name == "nt":
-            stop_windows_process_tree(self)
-            return
         try:
             self.process.stdin.close()
             self.process.wait(10)
-        except (OSError, subprocess.TimeoutExpired):
-            self.process.kill()
-            self.process.wait()
+            deadline = time.monotonic() + 10
+            while self.has_children():
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(self.process.args, 10)
+                time.sleep(0.05)
+        except subprocess.TimeoutExpired as error:
+            if os.name == "nt":
+                stop_windows_process_tree(self)
+            else:
+                os.killpg(self.process.pid, signal.SIGKILL)
+                self.process.wait()
+            raise AssertionError("child process tree did not exit after stdin closed") from error
+        if os.name == "nt":
+            kernel, job = self.job
+            if not kernel.CloseHandle(job):
+                raise ctypes.WinError(ctypes.get_last_error())
+            self.job = None
+
+    def has_children(self):
+        if os.name == "nt":
+            return windows_job_active(self.job[1])
+        try:
+            os.killpg(self.process.pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
 
 
 class ClaudeCode(Jsonl):
@@ -481,7 +517,10 @@ def rejection_and_replacement(claude):
         mark = lab.mark()
         assert cc.turn()["is_error"] is False
         assert lab.api_auth_since(mark) == ["Bearer SYNTH-C"]
+        before_shutdown = credentials_bytes(home)
         cc.close()
+        assert lab.token_endpoint_attempts() == []
+        assert credentials_bytes(home) == before_shutdown, "Claude Code rewrote the file during shutdown"
     with_home(body)
 
 
@@ -504,9 +543,9 @@ def through_the_bridge(acp, claude, node):
         install_credentials(home, "SYNTH-C", 90)
         before = credentials_bytes(home)
         assert bridge.turn()["stopReason"] == "end_turn"
+        bridge.close()
         assert lab.token_endpoint_attempts() == []
         assert credentials_bytes(home) == before
-        bridge.close()
     with_home(body)
 
 
