@@ -77,7 +77,7 @@ func antigravityPriorCompactionFromArchive(ctx context.Context, archivePath stri
 		if err != nil {
 			return err
 		}
-		defer reader.Close()
+		defer reader.Close() //nolint:errcheck // read-only handle
 		return reader.CopyPayload(descriptor, writer)
 	})
 	if err != nil {
@@ -122,7 +122,7 @@ func antigravityPriorCompactionFromHome(ctx context.Context, harnessHome string,
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	return antigravityPriorCompactionFromReader(ctx, file, snapshot)
 }
 

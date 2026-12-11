@@ -4,6 +4,7 @@ package sessionruntime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 type localRecoveryFixture struct {
@@ -102,21 +104,44 @@ func TestLocalWindowsRecoveryPreparesOutsidePermit(t *testing.T) {
 	}
 	exit := workerstaging.WorkerExitRecordReadOf(locator, root)
 	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: *locator, SessionID: id, InstalledDigest: core.NewCommandSpec("unused", nil).WithPurpose("test local installed digest")}
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, LivenessProbe: liveness, ExitRecord: &exit, WindowsProbeRoot: root, BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test local restart"))}
+	storeRoot, err := workerstaging.StoreRoot(locator, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchPath := filepath.Join(root, "launch.json")
+	if err := os.WriteFile(launchPath, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	launch := &core.WorkerLaunchConfig{WindowsWorkerStore: storeRoot}
+	launchRefresh, err := workerstaging.WorkerLaunchRefreshPlan(locator, id, launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, LivenessProbe: liveness, ExitRecord: &exit, WindowsProbeRoot: root, BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}, LaunchRefresh: &launchRefresh, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test local restart"))}
 	gate := core.NewRecoveryGate()
 	fixture := &localRecoveryFixture{gate: gate, session: id}
 	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		fixture.CancellableProcessExecutor = executor
 		return fixture
 	})
-	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || fixture.probes != 3 || fixture.digests != 1 || !fixture.restarted {
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || fixture.probes != 3 || fixture.digests != 0 || !fixture.restarted {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
+	}
+	written, err := os.ReadFile(launchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actualLaunch struct {
+		Store string `json:"windows_worker_store"`
+	}
+	if err := json.Unmarshal(written, &actualLaunch); err != nil || actualLaunch.Store != storeRoot {
+		t.Fatalf("refreshed launch store=%q want=%q err=%v", actualLaunch.Store, storeRoot, err)
 	}
 	expected, err := core.WorkerExecutableDigest(source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	actual, err := workerstaging.WindowsFileDigest(filepath.Join(root, "hel.exe"))
+	actual, err := workerstore.WindowsFileDigest(filepath.Join(root, "hel.exe"))
 	if err != nil || actual != expected {
 		t.Fatalf("installed digest %s want %s: %v", actual, expected, err)
 	}

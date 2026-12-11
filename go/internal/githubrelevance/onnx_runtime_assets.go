@@ -66,7 +66,7 @@ func verifyFile(path string, bytes uint64, sha256Hex string) error {
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	info, err := input.Stat()
 	if err != nil {
 		return err
@@ -144,7 +144,7 @@ func (s *staging) publish(destination string, files []artifact) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	if err := lockPublication(file); err != nil {
 		return "", err
 	}
@@ -212,7 +212,7 @@ func download(ctx context.Context, url, path string, client *http.Client) error 
 	if err != nil {
 		return err
 	}
-	defer output.Close()
+	defer output.Close() //nolint:errcheck // closed and checked on the success path
 	if _, err := io.Copy(output, response.Body); err != nil {
 		if ctx.Err() != nil {
 			return cancelled
@@ -271,7 +271,7 @@ func copyFile(from, to string) error {
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	info, err := input.Stat()
 	if err != nil {
 		return err
@@ -281,7 +281,7 @@ func copyFile(from, to string) error {
 		return err
 	}
 	if _, err := io.Copy(output, input); err != nil {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	return output.Close()

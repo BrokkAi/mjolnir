@@ -433,7 +433,7 @@ func (a *MicrovmAgent) Serve(transport MicrovmTransport) error {
 	// Rust closes the connection when its last handle drops; here the
 	// connection ends with the request, and a goroutine still writing (an
 	// exec monitor whose client left) sees its sends fail, as Rust's do.
-	defer transport.Close()
+	defer transport.Close() //nolint:errcheck // socket transport: writes are unbuffered; closing cannot lose data
 	sender := NewMicrovmFrameSender(transport)
 	frames := NewMicrovmFrameReader(transport)
 	hello, err := frames.Expect("the client hello")
@@ -567,7 +567,7 @@ func (a *MicrovmAgent) startDockerd(gid uint32) error {
 	}
 	// The child holds its own copies once started; Rust drops the
 	// Command, and with it these, when the function returns.
-	defer log.Close()
+	defer log.Close() //nolint:errcheck // parent's copy of the child's log; the child writes through its own
 	command := &exec.Cmd{
 		Path: binary,
 		Args: []string{
@@ -1182,7 +1182,7 @@ func microvmWakePumps(wake *os.File) {
 // descendant that keeps the pipe open after the process exits must not hold
 // the exec session open. The pump owns source and closes it.
 func microvmPump(source *os.File, wake *os.File, kind MicrovmFrameKind, sender *MicrovmFrameSender) error {
-	defer source.Close()
+	defer source.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	fd, wakeFD := int(source.Fd()), int(wake.Fd())
 	defer runtime.KeepAlive(wake)
 	if err := microvmSetNonblocking(fd); err != nil {

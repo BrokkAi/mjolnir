@@ -74,9 +74,9 @@ func prepareImport(ctx context.Context, body io.Reader) (*preparedImport, error)
 	}
 	// The uploaded copy is only the input of the verification: it goes away
 	// whatever the outcome, as a dropped NamedTempFile does.
-	defer os.Remove(uploaded.Name())
+	defer core.RemoveLeftover(uploaded.Name(), core.LeftoverScratch)
 	if _, err := io.Copy(uploaded, reader); err != nil {
-		uploaded.Close()
+		uploaded.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, fmt.Errorf("stream import upload: %w", err)
 	}
 	if err := uploaded.Close(); err != nil {
@@ -113,15 +113,15 @@ func prepareImport(ctx context.Context, body io.Reader) (*preparedImport, error)
 		return nil, fmt.Errorf("create staged import archive: %w", err)
 	}
 	fail := func(err error) (*preparedImport, error) {
-		staged.Close()
-		os.Remove(staged.Name())
+		staged.Close() //nolint:errcheck // already failing; the earlier error is reported
+		core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		return nil, err
 	}
 	input, err := os.Open(uploaded.Name())
 	if err != nil {
 		return fail(err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	buffer := make([]byte, 64*1024)
 	for {
 		if stopped.Load() {
@@ -152,8 +152,8 @@ func (p *preparedImport) discard() {
 	if p.staged == nil {
 		return
 	}
-	p.staged.Close()
-	os.Remove(p.staged.Name())
+	p.staged.Close() //nolint:errcheck // discarded import: the staged file is removed next
+	core.RemoveLeftover(p.staged.Name(), core.LeftoverScratch)
 	p.staged = nil
 }
 
@@ -190,8 +190,8 @@ func (p *preparedImport) register() error {
 	// Registering consumes the staged file, whatever the outcome.
 	p.staged = nil
 	if session.Checkpoint == nil {
-		staged.Close()
-		os.Remove(staged.Name())
+		staged.Close() //nolint:errcheck // already failing; the earlier error is reported
+		core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		return errors.New("imported session has no checkpoint")
 	}
 	destination := filepath.Join(core.CurrentDataLayout().SessionsDir(), session.ID+".hel.zip")
@@ -199,8 +199,8 @@ func (p *preparedImport) register() error {
 	// persist_noclobber: the archive appears at its destination only when
 	// nothing is there yet.
 	linkErr := os.Link(staged.Name(), destination)
-	staged.Close()
-	os.Remove(staged.Name())
+	staged.Close() //nolint:errcheck // synced and checked in preparation; closing loses nothing
+	core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 	if linkErr != nil {
 		return linkErr
 	}

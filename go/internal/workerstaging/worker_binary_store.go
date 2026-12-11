@@ -871,7 +871,7 @@ func transferBinary(executor core.CommandExecutor, locator *core.TargetsTargetLo
 		if err != nil {
 			return rustIOError(err)
 		}
-		defer input.Close()
+		defer input.Close() //nolint:errcheck // read-only handle
 		untimed := core.NewWithoutDeadline(executor)
 		output, err := untimed.ExecuteWithStdin(&command, input)
 		untimed.End()

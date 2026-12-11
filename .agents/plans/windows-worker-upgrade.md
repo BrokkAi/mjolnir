@@ -15,11 +15,10 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/dc1610af6c8272441fd72818fd25d790/recon.md`, not checked in) and the parent's probe of running-executable replacement on `minastirith`; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1e8ff0be769e597877cdebe4179a8156/findings.md` of that session's clone).
 - [x] (2026-12-10) Milestone 1: Go store, promotion, verified repair and collection pushed as ca7edfc2d; native tests and Windows CI lane 48670271420 passed.
-- [x] Milestone 2 pushed on master as 678e21e7b: host-store runner, coherent Windows ownership probe, Windows staging, promotion, recovery and control compatibility.
-- [x] Follow-up #2012: local Windows recovery prepares its store pin outside admission, promotes without the store lock, and applies the SSH missing-executable ownership rule; an identified owner can be stopped before destroy removes its root.
+- [x] (2026-12-11) Milestone 2 landed on master as 678e21e7b, including the host-store runner, Windows control contract and ownership probe. The worker-store filesystem boundary was extracted after the Windows CI import-closure failure; native store tests and the import guard passed.
+- [ ] Follow-up #2012: local Windows recovery prepares its store pin outside admission, promotes without the store lock, and applies the SSH missing-executable ownership rule; an identified owner can be stopped before destroy removes its root. Review fixes and validation are in progress.
 - [ ] Milestone 3: remove the daemon's Windows skip, after the managed-harness track's Milestone 4 is on `master`; live proof on `minastirith`, including deferral while busy or with a live shell, recovery after interruption, and the store race on a separate Windows host.
 
-- [ ] (2026-12-10) Milestone 1 in progress: reworking store primitives after the user selected a single Go store; native and CI validation pending. A copy-based promotion failed the hard-link assertion before the staging-pin revision. Review found the link-count metadata handle could block promotion and did not support long paths; it now shares deletion and uses an extended-length path. Native tests cover both cases.
 
 
 ## Surprises & Discoveries
@@ -48,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: #2012 recovery uses the unlocked full-storage check only as a preparation hint; the admitted observation owns the result, and a preparation it requests runs once outside the permit without repeating that hint. Preparation uses the path and digest of the same verified startup pin, with the Windows local-host requirement for local roots. Local Windows launch configuration and installed-image digests are handled in-process; stale launch configuration is atomically rewritten and retains `windows_worker_store`. The workerstore move carries the cancellable local store implementation; `sessiontypes/lib.go` carries the in-memory local refresh plan.
+  Date/Author: 2026-12-11, repository owner after #2012 round 3 check-in.
+
 - Decision: local Windows create and upgrade share one cancellable store path. Its cross-process lock wait polls with backoff and its copy and store hashing check the preparation executor's cancellation; SSH store commands keep their existing blocking lock. Local control errors preserve stderr and wrapped executor cancellation.
   Date/Author: 2026-12-11, parent after #2012 round 2 review.
 
@@ -56,6 +58,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 - Decision: local Windows recovery follows the same prepared-pin lifecycle and missing-executable rule as SSH. The local daemon observes the existing root lock in process, and destroy stops the identified owner using the existing birth-qualified worker job before removing files. Readiness and diagnosis use one coherent lock/record observation. The stager interface owns both local checks and stop; #2012 must land before local sessions are offered.
   Date/Author: 2026-12-11, parent after the local-sessions plan merge.
+- Decision: move the Windows store filesystem implementation and its white-box tests into `internal/workerstore`, shared by worker dispatch and daemon staging without importing daemon-side `workerstaging` into the worker. The worker identity input list and the log package mapping include the new package; staging integration tests stay in place. This fixes the native CI import-closure regression.
+  Date/Author: 2026-12-11, parent after Windows CI comparison.
+
 
 - Decision: the Windows store uses the shared `core.OpenWindowsFile` for link metadata, digest reads and timestamp updates, with read/write/delete sharing and long-path handling.
   Date/Author: 2026-12-11, parent after Milestone 2.

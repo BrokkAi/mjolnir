@@ -14,8 +14,11 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
+	"golang.org/x/sys/windows"
 )
 
 func TestLocalWindowsOwnerHelper(t *testing.T) {
@@ -175,7 +178,7 @@ func TestLocalWindowsPreparedPinPromotesWithoutStoreLock(t *testing.T) {
 	if err := <-lockDone; err != nil {
 		t.Fatal(err)
 	}
-	actual, err := WindowsFileDigest(filepath.Join(root, "hel.exe"))
+	actual, err := workerstore.WindowsFileDigest(filepath.Join(root, "hel.exe"))
 	if err != nil || actual != digest {
 		t.Fatalf("digest=%s err=%v", actual, err)
 	}
@@ -268,27 +271,23 @@ func TestLocalWindowsDestroyKeepsFilesIfOwnerCannotBeStopped(t *testing.T) {
 	}
 }
 
-func TestLocalWindowsRefreshUsesInstalledWorker(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "root")
+func TestLocalWindowsRefreshUsesInProcessFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "workers", "test-session")
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
-	installed := filepath.Join(root, "launch.json")
-	body := []byte(strings.Repeat("configuration", 7000))
-	digest := InstalledFileDigestCommand(locator, installed, "digest")
-	write := writeLaunchConfigCommand(locator, installed, body)
-	for _, command := range []core.CommandSpec{digest, write} {
-		if command.Program != filepath.Join(root, "hel.exe") {
-			t.Fatalf("unexpected worker command: %+v", command)
-		}
+	launch, err := WorkerLaunchRefreshPlan(locator, "test-session", &core.WorkerLaunchConfig{WindowsWorkerStore: "selected-store"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(digest.Args) < 2 || digest.Args[0] != "worker" || digest.Args[1] != "windows-store" {
-		t.Fatalf("unexpected digest args: %v", digest.Args)
+	if launch.LocalPath != filepath.Join(root, "launch.json") || !strings.Contains(string(launch.LocalBody), "selected-store") || len(launch.Replace.Commands) != 0 {
+		t.Fatalf("local launch plan: %+v", launch)
 	}
-	if len(write.Args) < 2 || write.Args[0] != "worker" || write.Args[1] != "write-private-file" {
-		t.Fatalf("unexpected write args: %v", write.Args)
+	refresh, err := WorkerBinaryRefreshPlan(locator, "test-session")
+	if err != nil {
+		t.Fatal(err)
 	}
-	payload, ok := write.SensitiveStdin()
-	if !ok || string(payload) != string(body) {
-		t.Fatal("private configuration was not passed intact on stdin")
+	deferred := refresh.(sessiontypes.WorkerBinaryRefreshDeferred)
+	if deferred.Refresh.InstalledDigest.Program != "" {
+		t.Fatalf("local binary digest invokes %q", deferred.Refresh.InstalledDigest.Program)
 	}
 }
 
@@ -466,7 +465,7 @@ func TestLocalWindowsCancelledCopyRemovesPartialUpload(t *testing.T) {
 	upload := filepath.Join(t.TempDir(), "hel.exe")
 	var cancelled atomic.Bool
 	reader := &cancelDuringCopyReader{cancelled: &cancelled}
-	err := copyLocalWindowsUpload(upload, reader, cancelled.Load)
+	err := workerstore.CopyWindowsUpload(upload, reader, cancelled.Load)
 	if !errors.Is(err, core.ErrOperationCancelled) || reader.reads != 1 {
 		t.Fatalf("copy err=%v reads=%d", err, reader.reads)
 	}
@@ -495,4 +494,22 @@ func TestLocalWindowsCreateHonorsCancellation(t *testing.T) {
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cancelled create made root: %v", err)
 	}
+}
+
+// withWindowsStoreLock holds the real cross-process store lock for the fixture.
+func withWindowsStoreLock(path string, fn func() error) error {
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(path, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	ov := new(windows.Overlapped)
+	if err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, ov); err != nil {
+		return err
+	}
+	defer windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, ov)
+	return fn()
 }

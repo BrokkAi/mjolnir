@@ -667,7 +667,7 @@ func TestAPresentControllerStillLooksBesideItself(t *testing.T) {
 // into separate words.
 // Hard-won: 2fd45e3: worker records without a trailing newline were mistaken for empty output
 func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
-	if !core.LocalSessionsAvailable {
+	if runtime.GOOS == "windows" {
 		t.Skip("#1291: probes a local bare worker, which a Windows controller does not run yet")
 	}
 	const session = "0123456789abcdef0123456789abcdef"
@@ -755,7 +755,7 @@ func workerPermitFor(t *testing.T, session, reason string) *store.WorkerPermit {
 // as this worker's and gives up on a healthy daemon.
 // Hard-won: a6ad3cc: concurrent checkpoint, upgrade, and recovery paths shared worker launch logs
 func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.T) {
-	if !core.LocalSessionsAvailable {
+	if runtime.GOOS == "windows" {
 		t.Skip("#1291: starts a local bare worker with its POSIX launch, which a Windows controller does not run yet")
 	}
 	const child = "MJ_TEST_PRIVATE_WORKER_LAUNCH_LOGS"

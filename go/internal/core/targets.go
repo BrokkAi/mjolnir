@@ -2059,7 +2059,7 @@ func streamCommandWithStdin(
 			// --spec -`, never exits while the write end is still open. It
 			// closes before the progress guard reports the end.
 			defer func() {
-				stdin.Close()
+				stdin.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 				if progress != nil {
 					progress.end()
 				}
@@ -2709,7 +2709,7 @@ func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool) (child *targe
 	var parentEnds, childEnds []*os.File
 	closeAll := func(files []*os.File) {
 		for _, file := range files {
-			file.Close()
+			file.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		}
 	}
 	pipe := func(open func() (*os.File, *os.File, error)) (read, write *os.File, err error) {
@@ -2842,7 +2842,7 @@ func pipeCollectorSpawnObserved(pipe *os.File, gate *StartGate, output *os.File,
 	go func() {
 		defer close(collector.task.done)
 		// Stopping drops this end of the pipe.
-		defer pipe.Close()
+		defer pipe.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		var scan *StartScan
 		if gate != nil {
 			scan = NewStartScan()
@@ -2998,7 +2998,7 @@ func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *
 		if err != nil {
 			return CommandOutput{}, fmt.Errorf("create compressed SSH output: %w", err)
 		}
-		defer compressed.Close()
+		defer compressed.Close() //nolint:errcheck // unnamed scratch file, already read back
 		result, err := e.runOnceOutput(command, gate, compressed)
 		if err != nil {
 			return CommandOutput{}, err

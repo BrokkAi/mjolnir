@@ -537,8 +537,8 @@ func acpSessionStart(ctx context.Context, kind core.HarnessKind, cwd string, com
 	}
 	stdoutRead, stdoutWrite, err := os.Pipe()
 	if err != nil {
-		stdinRead.Close()
-		stdinWrite.Close()
+		stdinRead.Close()  //nolint:errcheck // pipe end: closing it cannot lose data
+		stdinWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		return nil, fmt.Errorf("start the %s ACP bridge %s: %w", name, command, err)
 	}
 	child.Stdin, child.Stdout, child.Stderr = stdinRead, stdoutWrite, os.Stderr
@@ -550,11 +550,11 @@ func acpSessionStart(ctx context.Context, kind core.HarnessKind, cwd string, com
 		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
 	err = core.SpawnChild(child)
-	stdinRead.Close()
-	stdoutWrite.Close()
+	stdinRead.Close()   //nolint:errcheck // pipe end: closing it cannot lose data
+	stdoutWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	if err != nil {
-		stdinWrite.Close()
-		stdoutRead.Close()
+		stdinWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+		stdoutRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		return nil, fmt.Errorf("start the %s ACP bridge %s: %w", name, command, err)
 	}
 	session := &acpSession{

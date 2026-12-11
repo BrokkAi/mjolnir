@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 // WindowsHost is the SSH target of a locator that is a Windows host, or nil.
@@ -75,12 +76,14 @@ func EnsureWindowsWorkerPublished(executor core.CommandExecutor, locator *core.T
 	return windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe"), nil
 }
 
-// WindowsStoreDigestMismatchExitCode is 77, the existing worker-store digest
-// mismatch status shared with the POSIX publisher.
-const WindowsStoreDigestMismatchExitCode = 77
-
-// ErrWindowsStoreDigestMismatch identifies a repairable store digest mismatch.
-var ErrWindowsStoreDigestMismatch = errors.New("Windows worker digest mismatch")
+// EnsureWindowsRecoverySource publishes an already verified startup pin.
+func EnsureWindowsRecoverySource(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source RecoveryWorkerSource) error {
+	ssh := WindowsHost(locator)
+	if ssh == nil {
+		return errors.New("worker publication requires a Windows SSH target")
+	}
+	return installWindowsWorkerBinaryWithDigest(executor, ssh, locator, "", source.Path, "", source.Digest)
+}
 
 // installWindowsWorkerBinary checks a published build before starting it, or
 // uploads and checks an executable before using it to publish and link itself.
@@ -95,6 +98,10 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	if err != nil {
 		return err
 	}
+	return installWindowsWorkerBinaryWithDigest(executor, ssh, locator, sessionID, source, destination, digest, sweep...)
+}
+
+func installWindowsWorkerBinaryWithDigest(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination, digest string, sweep ...windowsStagingSweep) error {
 	store := WindowsWorkerStoreRoot()
 	if sessionID != "" {
 		root, err := StoreRoot(locator, sessionID)
@@ -146,7 +153,7 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 		if err != nil {
 			return false, err
 		}
-		if output.Status == WindowsStoreDigestMismatchExitCode {
+		if output.Status == workerstore.WindowsStoreDigestMismatchExitCode {
 			return true, nil
 		}
 		if output.Status != 0 {
@@ -192,7 +199,7 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	if err != nil {
 		return fmt.Errorf("archive worker binary %s: %w", source, err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // unnamed scratch file, already read back
 	untimed := core.NewWithoutDeadline(executor)
 	output, err := untimed.ExecuteWithStdin(&command, input)
 	untimed.End()
@@ -249,7 +256,7 @@ func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTar
 		}
 		info, err := input.Stat()
 		if err != nil {
-			input.Close()
+			input.Close() //nolint:errcheck // read-only handle
 			return err
 		}
 		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, targets.WindowsWorkerBinary(controlRoot), []string{"write-private-file", "--path", windowsJoin(workerRoot, file.name), "--size", strconv.FormatInt(info.Size(), 10)}).WithPurpose("upload private worker file")
@@ -271,7 +278,7 @@ func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTar
 	if err != nil {
 		return err
 	}
-	defer archive.Close()
+	defer archive.Close() //nolint:errcheck // unnamed scratch file, already read back
 	command := core.SSHWindowsSystemTarCommandInHome(core.SshTrafficClassBulk, ssh, []string{"-xzf", "-", "-C", windowsText(profileHome)}).WithPurpose("install SSH harness profile allowlist").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	// The byte stream takes as long as the link needs; an operation deadline
@@ -300,7 +307,7 @@ func windowsFilesArchive(files []windowsArchiveFile, gzipped bool) (*os.File, er
 		return nil, fmt.Errorf("create private archive: %w", rustIOError(err))
 	}
 	fail := func(err error) (*os.File, error) {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}
 	var sink io.Writer = file
@@ -352,7 +359,7 @@ func windowsAppendFile(archive *tar.Writer, source, name string) error {
 	if err != nil {
 		return rustIOError(err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	if _, err := io.Copy(archive, input); err != nil {
 		return rustIOError(err)
 	}
@@ -368,7 +375,7 @@ func windowsProfileArchive(stage string) (*os.File, error) {
 		return nil, fmt.Errorf("create private profile archive: %w", rustIOError(err))
 	}
 	fail := func(err error) (*os.File, error) {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}
 	encoder, _ := gzip.NewWriterLevel(file, gzip.BestSpeed)

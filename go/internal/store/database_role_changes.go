@@ -11,18 +11,17 @@ import (
 )
 
 // SyncRoleAssignmentSnapshot records snapshot as the current role choices in
-// the default store, and the change from the previous ones when there was a
-// previous snapshot that differs.
+// the daemon's store, and the change from the previous ones when there was a
+// previous snapshot that differs. The write is a job of the daemon's write
+// lane, so it waits its turn behind the writes ahead of it instead of
+// competing with them for the file's write lock.
 func SyncRoleAssignmentSnapshot(snapshot *core.RoleAssignmentSnapshot, nowMs int64) (*core.RoleAssignmentChange, error) {
-	return SyncRoleAssignmentSnapshotAt(DatabasePath(), snapshot, nowMs)
+	return submitDatabaseWrite("sync_role_assignments", func(connection *Connection) (*core.RoleAssignmentChange, error) {
+		return syncRoleAssignmentSnapshotOn(connection, snapshot, nowMs)
+	})
 }
 
-func SyncRoleAssignmentSnapshotAt(path string, snapshot *core.RoleAssignmentSnapshot, nowMs int64) (*core.RoleAssignmentChange, error) {
-	connection, err := openWriter(path)
-	if err != nil {
-		return nil, err
-	}
-	defer connection.Close()
+func syncRoleAssignmentSnapshotOn(connection *Connection, snapshot *core.RoleAssignmentSnapshot, nowMs int64) (*core.RoleAssignmentChange, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return nil, err

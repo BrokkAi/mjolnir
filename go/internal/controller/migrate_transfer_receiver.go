@@ -855,11 +855,14 @@ func (r *receiver) handle(ctx context.Context, request Request, payload []byte) 
 			return nil, errors.New("PatchBlocksEnd without PatchBlocksBegin")
 		}
 		r.patch = nil
-		defer state.file.Close()
-		if err := state.file.Truncate(int64(state.totalSize)); err != nil {
-			return nil, err
+		err := state.file.Truncate(int64(state.totalSize))
+		if err == nil {
+			err = state.file.Sync()
 		}
-		if err := state.file.Sync(); err != nil {
+		if closeErr := state.file.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close %s: %w", state.file.Name(), closeErr)
+		}
+		if err != nil {
 			return nil, err
 		}
 		return ack(), nil
@@ -1403,7 +1406,7 @@ func hashFile(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	hasher := sha256.New()
 	buffer := make([]byte, BlockBytes)
 	for {
@@ -1426,7 +1429,7 @@ func blockDigests(path string) (uint64, []byte, bool, error) {
 	if err != nil {
 		return 0, nil, false, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	metadata, err := file.Stat()
 	if err != nil {
 		return 0, nil, false, err

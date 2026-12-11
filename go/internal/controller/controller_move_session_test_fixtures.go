@@ -42,7 +42,7 @@ func IsolatedTestChild(testName string, marker string) bool {
 	}
 	directory, err := os.MkdirTemp("", "mj-move-isolated-child-")
 	fixturePanic(err)
-	defer os.RemoveAll(directory)
+	defer os.RemoveAll(directory) //nolint:errcheck // a test fixture: the isolated child has exited, and the directory is under the system temporary directory
 	targets.NewIsolatedTest(testName).
 		Env(marker, "1").
 		IsolatedStore(directory).

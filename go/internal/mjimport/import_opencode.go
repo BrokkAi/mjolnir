@@ -331,7 +331,7 @@ func opencodeParseDatabase(adapter sessionwikiAdapter, key string) (sessionwikiS
 	if err != nil {
 		return sessionwikiSession{}, err
 	}
-	defer os.RemoveAll(scratch)
+	defer core.RemoveAllLeftover(scratch, core.LeftoverScratch)
 	scratchPath := filepath.Join(scratch, "opencode.db")
 	if err := opencodeBuildInlineParts(scratchPath, database, id); err != nil {
 		return sessionwikiSession{}, err

@@ -42,10 +42,15 @@ var ambientVariables = []string{
 }
 
 // newCommand is exec.Command with this process's environment minus the
-// ambient session variables.
+// ambient session variables, and in the C locale. The tests read what mj
+// prints, so they ask for English: otherwise a Windows machine whose display
+// language is French, or a Unix shell with LANG=fr_FR, gets the translated
+// interface (l10n.UseEnvironment reads LC_ALL first; a named C locale also
+// stops the system's own language from being asked). A test of another
+// language sets LC_ALL itself with setEnv.
 func newCommand(program string, args ...string) *exec.Cmd {
 	command := exec.Command(program, args...)
-	command.Env = slicesWithout(os.Environ(), ambientVariables...)
+	command.Env = append(slicesWithout(os.Environ(), append([]string{"LC_ALL"}, ambientVariables...)...), "LC_ALL=C.UTF-8")
 	return command
 }
 

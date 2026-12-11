@@ -146,12 +146,13 @@ func skipUnlessLinux(t *testing.T) {
 }
 
 // skipLocalBareOnWindows skips a test whose subject is a local bare
-// session's worker root, which a Windows controller does not run yet
-// (core.LocalSessionsAvailable; .agents/plans/windows-local-sessions.md).
+// session's worker root in its POSIX form. #1291: the test runs on Windows
+// once Milestone 5 of .agents/plans/windows-local-sessions.md gives it a
+// Windows fixture.
 func skipLocalBareOnWindows(t *testing.T) {
 	t.Helper()
-	if !core.LocalSessionsAvailable {
-		t.Skip("#1291: records a local bare session, which a Windows controller does not run yet")
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: records a local bare session in its POSIX form; its Windows fixture is Milestone 5 of .agents/plans/windows-local-sessions.md")
 	}
 }
 

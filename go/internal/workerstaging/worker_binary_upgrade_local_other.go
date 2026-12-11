@@ -13,3 +13,7 @@ func installLocalWindowsWorkerAt(core.CommandExecutor, string, string, string, s
 func promoteLocalWindowsWorker(string, string) error {
 	return errors.New("local Windows worker unavailable")
 }
+
+func localWindowsFileDigest(string) (string, error) {
+	return "", errors.New("local Windows worker unavailable")
+}

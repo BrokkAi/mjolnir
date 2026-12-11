@@ -4,23 +4,23 @@ package workerstaging
 
 import (
 	"errors"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 	"golang.org/x/sys/windows"
 )
 
 // installLocalWindowsWorkerAt is the one local create and upgrade store path.
 func installLocalWindowsWorkerAt(executor core.CommandExecutor, store, root, destination, source, digest string, live []string, requireRoot bool) error {
 	cancelled := executor.CancellationRequestedWithoutDeadline
-	err := linkWindowsWorkerForRoot(store, digest, destination, root, live, requireRoot, cancelled)
+	err := workerstore.LinkWindowsWorkerForRootCancelled(store, digest, destination, root, live, requireRoot, cancelled)
 	if err == nil {
 		return nil
 	}
-	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, ErrWindowsStoreDigestMismatch) {
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, workerstore.ErrWindowsStoreDigestMismatch) {
 		return err
 	}
 	if cancelled() {
@@ -44,30 +44,17 @@ func installLocalWindowsWorkerAt(executor core.CommandExecutor, store, root, des
 		return err
 	}
 	defer input.Close()
-	if err := copyLocalWindowsUpload(upload, input, cancelled); err != nil {
+	if err := workerstore.CopyWindowsUpload(upload, input, cancelled); err != nil {
 		return err
 	}
 	if cancelled() {
 		return core.ErrOperationCancelled
 	}
-	return publishAndLinkWindowsWorkerForRoot(store, upload, digest, destination, root, live, requireRoot, cancelled)
-}
-
-// copyLocalWindowsUpload removes any partial bytes if cancellation or I/O fails.
-func copyLocalWindowsUpload(path string, input io.Reader, cancelled func() bool) (result error) {
-	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if result != nil {
-			result = errors.Join(result, os.Remove(path))
-		}
-	}()
-	_, copyErr := io.Copy(output, cancellableWindowsReader{reader: input, cancelled: cancelled})
-	return errors.Join(copyErr, output.Close())
+	return workerstore.PublishAndLinkWindowsWorkerForRootCancelled(store, upload, digest, destination, root, live, requireRoot, cancelled)
 }
 
 func promoteLocalWindowsWorker(root, staging string) error {
-	return PromoteWindowsWorker(filepath.Join(root, staging), filepath.Join(root, "hel.exe"))
+	return workerstore.PromoteWindowsWorker(filepath.Join(root, staging), filepath.Join(root, "hel.exe"))
 }
+
+func localWindowsFileDigest(path string) (string, error) { return workerstore.WindowsFileDigest(path) }

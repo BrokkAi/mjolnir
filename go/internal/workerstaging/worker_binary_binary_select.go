@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -213,6 +214,71 @@ func SSHWorkerBinaryPrerequisite(template core.TargetTemplate, executor core.Com
 	return &SSHWorkerPrerequisite{Triple: requirement.Triple(platform.Architecture), Availability: availability, Err: err}
 }
 
+// pinnedWorkerDigest reads the digest owned by a startup pin, without
+// opening the already verified executable.
+func pinnedWorkerDigest(snapshot *WorkerBinarySourceSnapshot, availability WorkerBinaryAvailability) (string, error) {
+	switch source := availability.(type) {
+	case WorkerBinaryAvailabilityLocal:
+		parent := filepath.Dir(source.Path)
+		if snapshot.cacheRoot == "" || filepath.Clean(filepath.Dir(parent)) != filepath.Clean(snapshot.cacheRoot) || filepath.Base(source.Path) != "hel" || ValidateWorkerSHA256(filepath.Base(parent)) != nil {
+			return "", errors.New("startup worker pin has no content digest")
+		}
+		return strings.ToLower(filepath.Base(parent)), nil
+	case WorkerBinaryAvailabilityRemote:
+		if err := ValidateWorkerSHA256(source.SHA256); err != nil {
+			return "", err
+		}
+		return strings.ToLower(source.SHA256), nil
+	default:
+		return "", errors.New("this daemon has no Windows worker build")
+	}
+}
+
+// RecoveryWorkerSource is the daemon's startup-pinned worker and its digest.
+type RecoveryWorkerSource struct{ Path, Digest string }
+
+// WindowsRecoveryWorkerSource uses the startup pin without rereading it. A
+// remote pin is verified by DownloadWorker the first time it is materialized.
+func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (RecoveryWorkerSource, error) {
+	platform, err := TargetPlatform(locator, executor)
+	if err != nil {
+		return RecoveryWorkerSource{}, err
+	}
+	requirement := WorkerBinaryRequirementForOs(platform.Os)
+	if locator.Kind == core.TargetsTargetLocatorLocalBare {
+		requirement = WorkerBinaryRequirementLocalHost
+	}
+	snapshot := PinnedWorkerBinarySources.Get()
+	if snapshot == nil {
+		path, err := WorkerBinaryFor(locator, executor)
+		if err != nil {
+			return RecoveryWorkerSource{}, err
+		}
+		digest, err := core.WorkerExecutableDigest(path)
+		return RecoveryWorkerSource{Path: path, Digest: digest}, err
+	}
+	result := snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: requirement}]
+	digest, err := pinnedWorkerDigest(snapshot, result.Availability)
+	if err != nil {
+		return RecoveryWorkerSource{}, err
+	}
+	switch source := result.Availability.(type) {
+	case WorkerBinaryAvailabilityLocal:
+		return RecoveryWorkerSource{Path: source.Path, Digest: digest}, nil
+	case WorkerBinaryAvailabilityRemote:
+		path := filepath.Join(snapshot.cacheRoot, digest, "hel")
+		if !isFile(path) {
+			path, err = DownloadWorker(source.URL, digest, source.Triple)
+			if err != nil {
+				return RecoveryWorkerSource{}, err
+			}
+		}
+		return RecoveryWorkerSource{Path: path, Digest: digest}, nil
+	default:
+		return RecoveryWorkerSource{}, errors.New("this daemon has no pinned Windows worker build")
+	}
+}
+
 func WorkerBinaryFor(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (string, error) {
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
@@ -392,8 +458,8 @@ func DownloadWorker(url, expectedSHA256, triple string) (string, error) {
 		return nil
 	}
 	if err := prepare(); err != nil {
-		temporary.Close()
-		os.Remove(temporary.Name())
+		temporary.Close() //nolint:errcheck // already failing; the earlier error is reported
+		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		return "", rustIOError(err)
 	}
 	return PublishCachedWorker(temporary, directory, digest)

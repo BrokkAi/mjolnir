@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -1170,25 +1169,9 @@ func runWindowsWorkerProbe(executor core.CommandExecutor, locator *core.TargetsT
 		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
 	}
 	source := snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}].Availability
-	var digest string
-	switch value := source.(type) {
-	case WorkerBinaryAvailabilityRemote:
-		if err := ValidateWorkerSHA256(value.SHA256); err != nil {
-			return core.CommandOutput{}, err
-		}
-		digest = strings.ToLower(value.SHA256)
-	case WorkerBinaryAvailabilityLocal:
-		parent := filepath.Dir(value.Path)
-		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == "hel" && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
-			digest = strings.ToLower(filepath.Base(parent))
-		} else {
-			digest, err = core.WorkerExecutableDigest(value.Path)
-			if err != nil {
-				return core.CommandOutput{}, err
-			}
-		}
-	default:
-		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
+	digest, err := pinnedWorkerDigest(snapshot, source)
+	if err != nil {
+		return core.CommandOutput{}, err
 	}
 	runner := newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest)
 	return runner.run([]string{"windows-probe", "--root", root, "--mode", mode}, false, recovery)

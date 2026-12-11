@@ -13,6 +13,7 @@ package core
 
 import (
 	"errors"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -157,12 +158,77 @@ func TextForSSH(os SshHostOs, path string) string {
 	panic("unclassified SSH host os " + string(os))
 }
 
+// ParentForSSH returns the target-side parent using the target's separators.
+func ParentForSSH(os SshHostOs, target string) string {
+	if os == SshHostOsPosix {
+		return path.Dir(target)
+	}
+	if os != SshHostOsWindows {
+		panic("unclassified SSH host os " + string(os))
+	}
+	text := TextForSSH(os, target)
+	trimmed := strings.TrimRight(text, `\`)
+	if trimmed == "" {
+		if text != "" {
+			return `\`
+		}
+		return "."
+	}
+	i := strings.LastIndexByte(trimmed, '\\')
+	if i < 0 {
+		return "."
+	}
+	if i == 0 || (i == 2 && len(trimmed) >= 2 && trimmed[1] == ':') {
+		return trimmed[:i+1]
+	}
+	return trimmed[:i]
+}
+
+// StripPrefixForSSH returns a target-relative suffix. Windows comparison is
+// spelling-exact and normalizes separators only, so it cannot widen access.
+func StripPrefixForSSH(os SshHostOs, target, base string) (string, bool) {
+	if os == SshHostOsPosix {
+		original := base
+		base = strings.TrimRight(base, "/")
+		if base == "" {
+			if original != "" {
+				suffix, ok := strings.CutPrefix(target, "/")
+				return suffix, ok
+			}
+			return target, true
+		}
+		if target == base {
+			return "", true
+		}
+		suffix, ok := strings.CutPrefix(target, base+"/")
+		return suffix, ok
+	}
+	if os != SshHostOsWindows {
+		panic("unclassified SSH host os " + string(os))
+	}
+	target = TextForSSH(os, target)
+	base = strings.TrimRight(TextForSSH(os, base), `\`)
+	if target == base {
+		return "", true
+	}
+	if base == "" || !strings.HasPrefix(target, base+`\`) {
+		return "", false
+	}
+	return strings.ReplaceAll(target[len(base)+1:], `\`, "/"), true
+}
+
 // JoinForSSH is Join for a target of the given operating system. A Windows
 // target joins with `\`, and an absolute `relative` replaces the base.
 func JoinForSSH(os SshHostOs, base, relative string) string {
 	switch os {
 	case SshHostOsPosix:
-		return Join(base, relative)
+		if strings.HasPrefix(relative, "/") {
+			return relative
+		}
+		if base != "" && !strings.HasSuffix(base, "/") {
+			base += "/"
+		}
+		return base + relative
 	case SshHostOsWindows:
 		relative = TextForSSH(os, relative)
 		if IsWindowsAbsolute(relative) {
