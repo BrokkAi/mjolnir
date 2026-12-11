@@ -119,7 +119,7 @@ func ApiFailureUnavailablef(format l10n.Text, args ...any) *ApiFailure {
 // next daemon.
 func ApiFailureHandoff() *ApiFailure {
 	code := DaemonHandoffCode
-	return ApiFailureUnavailable("the Mjolnir daemon is being replaced by an upgrade; ask again").WithCode(&code)
+	return ApiFailureUnavailablef("the Mjolnir daemon is being replaced by an upgrade; ask again").WithCode(&code)
 }
 
 // apiFailureShutdown is the answer to a long request that a shutdown ended: a
@@ -128,7 +128,7 @@ func apiFailureShutdown(state *serverState) *ApiFailure {
 	if state.handingOff() {
 		return ApiFailureHandoff()
 	}
-	return ApiFailureUnavailable("the server is shutting down")
+	return ApiFailureUnavailablef("the server is shutting down")
 }
 
 // DaemonHandoffCode is the failure code of ApiFailureHandoff: the daemon is

@@ -377,7 +377,7 @@ func (SubagentBackendDefaults) SuspendPreflight(ctx context.Context, sessionID s
 }
 
 func (SubagentBackendDefaults) PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error) {
-	return InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure]{}, ApiFailureUnavailable("the controller is unavailable")
+	return InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure]{}, ApiFailureUnavailablef("the controller is unavailable")
 }
 
 func (SubagentBackendDefaults) StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error) {
@@ -510,11 +510,11 @@ func (SubagentBackendDefaults) CreateWorkspace(ctx context.Context, name string)
 func (SubagentBackendDefaults) RefreshWorkspaces(ctx context.Context) error { return nil }
 
 func (SubagentBackendDefaults) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	return ApiFailureUnavailable("workspace close is unavailable")
+	return ApiFailureUnavailablef("workspace close is unavailable")
 }
 
 func (SubagentBackendDefaults) CancelWorkspaceClose(id string) error {
-	return ApiFailureUnavailable("workspace close cancellation is unavailable")
+	return ApiFailureUnavailablef("workspace close cancellation is unavailable")
 }
 
 func (SubagentBackendDefaults) ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error) {
@@ -698,7 +698,7 @@ func DefaultPromptWithID(ctx context.Context, backend SubagentBackend, sessionID
 // has none.
 func backend(state *serverState) (SubagentBackend, error) {
 	if state.subagent == nil {
-		return nil, ApiFailureUnavailable("this server has no subagent backend installed")
+		return nil, ApiFailureUnavailablef("this server has no subagent backend installed")
 	}
 	return state.subagent, nil
 }

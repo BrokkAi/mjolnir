@@ -36,15 +36,15 @@ func prepareImport(ctx context.Context, body io.Reader) (*preparedImport, error)
 	reader := &importBodyReader{ctx: ctx, body: body}
 	var headerLength [4]byte
 	if _, err := io.ReadFull(reader, headerLength[:]); err != nil {
-		return nil, ApiFailureBadRequest(fmt.Sprintf("read import header length: %s", ioErrorText(err)))
+		return nil, ApiFailureBadRequestf("read import header length: %s", ioErrorText(err))
 	}
 	length := binary.BigEndian.Uint32(headerLength[:])
 	if uint64(length) > client.MaxFrameBytes {
-		return nil, ApiFailureBadRequest("import header exceeds the daemon frame limit")
+		return nil, ApiFailureBadRequestf("import header exceeds the daemon frame limit")
 	}
 	header := make([]byte, length)
 	if _, err := io.ReadFull(reader, header); err != nil {
-		return nil, ApiFailureBadRequest(fmt.Sprintf("read import header: %s", ioErrorText(err)))
+		return nil, ApiFailureBadRequestf("read import header: %s", ioErrorText(err))
 	}
 	var metadata client.ImportSessionMetadata
 	err := core.SerdeJSONValueError(header)
@@ -52,15 +52,15 @@ func prepareImport(ctx context.Context, body io.Reader) (*preparedImport, error)
 		err = metadata.UnmarshalJSON(header)
 	}
 	if err != nil {
-		return nil, ApiFailureBadRequest(fmt.Sprintf("decode import header: %v", err))
+		return nil, ApiFailureBadRequestf("decode import header: %v", err)
 	}
 	session, bundle := metadata.Session, metadata.Bundle
 	if session.ID == "" {
-		return nil, ApiFailureBadRequest("invalid imported session id")
+		return nil, ApiFailureBadRequestf("invalid imported session id")
 	}
 	for _, character := range session.ID {
 		if !('a' <= character && character <= 'z' || 'A' <= character && character <= 'Z' || '0' <= character && character <= '9' || character == '-') {
-			return nil, ApiFailureBadRequest("invalid imported session id")
+			return nil, ApiFailureBadRequestf("invalid imported session id")
 		}
 	}
 

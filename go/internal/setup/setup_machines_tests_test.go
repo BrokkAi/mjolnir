@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -232,9 +231,6 @@ func newShellHost(t *testing.T, stubs ...[2]string) *shellHost {
 // reads, even when one probe's output is far larger than a pipe buffer: the
 // probes after it are still framed and judged.
 func TestOneSSHCallAnswersEveryRuntimeCheckIncludingAStoppedAppleContainer(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	mac := newShellHost(t,
 		[2]string{"uname", "echo 'Darwin  aarch64'"},
 		[2]string{"podman", `touch "${0%/*}/podman-invoked"; exit 1`},
@@ -307,9 +303,6 @@ echo '{"ServerVersion":"27.3.1","OSType":"linux"}'`},
 // A Linux host is told why it cannot run Apple container, and is never
 // asked for a `container` command it cannot have.
 func TestALinuxMachineIsNeverAskedForAppleContainer(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	asked := t.TempDir()
 	marker := filepath.Join(asked, "asked")
 	linux := newShellHost(t,

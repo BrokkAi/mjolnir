@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -112,9 +111,6 @@ func TestSessionPatPrecedesAppAuthAndRotationNeverFallsBack(t *testing.T) {
 }
 
 func TestSessionPatInstallationRotatesAtomicallyWithoutExposingTheSecret(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is cfg(unix)")
-	}
 	tokens := []string{"github_pat_first", "github_pat_rotated"}
 	observed := &ctExecutor{}
 	observed.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -374,9 +370,6 @@ func TestJwtHasExpectedClaimsAndAValidRs256Signature(t *testing.T) {
 }
 
 func TestPrivateKeyFileCheckRejectsGroupReadPermission(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is cfg(unix)")
-	}
 	directory := t.TempDir()
 	path := filepath.Join(directory, "github-app.pem")
 	githubAppMustWrite(t, path, githubAppTestKey)

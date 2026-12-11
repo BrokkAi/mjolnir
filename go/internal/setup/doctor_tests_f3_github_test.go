@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -216,9 +215,6 @@ const (
 // no helper or an empty password is not (and never prompts), and
 // `ls-remote --get-url` applies each `insteadOf` rule.
 func TestGitCredentialFillAndURLRewritingBehaveAsTheCheckAssumes(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust compiles this module under cfg(unix) only")
-	}
 	seen := func(config string) bool {
 		_, ok := probeHTTPSCredentials(bareHostLocal{}, f3NewIsolatedGit(t, config)).(httpsCredentialsSupplied)
 		return ok
