@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -471,4 +472,65 @@ func TestRecoveryReportsAMissingTargetWithoutRunningWorkerCommands(t *testing.T)
 		Restart:       recoveryRestartPlan("must not restart", recoverySpec("false", "")),
 	}
 	expectOutcome(t, plan, true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing})
+}
+
+type blockedWindowsRecoveryUpload struct {
+	core.CancellableProcessExecutor
+	started, release chan struct{}
+}
+
+func (e blockedWindowsRecoveryUpload) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "detect target platform":
+		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+	case "verify shared Mjolnir worker":
+		return core.CommandOutput{Status: 1}, nil
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected command %s", command.Purpose)
+	}
+}
+
+func (e blockedWindowsRecoveryUpload) ExecuteWithStdinWithoutDeadline(_ *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+	close(e.started)
+	<-e.release
+	return core.CommandOutput{}, errors.New("test upload stopped")
+}
+
+func TestWindowsRecoveryUploadDoesNotHoldAdmission(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+	gate := core.NewRecoveryGate()
+	session := "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	result := make(chan error, 1)
+	go func() {
+		_, err := recoverWorkerForSession(context.Background(), gate, plan, false, &session, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+			return blockedWindowsRecoveryUpload{executor, started, release}
+		})
+		result <- err
+	}()
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("preparation stopped before upload: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("upload did not start")
+	}
+	attempt, refusal := gate.TryStart(session, core.BackgroundWorkRelayRecovery)
+	if refusal != nil {
+		unblock()
+		t.Fatalf("upload held recovery admission: %+v", refusal)
+	}
+	attempt.Release()
+	unblock()
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "test upload stopped") {
+		t.Fatalf("upload result: %v", err)
+	}
 }

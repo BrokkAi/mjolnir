@@ -600,9 +600,9 @@ func (c *startingWorkerConnection[Relay]) inspect(ctx context.Context, cancelled
 	if workerstaging.WindowsHost(c.locator) != nil {
 		if c.windowsRunner == nil {
 			var source string
-			source, err = workerstaging.WorkerBinaryFor(c.locator, executor)
+			source, err = workerstaging.WindowsWorkerSourceIfAvailable(executor, c.locator)
 			if err == nil {
-				c.windowsRunner, err = workerstaging.NewWindowsStoreRunner(executor, c.locator, source)
+				c.windowsRunner, err = workerstaging.NewWindowsStoreRunnerReadOnly(executor, c.locator, source)
 			}
 		}
 		if err == nil {
@@ -671,6 +671,9 @@ type WorkerStartupFailure struct {
 }
 
 func (f WorkerStartupFailure) Error() string {
+	if f.OwnershipUnknown && !f.ReachedSocket {
+		return "whether the worker published its control socket is unknown"
+	}
 	if f.ReachedSocket {
 		return "the worker had published its control socket"
 	}

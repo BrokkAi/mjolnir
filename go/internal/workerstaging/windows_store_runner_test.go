@@ -2,6 +2,8 @@ package workerstaging
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -55,5 +57,29 @@ func TestWindowsStoreRunnerPreservesOutput(t *testing.T) {
 	}, func() error { t.Fatal("unexpected ensure"); return nil })
 	if err != nil || output.Status != 1 || string(output.Stdout) != "raw\x00bytes" || string(output.Stderr) != "detail\n" {
 		t.Fatalf("output=%+v err=%v", output, err)
+	}
+}
+
+func TestWindowsReadOnlyRunnerDoesNotPublishMissingBuild(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker.exe")
+	if err := os.WriteFile(source, []byte("local build"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		calls++
+		if !strings.Contains(strings.Join(command.Args, " "), "windows-probe") {
+			t.Fatalf("unexpected command: %+v", command)
+		}
+		return core.CommandOutput{Status: 1, Stderr: []byte("missing")}, nil
+	}}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	runner, err := NewWindowsStoreRunnerReadOnly(executor, locator, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runner.Run([]string{"windows-probe", "--root", "root", "--mode", "liveness"})
+	if err == nil || !strings.Contains(err.Error(), "unavailable") || calls != 1 {
+		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 }

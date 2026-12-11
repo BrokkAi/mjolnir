@@ -57,6 +57,7 @@ type WindowsStoreRunner struct {
 	locator    *core.TargetsTargetLocator
 	source     string
 	executable string
+	readOnly   bool
 }
 
 // NewWindowsStoreRunner ensures the build once; later calls only ensure again
@@ -81,15 +82,25 @@ func RunWindowsStore(executor core.CommandExecutor, locator *core.TargetsTargetL
 // RunWindowsStoreReadOnly invokes an already published build without ensuring
 // or waiting for the store. The source is local and is used only for its digest.
 func RunWindowsStoreReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string, args []string) (core.CommandOutput, error) {
-	digest, err := core.WorkerExecutableDigest(source)
+	runner, err := NewWindowsStoreRunnerReadOnly(executor, locator, source)
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
-	runner := &WindowsStoreRunner{executor: executor, locator: locator, executable: windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe")}
-	return runner.run(args, false)
+	return runner.Run(args)
 }
 
-func (r *WindowsStoreRunner) Run(args []string) (core.CommandOutput, error) { return r.run(args, true) }
+// NewWindowsStoreRunnerReadOnly creates a reusable handle without publishing.
+func NewWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (*WindowsStoreRunner, error) {
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		return nil, err
+	}
+	return &WindowsStoreRunner{executor: executor, locator: locator, executable: windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe"), readOnly: true}, nil
+}
+
+func (r *WindowsStoreRunner) Run(args []string) (core.CommandOutput, error) {
+	return r.run(args, !r.readOnly)
+}
 func (r *WindowsStoreRunner) run(args []string, allowEnsure bool) (core.CommandOutput, error) {
 	ssh := WindowsHost(r.locator)
 	if ssh == nil {

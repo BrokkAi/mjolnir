@@ -806,6 +806,9 @@ func TestStartupConnectNamesTheLastStepWhenLaterProbesFail(t *testing.T) {
 		if !errors.As(err, &failure) || !failure.OwnershipUnknown {
 			t.Fatalf("missing unknown ownership: %v", err)
 		}
+		if !strings.Contains(failure.Error(), "unknown") {
+			t.Fatalf("misleading failure: %s", failure.Error())
+		}
 		reported := err.Error()
 		if !strings.Contains(reported, "durable-relay") {
 			t.Fatal(reported)

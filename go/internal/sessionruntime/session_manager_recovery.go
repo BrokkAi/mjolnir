@@ -92,7 +92,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	var output core.CommandOutput
 	var err error
 	if plan.WindowsProbeLocator != nil {
-		output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit")
+		output, err = workerstaging.RunWindowsWorkerProbeWithSource(executor, plan.WindowsProbeLocator, plan.WindowsProbeSource, plan.WindowsProbeRoot, "exit")
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
 		}
@@ -214,19 +214,39 @@ func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 }
 
 func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor) (WorkerRecoveryOutcome, error) {
-	var attempt *core.RecoveryAttempt
-	if sessionID != nil {
-		started, refusal := gate.TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
-		if refusal != nil {
-			slog.Debug("relay recovery deferred", "session_id", *sessionID, "holders", refusal.Holders)
-			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: refusal}, nil
-		}
-		attempt = started
-	}
-	// The recovery runs to its end even when the caller stops waiting: it owns
-	// the attempt, and releases it when it is done.
-	work := context.WithoutCancel(ctx)
+	// Publication may transfer a large executable. Prepare it before taking
+	// recovery admission or the session's worker permit. Cancellation stops
+	// this preparation when the recovery caller goes away.
 	return relayBlocking(ctx, "worker recovery task failed", func() (WorkerRecoveryOutcome, error) {
+		if plan.WindowsProbeLocator != nil {
+			cancelled := new(atomic.Bool)
+			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
+			executor := wrap(core.NewCancellableProcessExecutor(cancelled))
+			source, err := workerstaging.WorkerBinaryFor(plan.WindowsProbeLocator, executor)
+			if err == nil {
+				_, err = workerstaging.NewWindowsStoreRunner(executor, plan.WindowsProbeLocator, source)
+				if err == nil {
+					plan.WindowsProbeSource = source
+				}
+			}
+			stop()
+			if err != nil {
+				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery probe: %w", err)
+			}
+			if err := ctx.Err(); err != nil {
+				return WorkerRecoveryOutcome{}, err
+			}
+		}
+		var attempt *core.RecoveryAttempt
+		if sessionID != nil {
+			started, refusal := gate.TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
+			if refusal != nil {
+				slog.Debug("relay recovery deferred", "session_id", *sessionID, "holders", refusal.Holders)
+				return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: refusal}, nil
+			}
+			attempt = started
+		}
+		work := context.WithoutCancel(ctx)
 		cancelled := new(atomic.Bool)
 		var admission *core.SessionAdmission
 		if attempt != nil {
@@ -311,7 +331,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	var outputs []core.CommandOutput
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "liveness")
+		output, err = workerstaging.RunWindowsWorkerProbeWithSource(executor, plan.WindowsProbeLocator, plan.WindowsProbeSource, plan.WindowsProbeRoot, "liveness")
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows liveness failed: %s", output.Stderr)
 		}

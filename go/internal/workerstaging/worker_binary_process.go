@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -868,11 +869,11 @@ func (p *WorkerProbe) String() string {
 // only reports uses DiagnoseWorkerReadOnly.
 func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
 	if WindowsHost(locator) != nil {
-		source, err := WorkerBinaryFor(locator, executor)
+		source, err := WindowsWorkerSourceIfAvailable(executor, locator)
 		if err != nil {
 			return nil, err
 		}
-		runner, err := NewWindowsStoreRunner(executor, locator, source)
+		runner, err := NewWindowsStoreRunnerReadOnly(executor, locator, source)
 		if err != nil {
 			return nil, err
 		}
@@ -898,19 +899,7 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 // the root serves the probe, the diagnosis says so as its finding.
 func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (*WorkerProbe, error) {
 	if WindowsHost(locator) != nil {
-		platform, err := TargetPlatform(locator, executor)
-		if err != nil {
-			return nil, err
-		}
-		available, err := WorkerBinaryForArch(platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
-		if err != nil {
-			return nil, err
-		}
-		local, ok := available.(WorkerBinaryAvailabilityLocal)
-		if !ok {
-			return nil, errors.New("published Windows worker unavailable for read-only diagnosis")
-		}
-		source := local.Path
+		source, err := WindowsWorkerSourceIfAvailable(executor, locator)
 		if err != nil {
 			return nil, err
 		}
@@ -1044,9 +1033,53 @@ func failureChain(err error) []string {
 
 // RunWindowsWorkerProbeOperation runs a lock or record read from the daemon build.
 func RunWindowsWorkerProbeOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string) (core.CommandOutput, error) {
-	source, err := WorkerBinaryFor(locator, executor)
+	source, err := WindowsWorkerSourceIfAvailable(executor, locator)
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
-	return RunWindowsStore(executor, locator, source, []string{"windows-probe", "--root", root, "--mode", mode})
+	return RunWindowsStoreReadOnly(executor, locator, source, []string{"windows-probe", "--root", root, "--mode", mode})
+}
+
+// WindowsWorkerSourceIfAvailable selects only a locally available worker; it never downloads.
+func WindowsWorkerSourceIfAvailable(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (string, error) {
+	platform, err := TargetPlatform(locator, executor)
+	if err != nil {
+		return "", err
+	}
+	requirement := WorkerBinaryRequirementForOs(platform.Os)
+	var available WorkerBinaryAvailability
+	if snapshot := PinnedWorkerBinarySources.Get(); snapshot != nil {
+		available = snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: requirement}].Availability
+	} else {
+		current, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		available, err = WorkerBinaryPrerequisiteForCurrent(platform.Architecture, requirement, current, isFile)
+		if err != nil {
+			return "", err
+		}
+	}
+	switch source := available.(type) {
+	case WorkerBinaryAvailabilityLocal:
+		if isFile(source.Path) {
+			return source.Path, nil
+		}
+	case WorkerBinaryAvailabilityRemote:
+		if ValidateWorkerSHA256(source.SHA256) == nil {
+			path := pathJoin(core.CurrentDataLayout().PinnedWorkersDir(), strings.ToLower(source.SHA256), "hel")
+			if isFile(path) {
+				return path, nil
+			}
+		}
+	}
+	return "", errors.New("published Windows worker unavailable without download")
+}
+
+// RunWindowsWorkerProbeWithSource uses a preselected local source under admission.
+func RunWindowsWorkerProbeWithSource(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source, root, mode string) (core.CommandOutput, error) {
+	if source == "" {
+		return RunWindowsWorkerProbeOperation(executor, locator, root, mode)
+	}
+	return RunWindowsStoreReadOnly(executor, locator, source, []string{"windows-probe", "--root", root, "--mode", mode})
 }
