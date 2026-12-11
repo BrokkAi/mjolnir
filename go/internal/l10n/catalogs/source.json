@@ -14315,7 +14315,8 @@
     },
     "Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.": {
       "in": [
-        "internal/daemon/daemon_create.go"
+        "internal/daemon/daemon_create.go",
+        "internal/server/server_handlers.go"
       ]
     },
     "Session environment": {
@@ -22443,6 +22444,11 @@
     "starting": {
       "in": [
         "internal/client/daemon.go"
+      ]
+    },
+    "startup delivery gave up after %d attempts: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "startup request queue is unavailable: channel closed": {

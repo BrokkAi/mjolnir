@@ -4844,6 +4844,7 @@
     "start Mjolnir daemon; details are in %s: %w": "démarrer le démon Mjolnir ; les détails sont dans %s: %w",
     "start a new conversation and clear pending mail, keeping workspace and history": "commencer une nouvelle conversation et vider le courrier en attente, en gardant l'espace de travail et l'historique",
     "starting": "démarrage",
+    "startup delivery gave up after %d attempts: %s": "la livraison au démarrage a abandonné après %d tentatives : %s",
     "startup request queue is unavailable: channel closed": "la file des requêtes de démarrage est indisponible : canal fermé",
     "startup request queue is unavailable: no available capacity": "la file des requêtes de démarrage est indisponible : aucune capacité disponible",
     "steers next": "réorienter avec le suivant",
