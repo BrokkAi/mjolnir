@@ -1922,7 +1922,7 @@ func lockMasterOpeningUnless(socket string, executor CommandExecutor) (*FileLock
 	}()
 	for {
 		if executor != nil && executor.CancellationRequested() {
-			return nil, errors.New("operation cancelled while waiting for SSH master lock")
+			return nil, fmt.Errorf("%w while waiting for SSH master lock", ErrOperationCancelled)
 		}
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o666)
 		if err != nil {
@@ -2321,7 +2321,7 @@ func takeOpening(ssh *SshTarget, reservation *Reservation, executor CommandExecu
 	}()
 	for {
 		if executor.CancellationRequested() {
-			return nil, errors.New("operation cancelled while waiting for SSH master")
+			return nil, fmt.Errorf("%w while waiting for SSH master", ErrOperationCancelled)
 		}
 		if guard := reservation.opening.tryLock(); guard != nil {
 			if wait != nil {

@@ -383,7 +383,7 @@ func TestForegroundAdmissionNamesAndWaitsForAllHoldersAndReleasesCancelledIntent
 		copy := recoveryStart(t, gate, "session", BackgroundWorkDelegationDelivery)
 		cancelled := new(atomic.Bool)
 		cancelled.Store(true)
-		if _, err := gate.EnterForeground(context.Background(), "session", "Move", LifecycleOriginPerson, cancelled, notices); err == nil {
+		if _, err := gate.EnterForeground(context.Background(), "session", "Move", LifecycleOriginPerson, cancelled, notices); !errors.Is(err, ErrOperationCancelled) {
 			t.Fatal("a cancelled intent was admitted")
 		}
 		if copy.Cancelled() {

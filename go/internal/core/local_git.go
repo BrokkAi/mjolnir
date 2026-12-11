@@ -934,7 +934,7 @@ func RemoteGitSSHCommand() (string, error) {
 
 func gitOutput(path string, args []string, executor CommandExecutor, purpose string) (CommandOutput, error) {
 	if executor.CancellationRequested() {
-		return CommandOutput{}, fmt.Errorf("operation cancelled while %s", purpose)
+		return CommandOutput{}, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
 	}
 	command := gitCommand(path, args).WithPurpose(purpose)
 	output, err := executor.Execute(&command)
@@ -942,7 +942,7 @@ func gitOutput(path string, args []string, executor CommandExecutor, purpose str
 		return CommandOutput{}, fmt.Errorf("%s in %s: %w", purpose, path, err)
 	}
 	if executor.CancellationRequested() {
-		return CommandOutput{}, fmt.Errorf("operation cancelled while %s", purpose)
+		return CommandOutput{}, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
 	}
 	if output.Status != 0 {
 		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
@@ -965,14 +965,14 @@ func gitText(path string, args []string, executor CommandExecutor, purpose strin
 func gitConfig(path string, key string, executor CommandExecutor) (*string, error) {
 	command := gitCommand(path, []string{"config", "--get", key}).WithPurpose("read Git configuration key")
 	if executor.CancellationRequested() {
-		return nil, errors.New("operation cancelled while read Git configuration")
+		return nil, fmt.Errorf("%w while read Git configuration", ErrOperationCancelled)
 	}
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, fmt.Errorf("read Git configuration key %s: %w", debugString(key), err)
 	}
 	if executor.CancellationRequested() {
-		return nil, errors.New("operation cancelled while read Git configuration")
+		return nil, fmt.Errorf("%w while read Git configuration", ErrOperationCancelled)
 	}
 	switch output.Status {
 	case 0:
