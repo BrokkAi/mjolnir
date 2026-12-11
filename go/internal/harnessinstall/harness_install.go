@@ -1297,7 +1297,7 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	kept := false
 	defer func() {
 		if !kept {
-			os.RemoveAll(staging)
+			core.RemoveAllLeftover(staging, core.LeftoverScratch)
 		}
 	}()
 	switch harness {
@@ -1473,7 +1473,7 @@ func installNpm(ctx context.Context, staging string, packageJSON, packageLock []
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(npmCache)
+	defer core.RemoveAllLeftover(npmCache, core.LeftoverScratch)
 	npmEnvironment := maps2Clone(environment)
 	npmEnvironment["npm_config_cache"] = npmCache
 	command, err := npmCommand([]string{"ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", npmCache}, npmEnvironment, managedNode)
@@ -1779,7 +1779,7 @@ func extractArchiveFile(cancellation context.Context, archive, wanted, destinati
 // entry's permission bits and modification time, as the tar crate's unpack
 // does.
 func harnessUnpackFile(reader io.Reader, header *tar.Header, destination string) error {
-	os.Remove(destination)
+	os.Remove(destination) //nolint:errcheck // clears the way; the create below reports a path that could not be replaced
 	output, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fs.FileMode(header.Mode)&0o777)
 	if err != nil {
 		return err
@@ -1864,7 +1864,7 @@ func downloadVerifiedBounded(ctx context.Context, rawURL, destination, expected 
 		err = core.PreparationCancelled{}
 	}
 	if err != nil {
-		os.Remove(destination)
+		core.RemoveLeftover(destination, core.LeftoverScratch)
 	}
 	return err
 }
@@ -2074,7 +2074,7 @@ func EnsureMiseRuntime(ctx context.Context, environment map[string]string) (stri
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	downloaded := filepath.Join(staging, "mise")
 	if err := downloadVerifiedAsync(ctx, artifact.URL, downloaded, artifact.Sha256, environment); err != nil {
 		return "", err
@@ -2445,7 +2445,7 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 	if err != nil {
 		return fmt.Errorf("create Node.js staging directory in %s: %w", root, err)
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	file := artifact.Filename
 	archive := filepath.Join(staging, file)
 	url, err := nodeDistributionURL(environment, file)
@@ -2967,14 +2967,14 @@ func harnessUnpackIn(reader io.Reader, header *tar.Header, destination string) e
 		}
 		return os.Chmod(path, mode)
 	case tar.TypeSymlink:
-		os.Remove(path)
+		os.Remove(path) //nolint:errcheck // clears the way; the create below reports a path that could not be replaced
 		return os.Symlink(header.Linkname, path)
 	case tar.TypeLink:
 		target, ok := harnessTarEntryPath(destination, header.Linkname)
 		if !ok {
 			return fmt.Errorf("hard link %s escapes the archive", header.Linkname)
 		}
-		os.Remove(path)
+		os.Remove(path) //nolint:errcheck // clears the way; the create below reports a path that could not be replaced
 		return os.Link(target, path)
 	}
 	if !harnessTarIsFile(header) {

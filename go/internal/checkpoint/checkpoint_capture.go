@@ -123,7 +123,7 @@ func CaptureCheckpointWithNativeState(spec *CheckpointCaptureSpec, git GitComman
 	sealed := false
 	defer func() {
 		if !sealed {
-			os.RemoveAll(temporary)
+			core.RemoveAllLeftover(temporary, core.LeftoverScratch)
 		}
 	}()
 
@@ -235,7 +235,7 @@ func refreshCheckpointStage(spec *CheckpointCaptureSpec, sourceFingerprintBefore
 		return nil, err
 	}
 	// Rust's TempDir removes what the refresh did not move into the stage.
-	defer os.RemoveAll(temporary)
+	defer core.RemoveAllLeftover(temporary, core.LeftoverScratch)
 	repositories, err := collectCheckpointRepositories(spec.WorkspaceRoot, spec.Repositories, git, temporary)
 	if err != nil {
 		return nil, err
@@ -1052,7 +1052,7 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 	if err != nil {
 		return TargetCheckpoint{}, err
 	}
-	defer os.RemoveAll(nativeSnapshot)
+	defer core.RemoveAllLeftover(nativeSnapshot, core.LeftoverScratch)
 	for index := range nativeArtifacts {
 		artifact := &nativeArtifacts[index]
 		if _, ok := artifact.Data.(core.NativeArtifactDataFile); !ok {

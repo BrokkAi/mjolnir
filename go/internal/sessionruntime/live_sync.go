@@ -329,7 +329,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 	// goes with the error, as Rust's dropped TempDir does.
 	defer func() {
 		if err != nil {
-			os.RemoveAll(buildDir)
+			core.RemoveAllLeftover(buildDir, core.LeftoverScratch)
 		}
 	}()
 	buildName := filepath.Base(buildDir)

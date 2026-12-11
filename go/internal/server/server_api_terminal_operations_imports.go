@@ -74,7 +74,7 @@ func prepareImport(ctx context.Context, body io.Reader) (*preparedImport, error)
 	}
 	// The uploaded copy is only the input of the verification: it goes away
 	// whatever the outcome, as a dropped NamedTempFile does.
-	defer os.Remove(uploaded.Name())
+	defer core.RemoveLeftover(uploaded.Name(), core.LeftoverScratch)
 	if _, err := io.Copy(uploaded, reader); err != nil {
 		uploaded.Close()
 		return nil, fmt.Errorf("stream import upload: %w", err)
@@ -114,7 +114,7 @@ func prepareImport(ctx context.Context, body io.Reader) (*preparedImport, error)
 	}
 	fail := func(err error) (*preparedImport, error) {
 		staged.Close()
-		os.Remove(staged.Name())
+		core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		return nil, err
 	}
 	input, err := os.Open(uploaded.Name())
@@ -153,7 +153,7 @@ func (p *preparedImport) discard() {
 		return
 	}
 	p.staged.Close()
-	os.Remove(p.staged.Name())
+	core.RemoveLeftover(p.staged.Name(), core.LeftoverScratch)
 	p.staged = nil
 }
 
@@ -191,7 +191,7 @@ func (p *preparedImport) register() error {
 	p.staged = nil
 	if session.Checkpoint == nil {
 		staged.Close()
-		os.Remove(staged.Name())
+		core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		return errors.New("imported session has no checkpoint")
 	}
 	destination := filepath.Join(core.CurrentDataLayout().SessionsDir(), session.ID+".hel.zip")
@@ -200,7 +200,7 @@ func (p *preparedImport) register() error {
 	// nothing is there yet.
 	linkErr := os.Link(staged.Name(), destination)
 	staged.Close()
-	os.Remove(staged.Name())
+	core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 	if linkErr != nil {
 		return linkErr
 	}

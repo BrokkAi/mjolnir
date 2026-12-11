@@ -531,20 +531,20 @@ func attachmentPersist(dir, path string, data []byte) error {
 	name := file.Name()
 	if _, err := file.Write(data); err != nil {
 		file.Close()
-		os.Remove(name)
+		RemoveLeftover(name, LeftoverScratch)
 		return err
 	}
 	if err := file.Sync(); err != nil {
 		file.Close()
-		os.Remove(name)
+		RemoveLeftover(name, LeftoverScratch)
 		return err
 	}
 	if err := file.Close(); err != nil {
-		os.Remove(name)
+		RemoveLeftover(name, LeftoverScratch)
 		return err
 	}
 	if err := os.Rename(name, path); err != nil {
-		os.Remove(name)
+		RemoveLeftover(name, LeftoverScratch)
 		return err
 	}
 	if runtime.GOOS != "windows" {

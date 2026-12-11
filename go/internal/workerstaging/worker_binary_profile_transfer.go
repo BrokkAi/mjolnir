@@ -186,7 +186,7 @@ func (m *ProfileContentManifest) privateBundle() (*os.File, error) {
 		return nil, fmt.Errorf("create private profile bundle spool: %w", rustIOError(err))
 	}
 	// An anonymous spool, as tempfile::tempfile is.
-	os.Remove(file.Name())
+	core.RemoveLeftover(file.Name(), core.LeftoverSecret)
 	fail := func(err error) (*os.File, error) {
 		file.Close()
 		return nil, err
@@ -298,7 +298,7 @@ func archive(populate func(archive *tar.Writer) error) (*os.File, error) {
 	}
 	// An anonymous spool, as tempfile::tempfile is: the open file outlives
 	// its name.
-	os.Remove(file.Name())
+	core.RemoveLeftover(file.Name(), core.LeftoverSecret)
 	fail := func(err error) (*os.File, error) {
 		file.Close()
 		return nil, err

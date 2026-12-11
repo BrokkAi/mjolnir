@@ -788,11 +788,11 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 			// Rust's NamedTempFile::persist: the snapshot is renamed into
 			// place and kept.
 			if err := snapshot.Close(); err != nil {
-				os.Remove(snapshot.Name())
+				core.RemoveLeftover(snapshot.Name(), core.LeftoverScratch)
 				return err
 			}
 			if err := os.Rename(snapshot.Name(), staged); err != nil {
-				os.Remove(snapshot.Name())
+				core.RemoveLeftover(snapshot.Name(), core.LeftoverScratch)
 				return err
 			}
 			data = core.NativeArtifactDataFile(staged)
@@ -1150,7 +1150,7 @@ func sqliteSnapshotFileIn(path string, label string, staging *string, edit func(
 // removeSqliteSnapshotFile closes and removes a sqliteSnapshotFile copy.
 func removeSqliteSnapshotFile(snapshot *os.File) {
 	snapshot.Close()
-	os.Remove(snapshot.Name())
+	core.RemoveLeftover(snapshot.Name(), core.LeftoverScratch)
 }
 
 // sqliteBusy and sqliteLocked are SQLite's primary result codes for a

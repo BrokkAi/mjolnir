@@ -567,7 +567,7 @@ func linkBuildCacheConfiguration(ctx context.Context, environment map[string]str
 	if err != nil {
 		return fmt.Errorf("stage mbx configuration link: %w", err)
 	}
-	defer os.RemoveAll(staging)
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	link := filepath.Join(staging, "config.toml")
 	if err := os.Symlink(source, link); err != nil {
 		return fmt.Errorf("link shared mbx configuration: %w", err)
