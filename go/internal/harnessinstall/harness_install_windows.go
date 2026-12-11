@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/windows"
 )
 
@@ -22,15 +23,7 @@ func harnessOpenExistingLock(path string) (*os.File, error) {
 }
 
 func harnessOpenLockMode(path string, disposition uint32) (*os.File, error) {
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, disposition, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(handle), path), nil
+	return core.OpenWindowsFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE, disposition, windows.FILE_ATTRIBUTE_NORMAL)
 }
 
 func harnessLockFlags(shared, wait bool) uint32 {

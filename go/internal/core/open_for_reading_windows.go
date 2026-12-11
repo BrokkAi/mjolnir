@@ -13,13 +13,22 @@ import (
 // a file it holds open cannot be renamed over or removed; a reader of a
 // record that is replaced by rename must not hold it that way.
 func openForReading(path string) (*os.File, error) {
-	name, err := windows.UTF16PtrFromString(path)
+	return OpenWindowsFile(path, windows.GENERIC_READ, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL)
+}
+
+// OpenWindowsFile opens an ordinary file with deletion sharing and long-path support.
+func OpenWindowsFile(path string, access, disposition, flags uint32) (*os.File, error) {
+	extended, err := ExtendedLengthPath(path)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_READ,
+	name, err := windows.UTF16PtrFromString(extended)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	handle, err := windows.CreateFile(name, access,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		nil, disposition, flags, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}

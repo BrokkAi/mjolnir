@@ -3060,7 +3060,10 @@ func TestWindowsInterruptedRepairCannotLeasePartialInstallAndRetries(t *testing.
 	temp := t.TempDir()
 	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
 	_, environment := harnessTestFakeNodeServer(t, archive, temp)
-	root := filepath.Join(temp, "node")
+	root := filepath.Join(temp, strings.Repeat("deep-directory-", 10), strings.Repeat("deep-directory-", 10), "node")
+	if len(root) <= 260 || strings.HasPrefix(root, `\\?\`) {
+		t.Fatalf("test needs an unprefixed path longer than MAX_PATH: %q", root)
+	}
 	first, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 	if err != nil {
 		t.Fatal(err)
@@ -3086,6 +3089,9 @@ func TestWindowsInterruptedRepairCannotLeasePartialInstallAndRetries(t *testing.
 		lease.Drop()
 		blocker.Close()
 		t.Fatal("partially removed install could be leased")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		blocker.Close()
+		t.Fatalf("opening removed lease: %v", err)
 	}
 	if err := blocker.Close(); err != nil {
 		t.Fatal(err)
