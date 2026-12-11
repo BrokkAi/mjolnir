@@ -600,6 +600,10 @@
       "one": "%d llamada a herramienta",
       "other": "%d llamadas a herramientas"
     },
+    "%d turn unreported": {
+      "one": "%d turno sin informar",
+      "other": "%d turnos sin informar"
+    },
     "%d unreachable": {
       "one": "%d inaccesible",
       "other": "%d inaccesibles"
@@ -3694,6 +3698,7 @@
     "Usage Dashboard": "Tablero de uso",
     "Usage Dashboard: %s": "Tablero de uso: %s",
     "Usage Dashboard…": "Tablero de uso…",
+    "Usage by Role": "Uso por función",
     "Usage load failed: %s\nUse Refresh to retry.": "La carga del uso falló: %s\nUsa Refrescar para reintentar.",
     "Usage:": "Uso:",
     "Usage…": "Uso…",

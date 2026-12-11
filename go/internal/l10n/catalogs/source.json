@@ -1867,6 +1867,12 @@
       ],
       "other": "%d tool calls"
     },
+    "%d turn unreported": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ],
+      "other": "%d turns unreported"
+    },
     "%d unreachable": {
       "in": [
         "internal/tui/notify.go"
@@ -16851,6 +16857,11 @@
     "Usage Dashboard…": {
       "in": [
         "internal/tui/pane_controls.go"
+      ]
+    },
+    "Usage by Role": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Usage load failed: %s\nUse Refresh to retry.": {

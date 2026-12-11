@@ -40,22 +40,24 @@ const (
 	UsageControlClose
 )
 
-// usageRowKind says which of Rust's UsageRow variants a UsageRow is.
+// usageRowKind identifies a selectable session or role row.
 type usageRowKind int
 
 const (
 	usageRowSession usageRowKind = iota
 	usageRowModel
+	usageRowRole
+	usageRowRoleModel
 )
 
 // UsageRow identifies one selectable row of the report, so the selection
-// survives a reload: Session(id) or Model(id, model). It is comparable with
-// ==; an absent model is hasModel false.
+// survives a reload. It is comparable with ==; an absent model has hasModel false.
 type UsageRow struct {
 	kind      usageRowKind
 	sessionID string
 	model     string
 	hasModel  bool
+	role      core.UsageAgentRole
 }
 
 // SessionUsageResult is the dialog's `Result<SessionUsageReport, String>`:
@@ -462,7 +464,7 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		dialog.selectedKey != nil {
 		row := *dialog.selectedKey
 		id := row.sessionID
-		if sessionHasModels(id) {
+		if (row.kind == usageRowSession || row.kind == usageRowModel) && sessionHasModels(id) {
 			switch {
 			case key.Code == tea.KeyLeft:
 				setSessionExpanded(id, false)
@@ -886,6 +888,81 @@ func sessionTokens(session *core.SessionUsageEstimate) string {
 		return formatTokens(total) + "+"
 	}
 	return formatTokens(total)
+}
+
+// roleTokens sums the reported totals and marks incomplete model counters.
+func roleTokens(models []core.ModelUsageEstimate) string {
+	var total uint64
+	reported, partial := false, false
+	for _, model := range models {
+		counter, ok := model.Totals["total_tokens"]
+		if !ok {
+			partial = true
+			continue
+		}
+		reported = true
+		total = core.SaturatingAddUint64(total, counter.Tokens)
+		partial = partial || model.UnreportedTurns > 0
+		for _, other := range model.Totals {
+			if other.ReportedTurns > counter.ReportedTurns {
+				partial = true
+			}
+		}
+	}
+	if !reported {
+		return "—"
+	}
+	if partial {
+		return formatTokens(total) + "+"
+	}
+	return formatTokens(total)
+}
+
+func roleUsageLines(roles []core.AgentUsageEstimate, width int, push func(chat.Line, *UsageRow)) {
+	push(chat.StyledLine(l10n.T("Usage by Role"), chat.Title(false)), nil)
+	costWidth, tokenWidth := 0, 0
+	for _, role := range roles {
+		partial := false
+		for _, model := range role.Models {
+			partial = partial || model.UnreportedTurns > 0
+		}
+		costWidth = max(costWidth, cellWidth(dollars(role.CostUsdTicks, partial)))
+		tokenWidth = max(tokenWidth, cellWidth(roleTokens(role.Models)))
+		for _, model := range role.Models {
+			costWidth = max(costWidth, cellWidth(dollars(model.CostUsdTicks, model.UnreportedTurns > 0)))
+			tokenWidth = max(tokenWidth, cellWidth(roleTokens([]core.ModelUsageEstimate{model})))
+		}
+	}
+	line := func(name, cost, tokens, note string, style chat.Style) chat.Line {
+		nameWidth := max(min(32, width-costWidth-tokenWidth-cellWidth(note)-7), 0)
+		text := tableCell(name, nameWidth, false, TruncatePlain) + "  " + tableCell(cost, costWidth, true, TruncatePlain) + "  " + tableCell(tokens, tokenWidth, true, TruncatePlain)
+		if note != "" {
+			text += " · " + note
+		}
+		return chat.StyledLine(text, style)
+	}
+	for _, role := range roles {
+		partial := false
+		for _, model := range role.Models {
+			partial = partial || model.UnreportedTurns > 0
+		}
+		push(line(role.Role.Label(), dollars(role.CostUsdTicks, partial), roleTokens(role.Models), "", chat.Title(false)), &UsageRow{kind: usageRowRole, role: role.Role})
+		for _, model := range role.Models {
+			name := l10n.T("Unknown model")
+			if model.Model != nil {
+				name = *model.Model
+			}
+			note := ""
+			if model.UnreportedTurns > 0 {
+				note = l10n.Count(model.UnreportedTurns, "%d turn unreported", "%d turns unreported", model.UnreportedTurns)
+			}
+			key := UsageRow{kind: usageRowRoleModel, role: role.Role}
+			if model.Model != nil {
+				key.model, key.hasModel = *model.Model, true
+			}
+			push(line("  "+name, dollars(model.CostUsdTicks, model.UnreportedTurns > 0), roleTokens([]core.ModelUsageEstimate{model}), note, chat.Muted()), &key)
+		}
+	}
 }
 
 // usageProvider is one provider row's accumulated usage.
@@ -1899,7 +1976,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		}
 		table := sessionTableFor(inner.Dx(), report.Sessions)
 		// The column header is pinned above the list; only the session and
-		// model rows scroll under it. A one-row area keeps the row and drops
+		// model and role rows scroll under it. A one-row area keeps the row and drops
 		// the header.
 		listArea := rowsArea
 		if rowsArea.Dy() >= 2 {
@@ -2006,6 +2083,9 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 					coverage:  unreported,
 				}), &key)
 			}
+		}
+		if len(report.AgentUsage) > 0 {
+			roleUsageLines(report.AgentUsage, listArea.Dx(), pushRow)
 		}
 		selected := -1
 		if dialog.selectedKey != nil {
