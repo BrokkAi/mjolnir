@@ -3076,7 +3076,14 @@ func TestWindowsRepairSerializesResolutionAndSupervisorLease(t *testing.T) {
 		v, err := installManagedNode(context.Background(), root, maps.Clone(environment), metadata, core.NodeMinimumVersion)
 		repair <- result{v, err}
 	}()
-	<-reached
+	select {
+	case <-reached:
+	case early := <-repair:
+		if early.runtime != nil {
+			early.runtime.Release()
+		}
+		t.Fatalf("repair exited before extraction: %v", early.err)
+	}
 	competing := make(chan result, 1)
 	go func() {
 		v, err := installManagedNode(context.Background(), root, maps.Clone(environment), metadata, core.NodeMinimumVersion)

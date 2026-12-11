@@ -52,6 +52,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Decision Log
 
+- Decision: after the round 9 review check-in, fix the native concurrency test to report a repair that exits before extraction instead of waiting indefinitely; the production design remains unchanged. User, 2026-12-11.
 - Decision: Mjolnir runs no PowerShell on Windows targets; target-side operations run programs directly, including worker subcommands, tar.exe and git.exe. The user's interactive shell is outside this rule. User, 2026-12-10.
 - Decision: generalize core's ordinary Windows file opener to apply `ExtendedLengthPath` and share deletion for every open; managed install locks and existing supervisor leases use it. Keep specialized reparse-point and pipe opens unchanged. User, 2026-12-10, after round 6 review.
 
