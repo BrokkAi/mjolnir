@@ -99,22 +99,6 @@ func stringPointer(value string) *string { return &value }
 
 func boolPointer(value bool) *bool { return &value }
 
-// skipOnWindows is Rust's `#[cfg_attr(windows, ignore = ...)]`.
-func skipOnWindows(t *testing.T, reason string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip(reason)
-	}
-}
-
-// requireUnix is Rust's `#[cfg(unix)]` on a test.
-func requireUnix(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
-}
-
 // requireLinux is Rust's `#[cfg(target_os = "linux")]` on a test.
 func requireLinux(t *testing.T) {
 	t.Helper()
@@ -211,4 +195,16 @@ func symlink(t *testing.T, target, link string) {
 // fakeMbxScript is a stand-in mbx that answers `--version` with version.
 func fakeMbxScript(version string) string {
 	return "#!/bin/sh\nprintf 'mbx " + version + "\\n'\n"
+}
+
+// skipLocalLinuxCacheHostOnWindows skips a test that plays this machine as
+// a Linux cache host (a local Podman or Docker engine's host, CacheHost{}).
+// A Windows controller's own machine is Windows (CacheHost.Platform), and
+// the shared mbx cache requires a Linux host, a requirement #1293 keeps;
+// the same paths on an SSH Linux host run on Windows.
+func skipLocalLinuxCacheHostOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("#1293: plays this machine as a Linux cache host, which a Windows controller's own machine is not; the shared mbx cache requires a Linux host")
+	}
 }

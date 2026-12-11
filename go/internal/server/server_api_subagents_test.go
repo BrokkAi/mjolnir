@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,6 +132,8 @@ type fakeSelectionBackend struct {
 	telemetryStore *accounts.QuotaTelemetryStore
 	config         core.SubagentConfig
 	candidates     accounts.SubagentCandidates
+	// candidatesErr, when set, is SessionProfileCandidates' error.
+	candidatesErr error
 }
 
 var _ SubagentBackend = (*fakeSelectionBackend)(nil)
@@ -143,6 +146,9 @@ func pendingUntilDone[T any](ctx context.Context) (T, error) {
 }
 
 func (b *fakeSelectionBackend) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	if b.candidatesErr != nil {
+		return accounts.SubagentCandidates{}, b.candidatesErr
+	}
 	return b.candidates, nil
 }
 
@@ -1356,4 +1362,230 @@ func TestTheSubagentListApiExcludesReviewerChildren(t *testing.T) {
 		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 	}
 	requireJSONEqual(t, mustMarshal(t, jsonBody(t, response)["subagents"]), `[]`)
+}
+
+type copiedFailBackend struct{ *fakeSelectionBackend }
+
+func (b copiedFailBackend) SessionProfileCandidates(context.Context) (accounts.SubagentCandidates, error) {
+	return accounts.SubagentCandidates{}, errors.New("discovery failed")
+}
+
+func TestCopiedPlacementUsesCurrentProviderAndFallsBack(t *testing.T) {
+	config := core.DefaultConfig()
+	home := t.TempDir()
+	source := core.NewHarnessProfile(core.HarnessKindOpenCode, home)
+	source.Enabled = false
+	config.Profiles["source"] = source
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	config.Profiles["kimi"] = core.NewHarnessProfile(core.HarnessKindKimi, t.TempDir())
+	candidate := func(id string, kind core.HarnessKind) accounts.SubagentCandidate {
+		c := profileCandidate(id, percentLeft(80), "model")
+		c.Harness = kind
+		return c
+	}
+	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{candidate("claude", core.HarnessKindClaude), candidate("kimi", core.HarnessKindKimi)}}}
+	write := func(model string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(home, "opencode.json"), []byte(fmt.Sprintf(`{"model":%q}`, model)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ model, want string }{{"anthropic/a", "claude"}, {"moonshot/a", "kimi"}} {
+		write(tc.model)
+		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
+		if err != nil || notice != nil || selected.ProfileID != tc.want {
+			t.Fatalf("%s: selection=%+v notice=%v err=%v", tc.model, selected, notice, err)
+		}
+		selected.Reservation.Release()
+	}
+	write("google/a")
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
+	if err != nil || notice == nil || !strings.Contains(*notice, "Google") {
+		t.Fatalf("fallback: %v %v", notice, err)
+	}
+	selected.Reservation.Release()
+	selected, notice, err = ResolveCopiedSessionPlacement(t.Context(), backend, &config, "missing", nil, "")
+	if err != nil || notice == nil || !strings.Contains(*notice, "no longer configured") {
+		t.Fatalf("missing: %v %v", notice, err)
+	}
+	selected.Reservation.Release()
+	backend.candidates.Offered = nil
+	_, _, err = ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
+	if err == nil || !strings.Contains(err.Error(), "Enable a profile") {
+		t.Fatalf("unactionable refusal: %v", err)
+	}
+	_, _, err = ResolveCopiedSessionPlacement(t.Context(), copiedFailBackend{backend}, &config, "source", nil, "")
+	if err == nil || !strings.Contains(err.Error(), "discovery failed") {
+		t.Fatalf("infrastructure failure lost: %v", err)
+	}
+}
+
+func TestCopiedPlacementKeepsProviderWhenDelegationUnavailable(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["kimi"] = core.NewHarnessProfile(core.HarnessKindKimi, t.TempDir())
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	kimi := profileCandidate("kimi", percentLeft(80), "model")
+	kimi.Harness = core.HarnessKindKimi
+	claude := profileCandidate("claude", percentLeft(100), "model")
+	claude.Harness = core.HarnessKindClaude
+	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{kimi, claude}}}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "kimi", &policy, "")
+	if err != nil || selected.ProfileID != "kimi" || notice != nil {
+		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
+	}
+	selected.Reservation.Release()
+}
+
+// Native prefers native sub-agents, but a pool whose native-capable profiles
+// are out of quota still starts on a profile without them (creation then
+// downgrades to None) instead of refusing.
+func TestCopiedPlacementWidensPastExhaustedNativeProfiles(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	config.Profiles["antigravity"] = core.NewHarnessProfile(core.HarnessKindAntigravity, t.TempDir())
+	claude := profileCandidate("claude", percentLeft(0), "model")
+	claude.Harness = core.HarnessKindClaude
+	antigravity := profileCandidate("antigravity", percentLeft(90), "model")
+	antigravity.Harness = core.HarnessKindAntigravity
+	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{claude, antigravity}}}
+	for _, mode := range []core.SubagentPolicyMode{core.SubagentPolicyNative, core.SubagentPolicyMjolnir} {
+		policy := core.SubagentPolicy{Mode: mode}
+		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "claude", &policy, "")
+		if err != nil || selected.ProfileID != "antigravity" || notice == nil {
+			t.Fatalf("%s: selection=%+v notice=%v err=%v", mode, selected, notice, err)
+		}
+		selected.Reservation.Release()
+	}
+}
+
+// The production candidate source answers with an error, not an empty offer,
+// when every profile is unavailable; a copied launch still reaches its
+// actionable refusal rather than the bare discovery diagnostic.
+func TestCopiedPlacementRefusesActionablyWhenEveryProfileIsUnavailable(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	backend := &fakeSelectionBackend{candidatesErr: &NoAvailableProfilesError{
+		Unavailable: [][2]string{{"claude", "its login file is missing"}},
+		Message:     "no configured profile is available: claude (its login file is missing)",
+	}}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	_, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "claude", &policy, "")
+	var failure *ApiFailure
+	if !errors.As(err, &failure) || failure.Status != http.StatusConflict ||
+		!strings.Contains(failure.Message, "No profile can start the session now") ||
+		!strings.Contains(failure.Message, "its login file is missing") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+// Profiles whose provider configuration cannot be read all report the same
+// placeholder provider; a copy of one of them is not a same-provider launch
+// with the others, so it draws from every enabled profile and says why.
+func TestCopiedPlacementTreatsAnUnreadableProviderAsUnresolved(t *testing.T) {
+	config := core.DefaultConfig()
+	for _, id := range []string{"codex-broken", "codex-also-broken"} {
+		home := t.TempDir()
+		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model_provider = [unterminated"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	}
+	if _, resolvable := config.Profiles["codex-broken"].QuotaProvider().LaunchPreferenceKey(); resolvable {
+		t.Fatal("fixture's Codex provider resolved")
+	}
+	sibling := profileCandidate("codex-also-broken", percentLeft(100), "model")
+	sibling.Harness = core.HarnessKindCodex
+	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{sibling}}}
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "codex-broken", nil, "")
+	if err != nil || notice == nil || !strings.Contains(*notice, "provider of profile codex-broken could not be determined") {
+		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
+	}
+	selected.Reservation.Release()
+}
+
+// The copy's destination decides which profiles can start it: a profile
+// whose harness has no launch on that host is left out of the draw rather
+// than reserved and then refused at registration.
+func TestCopiedPlacementLeavesOutProfilesTheTargetCannotLaunch(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["antigravity"] = core.NewHarnessProfile(core.HarnessKindAntigravity, t.TempDir())
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	config.Targets["windows"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}}
+	if _, refused := core.TargetLaunchRefusal(core.HarnessKindAntigravity, config.Targets["windows"]); !refused {
+		t.Fatal("fixture: Antigravity launches on Windows")
+	}
+	antigravity := profileCandidate("antigravity", percentLeft(100), "model")
+	antigravity.Harness = core.HarnessKindAntigravity
+	codex := profileCandidate("codex", percentLeft(5), "model")
+	codex.Harness = core.HarnessKindCodex
+	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{antigravity, codex}}}
+	for range 20 {
+		// The source is gone, so the copy draws from every enabled profile.
+		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "removed", nil, "windows")
+		if err != nil || selected.ProfileID != "codex" || notice == nil {
+			t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
+		}
+		selected.Reservation.Release()
+	}
+	// The source's own provider holds only the profile the target cannot
+	// launch, so the copy leaves the provider and says why.
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "antigravity", nil, "windows")
+	if err != nil || selected.ProfileID != "codex" || notice == nil || !strings.Contains(*notice, "not yet supported on Windows") {
+		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
+	}
+	selected.Reservation.Release()
+}
+
+func TestCopiedOpenCodePlacementTreatsUnreadableProviderAsUnresolved(t *testing.T) {
+	config := core.DefaultConfig()
+	for _, id := range []string{"source", "sibling"} {
+		home := t.TempDir()
+		if err := os.Mkdir(filepath.Join(home, "opencode.json"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindOpenCode, home)
+	}
+	if config.Profiles["sibling"].QuotaProvider() == core.NewHarnessProfile(core.HarnessKindOpenCode, t.TempDir()).QuotaProvider() {
+		t.Fatal("unreadable provider matched the named OpenCode pool")
+	}
+	candidate := profileCandidate("sibling", percentLeft(100), "model")
+	candidate.Harness = core.HarnessKindOpenCode
+	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{candidate}}}
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
+	if err != nil || selected.ProfileID != "sibling" || notice == nil || !strings.Contains(*notice, "provider of profile source could not be determined") {
+		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
+	}
+	selected.Reservation.Release()
+}
+
+type countingCandidatesBackend struct {
+	*fakeSelectionBackend
+	calls int
+}
+
+func (b *countingCandidatesBackend) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	b.calls++
+	return b.fakeSelectionBackend.SessionProfileCandidates(ctx)
+}
+
+func TestCopiedPlacementLoadsCandidatesOnceAcrossWidening(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	backend := &countingCandidatesBackend{
+		fakeSelectionBackend: &fakeSelectionBackend{
+			candidatesErr: &NoAvailableProfilesError{
+				Unavailable: [][2]string{{"source", "not logged in"}, {"other", "not logged in"}},
+				Message:     "no configured profile is available",
+			},
+		},
+	}
+	policy := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	if _, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", policy, ""); err == nil {
+		t.Fatal("expected conflict when every profile is unavailable")
+	}
+	if backend.calls != 1 {
+		t.Fatalf("SessionProfileCandidates called %d times, want 1", backend.calls)
+	}
 }

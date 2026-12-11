@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -353,12 +354,14 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 	var timedOut *core.CommandTimedOut
 	if recorded.failure != nil && errors.As(recorded.failure, &timedOut) {
 		destination := target.Destination
+		seconds := uint64(timedOut.Timeout / time.Second)
 		return MachineProbeOutcomeUnreachable{
-			Detail: fmt.Sprintf(
+			Detail: l10n.Count(seconds,
+				"Checking what %s can run did not finish within %d second.",
 				"Checking what %s can run did not finish within %d seconds.",
-				destination, uint64(timedOut.Timeout/time.Second),
+				destination, seconds,
 			),
-			Remediation: fmt.Sprintf(
+			Remediation: l10n.F(
 				"Run `ssh %s true`. If it hangs or fails, fix the connection; if it succeeds, a runtime command on %s is hanging.",
 				destination, destination,
 			),
@@ -388,10 +391,10 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 		bare = RuntimeProbe{
 			Kind:   RuntimeKindBare,
 			Status: CheckStatusReady,
-			Detail: fmt.Sprintf("%s runs %s on %s, which the Mjolnir worker supports.", destination, system, platform.Architecture),
+			Detail: l10n.F("%s runs %s on %s, which the Mjolnir worker supports.", destination, system, platform.Architecture),
 		}
 	} else {
-		remediation := "Mjolnir workers run on Linux and macOS, on x86_64 or arm64."
+		remediation := l10n.T("Mjolnir workers run on Linux and macOS, on x86_64 or arm64.")
 		bare = RuntimeProbe{
 			Kind:        RuntimeKindBare,
 			Status:      CheckStatusUnsupported,
@@ -404,13 +407,13 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 		podman = RuntimeProbe{
 			Kind:   RuntimeKindPodman,
 			Status: CheckStatusUnsupported,
-			Detail: targets.PodmanUnsupportedOnMacosMessage,
+			Detail: l10n.T(targets.PodmanUnsupportedOnMacosMessage),
 		}
 	} else if preflight, err := targets.VerifySSHPodman(&target, recorded); err == nil {
 		podman = RuntimeProbe{
 			Kind:   RuntimeKindPodman,
 			Status: CheckStatusReady,
-			Detail: fmt.Sprintf("Rootless Podman %s is available.", preflight.Version),
+			Detail: l10n.F("Rootless Podman %s is available.", preflight.Version),
 		}
 	} else {
 		detail, remediation := SSHPodmanFailure(destination, err)
@@ -426,7 +429,7 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 		docker = RuntimeProbe{
 			Kind:   RuntimeKindDocker,
 			Status: CheckStatusReady,
-			Detail: fmt.Sprintf("Docker %s is available.", preflight.Version),
+			Detail: l10n.F("Docker %s is available.", preflight.Version),
 		}
 	} else {
 		remediation := SSHDockerFailureRemediation(destination)
@@ -449,7 +452,7 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 	}
 	appleContainer := runtimeProbeFromCheck(
 		RuntimeKindAppleContainer,
-		appleContainerObservationCheck("runtime.ssh-apple-container", "Remote Apple container runtime", observation),
+		appleContainerObservationCheck("runtime.ssh-apple-container", l10n.T("Remote Apple container runtime"), observation),
 	)
 	return MachineProbeOutcomeAnswered{Value: []RuntimeProbe{bare, podman, docker, appleContainer}}
 }
@@ -463,7 +466,7 @@ func machinesProbePlatform(target *core.SshTarget, executor core.CommandExecutor
 		return targets.TargetPlatform{}, err
 	}
 	if output.Status != 0 {
-		return targets.TargetPlatform{}, fmt.Errorf(
+		return targets.TargetPlatform{}, l10n.Errorf(
 			"`uname -sm` on %s exited with status %d: %s",
 			target.Destination, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)),
 		)
@@ -471,7 +474,7 @@ func machinesProbePlatform(target *core.SshTarget, executor core.CommandExecutor
 	reported := core.LossyUTF8(output.Stdout)
 	platform, err := targets.TargetPlatformParse(reported)
 	if err != nil {
-		return targets.TargetPlatform{}, fmt.Errorf("%s reported %s: %w", target.Destination, core.RustDebugString(strings.TrimSpace(reported)), err)
+		return targets.TargetPlatform{}, l10n.Errorf("%s reported %s: %w", target.Destination, core.RustDebugString(strings.TrimSpace(reported)), err)
 	}
 	return platform, nil
 }
@@ -575,7 +578,7 @@ func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func
 		return result
 	}
 	if cancelled() {
-		return nil, errors.New("machine runtime detection cancelled")
+		return nil, l10n.Errorf("machine runtime detection cancelled")
 	}
 	// Leave the file untouched on the common launch that adds nothing.
 	existing, err := core.ConfigLoadFrom(configPath)

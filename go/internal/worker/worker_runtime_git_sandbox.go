@@ -298,7 +298,7 @@ func (g *gitAccess) claudeDenials(granted bool) []string {
 func gitSandboxPathCompare(a, b string) int {
 	left, right := workerRuntimePathComponents(a), workerRuntimePathComponents(b)
 	for index := range min(len(left), len(right)) {
-		if order := strings.Compare(left[index], right[index]); order != 0 {
+		if order := workerRuntimeComponentCompare(left[index], right[index], index); order != 0 {
 			return order
 		}
 	}

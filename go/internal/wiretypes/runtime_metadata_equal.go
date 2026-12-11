@@ -70,7 +70,11 @@ func (m *RuntimeMetadata) Equal(other *RuntimeMetadata) bool {
 		slices.Equal(m.Workspaces, other.Workspaces) &&
 		sliceEqual(m.Lifecycles, other.Lifecycles, runtimeLifecycleEqual) &&
 		sliceEqual(m.Reviews, other.Reviews, runtimeReviewEqual) &&
-		slices.Equal(m.Notices, other.Notices) &&
+		// What a notice says on the wire; Words is the same sentence in pieces
+		// and is not compared.
+		slices.EqualFunc(m.Notices, other.Notices, func(a, b RuntimeNotice) bool {
+			return a.ID == b.ID && a.SessionID == b.SessionID && a.Text == b.Text
+		}) &&
 		sliceEqual(m.UIRequests, other.UIRequests, uiRequestEqual) &&
 		recentLaunchEqual(m.RecentLaunch, other.RecentLaunch) &&
 		maps.Equal(m.ContainerUpgradeSessions, other.ContainerUpgradeSessions) &&

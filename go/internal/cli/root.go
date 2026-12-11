@@ -7,6 +7,7 @@ package cli
 import (
 	"errors"
 	"io"
+	"strings"
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -722,17 +723,40 @@ func FollowConfiguredLanguage() {
 // it returns do not depend on a person's language.
 func speakEnglish() { l10n.Configure(string(l10n.English)) }
 
-func configureLanguage() {
+func configureLanguage() { configureLanguageFrom(core.ConfigPath()) }
+
+func configureLanguageFrom(path string) {
 	if !followsConfiguredLanguage.Load() {
 		return
 	}
-	if language, ok := core.ConfigLanguageFrom(core.ConfigPath()); ok {
+	if language, ok := core.ConfigLanguageFrom(path); ok {
 		l10n.Configure(language)
 	}
 }
 
+// instanceInArguments is the instance an --instance (-i) option names on the
+// command line, which is not parsed yet when the help text is chosen.
+func instanceInArguments(args []string) (string, bool) {
+	for index, argument := range args {
+		switch {
+		case argument == "--":
+			return "", false
+		case (argument == "--instance" || argument == "-i") && index+1 < len(args):
+			return args[index+1], true
+		case strings.HasPrefix(argument, "--instance="):
+			return strings.TrimPrefix(argument, "--instance="), true
+		}
+	}
+	return "", false
+}
+
 // Main runs mj with the process arguments and returns its exit code.
 func Main(args []string, stdout, stderr io.Writer, hooks DaemonHooks) int {
+	// The help text and the parser's messages come before the instance is
+	// applied, so the language of the instance the arguments name is read now.
+	if instance, ok := instanceInArguments(args); ok && core.IsValidInstanceName(strings.TrimSpace(instance)) {
+		configureLanguageFrom(core.ConfigPathForInstance(instance))
+	}
 	root := newCommandTree(func(parsed cli) error { return runMain(parsed, hooks) })
 	command, err := clapParse(root, args)
 	if err != nil {

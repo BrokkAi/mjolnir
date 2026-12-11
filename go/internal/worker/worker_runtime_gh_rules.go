@@ -64,6 +64,11 @@ func configureNativeRules(root string, sessionID string, home string, harness co
 		// agy's project grants, and the ACP permission callback for DSH.
 		return nil
 	case core.GhApprovalStagedFile:
+		// Windows profile paths are recognized now, but these rules have not
+		// yet been verified with the Windows harnesses.
+		if !workerIntegrationRegistrationsReady() {
+			return nil
+		}
 		// Codex reads the rule under every policy, so changing the execution
 		// policy never leaves an older profile behind.
 		if harness != core.HarnessKindCodex && policy != core.ExecutionPolicyConfiguredApprovals {

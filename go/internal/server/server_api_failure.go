@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ApiFailure is an API failure with a message written for the caller.
@@ -23,6 +24,10 @@ import (
 type ApiFailure struct {
 	Status  int
 	Message string
+	// Words is Message in pieces, when it was made in pieces: the daemon
+	// serves clients of several languages at once, so ErrorResponse words it
+	// in the language of the request it answers. Message is its English.
+	Words l10n.Message
 	// Code names a refusal's reason for a client that chooses its own remedy.
 	Code *string
 }
@@ -39,6 +44,23 @@ func ApiFailureInternal(ctx context.Context, message string) *ApiFailure {
 // NewApiFailure is `ApiFailure::new`.
 func NewApiFailure(status int, message string) *ApiFailure {
 	return &ApiFailure{Status: status, Message: message}
+}
+
+// NewApiFailureMsg is NewApiFailure for a message the reader's language
+// words.
+func NewApiFailureMsg(status int, words l10n.Message) *ApiFailure {
+	return &ApiFailure{Status: status, Message: words.English(), Words: words}
+}
+
+// wordedIn is the failure with its message in l's language: f itself when
+// it was made from a plain sentence.
+func (f *ApiFailure) wordedIn(l l10n.Localizer) *ApiFailure {
+	if f.Words.IsZero() {
+		return f
+	}
+	worded := *f
+	worded.Message = f.Words.In(l)
+	return &worded
 }
 
 // WithCode is `ApiFailure::with_code`: it sets the code and returns the
@@ -68,12 +90,36 @@ func ApiFailureUnavailable(message string) *ApiFailure {
 	return NewApiFailure(http.StatusServiceUnavailable, message)
 }
 
+// ApiFailureBadRequestf, ApiFailureConflictf, ApiFailureNotFoundf and
+// ApiFailureUnavailablef are the failures above for a message the reader's
+// language words: format and args are what l10n.F takes.
+// NewApiFailuref is NewApiFailure for a message the reader's language words.
+func NewApiFailuref(status int, format l10n.Text, args ...any) *ApiFailure {
+	return NewApiFailureMsg(status, l10n.Msg(format, args...))
+}
+
+func ApiFailureBadRequestf(format l10n.Text, args ...any) *ApiFailure {
+	return NewApiFailureMsg(http.StatusBadRequest, l10n.Msg(format, args...))
+}
+
+func ApiFailureConflictf(format l10n.Text, args ...any) *ApiFailure {
+	return NewApiFailureMsg(http.StatusConflict, l10n.Msg(format, args...))
+}
+
+func ApiFailureNotFoundf(format l10n.Text, args ...any) *ApiFailure {
+	return NewApiFailureMsg(http.StatusNotFound, l10n.Msg(format, args...))
+}
+
+func ApiFailureUnavailablef(format l10n.Text, args ...any) *ApiFailure {
+	return NewApiFailureMsg(http.StatusServiceUnavailable, l10n.Msg(format, args...))
+}
+
 // ApiFailureHandoff is the answer to a long request, such as a wait or an
 // event stream, that an automatic upgrade handoff ended. Its client asks the
 // next daemon.
 func ApiFailureHandoff() *ApiFailure {
 	code := DaemonHandoffCode
-	return ApiFailureUnavailable("the Mjolnir daemon is being replaced by an upgrade; ask again").WithCode(&code)
+	return ApiFailureUnavailablef("the Mjolnir daemon is being replaced by an upgrade; ask again").WithCode(&code)
 }
 
 // apiFailureShutdown is the answer to a long request that a shutdown ended: a
@@ -82,7 +128,7 @@ func apiFailureShutdown(state *serverState) *ApiFailure {
 	if state.handingOff() {
 		return ApiFailureHandoff()
 	}
-	return ApiFailureUnavailable("the server is shutting down")
+	return ApiFailureUnavailablef("the server is shutting down")
 }
 
 // DaemonHandoffCode is the failure code of ApiFailureHandoff: the daemon is
@@ -114,7 +160,9 @@ func statusCodeDisplay(status int) string {
 
 // apiFailureFromApiError is `From<ApiError> for ApiFailure`.
 func apiFailureFromApiError(err *apiError) *ApiFailure {
-	return NewApiFailure(err.status, err.message).WithCode(err.code)
+	failure := NewApiFailure(err.status, err.message).WithCode(err.code)
+	failure.Words = err.words
+	return failure
 }
 
 // ApiFailureFromError is `From<anyhow::Error> for ApiFailure`: an *ApiFailure
@@ -147,6 +195,7 @@ func ApiFailureFromError(ctx context.Context, err error) *ApiFailure {
 		} else {
 			out = ApiFailureBadRequest(refusal.Message())
 		}
+		out.Words = refusal.Words()
 		if hasCode {
 			out = out.WithCode(&code)
 		}

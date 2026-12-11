@@ -338,7 +338,7 @@ func checkDraft(value any) error {
 	if _, ok := value.(jsonvalue.Object); ok {
 		return nil
 	}
-	return apiErrorBadRequest("a settings draft must be an object")
+	return apiErrorBadRequestf("a settings draft must be an object")
 }
 
 func settingsRenderError(err error) error {
@@ -789,7 +789,7 @@ func detectRuntimesSettings(ctx context.Context, state *serverState, settings cl
 func autoconfigureSettings(ctx context.Context, state *serverState, settings client.SettingsText, incomingDraft any) (settingsEditResponse, error) {
 	loc := settings.Localizer()
 	if _, ok := valueMember(incomingDraft, "review").(jsonvalue.Object); !ok {
-		return settingsEditResponse{}, apiErrorBadRequest("a settings draft is incomplete")
+		return settingsEditResponse{}, apiErrorBadRequestf("a settings draft is incomplete")
 	}
 	backend := state.subagent
 	if backend == nil {
@@ -934,7 +934,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, settings cli
 	}
 	review, ok := valueMember(draft, "review").(jsonvalue.Object)
 	if !ok {
-		return settingsEditResponse{}, apiErrorBadRequest("a settings draft is incomplete")
+		return settingsEditResponse{}, apiErrorBadRequestf("a settings draft is incomplete")
 	}
 	review.Set("reviewers", reviewersValue)
 	for _, key := range []string{"count", "profile", "effort"} {

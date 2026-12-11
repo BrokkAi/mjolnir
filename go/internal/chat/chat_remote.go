@@ -1418,7 +1418,7 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 	case chatRemoteResultGoalControl:
 		if result.Err != nil {
 			restoreUnsentInput(chat, "/goal "+result.Action.AsStr())
-			chat.conversationNotice(fmt.Sprintf("/goal %s failed: %s", result.Action.AsStr(), result.Err.Error()))
+			chat.conversationNotice(l10n.F("/goal %s failed: %s", result.Action.AsStr(), result.Err.Error()))
 		}
 	case chatRemoteResultSetConfig:
 		if result.Err != nil {

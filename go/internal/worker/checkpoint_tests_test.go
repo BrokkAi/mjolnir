@@ -336,6 +336,27 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	}
 	_, err = source.RecordCommandCompleted(wake[0].CommandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
 	checkpointTestsMust(t, err)
+	finishKey := core.SubagentReportKey("parent", "child", nil)
+	finish := checkpointTestsParentMail(finishKey, false)
+	submitRelay(source, "deliver-finish", deliver(finish))
+	if _, count := drainMailboxForTest(t, source, "finish-drain"); count != 1 {
+		t.Fatalf("finish drain = %d", count)
+	}
+	retired := source.Handle(relayRequest("retire-finish", core.RelayRequestRetireFinishedKeys{Pins: []core.FinishedKeyPin{{EventKey: finishKey, PinID: source.snapshot.FinishedKeyPins[finishKey]}}}))
+	if ok, valid := retired.Body.(core.RelayResponseBodyOk); !valid {
+		t.Fatalf("retire finish: %#v", retired.Body)
+	} else if _, valid := ok.Payload.(core.RelayResponsePayloadFinishedKeysRetired); !valid {
+		t.Fatalf("retire finish response: %#v", ok.Payload)
+	}
+	pinnedFinish := core.SubagentReportKey("parent", "pinned-checkpoint-child", nil)
+	submitRelay(source, "deliver-pinned-finish", deliver(checkpointTestsParentMail(pinnedFinish, false)))
+	if _, count := drainMailboxForTest(t, source, "pinned-finish-drain"); count != 1 {
+		t.Fatalf("pinned finish drain = %d", count)
+	}
+	pinAtCut := source.snapshot.FinishedKeyPins[pinnedFinish]
+	if pinAtCut == "" {
+		t.Fatal("missing finish pin before checkpoint")
+	}
 	submitRelay(source, "deliver-first", deliver(checkpointTestsParentMail("first", false)))
 	submitRelay(source, "deliver-second", deliver(checkpointTestsParentMail("second", false)))
 	cut := readyCheckpoint(source, "suspend-barrier")
@@ -363,6 +384,12 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 		t.Fatalf("the relay refused to report its mail at the ready cut: %s", response)
 	}
 	mailbox := payload.Data.Mailbox
+	if mailbox.FinishedKeyPins[pinnedFinish] != pinAtCut {
+		t.Fatal("checkpoint mailbox lost pin")
+	}
+	if !reflect.DeepEqual(mailbox.ReleasedFinishedKeys, []string{finishKey}) {
+		t.Fatalf("released at cut = %v", mailbox.ReleasedFinishedKeys)
+	}
 	pending := []core.MailboxEvent{checkpointTestsParentMail("first", false), checkpointTestsParentMail("second", false)}
 	if got, want := checkpointTestsJSON(t, mailbox.PendingEvents), checkpointTestsJSON(t, pending); got != want {
 		t.Fatalf("pending = %s, want %s", got, want)
@@ -538,6 +565,41 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	// A producer's retry of a message under any command ID is acknowledged
 	// without a second copy, whether it is pending or was delivered.
 	restored := restore("restored", checkpoint.QueueRestorePolicyRestore)
+	if restored.snapshot.FinishedKeyPins[pinnedFinish] != pinAtCut {
+		t.Fatal("restored worker lost pin identity")
+	}
+	if slices.ContainsFunc(restored.snapshot.PinnedFinishedKeys(), func(pin core.FinishedKeyPin) bool { return pin.EventKey == finishKey }) {
+		t.Fatal("released finish was pinned after archive restore")
+	}
+	submitRelay(restored, "retry-finish", deliver(finish))
+	if _, pending := restored.snapshot.DeliveredMailboxEventKeys[finishKey]; !pending || rtContainsEvent(restored.snapshot.PendingMailboxEvents, finish) {
+		t.Fatal("released finish was not deduplicated after restore")
+	}
+	// A pre-field archive leaves the same delivered finish pinned on restore.
+	encodedMailbox, err := json.Marshal(archived)
+	checkpointTestsMust(t, err)
+	var legacyFields map[string]json.RawMessage
+	checkpointTestsMust(t, json.Unmarshal(encodedMailbox, &legacyFields))
+	delete(legacyFields, "released_finished_keys")
+	legacyJSON, err := json.Marshal(legacyFields)
+	checkpointTestsMust(t, err)
+	var legacyMailbox core.CanonicalMailbox
+	checkpointTestsMust(t, json.Unmarshal(legacyJSON, &legacyMailbox))
+	spec.CanonicalSession.Mailbox = &legacyMailbox
+	originalArchive := spec.OutputPath
+	spec.OutputPath = filepath.Join(filepath.Dir(originalArchive), "legacy.tar")
+	_, err = checkpoint.ExportCheckpoint(&spec)
+	checkpointTestsMust(t, err)
+	legacy := restore("legacy", checkpoint.QueueRestorePolicyRestore)
+	if !slices.ContainsFunc(legacy.snapshot.PinnedFinishedKeys(), func(pin core.FinishedKeyPin) bool { return pin.EventKey == finishKey }) {
+		t.Fatal("legacy delivered finish was not pinned")
+	}
+	submitRelay(legacy, "legacy-retry-finish", deliver(finish))
+	if rtContainsEvent(legacy.snapshot.PendingMailboxEvents, finish) {
+		t.Fatal("legacy finish was not deduplicated")
+	}
+	legacy.Shutdown()
+	spec.OutputPath = originalArchive
 	expectKeys(restored, "first", "second")
 	started, err := restored.ClaimPendingCommands(true)
 	checkpointTestsMust(t, err)

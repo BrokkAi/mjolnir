@@ -5,10 +5,10 @@ package cli
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -47,7 +47,7 @@ func spawnDecisionResponseWith(
 ) {
 	spawnCriticalAsync(
 		tracker,
-		"answering a decision card",
+		l10n.T("answering a decision card"),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (struct{}, error) { return struct{}{}, respond(ctx) },
@@ -65,6 +65,6 @@ func applyDecisionResponse(dashboard *tui.DashboardState, update dashboardIoUpda
 	if !dashboard.DecisionResponseFinished(update.decisionID, update.commandID, update.err) && update.err != nil {
 		// The card is gone or was answered again; the failure still belongs
 		// to someone.
-		dashboard.SetNotice(fmt.Sprintf("Could not answer a decision card: %s", update.err.Error()))
+		dashboard.SetNotice(l10n.F("Could not answer a decision card: %s", update.err.Error()))
 	}
 }

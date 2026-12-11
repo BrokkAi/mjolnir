@@ -49,7 +49,7 @@ func (d *eventDecoder) push(bytes []byte) ([]core.ApiEvent, error) {
 	for _, b := range bytes {
 		d.frameBytes++
 		if d.frameBytes > eventFrameLimit {
-			return nil, errors.New("API event exceeds 8 MiB")
+			return nil, errors.New("API event exceeds 8 MiB") //l10n:ignore cause of the events command's `decode event stream` error: a protocol fault in the daemon's stream
 		}
 		if b != '\n' {
 			d.line = append(d.line, b)
@@ -68,7 +68,7 @@ func (d *eventDecoder) push(bytes []byte) ([]core.ApiEvent, error) {
 			}
 			if d.kind == server.DaemonHandoffCode {
 				if d.id == nil {
-					return nil, errors.New("the daemon handoff announcement names no event ID")
+					return nil, errors.New("the daemon handoff announcement names no event ID") //l10n:ignore cause of the events command's `decode event stream` error: a protocol fault in the daemon's stream
 				}
 				cursor := *d.id
 				d.handoffCursor = &cursor
@@ -81,10 +81,10 @@ func (d *eventDecoder) push(bytes []byte) ([]core.ApiEvent, error) {
 				}
 				_, activity := event.Event.(core.ApiEventDataActivityChanged)
 				if !((d.id != nil && *d.id == event.Seq) || (d.id == nil && activity)) {
-					return nil, errors.New("SSE ID does not match API event sequence")
+					return nil, errors.New("SSE ID does not match API event sequence") //l10n:ignore cause of the events command's `decode event stream` error: a protocol fault in the daemon's stream
 				}
 				if d.kind != event.Event.Kind() {
-					return nil, errors.New("SSE type does not match API event type")
+					return nil, errors.New("SSE type does not match API event type") //l10n:ignore cause of the events command's `decode event stream` error: a protocol fault in the daemon's stream
 				}
 				events = append(events, event)
 			}
@@ -136,19 +136,19 @@ func isRustWhitespace(r rune) bool {
 func parseRustU64(text string) (uint64, error) {
 	digits := strings.TrimPrefix(text, "+")
 	if text == "" {
-		return 0, errors.New("cannot parse integer from empty string")
+		return 0, errors.New("cannot parse integer from empty string") //l10n:ignore wrapped cause: the text of the standard-library parse error, as `str::parse` writes it
 	}
 	if digits == "" {
-		return 0, errors.New("invalid digit found in string")
+		return 0, errors.New("invalid digit found in string") //l10n:ignore wrapped cause: the text of the standard-library parse error, as `str::parse` writes it
 	}
 	var value uint64
 	for index := 0; index < len(digits); index++ {
 		digit := digits[index]
 		if digit < '0' || digit > '9' {
-			return 0, errors.New("invalid digit found in string")
+			return 0, errors.New("invalid digit found in string") //l10n:ignore wrapped cause: the text of the standard-library parse error, as `str::parse` writes it
 		}
 		if value > (math.MaxUint64-uint64(digit-'0'))/10 {
-			return 0, errors.New("number too large to fit in target type")
+			return 0, errors.New("number too large to fit in target type") //l10n:ignore wrapped cause: the text of the standard-library parse error, as `str::parse` writes it
 		}
 		value = value*10 + uint64(digit-'0')
 	}
@@ -176,7 +176,7 @@ func cliFromUTF8(text []byte) (string, error) {
 			width = 4
 		}
 		if width == 0 {
-			return "", fmt.Errorf("invalid utf-8 sequence of 1 bytes from index %d", index)
+			return "", fmt.Errorf("invalid utf-8 sequence of 1 bytes from index %d", index) //l10n:ignore wrapped cause: the text of the standard-library UTF-8 decoding error
 		}
 		low, high := byte(0x80), byte(0xBF)
 		switch first {
@@ -191,11 +191,11 @@ func cliFromUTF8(text []byte) (string, error) {
 		}
 		for offset := 1; offset < width; offset++ {
 			if index+offset >= len(text) {
-				return "", fmt.Errorf("incomplete utf-8 byte sequence from index %d", index)
+				return "", fmt.Errorf("incomplete utf-8 byte sequence from index %d", index) //l10n:ignore wrapped cause: the text of the standard-library UTF-8 decoding error
 			}
 			next := text[index+offset]
 			if offset == 1 && (next < low || next > high) || offset > 1 && (next < 0x80 || next > 0xBF) {
-				return "", fmt.Errorf("invalid utf-8 sequence of %d bytes from index %d", offset, index)
+				return "", fmt.Errorf("invalid utf-8 sequence of %d bytes from index %d", offset, index) //l10n:ignore wrapped cause: the text of the standard-library UTF-8 decoding error
 			}
 		}
 		index += width

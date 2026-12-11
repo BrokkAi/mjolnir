@@ -6,13 +6,12 @@ package cli
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -94,13 +93,13 @@ func readUsageReport(ctx context.Context, query core.SessionUsageQuery) (core.Se
 	case <-child.Done():
 	case <-readCtx.Done():
 		if ctx.Err() == nil {
-			return core.SessionUsageReport{}, errors.New("usage request timed out")
+			return core.SessionUsageReport{}, l10n.Errorf("usage request timed out")
 		}
 		return core.SessionUsageReport{}, ctx.Err()
 	}
 	result, joinErr := child.Join(context.Background())
 	if joinErr != nil {
-		return core.SessionUsageReport{}, fmt.Errorf("usage reader failed: %w", joinErr)
+		return core.SessionUsageReport{}, l10n.Errorf("usage reader failed: %w", joinErr)
 	}
 	return result.report, result.err
 }

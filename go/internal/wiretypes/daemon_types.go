@@ -3,7 +3,10 @@
 package wiretypes
 
 import (
+	"slices"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // StartupPromptOutcome is the durable terminal result for a caller-owned
@@ -112,7 +115,33 @@ type RuntimeMaterializedSession struct {
 type RuntimeNotice struct {
 	ID        uint64 `json:"id"`
 	SessionID string `json:"session_id"`
-	Text      string `json:"text"`
+	// Text is the notice in English, which an older client and the log read.
+	Text string `json:"text"`
+	// Words is Text in pieces, when the daemon made it in pieces: each
+	// delivery words it in the language of the client it goes to (In). It is
+	// not on the wire; a pointer, so notices stay comparable.
+	Words *l10n.Message `json:"-"`
+}
+
+// In is the notice with its text in l's language.
+func (n RuntimeNotice) In(l l10n.Localizer) RuntimeNotice {
+	if n.Words != nil {
+		n.Text = n.Words.In(l)
+	}
+	return n
+}
+
+// NoticesIn is notices worded in l's language; notices itself when none was
+// made in pieces.
+func NoticesIn(notices []RuntimeNotice, l l10n.Localizer) []RuntimeNotice {
+	if !slices.ContainsFunc(notices, func(n RuntimeNotice) bool { return n.Words != nil }) {
+		return notices
+	}
+	worded := make([]RuntimeNotice, len(notices))
+	for i, notice := range notices {
+		worded[i] = notice.In(l)
+	}
+	return worded
 }
 
 func (v RuntimeNotice) MarshalJSON() ([]byte, error) {

@@ -288,7 +288,7 @@ func (d *clapDisplay) text() string {
 	case d.version:
 		fmt.Fprintf(&b, "%s %s\n", d.command.Name(), d.command.Version)
 	case d.helpOfHelp:
-		fmt.Fprintf(&b, "%s\n\n%s\n\n%s\n  [COMMAND]...  %s\n", l10n.T("Print this message or the help of the given subcommand(s)"), helpSubcommandUsage(d.command), l10n.T("Arguments:"), l10n.T("Print help for the subcommand(s)"))
+		fmt.Fprintf(&b, "%s\n\n%s\n\n%s\n  [COMMAND]...  %s\n", l10n.T("Print this message or the help of the given subcommand(s)"), helpSubcommandUsage(d.command), l10n.T("Arguments:"), l10n.T("Print help for the subcommand(s)")) //l10n:ignore the layout around messages that are already translated; [COMMAND] is a placeholder name
 	default:
 		writeHelp(&b, d.command, d.long)
 	}

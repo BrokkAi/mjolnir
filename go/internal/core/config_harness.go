@@ -2289,19 +2289,29 @@ func (h HarnessProfile) QuotaProvider() QuotaProvider {
 // provider in its own configuration.
 func (h HarnessProfile) openCodeQuotaProvider() QuotaProvider {
 	configuration := map[string]any{}
+	unavailable := func(err error) QuotaProvider {
+		slog.Warn("read quota provider", "home", h.Home, "error", err.Error())
+		return QuotaProviderOther{Value: "OpenCode", Placeholder: QuotaProviderUnavailable}
+	}
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-		text, err := os.ReadFile(filepath.Join(h.Home, name))
-		if err != nil {
+		path := filepath.Join(h.Home, name)
+		text, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			return unavailable(fmt.Errorf("read %s: %w", path, err))
 		}
 		value, ok := opencodeConfiguration(string(text))
 		if !ok {
-			continue
+			return unavailable(fmt.Errorf("parse OpenCode configuration %s", path))
 		}
-		if object, ok := value.(map[string]any); ok {
-			for key, member := range object {
-				configuration[key] = member
-			}
+		object, ok := value.(map[string]any)
+		if !ok {
+			return unavailable(fmt.Errorf("OpenCode configuration %s is not an object", path))
+		}
+		for key, member := range object {
+			configuration[key] = member
 		}
 	}
 	model, _ := configuration["model"].(string)

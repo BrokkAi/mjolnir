@@ -9,7 +9,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -33,7 +33,7 @@ func finishNotificationReply(dashboard *tui.DashboardState, chats map[string]*ch
 	if result != nil {
 		var recovery string
 		if dashboard.HasNotificationForSession(sessionID) {
-			recovery = "The reply remains in the Notifications pane and this notice."
+			recovery = l10n.T("The reply remains in the Notifications pane and this notice.")
 		} else {
 			var restored *error
 			if active := chats[sessionID]; !dashboard.HasStandbyComposer(sessionID) && active != nil {
@@ -47,11 +47,11 @@ func finishNotificationReply(dashboard *tui.DashboardState, chats map[string]*ch
 			}
 			switch {
 			case restored != nil && *restored == nil:
-				recovery = "The unsent text is in the session composer; open the session to retry."
+				recovery = l10n.T("The unsent text is in the session composer; open the session to retry.")
 			case restored != nil:
-				recovery = fmt.Sprintf("Could not restore the composer (%s); copy the unsent text from this notice.", *restored)
+				recovery = l10n.F("Could not restore the composer (%s); copy the unsent text from this notice.", *restored)
 			default:
-				recovery = "The existing composer draft is kept; copy the unsent text from this notice."
+				recovery = l10n.T("The existing composer draft is kept; copy the unsent text from this notice.")
 			}
 		}
 		dashboard.ReportNotificationReplyFailure(sessionID, prompt.Payload.Text, result.Error(), recovery)
@@ -141,14 +141,14 @@ func newSessionMailbox() *sessionMailbox {
 func (m *sessionMailbox) admit(work saveJob) error {
 	select {
 	case <-m.workerDone:
-		return errors.New("startup request queue is unavailable: channel closed")
+		return l10n.Errorf("startup request queue is unavailable: channel closed")
 	default:
 	}
 	select {
 	case m.sender <- work:
 		return nil
 	default:
-		return errors.New("startup request queue is unavailable: no available capacity")
+		return l10n.Errorf("startup request queue is unavailable: no available capacity")
 	}
 }
 
@@ -452,7 +452,7 @@ func (p *startupPrompts) flushHeld(state *core.StateState, updates *async.Unboun
 				}
 				refused[sessionID][id] = wiretypes.StartupPromptOutcomeRefused{
 					EncodedDraft: waiting.prompt.Payload.EncodeDraft(),
-					Reason:       "The move ended before this prompt was admitted; its draft is kept.",
+					Reason:       l10n.T("The move ended before this prompt was admitted; its draft is kept."),
 				}
 			case originAdmissionHold:
 			}
@@ -519,7 +519,7 @@ func (p *startupPrompts) cancelUnadmitted(dashboard *tui.DashboardState, chats m
 			}
 			refused[sessionID][id] = wiretypes.StartupPromptOutcomeRefused{
 				EncodedDraft: waiting.prompt.Payload.EncodeDraft(),
-				Reason:       "The prompt was not admitted before closing this view.",
+				Reason:       l10n.T("The prompt was not admitted before closing this view."),
 			}
 		}
 	}
@@ -602,7 +602,7 @@ func (p *startupPrompts) mailbox(sessionID string) *sessionMailbox {
 
 func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, recovering bool) {
 	sessionID := session.id
-	label := fmt.Sprintf("queueing a prompt for session %s", session.name)
+	label := l10n.F("queueing a prompt for session %s", session.name)
 	guard := tracker.Begin(label)
 	encodedDraft := prompt.Payload.EncodeDraft()
 	settlement, settle := newSettlement()
@@ -732,7 +732,7 @@ func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPromp
 			return
 		}
 	}
-	label := fmt.Sprintf("withdrawing a prompt for session %s", session.name)
+	label := l10n.F("withdrawing a prompt for session %s", session.name)
 	guard := tracker.Begin(label)
 	commandID := prompt.CommandID
 	mailbox := p.mailbox(sessionID)
@@ -900,7 +900,7 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 		case wiretypes.StartupPromptOutcomeRefused:
 			replyResult = errors.New(outcome.Reason)
 		case wiretypes.StartupPromptOutcomeWithdrawn:
-			replyResult = errors.New("The reply was withdrawn")
+			replyResult = l10n.Errorf("The reply was withdrawn")
 		}
 		if finishNotificationReply(dashboard, chats, sessionID, &prompt, replyResult) {
 			p.settle(sessionID, commandID)
@@ -927,7 +927,7 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 					}
 				}
 			}
-			dashboard.SetFailureNotice(fmt.Sprintf("Queued prompt returned to the draft: %s", outcome.Reason))
+			dashboard.SetFailureNotice(l10n.F("Queued prompt returned to the draft: %s", outcome.Reason))
 		case wiretypes.StartupPromptOutcomeAccepted:
 			if recalled {
 				if activeChat != nil {
@@ -939,7 +939,7 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 		default:
 		}
 		if applied != nil {
-			dashboard.SetFailureNotice(fmt.Sprintf("Could not restore the queued prompt yet; it remains saved: %s", applied))
+			dashboard.SetFailureNotice(l10n.F("Could not restore the queued prompt yet; it remains saved: %s", applied))
 			continue
 		}
 		if activeChat != nil {
