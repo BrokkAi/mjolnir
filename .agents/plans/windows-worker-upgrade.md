@@ -47,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: Windows recovery asks the installed worker for liveness before preparing any store evidence. Alive or starting workers reconnect without uploading; only a dead observation triggers pre-admission preparation for the exit-only read. A failed or malformed exit-record read is unknown and cannot authorize recovery or parked-child rollback.
+  Date/Author: 2026-12-10, parent after round 10 review.
+
 - Decision: the pre-lock relaunch window exists on Unix too (`StartWorkerCommand`, `worker_binary_process.go:582-607`; liveness via `WorkerRootOwnerIsHeld`) and is tracked by #1981. Windows matches Unix recovery: frozen liveness, exit-only read and existing relaunch branches, with no Windows-only pending-intent guard.
   Date/Author: 2026-12-10, parent after cross-platform review.
 

@@ -107,11 +107,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	}
 	record, err := workerstaging.ReadWorkerExitRecord(output.Stdout)
 	if err != nil {
-		// The read succeeded and the owner proved the worker dead. An
-		// interrupted in-place write cannot be repaired by retrying it.
-		slog.Warn("dead worker left an unreadable exit record; continuing without its exit diagnostic",
-			"host", host, "root", paths.WorkerRoot, "error", err.Error())
-		return nil, nil
+		return nil, fmt.Errorf("read the dead worker's exit record on %s: %w", host, err)
 	}
 	if record == nil {
 		return nil, nil
@@ -222,11 +218,18 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			cancelled := new(atomic.Bool)
 			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
 			executor := wrap(core.NewCancellableProcessExecutor(cancelled))
-			source, err := workerstaging.WorkerBinaryFor(plan.WindowsProbeLocator, executor)
-			if err == nil {
-				_, err = workerstaging.NewWindowsStoreRunner(executor, plan.WindowsProbeLocator, source)
+			probeExecutor := wrap(core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout))
+			// An already-running or starting worker needs no evidence build.
+			// Ask its frozen control before considering a potentially large upload.
+			output, err := workerstaging.ProbeWorkerLiveness(probeExecutor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot)
+			if err == nil && strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead" {
+				var source string
+				source, err = workerstaging.WorkerBinaryFor(plan.WindowsProbeLocator, executor)
 				if err == nil {
-					plan.WindowsProbeSource = source
+					_, err = workerstaging.NewWindowsStoreRunner(executor, plan.WindowsProbeLocator, source)
+					if err == nil {
+						plan.WindowsProbeSource = source
+					}
 				}
 			}
 			stop()
@@ -234,7 +237,7 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				return WorkerRecoveryOutcome{}, cancelled
 			}
 			if err != nil {
-				slog.Warn("Windows worker evidence preparation failed", "error", err.Error())
+				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery observation: %w", err)
 			}
 		}
 		var attempt *core.RecoveryAttempt

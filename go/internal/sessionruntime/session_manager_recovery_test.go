@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -481,6 +482,8 @@ type blockedWindowsRecoveryUpload struct {
 
 func (e blockedWindowsRecoveryUpload) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	switch command.Purpose {
+	case "probe Mjolnir worker daemon liveness":
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 	case "detect target platform":
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 	case "verify shared Mjolnir worker":
@@ -563,5 +566,51 @@ func TestWindowsRecoveryReportsUnavailableExitEvidence(t *testing.T) {
 	outcome, err := RecoverWorkerControlled(context.Background(), plan, false, nil, executor)
 	if err == nil || executor.restarted || !strings.Contains(err.Error(), "host store evidence unavailable") {
 		t.Fatalf("outcome=%+v restarted=%v err=%v", outcome, executor.restarted, err)
+	}
+}
+
+type liveWindowsRecoveryExecutor struct {
+	core.CancellableProcessExecutor
+	answer string
+	probes *atomic.Int32
+}
+
+func (e liveWindowsRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose != "probe Mjolnir worker daemon liveness" {
+		return core.CommandOutput{}, fmt.Errorf("unexpected publication or command %q", command.Purpose)
+	}
+	e.probes.Add(1)
+	return core.CommandOutput{Stdout: []byte(e.answer + "\n")}, nil
+}
+func TestWindowsRecoveryLiveWorkerDoesNotPublish(t *testing.T) {
+	for _, answer := range []string{"alive", "starting"} {
+		t.Run(answer, func(t *testing.T) {
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+			var probes atomic.Int32
+			result, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+				return liveWindowsRecoveryExecutor{executor, answer, &probes}
+			})
+			expected := WorkerRecoveryOutcomeKindAlive
+			if answer == "starting" {
+				expected = WorkerRecoveryOutcomeKindStarting
+			}
+			if err != nil || result.Kind != expected || probes.Load() != 2 {
+				t.Fatalf("result=%+v probes=%d err=%v", result, probes.Load(), err)
+			}
+		})
+	}
+}
+
+type malformedRecoveryExitExecutor struct{ core.ProcessExecutor }
+
+func (malformedRecoveryExitExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	return core.CommandOutput{Stdout: []byte("broken JSON")}, nil
+}
+func TestMalformedRecoveryExitIsUnknown(t *testing.T) {
+	command := core.NewCommandSpec("unused", nil)
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), ExitRecord: &command}
+	if _, err := deadWorkerStartupFailure(&plan, nil, malformedRecoveryExitExecutor{}); err == nil {
+		t.Fatal("malformed exit evidence was treated as absent")
 	}
 }

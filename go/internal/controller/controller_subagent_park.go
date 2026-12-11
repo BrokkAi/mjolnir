@@ -884,8 +884,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	var missingDirectory *core.WorkerHarnessStartupFailure
 	switch {
 	case exitErr != nil:
-		slog.Warn("could not read the failed wake's worker exit record",
-			"session_id", sessionID, "error", exitErr.Error())
+		return fmt.Errorf("read the failed wake's worker exit record; unpark remains pending: %w", exitErr)
 	case exit != nil:
 		failure := exit.HarnessStartupFailure
 		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {
