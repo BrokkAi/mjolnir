@@ -196,7 +196,7 @@ func bareRestartController() Controller {
 // restartError restarts the worker of a session that has no durable record
 // and reports why it failed; restarted is true when it unexpectedly did not.
 func restartError(sessionID string, executor core.CommandExecutor) (failure error, restarted bool) {
-	workerRoot := "/tmp/mjolnir-restart-test/" + sessionID
+	workerRoot := core.LocalPathFixture("/tmp/mjolnir-restart-test/" + sessionID)
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
 	reconnect := core.NewCommandSpec("unused", nil)
 	controller := bareRestartController()
