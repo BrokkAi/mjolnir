@@ -94,8 +94,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const detail = row && !isSummaryRow(row) ? row : undefined;
   const loading = useSessionStore(state => state.detailLoadingIds[sessionId] === true);
   const detailError = useSessionStore(state => state.detailErrors[sessionId] ?? '');
-  const [localDetailError, setLocalDetailError] = useState('');
-  useRetainedSessionDetail(sessionId, error => setLocalDetailError(describe(error)));
+  // The store owns the detail error: a failed fetch records it and a later
+  // successful refresh clears it.
+  useRetainedSessionDetail(sessionId);
 
   const [profileId, setProfileId] = useState('');
   const [targetId, setTargetId] = useState('');
@@ -130,7 +131,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setMoveError('');
     setAcknowledge(false);
     setSkipKeepPaths([]);
-    setLocalDetailError('');
   }, [sessionId]);
 
   useEffect(() => {
@@ -397,15 +397,15 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         </p>
       </div>
 
-      {(loading || (!detail && !detailError && !localDetailError)) && (
+      {(loading || (!detail && !detailError)) && (
         <p className="flex items-center gap-2 text-sm text-muted" role="status">
           <LoaderCircle className="size-4 animate-spin" aria-hidden />
           {t('Loading session details…')}
         </p>
       )}
-      {(detailError || localDetailError) && (
+      {detailError && (
         <p className="text-sm text-danger" role="alert">
-          {detailError || localDetailError}
+          {detailError}
         </p>
       )}
 

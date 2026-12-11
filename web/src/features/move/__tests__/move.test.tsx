@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   MovePreparation,
@@ -150,6 +150,23 @@ describe('move session', () => {
     render(<MoveView workspaceId="w1" sessionId="s1" />);
     expect(screen.getByText(/2 CPUs · 4\.5 GiB RAM/)).toBeInTheDocument();
     expect((screen.getByLabelText('Memory (GiB)') as HTMLInputElement).value).toBe('4.5');
+  });
+
+  it('clears a failed detail load once a later refresh of the stopped session succeeds', async () => {
+    let calls = 0;
+    mockFetch({
+      '/api/v1/sessions/s2/row': () =>
+        ++calls === 1
+          ? new Response(JSON.stringify({ error: 'detail unavailable' }), { status: 503 })
+          : jsonResponse({ row: liveRow('s2', { ...SESSION, id: 's2' }) }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s2" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('detail unavailable');
+
+    await act(async () => {
+      await useSessionStore.getState().ensureSessionDetail('s2', { force: true });
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('shows the recovery command without confirming a Move', async () => {
