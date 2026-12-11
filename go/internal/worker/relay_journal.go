@@ -139,6 +139,8 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 				pinKeys = append(pinKeys, event.Key)
 			}
 		}
+	default:
+		// No other observation carries mailbox events to pin.
 	}
 	var pins []core.FinishedKeyPin
 	for _, key := range pinKeys {
@@ -157,6 +159,8 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 	case core.RelayObservationCommandQueued:
 		value.FinishedKeyPins = pins
 		observation = value
+	default:
+		// No other observation has finished-key pins to set.
 	}
 	// Clamp before digesting so the recorded digest covers what was actually
 	// written, and so recording an observation cannot fail on size alone.
