@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [x] Round 17: interrupted-create failure settlement queues behind person actions in lifecycle admission; fresh Create prepares and registers against the same checked destination, re-preparing if the template changes.
+
 - [x] Interrupted creates replay once from the bootstrap snapshot. Failed Windows preparation settles through failed-startup cleanup; handoff retains the intent.
 
 - [x] Create recovery checks the prepared destination before lifecycle admission, and uses the checked controller for provisioning.
@@ -39,6 +41,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 
 ## Decision Log
+
+- Decision (2026-12-11): the one-shot failure settlement uses the existing queue in `daemon_lifecycle.go` behind person requests; that previously unassigned file gains the admission option for this settlement. Fresh Create carries the checked target configuration into registration; a changed destination is prepared within the request before admission; preparation failure stops registration.
 
 - Decision (2026-12-11, user): interrupted Windows creates replay once from the bootstrap snapshot, like Linux. Preparation failure settles through the existing failed-startup cleanup; handoff preserves the intent. A competing lifecycle cancels preparation, and the bootstrap owner waits for it before settling any remaining intent. This supersedes the round-10 periodic create-retry decision.
 

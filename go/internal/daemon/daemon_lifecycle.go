@@ -48,6 +48,8 @@ type lifecycleStart struct {
 	// through the drain, and the stop or handoff waits for it under the
 	// bound of the admission it holds.
 	holdsThroughDrain bool
+	// Durable failure settlement must wait behind a person's queued action.
+	queueAutomatic bool
 }
 
 // automatic and holdingThroughDrain take Rust's `self` by value: they return
@@ -327,7 +329,7 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 					return &parkDeferred{}
 				}
 			}
-			if intended {
+			if intended && !start.queueAutomatic {
 				return fmt.Errorf("a person's lifecycle request is waiting for session %s", sessionID)
 			}
 		}
@@ -364,7 +366,7 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 			}
 			childClose := kind == lifecycleKindSuspend && owner.controller().State.Subagents.ContainsKey(sessionID)
 			if active, ok := owner.lifecycle[sessionID]; ok && active.isRunning() {
-				identical := active.isJoinable() &&
+				identical := !start.queueAutomatic && active.isJoinable() &&
 					active.checkRequest(sessionID, kind, start.requestKey, start.resumeWorkspaceID, childClose, permanentClose) == nil
 				decision := core.MoveMachineAdmit(core.AdmissionInput{
 					Request:         request,
@@ -388,7 +390,7 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 				if active.control.cancelAccepted() {
 					mode = admissionModeFreshRequest
 				}
-				if decision == core.ContendedAdmissionRefuse {
+				if decision == core.ContendedAdmissionRefuse && !start.queueAutomatic {
 					return admissionStep{}, fmt.Errorf("another lifecycle operation is already running for session %s", sessionID)
 				}
 				if decision == core.ContendedAdmissionPreempt {

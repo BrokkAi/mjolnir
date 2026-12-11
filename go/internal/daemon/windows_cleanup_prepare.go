@@ -223,18 +223,6 @@ func prepareWindowsCleanupTree(ctx context.Context, sessionID string) error {
 	return prepareWindowsCleanupHosts(ctx, locators)
 }
 
-func prepareWindowsCleanupHostsControlled(ctx context.Context, locators []core.TargetsTargetLocator, control *LifecycleControl) error {
-	executor := control.executor().WithCancellation(ctx)
-	err := prepareWindowsCleanupHostsUsing(ctx, locators, executor)
-	if err != nil {
-		return err
-	}
-	if executor.CancellationRequested() {
-		return errors.New("operation cancelled while preparing Windows cleanup")
-	}
-	return nil
-}
-
 // Preparation is restartable and may wait for an upload or store lock. It
 // must not hold upgrade admission; cancellation stops its subprocesses.
 func prepareWindowsCleanupHosts(ctx context.Context, locators []core.TargetsTargetLocator) error {

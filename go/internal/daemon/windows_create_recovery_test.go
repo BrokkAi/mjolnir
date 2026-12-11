@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -299,5 +302,123 @@ func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testi
 	current, err := store.LoadSessionRecord(session.ID)
 	if err != nil || current == nil || current.State != core.SessionStateStartupCleanup || current.Target != nil {
 		t.Fatalf("retry reserved despite failed preparation: %+v, %v", current, err)
+	}
+}
+
+func TestFreshWindowsCreatePreparesRepointedDestinationBeforeRegistration(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MJ_TEST_CREATE_HOSTS", root)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in *old.test*) host=old;; *new.test*) host=new;; *) host=other;; esac
+printf '%s\n' "$*" >> "$MJ_TEST_CREATE_HOSTS/commands"
+case "$*" in
+ *powershell.exe*)
+   for last do :; done
+   encoded=${last##* }
+   decoded=$(printf '%s' "$encoded" | base64 -d | iconv -f UTF-16LE -t UTF-8)
+   case "$decoded" in
+     *--show-toplevel*) printf 'C:\\checkout\nC:\\checkout\\.git\n';;
+     *get-url*) printf 'https://example.test/project.git\n';;
+     *'"remote"'*) printf 'origin\n';;
+     *'"config"'*) exit 1;;
+   esac
+   exit 0;;
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *get-url*) printf 'https://example.test/project.git\n'; exit 0;;
+ *'"remote"'*) printf 'origin\n'; exit 0;;
+ *'"config"'*) exit 1;;
+ *tar.exe*) cat >/dev/null; : > "$MJ_TEST_CREATE_HOSTS/upload-$host"; if [ "$host" = old ]; then while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow" ]; do sleep 0.01; done; fi; exit 0;;
+ *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-$host"; exit 0;;
+ *--hel-run*) [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || exit 1; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *) exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	config.Targets["winbox"] = template
+	remote := "https://example.test/project.git"
+	config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: &remote, Destination: "app"}}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("fresh Windows create")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	if !state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context())) {
+		t.Fatal("catalog already set")
+	}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	project := `C:\checkout`
+	request := client.CreateSessionRequest{WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "winbox", Subagents: &policy, AdditionalMounts: []core.AdditionalMount{}, Title: "fresh Windows create"}
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+	defer publisher.Drop()
+	control := NewLifecycleControl()
+	type createResult struct {
+		registered client.RegisteredSession
+		err        error
+	}
+	result := make(chan createResult, 1)
+	go func() {
+		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication)
+		result <- createResult{registered, err}
+	}()
+	pollDaemonTest(t, daemonTestWait, "old host upload", func() bool { _, err := os.Stat(filepath.Join(root, "upload-old")); return err == nil })
+	template.SSH.Host = "new.test"
+	config.Targets["winbox"] = template
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "allow"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-result:
+		if got.err != nil {
+			commands, _ := os.ReadFile(filepath.Join(root, "commands"))
+			t.Fatalf("%v; commands: %s", got.err, commands)
+		}
+		if _, err := os.Stat(filepath.Join(root, "published-new")); err != nil {
+			t.Fatalf("new host not prepared: %v", err)
+		}
+		if got.registered.Session.TargetRuntime == nil {
+			t.Fatal("missing recorded target runtime")
+		}
+		ssh, ok := got.registered.Session.TargetRuntime.Connection.(core.TargetConnectionSsh)
+		if !ok || ssh.SSH.Host != "new.test" {
+			t.Fatalf("registered connection = %+v", got.registered.Session.TargetRuntime.Connection)
+		}
+		control.RequestCancel("test complete")
+		publisher.Drop()
+		ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+		defer cancel()
+		state.waitCreateOutcome(ctx, got.registered.Session.ID)
+	case <-time.After(daemonTestWait):
+		t.Fatal("create did not register")
 	}
 }

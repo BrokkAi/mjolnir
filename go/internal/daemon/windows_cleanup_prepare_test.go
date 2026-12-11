@@ -565,3 +565,97 @@ func TestInterruptedCreateSettlesAfterCompetingLifecycleCancelsPreparation(t *te
 		t.Fatalf("intent after settlement: %v, %v", present, err)
 	}
 }
+
+func TestInterruptedCreateSettlementQueuesBehindPerson(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	root := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", "windows_create_settle_before_admission")
+	t.Setenv("MJ_TEST_HOOK_DIR", root)
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("queued create settlement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("queued-create", workspace.ID, core.SessionStateProvisioning)
+	session.TargetTemplateID = "winbox"
+	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("intents=%v err=%v", intents, err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	start := func(context.Context, string, LifecycleControl, createInputs, *string) error {
+		return errors.New("preparation failed")
+	}
+	if _, err := state.recoverCreatesUsing(t.Context(), t.Context(), intents, start); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, daemonTestWait, "settlement admission hook", func() bool {
+		_, err := os.Stat(filepath.Join(root, "windows_create_settle_before_admission.reached"))
+		return err == nil
+	})
+	entered, release := make(chan struct{}), make(chan struct{})
+	person, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindCleanup,
+		func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return daemonLifecycleResultDone{}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer person.Close()
+	select {
+	case <-entered:
+	case <-time.After(daemonTestWait):
+		t.Fatal("person did not enter")
+	}
+	queuedDone := make(chan error, 1)
+	go func() {
+		watch, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindRestart,
+			func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+				return daemonLifecycleResultDone{}, nil
+			})
+		if err == nil {
+			defer watch.Close()
+			_, err = runtimeStateWaitLifecycleResult(t.Context(), watch)
+		}
+		queuedDone <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "person queued", func() bool {
+		return withOwner(state, func(owner *runtimeStateOwner) bool { return len(owner.lifecycleIntents[session.ID]) != 0 })
+	})
+	if err := os.WriteFile(filepath.Join(root, "windows_create_settle_before_admission.continue"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, daemonTestWait, "settlement queued", func() bool {
+		return withOwner(state, func(owner *runtimeStateOwner) bool { return len(owner.lifecycleIntents[session.ID]) >= 2 })
+	})
+	if present, err := store.HasSessionCreateIntent(session.ID); err != nil || !present {
+		t.Fatalf("intent before release: %v, %v", present, err)
+	}
+	close(release)
+	select {
+	case err := <-queuedDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(daemonTestWait):
+		t.Fatal("queued person did not finish")
+	}
+	pollDaemonTest(t, daemonTestWait, "create settled", func() bool { present, err := store.HasSessionCreateIntent(session.ID); return err == nil && !present })
+}

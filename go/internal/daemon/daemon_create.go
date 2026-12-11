@@ -758,14 +758,26 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			return client.RegisteredSession{}, nil, nil, err
 		}
 	}
-	// Failed create cleanup must have the daemon's helper available even if
-	// the session worker never got installed. Prepare before admission.
-	if template, ok := config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
-		ssh := core.SshTargetFromSshConnection(&template.SSH)
-		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
-		if err := prepareWindowsCleanupHostsControlled(ctx, []core.TargetsTargetLocator{locator}, &control); err != nil {
+	// Prepare the destination before admission and use that checked config
+	// for registration. A repointed template needs its own preparation.
+	var preparedConfig core.Config
+	for {
+		if template, ok := config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
+			ssh := core.SshTargetFromSshConnection(&template.SSH)
+			locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
+			if err := prepareWindowsCreateHosts(ctx, windowsCreateHostInventory{prospective: &locator}, &control); err != nil {
+				return client.RegisteredSession{}, nil, nil, err
+			}
+		}
+		checked, err := blocking(ctx, controller.ControllerLoad)
+		if err != nil {
 			return client.RegisteredSession{}, nil, nil, err
 		}
+		if reflect.DeepEqual(config.Targets[request.TargetTemplateID], checked.Config.Targets[request.TargetTemplateID]) {
+			preparedConfig = checked.Config
+			break
+		}
+		config = checked.Config
 	}
 	containerAdmission, err := r.admitContainerLaunch(ctx, request.TargetTemplateID, request.ResourceAllocation, nil, nil, nil)
 	if err != nil {
@@ -794,6 +806,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if err != nil {
 			return createRegistration{}, err
 		}
+		loaded.Config = preparedConfig
 		pathExecutor := control.executor().WithDeadline(30 * time.Second)
 		var projectDirectory *string
 		if request.ProjectDirectory != nil {
@@ -1302,7 +1315,13 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 					}
 				}
 			}
+			if core.TestHooksEnabled() {
+				if err := core.ReachTestHook("windows_create_settle_before_admission"); err != nil {
+					return err
+				}
+			}
 			settlement := lifecycleStartRequest("", nil, nil).automatic()
+			settlement.queueAutomatic = true
 			started, err := r.admitLifecycleMode(recoveryCtx, id, lifecycleKindCreate, settlement, nil, admissionModeFreshRequest, false,
 				boxedLifecycleWork(func(ctx context.Context, _ *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 					intents, err := store.LoadSessionCreateIntents()
