@@ -63,7 +63,6 @@ var drawing = map[string][]string{
 
 	// Notices and errors shown in the footer or a dialog.
 	"chat.ChatState.SetNotice":                {"notice"},
-	"chat.ChatState.conversationNotice":       {"text"},
 	"chat.ChatState.setConnectionNotice":      {"text"},
 	"chat.Notices.Set":                        {"notice"},
 	"chat.Notices.SetFailure":                 {"notice"},
