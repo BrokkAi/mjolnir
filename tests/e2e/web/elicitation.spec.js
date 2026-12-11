@@ -266,3 +266,39 @@ test('submitting a Detail companion answer sends the option and its detail', asy
     await context.close();
   }
 });
+
+test('Next brings the next question into view after scrolling to the actions', async ({ browser }) => {
+  const longSelect = (id, title) => ({
+    id,
+    kind: 'single_select',
+    title,
+    required: true,
+    options: Array.from({ length: 12 }, (_, index) => ({
+      value: `${id}${index + 1}`,
+      title: `${title} choice ${index + 1}`,
+      description: 'A description long enough to give every option a second line on a phone.',
+    })),
+  });
+  server.setSnapshot(snapshotWith(markdownSelectRequest({
+    fields: [longSelect('first', 'First'), longSelect('second', 'Second')],
+  })));
+  const { context, page, guards } = await guardedPage(browser, {
+    viewport: PHONE,
+    allowSignedOut401: true,
+  });
+  try {
+    await openAskingConversation(page);
+    const dialog = page.getByTestId('elicitation-inline-card');
+    await dialog.locator('label', { hasText: 'First choice 1' }).first().click();
+    // Next sits at the end of the card, below the twelve choices.
+    await dialog.getByRole('button', { name: 'Next' }).click();
+
+    const stepLine = dialog.getByText('Step 2 of 2');
+    await expect(stepLine).toBeInViewport({ ratio: 1 });
+    await expect(dialog.locator('label', { hasText: 'Second choice 1' }).first()).toBeInViewport();
+    expect(await page.evaluate(() => document.activeElement?.textContent ?? '')).toContain('Step 2 of 2');
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});

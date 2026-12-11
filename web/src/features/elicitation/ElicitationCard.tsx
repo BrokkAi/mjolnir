@@ -3,7 +3,7 @@ import { ActionCardBadge, ActionCardShell } from '../../components/ActionCard';
 // end, so nothing covers the question and a short viewport still reaches every
 // control by scrolling.
 import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ElicitationRequest, ElicitationResponse, ViewerSession } from '../../api/types';
 import { t, tf, tn } from '../../l10n';
 import { MarkdownContent } from '../../components/MarkdownContent';
@@ -93,6 +93,17 @@ export function ElicitationCard({
     const secretFieldIds = new Set(request.fields.filter(field => field.secret).map(field => field.id));
     saveElicitationDraft(session.id, request.id, { ...draft, explicit: true }, secretFieldIds);
   }, [draft, request.fields, request.id, session.id, sent]);
+
+  // After Next, Back or a jump to an invalid answer, focus the new step's line
+  // so the browser brings its question into view: the actions sit at the end of
+  // the card, and a long request would otherwise leave the user there.
+  const stepRef = useRef<HTMLDivElement>(null);
+  const shownStep = useRef(currentStep);
+  useEffect(() => {
+    if (shownStep.current === currentStep) return;
+    shownStep.current = currentStep;
+    stepRef.current?.focus();
+  }, [currentStep]);
 
   const setValue = (fieldId: string, value: string | boolean | string[] | undefined) => {
     setDraft(state => ({
@@ -261,7 +272,7 @@ export function ElicitationCard({
           <MarkdownContent text={request.description} className="text-[14px] text-muted [&_p]:text-muted" />
         )}
         {questions.length > 1 && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-3 text-[13px]">
+          <div ref={stepRef} tabIndex={-1} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-3 text-[13px] focus:outline-none">
             <span className="font-semibold text-fg">
               {tf('Step %d of %d', Math.min(currentStep + 1, questions.length), questions.length)}
             </span>
