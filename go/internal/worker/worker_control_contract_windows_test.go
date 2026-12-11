@@ -34,13 +34,7 @@ func TestWindowsControlContractGolden(t *testing.T) {
 	} {
 		command := item.command.IntoLocatorCommand(core.SshTrafficClassControl, locator, "control").UnstagedCommand()
 		line := command.Args[len(command.Args)-1]
-		if item.name == "stop --kill" {
-			var err error
-			line, err = core.DecodePowershellCommand(line)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
+
 		fmt.Fprintf(&out, "%s: %s\n", item.name, line)
 	}
 	scratch := t.TempDir()

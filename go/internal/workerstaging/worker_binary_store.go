@@ -56,25 +56,19 @@ func StoreRoot(locator *core.TargetsTargetLocator, sessionID string) (string, er
 		return "", err
 	}
 	if locator.HostOS().IsWindows() {
-		// A Windows root is `\`-separated text, which this host's path
-		// functions would read as one component. Its store sits beside the
-		// `workers` directory: `.local\share\hel\worker-binaries`.
-		// Rust: `root.rsplitn(3, '\\')`, whose third part is the home.
-		rest := root
-		for range 2 {
-			cut := strings.LastIndex(rest, `\`)
-			if cut < 0 {
-				return "", errors.New("worker root has no parent")
-			}
-			rest = rest[:cut]
-		}
-		return rest + `\worker-binaries`, nil
+		return WindowsWorkerStoreRoot(), nil
 	}
+
 	store, ok := storeDirectory(root)
 	if !ok {
 		return "", errors.New("worker root has no parent")
 	}
 	return store, nil
+}
+
+// WindowsWorkerStoreRoot is the home-relative worker store of a Windows SSH host.
+func WindowsWorkerStoreRoot() string {
+	return core.TextForSSH(core.SshHostOsWindows, core.JoinForSSH(core.SshHostOsWindows, core.WindowsWorkerDataRoot(), "worker-binaries"))
 }
 
 // storeDirectory is the worker store beside a worker root; the only place

@@ -46,12 +46,13 @@ func ReplaceInstalledWorkerBinary(ctx context.Context, executor core.CommandExec
 // binary has no live process using it. Deferred admission and failed swaps
 // discard it without touching live files: Close discards it (Rust: Drop).
 type PreparedWorkerBinary struct {
-	name      string
-	cleanup   core.CommandSpec
-	executor  core.CommandExecutor
-	locator   core.TargetsTargetLocator
-	sessionID string
-	live      *LiveStaging
+	name          string
+	cleanup       core.CommandSpec
+	cleanupNeeded bool
+	executor      core.CommandExecutor
+	locator       core.TargetsTargetLocator
+	sessionID     string
+	live          *LiveStaging
 }
 
 // LiveStaging is one private staging name this daemon is writing or
@@ -93,6 +94,9 @@ func LiveStagingRegisterAndSweep(executor core.CommandExecutor, locator *core.Ta
 	}
 	defer owner.Release()
 	live, names := liveStagingRegister(sessionID, name)
+	if WindowsHost(locator) != nil {
+		return live, nil
+	}
 	if _, err := targets.ExecuteChecked(executor, sweepStaleStagingsCommand(locator, root, names)); err != nil {
 		live.Release()
 		return nil, err
@@ -121,6 +125,19 @@ func liveStagingRegister(sessionID, name string) (*LiveStaging, []string) {
 	}
 	slices.Sort(names)
 	return &LiveStaging{key: key, name: name}, names
+}
+
+// liveStagingNames snapshots the names protected by the session gate.
+func liveStagingNames(sessionID string) []string {
+	key := liveStagingKey{dataDir: core.CurrentDataLayout().Root(), sessionID: sessionID}
+	liveStagings.mu.Lock()
+	defer liveStagings.mu.Unlock()
+	names := make([]string, 0, len(liveStagings.names[key]))
+	for name := range liveStagings.names[key] {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // Release unregisters the staging name. Releasing twice does nothing.
@@ -155,20 +172,7 @@ done`
 // partial `.next` file behind, and on a full disk those accumulated by the
 // dozen.
 func sweepStaleStagingsCommand(locator *core.TargetsTargetLocator, workerRoot string, live []string) core.CommandSpec {
-	if ssh := WindowsHost(locator); ssh != nil {
-		root, err := core.PowershellLiteral(windowsText(workerRoot))
-		values := make([]string, 0, len(live))
-		for _, name := range live {
-			var literal string
-			if err == nil {
-				literal, err = core.PowershellLiteral(name)
-			}
-			values = append(values, literal)
-		}
-		script := targets.PowershellHomePath + "$ErrorActionPreference = 'Stop'; $r = P " + root + "; $live = @(" + strings.Join(values, ",") + "); " +
-			"if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -File | Where-Object { $_.Name -like 'hel.prepared-*' -or $_.Name -like 'hel.store-*' } | ForEach-Object { $n = $_.Name; $keep = $false; foreach ($l in $live) { if ($n -eq $l -or $n -eq ($l + '.next') -or $n.StartsWith($l + '.store-')) { $keep = $true } }; if (-not $keep) { Remove-Item -LiteralPath $_.FullName -Force } } }"
-		return core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, err).WithPurpose("remove stale private worker staging")
-	}
+
 	args := []string{"sh", "-c", staleStagingSweepScript, "mj-staging-sweep", workerRoot}
 	args = append(args, live...)
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, args).
@@ -177,7 +181,11 @@ func sweepStaleStagingsCommand(locator *core.TargetsTargetLocator, workerRoot st
 
 // Install promotes the prepared binary while owner is held.
 func (p *PreparedWorkerBinary) Install(owner *store.WorkerPermit) error {
-	return InstallStagedWorkerBinary(owner, p.name, p.executor, &p.locator, p.sessionID)
+	err := InstallStagedWorkerBinary(owner, p.name, p.executor, &p.locator, p.sessionID)
+	if err == nil && WindowsHost(&p.locator) != nil {
+		p.cleanupNeeded = false
+	}
+	return err
 }
 
 // Name is the private staging name in the worker root (Rust: Deref<str>).
@@ -186,8 +194,10 @@ func (p *PreparedWorkerBinary) Name() string { return p.name }
 // Close discards the private staging files, then unregisters the staging
 // (Rust: Drop).
 func (p *PreparedWorkerBinary) Close() {
-	if _, err := targets.ExecuteChecked(p.executor, p.cleanup); err != nil {
-		slog.Warn("worker binary staging cleanup failed", "error", err.Error(), "staging", p.name)
+	if p.cleanupNeeded {
+		if _, err := targets.ExecuteChecked(p.executor, p.cleanup); err != nil {
+			slog.Warn("worker binary staging cleanup failed", "error", err.Error(), "staging", p.name)
+		}
 	}
 	p.live.Release()
 }
@@ -246,6 +256,7 @@ func StageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 	// The guard exists before the first byte is written, so a failed or
 	// cancelled upload removes its partial `.next` file on the way out.
 	prepared := &PreparedWorkerBinary{
+		cleanupNeeded: WindowsHost(locator) == nil,
 		cleanup: core.LocatorCommand(core.SshTrafficClassControl, locator, []string{
 			"rm", "-f", "--", root + "/" + staging, root + "/" + staging + ".next",
 		}).WithPurpose("discard private worker staging"),
@@ -255,24 +266,42 @@ func StageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		sessionID: sessionID,
 		live:      live,
 	}
+
 	if ssh := WindowsHost(locator); ssh != nil {
-		paths := []string{windowsJoin(root, staging), windowsJoin(root, staging+".next")}
-		literals := make([]string, 0, len(paths))
-		var scriptErr error
-		for _, p := range paths {
-			var lit string
-			if scriptErr == nil {
-				lit, scriptErr = core.PowershellLiteral(p)
-			}
-			literals = append(literals, lit)
+		source, ok := worker.HostBinary()
+		if !ok {
+			prepared.Close()
+			return nil, errors.New("Windows worker needs a host binary")
 		}
-		script := targets.PowershellHomePath + "$ErrorActionPreference = 'Stop'; foreach ($p in @(" + strings.Join(literals, ",") + ")) { $f = P $p; if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }"
-		prepared.cleanup = core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, scriptErr).WithPurpose("discard private worker staging")
-	}
-	if err := InstallWorkerBinary(executor, locator, sessionID, worker, prepared.name); err != nil {
+		if err := core.VerifyWorkerBuild(source); err != nil {
+			prepared.Close()
+			return nil, err
+		}
+		storeRoot, err := StoreRoot(locator, sessionID)
+		if err != nil {
+			prepared.Close()
+			return nil, err
+		}
+		stagedPath := windowsJoin(root, staging)
+		prepared.cleanup = targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, stagedPath, []string{"windows-store", "--operation", "remove-pin", "--store", windowsText(storeRoot), "--root", stagedPath}).WithPurpose("discard private worker staging")
+		prepared.cleanupNeeded = true
+		gate := StoreGateFor(locator, root+"/staging")
+		guard, err := LockGate(executor, gate, sessionID, "stage and sweep private worker binary")
+		if err != nil {
+			prepared.Close()
+			return nil, err
+		}
+		err = installWindowsWorkerBinary(executor, ssh, locator, sessionID, source, stagedPath, windowsStagingSweep{root: root, live: liveStagingNames(sessionID)})
+		guard.Release()
+		if err != nil {
+			prepared.Close()
+			return nil, err
+		}
+	} else if err := InstallWorkerBinary(executor, locator, sessionID, worker, prepared.name); err != nil {
 		prepared.Close()
 		return nil, err
 	}
+
 	return prepared, nil
 }
 
@@ -634,10 +663,15 @@ const installedFileDigestScript = "case $(uname -s) in Darwin) exec shasum -a 25
 
 func InstalledFileDigestCommand(locator *core.TargetsTargetLocator, path, purpose string) core.CommandSpec {
 	if ssh := WindowsHost(locator); ssh != nil {
-		p, err := core.PowershellLiteral(windowsText(path))
-		script := targets.PowershellHomePath + "$ErrorActionPreference = 'Stop'; $p = P " + p + "; [Console]::Out.WriteLine((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant())"
-		return core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, err).WithPurpose(purpose)
+		path = windowsText(path)
+		index := strings.LastIndex(path, `\`)
+		if index < 0 {
+			return core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, ssh, nil).WithPurpose(purpose)
+		}
+		executable := windowsJoin(path[:index], "hel.exe")
+		return targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, executable, []string{"windows-store", "--operation", "digest", "--root", path}).WithPurpose(purpose)
 	}
+
 	// Resolve at execution time: this plan is also built on controller event
 	// loops, where probing the remote platform would block. Both tools print
 	// the digest first, which is the contract the refresh gate consumes.

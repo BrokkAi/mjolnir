@@ -2,27 +2,15 @@
 
 // Installing a worker on a Windows SSH host.
 //
-// A Windows host has no `sh`, `ln`, `sha256sum` or `chmod`, so none of the
-// POSIX install scripts run there. This is the one place that knows how a
-// worker binary, its three private files and its profile reach one:
-//
-//   - the binary is stored once per build at
-//     `.local\share\hel\worker-binaries\<sha256>\hel.exe` and hard-linked to the worker root or a temporary pin;
-//   - an upload streams the binary as a gzipped tar into `tar.exe`, which
-//     PowerShell lets inherit its stdin, and PowerShell then verifies the
-//     SHA-256 before the uploaded worker publishes and links itself;
-//   - `launch.json`, `ownership.json` and `peer.json` stream directly into
-//     the worker, which writes and atomically renames each private file.
-//     PowerShell never reads stdin: its own stdin reader stalls over OpenSSH;
-//   - the profile is a gzipped tar that `tar.exe` unpacks into the profile
-//     home. Windows inherits the user's profile ACL, so nothing narrows file
-//     permissions.
+// A Windows host receives the worker and profile as tar streams and private
+// configuration through the verified worker's stdin.
 
 package workerstaging
 
 import (
 	"archive/tar"
 	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -33,26 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
-
-// windowsTar is PowerShell that sets `$tar` to the Windows `tar.exe` of the
-// host's system directory (`GetSystemDirectoryW`), wherever Windows is
-// installed. It is by absolute path so a `PATH` entry (Git for Windows ships
-// a GNU tar) cannot change what unpacks the archive.
-const windowsTar = "$tar = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe'); "
-
-// unpackCommand is a PowerShell statement that unpacks the tar on its stdin
-// into `directory` (relative to the profile directory) with `flags` (`-xf` or
-// `-xzf`). `tar.exe` inherits PowerShell's stdin.
-func unpackCommand(ssh *core.SshTarget, class core.SshTrafficClass, flags, directory, purpose string) core.CommandSpec {
-	literal, err := core.PowershellLiteral(directory)
-	script := ""
-	if err == nil {
-		script = fmt.Sprintf("%s%s$d = P %s; & $tar %s - -C $d; "+
-			"if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-			targets.PowershellHomePath, windowsTar, literal, flags)
-	}
-	return core.SSHWindowsPowershellCommand(class, ssh, script, err).WithPurpose(purpose)
-}
 
 // WindowsHost is the SSH target of a locator that is a Windows host, or nil.
 func WindowsHost(locator *core.TargetsTargetLocator) *core.SshTarget {
@@ -79,48 +47,93 @@ func InstallWindowsWorkerAt(executor core.CommandExecutor, locator *core.Targets
 	return installWindowsWorkerBinary(executor, ssh, locator, sessionID, source, windowsText(destination))
 }
 
+// EnsureWindowsWorkerPublished ensures source is verified in the host store
+// and returns its target path, without creating a session or a pin. The caller
+// must run it immediately. Runner subcommands write "hel-run-start" to stderr
+// before work and "hel-run-exit: <n>" at completion. Retry once only when the
+// start line is absent; a start without a trailer is an abnormal result and
+// must never be replayed. Strip both lines, preserving stdout and other stderr.
+func EnsureWindowsWorkerPublished(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (string, error) {
+	ssh := WindowsHost(locator)
+	if ssh == nil {
+		return "", fmt.Errorf("worker publication requires a Windows SSH target")
+	}
+	if err := core.VerifyWorkerBuild(source); err != nil {
+		return "", err
+	}
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		return "", err
+	}
+	if err := installWindowsWorkerBinary(executor, ssh, locator, "", source, ""); err != nil {
+		return "", err
+	}
+	return windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe"), nil
+}
+
 // installWindowsWorkerBinary checks a published build before starting it, or
 // uploads and checks an executable before using it to publish and link itself.
-func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination string) error {
+type windowsStagingSweep struct {
+	root string
+	live []string
+}
+
+func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination string, sweep ...windowsStagingSweep) error {
 	digest, err := core.WorkerExecutableDigest(source)
 	if err != nil {
 		return err
 	}
-	root, err := StoreRoot(locator, sessionID)
-	if err != nil {
-		return err
+	store := WindowsWorkerStoreRoot()
+	if sessionID != "" {
+		root, err := StoreRoot(locator, sessionID)
+		if err != nil {
+			return err
+		}
+		store = windowsText(root)
 	}
-	store := windowsText(root)
 	entry := windowsJoin(windowsJoin(store, digest), "hel.exe")
-	guard, err := LockGate(executor, StoreGateFor(locator, entry), sessionID, "publish a worker build")
+	gateOwner := sessionID
+	if gateOwner == "" {
+		gateOwner = "host action"
+	}
+	guard, err := LockGate(executor, StoreGateFor(locator, entry), gateOwner, "publish a worker build")
 	if err != nil {
 		return err
 	}
 	defer guard.Release()
-	literal, err := core.PowershellLiteral(entry)
-	if err != nil {
-		return err
+	var sweepArgs []string
+	var sweepInput []byte
+	if len(sweep) > 0 {
+		sweepArgs = []string{"--sweep-root", windowsText(sweep[0].root)}
+		sweepInput, err = json.Marshal(sweep[0].live)
+		if err != nil {
+			return err
+		}
 	}
-	dg, err := core.PowershellLiteral(digest)
-	if err != nil {
-		return err
+	addSweep := func(command core.CommandSpec) core.CommandSpec {
+		if len(sweep) > 0 {
+			return command.WithSensitiveStdin(sweepInput)
+		}
+		return command
 	}
-	script := targets.PowershellHomePath + "$ErrorActionPreference = 'Stop'; $s = P " + literal + "; try { if (-not (Test-Path -LiteralPath $s -PathType Leaf)) { exit 75 }; if ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash.ToLowerInvariant() -ne " + dg + ") { exit 77 } } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; if ($e -is [IO.FileNotFoundException] -or $e -is [IO.DirectoryNotFoundException] -or (($e.HResult -band 0xFFFF) -in 2, 3)) { exit 75 }; throw }"
-	check := core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, nil).WithPurpose("check shared Mjolnir worker")
-	output, err := executor.Execute(&check)
-	if err != nil {
-		return err
+	operation := "verify"
+	checkArgs := []string{"windows-store", "--operation", operation, "--expected-digest", digest}
+	if destination == "" {
+		checkArgs = []string{"windows-store", "--operation", "ensure", "--expected-digest", digest, "--store", store}
 	}
-	if output.Status == 0 {
-		cmd := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, []string{"windows-store", "--operation", "link", "--store", store, "--digest", digest, "--root", destination}).WithPurpose("link shared Mjolnir worker")
-		if _, linkErr := targets.ExecuteChecked(executor, cmd); linkErr != nil {
-			// Collection can remove the last store link between the check and exec.
-			// If it is still present, report the original failure instead of retrying.
-			output, err = executor.Execute(&check)
-			if err != nil {
-				return err
-			}
-			if output.Status != 75 && output.Status != 77 {
+	check := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, checkArgs).WithPurpose("verify shared Mjolnir worker")
+	output, checkErr := executor.Execute(&check)
+	if checkErr == nil && output.Status == 0 {
+		if destination == "" {
+			return nil
+		}
+		linkArgs := append([]string{"windows-store", "--operation", "link", "--store", store, "--expected-digest", digest, "--root", destination}, sweepArgs...)
+		link := addSweep(targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, linkArgs).WithPurpose("link shared Mjolnir worker"))
+		if _, linkErr := targets.ExecuteChecked(executor, link); linkErr != nil {
+			// Only a failed fresh verification permits a new upload; otherwise report
+			// the actual link failure instead of hiding it.
+			output, checkErr = executor.Execute(&check)
+			if checkErr == nil && output.Status == 0 {
 				return linkErr
 			}
 		} else {
@@ -130,23 +143,15 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 		}
 	}
 
-	if output.Status != 75 && output.Status != 77 {
-		_, err := core.CheckedCommandOutput(&check, output)
-		return err
-	}
 	id, err := core.NewCommandID("worker-store")
 	if err != nil {
 		return err
 	}
 	upload := windowsJoin(store, ".upload-"+id)
 	uploadExe := windowsJoin(upload, "hel.exe")
-	up, err := core.PowershellLiteral(upload)
-	if err != nil {
-		return err
-	}
-	script = targets.PowershellHomePath + windowsTar + "$ErrorActionPreference = 'Stop'; $up = P " + up + "; New-Item -ItemType Directory -Force -Path $up | Out-Null; try { & $tar -xzf - -C $up; if ($LASTEXITCODE -ne 0) { throw 'worker upload extraction failed' }; $f = Join-Path $up 'hel.exe'; if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() -ne " + dg + ") { throw 'uploaded Mjolnir worker digest mismatch' } } catch { Remove-Item -LiteralPath $up -Recurse -Force; throw }"
-	command := core.SSHWindowsPowershellCommand(core.SshTrafficClassBulk, ssh, script, nil).WithPurpose("stage replacement Mjolnir worker")
-	input, err := windowsFilesArchive([]windowsArchiveFile{{source, "hel.exe"}}, true)
+	command := core.SSHWindowsDirectCommandInHome(core.SshTrafficClassBulk, ssh, []string{"tar.exe", "-xzf", "-"}).WithPurpose("stage replacement Mjolnir worker")
+
+	input, err := windowsFilesArchive([]windowsArchiveFile{{source, strings.ReplaceAll(uploadExe, `\`, "/")}}, true)
 	if err != nil {
 		return fmt.Errorf("archive worker binary %s: %w", source, err)
 	}
@@ -160,7 +165,12 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	if _, err = core.CheckedCommandOutput(&command, output); err != nil {
 		return err
 	}
-	publish := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, uploadExe, []string{"windows-store", "--operation", "publish-link", "--store", store, "--upload", uploadExe, "--digest", digest, "--root", destination}).WithPurpose("publish and link Mjolnir worker")
+	publishArgs := []string{"windows-store", "--operation", "publish", "--store", store, "--upload", uploadExe, "--expected-digest", digest}
+	if destination != "" {
+		publishArgs = append(publishArgs, "--root", destination)
+	}
+	publishArgs = append(publishArgs, sweepArgs...)
+	publish := addSweep(targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, uploadExe, publishArgs).WithPurpose("publish and link Mjolnir worker"))
 	if _, err := targets.ExecuteChecked(executor, publish); err != nil {
 		return fmt.Errorf("publish worker (upload retained at %s for later collection): %w", upload, err)
 	}
@@ -175,7 +185,7 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 
 // WindowsPrivateWriteError explains a pre-release worker lacking the writer.
 func WindowsPrivateWriteError(err error) error {
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unrecognized subcommand 'write-private-file'") {
+	if err != nil && (strings.Contains(strings.ToLower(err.Error()), "unrecognized subcommand 'write-private-file'") || strings.Contains(strings.ToLower(err.Error()), "unrecognized subcommand 'ensure-directory'")) {
 		return fmt.Errorf("session was started by an earlier development build; destroy and recreate it: %w", err)
 	}
 	return err
@@ -184,23 +194,13 @@ func WindowsPrivateWriteError(err error) error {
 // installWorkerOverWindowsSSH creates the worker root and profile home, then
 // streams the worker's private files and the profile into them.
 func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, controlRoot, profileHome, launchConfig, ownership, profileStage string) error {
-	directories, err := func() (string, error) {
-		root, err := core.PowershellLiteral(workerRoot)
-		if err != nil {
-			return "", err
+	for _, directory := range []string{workerRoot, profileHome} {
+		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, targets.WindowsWorkerBinary(controlRoot), []string{"ensure-directory", "--path", windowsText(directory)}).WithPurpose("create SSH worker directory")
+		if _, err := targets.ExecuteChecked(executor, command); err != nil {
+			return WindowsPrivateWriteError(err)
 		}
-		home, err := core.PowershellLiteral(profileHome)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%sforeach ($d in @(%s, %s)) { New-Item -ItemType Directory -Force -Path (P $d) | Out-Null }",
-			targets.PowershellHomePath, root, home), nil
-	}()
-	if _, err := targets.ExecuteChecked(executor,
-		core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, directories, err).
-			WithPurpose("create SSH worker directories")); err != nil {
-		return err
 	}
+
 	for _, file := range []windowsArchiveFile{
 		{launchConfig, "launch.json"}, {ownership, "ownership.json"},
 		{filepath.Join(filepath.Dir(ownership), core.WorkerPeerFile), "peer.json"},
@@ -234,7 +234,7 @@ func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTar
 		return err
 	}
 	defer archive.Close()
-	command := unpackCommand(ssh, core.SshTrafficClassBulk, "-xzf", profileHome, "install SSH harness profile allowlist").
+	command := core.SSHWindowsDirectCommandInHome(core.SshTrafficClassBulk, ssh, []string{"tar.exe", "-xzf", "-", "-C", windowsText(profileHome)}).WithPurpose("install SSH harness profile allowlist").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	// The byte stream takes as long as the link needs; an operation deadline
 	// would cut a progressing transfer off (#1571). A cancellation still stops

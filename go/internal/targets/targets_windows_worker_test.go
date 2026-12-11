@@ -71,17 +71,14 @@ func TestAWindowsWorkerIsStartedControlledAndReachedByRunningHelExeDirectly(t *t
 			t.Fatal(err)
 		}
 	}
-	// A retiring kill runs `hel.exe` only where it exists: a failed create
-	// never received its worker.
 	kill := control(KillWorkerDaemonScript(root))
-	script := decodedScript(t, &kill)
-	if !strings.Contains(script, "Test-Path -LiteralPath $h -PathType Leaf") ||
-		!strings.Contains(script, "worker stop --kill --root $r") {
-		t.Fatal(script)
+	if !strings.Contains(remoteLine(&kill), `"worker" "stop" "--kill" "--root"`) {
+		t.Fatal(remoteLine(&kill))
 	}
 	if err := kill.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
 		t.Fatal(err)
 	}
+
 	// Both relay lanes run the same proxy, on their own SSH connection.
 	reconnect, err := ReconnectPlan(locator, windowsWorkerSession)
 	if err != nil {
@@ -184,36 +181,25 @@ func TestClosingAWindowsSessionStopsItsWorkerThenRemovesOnlyItsOwnDirectories(t 
 
 func TestAWindowsHostReportsTheWorkerProbeDocumentTheReadinessWaitParses(t *testing.T) {
 	ssh := windowsLocator().SSH
-	probe := WindowsWorkerProbeCommand(ssh, `.local\share\hel\workers\it's`)
-	script := decodedScript(t, &probe)
-	// `'` in a root is doubled, the records are inserted as written, and the
-	// lock holder comes from `hel.exe worker holder`.
-	for _, part := range []string{
-		`P '.local\share\hel\workers\it''s'`,
-		core.WorkerStartupFile,
-		core.WorkerExitFile,
-		"& $h worker holder --root $r",
-		`'{"startup":'`,
-		`',"pids":['`,
-		// The records leave as bytes, never through the console code page.
-		"[IO.File]::ReadAllBytes($f)",
-		"[Console]::OpenStandardOutput()",
+	for _, item := range []struct {
+		command   core.CommandSpec
+		operation string
+	}{
+		{WindowsWorkerProbeCommand(ssh, `.local\share\hel\workers\it's`), "probe"},
+		{WindowsWorkerExitRecordCommand(ssh, `.local\share\hel\workers\x`), "exit-record"},
 	} {
-		if !strings.Contains(script, part) {
-			t.Fatalf("%q is not in %s", part, script)
+		if err := item.command.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
+			t.Fatal(err)
+		}
+		line := remoteLine(&item.command)
+		if !strings.Contains(line, `"hel.exe"`) && !strings.Contains(line, `\hel.exe"`) {
+			t.Fatal(line)
+		}
+		if !strings.Contains(line, `"`+item.operation+`"`) {
+			t.Fatal(line)
 		}
 	}
-	if strings.Contains(script, "ReadAllText") || strings.Contains(script, "[Console]::Out") {
-		t.Fatal(script)
-	}
-	exit := WindowsWorkerExitRecordCommand(ssh, `.local\share\hel\workers\x`)
-	script = decodedScript(t, &exit)
-	if !strings.Contains(script, "ReadAllBytes") || !strings.Contains(script, "GetBytes('null')") {
-		t.Fatal(script)
-	}
-	if strings.Contains(script, "ReadAllText") || strings.Contains(script, "[Console]::Out") {
-		t.Fatal(script)
-	}
+
 }
 
 // OpenSSH may start the shell outside the profile directory, so every direct

@@ -476,3 +476,111 @@ func TestWindowsStoreReclaimsInterruptedLinkInPinDirectory(t *testing.T) {
 		t.Fatalf("links = %d: %v", count, err)
 	}
 }
+
+func TestWindowsPromotionReinstallsMissingRoot(t *testing.T) {
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "store.exe")
+	staged := filepath.Join(dir, "hel.prepared.exe")
+	root := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(entry, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(entry, staged); err != nil {
+		t.Fatal(err)
+	}
+	if err := promoteWindowsWorker(staged, root); err != nil {
+		t.Fatal(err)
+	}
+	a, err := os.Stat(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(root)
+	if err != nil || !os.SameFile(a, b) {
+		t.Fatalf("root not linked: %v", err)
+	}
+}
+
+func TestWindowsPublishSweepsOnlyUnownedStaging(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	root := filepath.Join(base, "root")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	upload := filepath.Join(base, "upload.exe")
+	data := []byte("worker")
+	if err := os.WriteFile(upload, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	live := "hel.prepared-live.exe"
+	stale := "hel.prepared-stale.exe"
+	temp := ".hel-link-crashed"
+	for _, name := range []string{live, stale, temp} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dest := filepath.Join(root, "hel.prepared-new.exe")
+	if err := PublishAndLinkWindowsWorkerWithSweep(store, upload, digest, dest, root, []string{live, filepath.Base(dest)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{live, filepath.Base(dest)} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatalf("live %s: %v", name, err)
+		}
+	}
+	for _, name := range []string{stale, temp} {
+		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Fatalf("stale %s remains: %v", name, err)
+		}
+	}
+}
+
+func TestWindowsEnsureRefreshesRunningImageTime(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	entry := filepath.Join(store, digest, "hel.exe")
+	root := filepath.Join(base, "root.exe")
+	if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entry, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(entry, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(entry, root); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(root)
+	cmd.Env = append(os.Environ(), "MJ_STORE_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	time.Sleep(time.Second)
+	before := time.Now().Add(-time.Second)
+	if err := EnsureWindowsStoreEntry(store, digest); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(entry)
+	if err != nil || info.ModTime().Before(before) {
+		t.Fatalf("entry time %v: %v", info, err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatalf("running image exited: %v", err)
+	}
+}

@@ -52,7 +52,7 @@ func TestWorkerCommandLineHelpAndErrorsMatchClap(t *testing.T) {
 }
 
 func TestWindowsStoreCommandParsesArguments(t *testing.T) {
-	parsed, err := parseCli([]string{cliBinaryName, "worker", "windows-store", "--operation", "publish-link", "--store", `C:\store`, "--upload", `C:\upload.exe`, "--digest", "digest", "--root", `C:\root.exe`})
+	parsed, err := parseCli([]string{cliBinaryName, "worker", "windows-store", "--operation", "publish", "--store", `C:\store`, "--upload", `C:\upload.exe`, "--expected-digest", "digest", "--root", `C:\root.exe`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestWindowsStoreCommandParsesArguments(t *testing.T) {
 	if !ok {
 		t.Fatalf("worker command: %#v", top.workerArgs.command)
 	}
-	if cmd.operation != "publish-link" || cmd.store != `C:\store` || cmd.upload != `C:\upload.exe` || cmd.digest != "digest" || cmd.root != `C:\root.exe` {
+	if cmd.operation != "publish" || cmd.store != `C:\store` || cmd.upload != `C:\upload.exe` || cmd.digest != "digest" || cmd.root != `C:\root.exe` {
 		t.Fatalf("parsed: %#v", cmd)
 	}
 }

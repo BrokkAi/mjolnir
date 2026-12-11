@@ -174,14 +174,7 @@ func WindowsWorkerSubcommand(class core.SshTrafficClass, ssh *core.SshTarget, ex
 // refuses.
 func (s ControlScript) IntoLocatorCommand(class core.SshTrafficClass, locator *core.TargetsTargetLocator, purpose string) ControlCommand {
 	if locator.Kind == core.TargetsTargetLocatorSshBare && s.windows != nil && s.root != nil && locator.SSH.Os.IsWindows() {
-		// A retired root may never have received its worker (a failed
-		// create), so a kill runs `hel.exe` only where it exists.
-		var command core.CommandSpec
-		if s.windows.kill {
-			command = WindowsCleanupCommand(locator.SSH, *s.root, nil, true)
-		} else {
-			command = WindowsWorkerControlCommand(locator.SSH, *s.root, s.windows.subcommand, false)
-		}
+		command := WindowsWorkerControlCommand(locator.SSH, *s.root, s.windows.subcommand, s.windows.kill)
 		return ControlCommand{root: nil, command: command.WithPurpose(purpose)}
 	}
 	return s.IntoCommand(func(script string) core.CommandSpec {

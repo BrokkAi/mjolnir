@@ -79,6 +79,34 @@ func windowsFileDigest(path string) (digest string, result error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func touchWindowsWorker(path string, now time.Time) (result error) {
+	f, err := openWindowsShared(path, windows.FILE_WRITE_ATTRIBUTES)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, f.Close()) }()
+	modified := windows.NsecToFiletime(now.UnixNano())
+	return windows.SetFileTime(windows.Handle(f.Fd()), nil, nil, &modified)
+}
+
+// EnsureWindowsStoreEntry validates and refreshes an entry under the store lock.
+func EnsureWindowsStoreEntry(store, digest string) error {
+	if !windowsDigestName(digest) {
+		return errors.New("invalid worker digest")
+	}
+	return withWindowsStoreLock(store, func() error {
+		entry := filepath.Join(store, digest, "hel.exe")
+		actual, err := windowsFileDigest(entry)
+		if err != nil {
+			return err
+		}
+		if actual != digest {
+			return errors.New("stored Mjolnir worker digest mismatch")
+		}
+		return touchWindowsWorker(entry, time.Now())
+	})
+}
+
 func windowsDigestName(name string) bool {
 	if len(name) != 64 {
 		return false
@@ -94,6 +122,9 @@ func windowsDigestName(name string) bool {
 // promoteWindowsWorker atomically replaces the root with its staged hard link.
 func promoteWindowsWorker(prepared, root string) error {
 	old, err := os.Stat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.Rename(prepared, root)
+	}
 	if err != nil {
 		return err
 	}
@@ -115,57 +146,18 @@ func promoteWindowsWorker(prepared, root string) error {
 }
 
 func collectWindowsWorkers(store string, now time.Time) error {
-	return withWindowsStoreLock(store, func() error {
-		entries, err := os.ReadDir(store)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasPrefix(e.Name(), ".retired-") {
-				path := filepath.Join(store, e.Name())
-				info, err := e.Info()
-				if err != nil {
-					return err
-				}
-				if !info.ModTime().Before(now.Add(-24 * time.Hour)) {
-					continue
-				}
-				count, err := windowsLinkCount(path)
-				if err != nil {
-					return err
-				}
-				if count != 1 {
-					continue
-				}
-				if err := os.Remove(path); err != nil && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-					return err
-				}
-				continue
-			}
-			if !e.IsDir() {
-				continue
-			}
-			dir := filepath.Join(store, e.Name())
-			if strings.HasPrefix(e.Name(), ".upload-") {
-				info, err := e.Info()
-				if err != nil {
-					return err
-				}
-				if info.ModTime().Before(now.Add(-24 * time.Hour)) {
-					if err := os.RemoveAll(dir); err != nil && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-						return err
-					}
-				}
-				continue
-			}
-			if !windowsDigestName(e.Name()) {
-				continue
-			}
-			path := filepath.Join(dir, "hel.exe")
-			info, err := os.Stat(path)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
+	return withWindowsStoreLock(store, func() error { return collectWindowsWorkersLocked(store, now) })
+}
+
+func collectWindowsWorkersLocked(store string, now time.Time) error {
+	entries, err := os.ReadDir(store)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), ".retired-") {
+			path := filepath.Join(store, e.Name())
+			info, err := e.Info()
 			if err != nil {
 				return err
 			}
@@ -179,22 +171,68 @@ func collectWindowsWorkers(store string, now time.Time) error {
 			if count != 1 {
 				continue
 			}
-			if err := os.Remove(path); err != nil {
-				if errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-					continue
-				}
+			if err := os.Remove(path); err != nil && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 				return err
 			}
-			if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
+			continue
 		}
-		return nil
-	})
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(store, e.Name())
+		if strings.HasPrefix(e.Name(), ".upload-") {
+			info, err := e.Info()
+			if err != nil {
+				return err
+			}
+			if info.ModTime().Before(now.Add(-24 * time.Hour)) {
+				if err := os.RemoveAll(dir); err != nil && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+					return err
+				}
+			}
+			continue
+		}
+		if !windowsDigestName(e.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, "hel.exe")
+		info, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.ModTime().Before(now.Add(-24 * time.Hour)) {
+			continue
+		}
+		count, err := windowsLinkCount(path)
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			if errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+				continue
+			}
+			return err
+		}
+		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // PublishAndLinkWindowsWorker verifies and publishes an upload, then pins it.
 func PublishAndLinkWindowsWorker(store, upload, digest, root string) error {
+	return PublishAndLinkWindowsWorkerWithSweep(store, upload, digest, root, "", nil)
+}
+
+// PublishAndLinkWindowsWorkerWithSweep pins the image and sweeps its session root in one lock.
+func PublishAndLinkWindowsWorkerWithSweep(store, upload, digest, root, sweepRoot string, live []string) error {
 	if !windowsDigestName(digest) {
 		return errors.New("invalid worker digest")
 	}
@@ -238,7 +276,20 @@ func PublishAndLinkWindowsWorker(store, upload, digest, root string) error {
 				return fmt.Errorf("publish worker: %w", err)
 			}
 		}
-		return linkWindowsEntry(entry, root)
+		if err := touchWindowsWorker(entry, time.Now()); err != nil {
+			return err
+		}
+		if root != "" {
+			if err := linkWindowsEntry(entry, root); err != nil {
+				return err
+			}
+		}
+		if sweepRoot != "" {
+			if err := sweepWindowsWorkerStagingsLocked(sweepRoot, live); err != nil {
+				return err
+			}
+		}
+		return collectWindowsWorkersLocked(store, time.Now())
 	})
 }
 
@@ -292,6 +343,11 @@ func linkWindowsEntry(entry, root string) error {
 
 // LinkWindowsWorker verifies and pins an existing image under the store lock.
 func LinkWindowsWorker(store, digest, root string) error {
+	return LinkWindowsWorkerWithSweep(store, digest, root, "", nil)
+}
+
+// LinkWindowsWorkerWithSweep pins an existing image and sweeps in one lock.
+func LinkWindowsWorkerWithSweep(store, digest, root, sweepRoot string, live []string) error {
 	if !windowsDigestName(digest) {
 		return errors.New("invalid worker digest")
 	}
@@ -304,7 +360,13 @@ func LinkWindowsWorker(store, digest, root string) error {
 		if actual != digest {
 			return errors.New("stored Mjolnir worker digest mismatch")
 		}
-		return linkWindowsEntry(entry, root)
+		if err := linkWindowsEntry(entry, root); err != nil {
+			return err
+		}
+		if sweepRoot != "" {
+			return sweepWindowsWorkerStagingsLocked(sweepRoot, live)
+		}
+		return nil
 	})
 }
 
@@ -334,6 +396,67 @@ func RemoveWindowsUpload(store, upload string) error {
 		return errors.New("invalid worker upload directory")
 	}
 	return withWindowsStoreLock(store, func() error { return os.RemoveAll(absoluteUpload) })
+}
+
+func sweepWindowsWorkerStagingsLocked(root string, live []string) error {
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "hel.prepared-") && !strings.HasPrefix(name, "hel.store-") && !strings.HasPrefix(name, ".hel-link-") {
+			continue
+		}
+		keep := false
+		for _, l := range live {
+			if name == l || name == l+".next" || strings.HasPrefix(name, l+".store-") {
+				keep = true
+				break
+			}
+		}
+		if !keep {
+			if err := os.Remove(filepath.Join(root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// WindowsReadFile reads a record without preventing a concurrent rename.
+func WindowsReadFile(path string) (body []byte, result error) {
+	f, err := openWindowsShared(path, windows.GENERIC_READ)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { result = errors.Join(result, f.Close()) }()
+	return io.ReadAll(f)
+}
+
+// WindowsFileDigest returns a SHA-256 without blocking renames.
+func WindowsFileDigest(path string) (string, error) { return windowsFileDigest(path) }
+
+// WindowsWorkerSelfMatches hashes this running image using shared-delete access.
+func WindowsWorkerSelfMatches(expected string) (bool, error) {
+	if !windowsDigestName(expected) {
+		return false, errors.New("invalid worker digest")
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	actual, err := windowsFileDigest(path)
+	if err != nil {
+		return false, err
+	}
+	return actual == expected, nil
 }
 
 // PromoteWindowsWorker installs a previously pinned worker.

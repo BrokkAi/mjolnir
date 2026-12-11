@@ -620,7 +620,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 		return nil, err
 	}
 	preStop := func() error {
-		if err := workerstaging.InstallStagedWorkerBinary(owner, staging.Name(), executor, &backend, sessionID); err != nil {
+		if err := staging.Install(owner); err != nil {
 			return fmt.Errorf("install the prepared worker under its idle reservation: %w", err)
 		}
 		return store.AdvanceWorkerRestart(ctx, sessionID, operationID, store.WorkerRestartPhaseSwapping)
@@ -858,7 +858,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		onAccepted()
 		preStop := func() error {
-			if err := workerstaging.InstallStagedWorkerBinary(owner, staging.Name(), executor, &backend, sessionID); err != nil {
+			if err := staging.Install(owner); err != nil {
 				return fmt.Errorf("install the prepared worker under its idle reservation: %w", err)
 			}
 			return store.AdvanceWorkerRestart(ctx, sessionID, operationID, store.WorkerRestartPhaseSwapping)

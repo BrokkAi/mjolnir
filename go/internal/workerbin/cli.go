@@ -606,6 +606,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var prepareHarness workerCommandPrepareHarness
 	var windowsStore workerCommandWindowsStore
 	var writePrivate workerCommandWritePrivateFile
+	var ensureDirectory workerCommandEnsureDirectory
 	var proxy workerCommandProxy
 	var acpSupervisor workerCommandAcpSupervisor
 	var exportCheckpoint workerCommandExportCheckpoint
@@ -693,6 +694,9 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("prepare-harness", "Prepare an exact managed harness without starting a session worker", false,
 			func(flags *pflag.FlagSet) { path(flags, &prepareHarness.config, "config", "") },
 			func() workerCommand { return prepareHarness }),
+		leaf("ensure-directory", "Create a target directory", true,
+			func(flags *pflag.FlagSet) { path(flags, &ensureDirectory.path, "path", "") },
+			func() workerCommand { return ensureDirectory }),
 		leaf("write-private-file", "Atomically write a private file from stdin", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &writePrivate.path, "path", "")
@@ -702,8 +706,9 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			func(flags *pflag.FlagSet) {
 				addClapArg(flags, clapStringValue{&windowsStore.store}, clapArgSpec{id: "store", long: "store", action: clapSet, nonEmpty: true})
 				addClapArg(flags, clapStringValue{&windowsStore.upload}, clapArgSpec{id: "upload", long: "upload", action: clapSet, nonEmpty: true})
-				addClapArg(flags, clapStringValue{&windowsStore.digest}, clapArgSpec{id: "digest", long: "digest", action: clapSet, nonEmpty: true})
+				addClapArg(flags, clapStringValue{&windowsStore.digest}, clapArgSpec{id: "digest", long: "expected-digest", action: clapSet, nonEmpty: true})
 				addClapArg(flags, clapStringValue{&windowsStore.root}, clapArgSpec{id: "root", long: "root", action: clapSet, nonEmpty: true})
+				addClapArg(flags, clapStringValue{&windowsStore.sweepRoot}, clapArgSpec{id: "sweep-root", long: "sweep-root", action: clapSet, nonEmpty: true})
 				addClapArg(flags, clapStringValue{&windowsStore.operation}, clapArgSpec{id: "operation", long: "operation", action: clapSet, nonEmpty: true})
 			}, func() workerCommand { return windowsStore }),
 		leaf("proxy", "Proxy JSON-lines between stdio and a detached worker", false,

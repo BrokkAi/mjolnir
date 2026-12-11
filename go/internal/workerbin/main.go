@@ -202,6 +202,9 @@ type workerCommandPrepareHarness struct {
 	config string
 }
 
+// workerCommandEnsureDirectory creates a target directory.
+type workerCommandEnsureDirectory struct{ path string }
+
 // workerCommandWritePrivateFile atomically installs private bytes from stdin.
 type workerCommandWritePrivateFile struct {
 	path string
@@ -214,6 +217,7 @@ type workerCommandWindowsStore struct {
 	store     string
 	upload    string
 	digest    string
+	sweepRoot string
 	root      string
 }
 
@@ -463,6 +467,7 @@ func (workerCommandBuildID) isWorkerCommand()                {}
 func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
+func (workerCommandEnsureDirectory) isWorkerCommand()        {}
 func (workerCommandWritePrivateFile) isWorkerCommand()       {}
 func (workerCommandWindowsStore) isWorkerCommand()           {}
 func (workerCommandLaunch) isWorkerCommand()                 {}
@@ -604,6 +609,8 @@ func envMap() map[string]string {
 	return environment
 }
 
+var errWindowsWorkerDigestMismatch = errors.New("running worker digest mismatch")
+
 // Main is the worker program (Rust's main): it parses the command line,
 // takes the root's ownership for `worker run`, runs the command and returns
 // the process exit status. A refusal (exportRefused) leaves with
@@ -687,6 +694,10 @@ func Main() int {
 		core.DiagnosticStdout("%v", err)
 		_ = os.Stdout.Sync()
 		return 1
+	}
+	if errors.Is(err, errWindowsWorkerDigestMismatch) {
+		core.DiagnosticStderr("%v", err)
+		return 77
 	}
 	var refused exportRefused
 	if errors.As(err, &refused) {
@@ -850,6 +861,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return worker.PrepareManagedHarness(ctx, launch)
+	case workerCommandEnsureDirectory:
+		return os.MkdirAll(command.path, 0700)
 	case workerCommandWritePrivateFile:
 		return writePrivateFile(command.path, command.size, os.Stdin)
 	case workerCommandWindowsStore:
