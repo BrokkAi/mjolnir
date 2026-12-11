@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [x] (2026-12-11) Reviewer close prepares the daemon-pinned Windows cleanup helper on the recorded host before entering child teardown; a native SSH fixture exercises publication after a daemon upgrade and removal of the reviewer worker and profile. The long-receipt hook fixture sizes its path from the actual Windows temp directory.
+
 - [x] (2026-12-11) The pre-push hook uses the shared Git long-path setting for its own Git calls. A native Windows stacked-receipt push exercises a loose ref beyond MAX_PATH with the calling Git configured to disable long paths.
 
 - [x] (2026-12-11) Windows SSH borrowed-worker cleanup uses the typed cleanup plan and the read-only pinned worker, targeting only the child worker and profile. On minastirith, an unreviewed push of e8caf682 was refused, request_review returned clean, and the same commit pushed to the disposable bare remote; the reviewer worker, profile and report paths were absent afterwards. The isolated daemon was stopped and its PID exited.

@@ -8,13 +8,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestWindowsHookFindsLongStackedReceipt(t *testing.T) {
 	temp := pushTestRepository(t)
-	directory := filepath.Join(temp, strings.Repeat("deep", 30))
+	// Size from this host's temp root, leaving room for the checkout while
+	// ensuring even SHA-1 receipt names cross MAX_PATH.
+	minimum := filepath.Join(temp, "x", "checkout", ".git", "refs", "mj", "reviewed-stacked", strings.Repeat("0", 40), strings.Repeat("0", 40))
+	segmentLength := max(1, 262-len(utf16.Encode([]rune(minimum))))
+	directory := filepath.Join(temp, strings.Repeat("d", segmentLength))
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -30,8 +35,8 @@ func TestWindowsHookFindsLongStackedReceipt(t *testing.T) {
 	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
 	id := pushTestOriginID(t, root)
 	refPath := filepath.Join(root, ".git", "refs", "mj", "reviewed-stacked", id, tree)
-	if len(refPath) <= 260 {
-		t.Fatalf("receipt fixture must exceed MAX_PATH: %d %s", len(refPath), refPath)
+	if length := len(utf16.Encode([]rune(refPath))); length <= 260 {
+		t.Fatalf("receipt fixture must exceed MAX_PATH: %d %s", length, refPath)
 	}
 	pushTestRecordScoped(t, root, tree, commit, &id)
 	hookTestInstall(t, root)

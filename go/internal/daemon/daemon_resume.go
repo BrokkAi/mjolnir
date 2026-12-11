@@ -1152,6 +1152,12 @@ func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, s
 // review is over and retries this with backoff; a child already gone is
 // the caller's business, not an error here.
 func (r *RuntimeState) destroyReviewerChild(ctx context.Context, child string) error {
+	// The review host closes children outside lifecycle admission and worker
+	// permits, so the same preparation as Destroy can publish a newly pinned
+	// worker before the child's read-only cleanup runs.
+	if err := prepareWindowsCleanupTree(ctx, child); err != nil {
+		return err
+	}
 	return r.stopSubagents(ctx, []string{child}, lifecycleKindStopSubagent, nil)
 }
 
