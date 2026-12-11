@@ -1025,6 +1025,32 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			elClickCellAt(dragged, yesColumn, yesRow, start)
 			dragged.handleMouseAt(tea.MouseClickMsg{X: noColumn, Y: noRow, Button: tea.MouseLeft}, start.Add(50*time.Millisecond))
 			draggedSubmit := dragged.handleMouseAt(tea.MouseReleaseMsg{X: yesColumn, Y: yesRow, Button: tea.MouseLeft}, start.Add(100*time.Millisecond))
+			// In a short prompt the actions sit right under the options. A
+			// click on an action beside the cell an option click just landed
+			// on, inside the double-click interval, is that double-click's
+			// second click moved by reflow: it does nothing. After the
+			// interval it acts; a click on Next elsewhere acts at once (see
+			// TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules).
+			quick := newElicitationDialog(request)
+			quickFind := func(label string) (int, int) {
+				buffer := elRenderedInPane(quick, 30, 6)
+				for y := range buffer.Height() {
+					if x, ok := elFind(elBufferRow(buffer, y, 0, buffer.Width()), label); ok {
+						return x, y
+					}
+				}
+				t.Fatalf("%q not rendered in the short prompt", label)
+				return 0, 0
+			}
+			_, optionRow := quickFind("1  Yes")
+			actionColumn, _ := quickFind("Confirm")
+			elClickCellAt(quick, actionColumn, optionRow, start)
+			actionColumn, actionRow := quickFind("Confirm")
+			if actionRow-optionRow > 1 || optionRow-actionRow > 1 {
+				t.Fatalf("Confirm on row %d is not beside the option row %d", actionRow, optionRow)
+			}
+			quickSubmit := elClickCellAt(quick, actionColumn, actionRow, start.Add(DoubleClickInterval/2))
+			lateSubmit := elClickCellAt(quick, actionColumn, actionRow, start.Add(DoubleClickInterval*2))
 			shortcut := newElicitationDialog(request)
 			elKey(shortcut, tea.KeyEnter, 0)
 			elKey(shortcut, '1', tea.ModAlt)
@@ -1045,6 +1071,7 @@ func TestGoldenElicitationDialog(t *testing.T) {
 				"Click No then Enter: " + elOptionResponseDebug(clickedSubmit),
 				"Enter with nothing picked, then Alt+1: error=" + core.RustDebugString(shortcutError),
 				"Double-click Yes: " + elOptionResponseDebug(doubledSubmit),
+				"Short prompt: click Yes, then Confirm beside it within the double-click interval: " + elOptionResponseDebug(quickSubmit) + "; Confirm after it: " + elOptionResponseDebug(lateSubmit),
 				"Click Yes, then press on No and release on Yes: " + elOptionResponseDebug(draggedSubmit) + ", value=" + elFieldValueDebug(dragged.values[0]),
 				"Space, Down, Enter: " + elOptionResponseDebug(keptSubmit),
 			}
