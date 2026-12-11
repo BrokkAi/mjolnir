@@ -196,6 +196,10 @@ func TestSnapshotWireCursorAndDetailRouteShareRevisionAndResolveInternedFields(t
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", missing.Code)
 	}
+	missingCursor := jsonBody(t, missing)["cursor"].(map[string]any)
+	if missingCursor["incarnation"] != cursor["incarnation"] || missingCursor["sequence"] != cursor["sequence"] {
+		t.Fatalf("missing cursor = %v, want %v", missingCursor, cursor)
+	}
 }
 
 func conversationEntry(id, updatedSeq uint64, role, label, line, glyph, tone string) *client.BrowserTranscriptEntry {

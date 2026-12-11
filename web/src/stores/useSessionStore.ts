@@ -81,7 +81,7 @@ interface SessionState {
   decisionCardsCursor: RuntimeCursor | null;
   sessionsById: Record<string, SessionRow>;
   details: Record<string, SessionDetail>;
-  missingSessions: Record<string, true>;
+  missingSessions: Record<string, true | RuntimeCursor>;
   onDemandOrder: string[];
   sessionRemovalEpoch: number;
   suspendedCatalogEpoch: number;
@@ -432,6 +432,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const { sessions: _sessions, cursor, interned: _interned, ...meta } = snapshot;
     decisionCardBatch = null;
     set(state => {
+      for (const id of Object.keys(rows)) {
+        if (!streamRowIsNewer(state.missingSessions[id], cursor)) delete rows[id];
+      }
       const membershipChanges = [
         ...Object.values(state.sessionsById).filter(row => !rows[row.id]),
         ...Object.values(rows).filter(row => !state.sessionsById[row.id]),
@@ -513,7 +516,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return true;
     }
     if (frame.kind === 'snapshot') {
-      get().applySnapshot(frame.snapshot, frame.conversation_versions ?? {});
+      get().applySnapshot({ ...frame.snapshot, cursor: frame.cursor }, frame.conversation_versions ?? {});
       set({ cursor: frame.cursor });
       return true;
     }
@@ -551,12 +554,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     const interned: InternedTable = Object.keys(frame.interned ?? {}).length ? { ...state.interned, ...frame.interned } : state.interned;
     // Resolve every row first: an unknown reference must leave state untouched.
-    const changes = frame.sessions.map(([id, row]) => {
+    const resolvedChanges = frame.sessions.map(([id, row]) => {
       if (row && row.id !== id) throw new Error('Invalid runtime session changes');
       return [id, row ? resolveSessionInterned(row, interned) : null] as const;
     });
     if (frame.metadata.decision_cards !== undefined) decisionCardBatch = null;
     set(current => {
+      const changes = resolvedChanges.filter(([id, row]) => !row || streamRowIsNewer(current.missingSessions[id], frame.cursor));
       const sessionsChanged = changes.length > 0;
       const detailChangedIds = frame.detail_changed ?? [];
       const sessionsById = sessionsChanged ? { ...current.sessionsById } : current.sessionsById;
@@ -718,7 +722,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         if (error instanceof ApiError && error.status === 404) {
           set(state => {
             const dropped = dropSessionDetail(state, id);
-            const missingSessions = { ...state.missingSessions, [id]: true as const };
+            const body = error.body as { cursor?: unknown } | null | undefined;
+            const cursor = body?.cursor as Partial<RuntimeCursor> | undefined;
+            const missing: true | RuntimeCursor = cursor && typeof cursor.incarnation === 'string' && typeof cursor.sequence === 'number' ? cursor as RuntimeCursor : true;
+            const missingSessions = { ...state.missingSessions, [id]: missing };
             if (!state.sessionsById[id]) return { ...dropped, missingSessions };
             // A 404 outranks a live row the feed has not removed yet (ids are never reused),
             // so the row leaves as a removal frame would take it, and every reader agrees.
@@ -865,7 +872,11 @@ function catalogEpochs(state: SessionState, membershipChanges: SessionRow[], sus
   };
 }
 
-function clearMissing(missing: Record<string, true>, ids: string[]): Record<string, true> {
+function streamRowIsNewer(missing: true | RuntimeCursor | undefined, cursor: RuntimeCursor): boolean {
+  return !missing || missing === true || cursor.incarnation !== missing.incarnation || cursor.sequence > missing.sequence;
+}
+
+function clearMissing(missing: Record<string, true | RuntimeCursor>, ids: string[]): Record<string, true | RuntimeCursor> {
   if (!ids.some(id => missing[id])) return missing;
   const next = { ...missing };
   for (const id of ids) delete next[id];
