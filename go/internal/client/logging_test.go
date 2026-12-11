@@ -444,3 +444,63 @@ func TestRemoveExpiredLogReportsNonMissingErrors(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestRotationAcrossUTCMidnight(t *testing.T) {
+	dir := t.TempDir()
+	start := time.Date(2026, 1, 1, 23, 59, 59, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(start.UnixNano())
+	path := filepath.Join(dir, logFilenameAt(ProcessKindDaemon, start))
+	file := &rotatingLogFile{directory: dir, kind: ProcessKindDaemon, now: func() time.Time { return time.Unix(0, clock.Load()) }, opened: start, path: path, file: &deferredLogFile{path: path}}
+	// Old logs must be pruned when the second day's first record is written.
+	for i := range 12 {
+		name := fmt.Sprintf("mj-cli-20200101T0000%02d.000Z-%d.log", i, otherPID)
+		check(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
+	}
+	writer, guard, err := reliableNonBlocking(core.NewResilientWriter(file))
+	check(t, err)
+	var mu sync.Mutex
+	var expected strings.Builder
+	writeBatch := func() {
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range 100 {
+					mu.Lock()
+					line := fmt.Sprintf("%d/%d/%d\n", clock.Load(), i, j)
+					expected.WriteString(line)
+					_, err := writer.Write([]byte(line))
+					if err != nil {
+						t.Error(err)
+					}
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		check(t, writer.flushChecked())
+	}
+	writeBatch()
+	next := start.Add(2 * time.Second)
+	clock.Store(next.UnixNano())
+	writeBatch()
+	guard.Close()
+	newPath := filepath.Join(dir, logFilenameAt(ProcessKindDaemon, next))
+	first, err := os.ReadFile(path)
+	check(t, err)
+	second, err := os.ReadFile(newPath)
+	check(t, err)
+	if got := string(first) + string(second); got != expected.String() {
+		t.Fatal("records lost, repeated, or reordered")
+	}
+	if file.currentPath() != newPath {
+		t.Fatalf("current path = %s", file.currentPath())
+	}
+	entries, err := os.ReadDir(dir)
+	check(t, err)
+	if len(entries) != 2+retainedLogs-1 {
+		t.Fatalf("after pruning: %d files", len(entries))
+	}
+}

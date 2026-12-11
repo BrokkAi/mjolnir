@@ -592,3 +592,24 @@ func TestAHostBootAfterTheLastSightingIsReportedAsAHostRestart(t *testing.T) {
 		t.Fatalf("%s", got)
 	}
 }
+
+func TestKeepCrashedLogsKeepsOnlyNewestRotation(t *testing.T) {
+	dir := t.TempDir()
+	older := filepath.Join(dir, "mj-daemon-20260101T235959.000Z-42.log")
+	newer := filepath.Join(dir, "mj-daemon-20260102T000001.000Z-42.log")
+	for _, path := range []string{older, newer} {
+		if err := os.WriteFile(path, []byte("log"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := keepCrashedLogs([]string{newer, older}, nil)
+	if len(kept) != 1 || kept[0] != previousDaemonWithExtension(newer, "crashed.log") {
+		t.Fatalf("kept = %v", kept)
+	}
+	if _, err := os.Stat(older); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kept[0]); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -83,13 +84,13 @@ func (k ProcessKind) label() string {
 // Close is Rust's Drop of its guard.
 type ControllerLog struct {
 	writerGuard *reliableWorkerGuard
-	path        string
+	file        *rotatingLogFile
 }
 
 // FileName is the base name of this process's log file, or false when it is
 // not UTF-8.
 func (l *ControllerLog) FileName() (string, bool) {
-	name := filepath.Base(l.path)
+	name := filepath.Base(l.file.currentPath())
 	return name, utf8.ValidString(name)
 }
 
@@ -203,16 +204,15 @@ func writeLogMessages(file core.ResilientWriter, receiver *async.Unbounded[logMe
 	_ = file.Flush()
 }
 
-// panicLogWriter (Rust `PANIC_LOG`) lets panic messages bypass the queue:
-// process exit cannot discard them while the asynchronous writer has not
-// yet run. This is diagnostic I/O, not UI work. Set once, as OnceLock::set.
-var panicLogWriter atomic.Pointer[core.ResilientWriter]
+// panicLogWriter queues panic messages and waits for the worker to flush them.
+var panicLogWriter atomic.Pointer[reliableWriter]
 
 // PanicLog reports reason on stderr and appends it to this process's log.
 func PanicLog(reason string) {
 	core.DiagnosticStderr("%s", reason)
 	if writer := panicLogWriter.Load(); writer != nil {
 		_, _ = writer.Write([]byte(core.FormatChronoRFC3339(time.Now()) + " " + reason + "\n"))
+		_ = writer.Flush()
 	}
 }
 
@@ -248,6 +248,73 @@ func (f *deferredLogFile) Flush() error {
 	return nil
 }
 
+// rotatingLogFile is touched only by the log worker. The mutex protects its
+// published path and optional sidecar update, never the descriptor.
+type rotatingLogFile struct {
+	directory string
+	kind      ProcessKind
+	now       func() time.Time
+	file      *deferredLogFile
+	opened    time.Time
+	mu        sync.Mutex
+	path      string
+	onPath    func(string)
+}
+
+func (f *rotatingLogFile) currentPath() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.path
+}
+
+func (f *rotatingLogFile) setPathCallback(callback func(string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onPath = callback
+	if callback != nil {
+		callback(f.path)
+	}
+}
+
+func (f *rotatingLogFile) Write(b []byte) (int, error) {
+	now := f.now().UTC()
+	if now.Format("2006-01-02") != f.opened.Format("2006-01-02") {
+		if f.file.file != nil {
+			if err := f.file.file.Close(); err != nil {
+				core.DiagnosticStderr("Mjolnir could not close diagnostic log: %s", err)
+			}
+		}
+		path := filepath.Join(f.directory, logFilenameAt(f.kind, now))
+		f.file = &deferredLogFile{path: path}
+		f.opened = now
+	}
+	n, err := f.file.Write(b)
+	if f.file.file != nil && f.currentPath() != f.file.path {
+		path := f.file.path
+		f.mu.Lock()
+		f.path = path
+		if f.onPath != nil {
+			f.onPath(path)
+		}
+		f.mu.Unlock()
+		if pruneErr := pruneLogsForRotation(f.directory, retainedLogs-1, path); pruneErr != nil {
+			core.DiagnosticStderr("Mjolnir could not prune diagnostic logs: %s", pruneErr)
+		}
+	}
+	return n, err
+}
+
+func (f *rotatingLogFile) Flush() error { return f.file.Flush() }
+
+// SetControllerLogPathCallback publishes each new path to its owner.
+func SetControllerLogPathCallback(callback func(string)) {
+	if f := activeRotatingLog.Load(); f != nil {
+		f.setPathCallback(callback)
+	}
+}
+
+var activeRotatingLog atomic.Pointer[rotatingLogFile]
+
 // StartControllerLog starts this process's diagnostic log in
 // `<data>/logs`, pruning old logs first, and installs it as the slog
 // default (Rust `ControllerLog::start`).
@@ -271,13 +338,16 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 	if prepared != nil {
 		core.DiagnosticStderr("Mjolnir could not prepare diagnostic logs: %s", prepared)
 	}
-	path := filepath.Join(directory, logFilename(kind))
-	file := core.NewResilientWriter(&deferredLogFile{path: path})
-	panicLogWriter.CompareAndSwap(nil, &file)
+	now := time.Now().UTC()
+	path := filepath.Join(directory, logFilenameAt(kind, now))
+	rotating := &rotatingLogFile{directory: directory, kind: kind, now: time.Now, opened: now, path: path, file: &deferredLogFile{path: path}}
+	file := core.NewResilientWriter(rotating)
 	writer, writerGuard, err := reliableNonBlocking(file)
 	if err != nil {
 		return nil, err
 	}
+	panicLogWriter.CompareAndSwap(nil, &writer)
+	activeRotatingLog.Store(rotating)
 	filter, filterError := envFilter("info")
 	handler, err := logfmt.NewTracingHandler(filter, writer)
 	if err != nil {
@@ -298,7 +368,7 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 	if filterError != nil {
 		slog.Warn("ignored invalid RUST_LOG filter", "target", "mj::logging", "error", *filterError)
 	}
-	return &ControllerLog{writerGuard: writerGuard, path: path}, nil
+	return &ControllerLog{writerGuard: writerGuard, file: rotating}, nil
 }
 
 // controllerLogInstalled is whether StartControllerLog has set the
@@ -323,8 +393,8 @@ func envFilter(defaultFilter string) (filter string, filterError *string) {
 	return value, nil
 }
 
-func logFilename(kind ProcessKind) string {
-	return fmt.Sprintf("mj-%s-%s-%d.log", kind.label(), time.Now().UTC().Format(core.LogTimestampFormat), os.Getpid())
+func logFilenameAt(kind ProcessKind, now time.Time) string {
+	return fmt.Sprintf("mj-%s-%s-%d.log", kind.label(), now.UTC().Format(core.LogTimestampFormat), os.Getpid())
 }
 
 // currentDaemonPID reads the PID of the daemon currently recorded in
@@ -600,6 +670,19 @@ func pruneLogs(directory string, retain int, protectedPID *uint32) error {
 // recentLogLimit) and those of processes still running, which may still be
 // writing.
 func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent string) error {
+	return pruneLogsSinceExcept(directory, retain, protectedPID, recent, "")
+}
+
+func pruneLogsForRotation(directory string, retain int, current string) error {
+	recent := time.Now().Add(-recentLogWindow).UTC().Format(core.LogTimestampFormat)
+	var protected *uint32
+	if pid, ok := currentDaemonPID(filepath.Dir(directory)); ok {
+		protected = &pid
+	}
+	return pruneLogsSinceExcept(directory, retain, protected, recent, current)
+}
+
+func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, recent, current string) error {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return fmt.Errorf("read Mjolnir log directory %s: %w", directory, err)
@@ -610,7 +693,7 @@ func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent s
 		if !utf8.ValidString(name) {
 			continue
 		}
-		if !strings.HasPrefix(name, "mj-") || !strings.HasSuffix(name, ".log") {
+		if filepath.Join(directory, name) == current || !strings.HasPrefix(name, "mj-") || !strings.HasSuffix(name, ".log") {
 			continue
 		}
 		// A file whose kind cannot be parsed falls back to `cli`, the same
@@ -624,12 +707,12 @@ func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent s
 		// process with the same PID is a different launch, so it must not keep
 		// the archived log alive through either check below.
 		archived := kind == ProcessKindCrashedDaemon
-		if !archived && pid != nil && protectedPID != nil && *pid == *protectedPID {
+		if !archived && pid != nil && protectedPID != nil && *pid == *protectedPID && (current == "" || *pid != uint32(os.Getpid())) {
 			// Never prune the current daemon's own log, regardless of kind
 			// or age; it may still be writing to it.
 			continue
 		}
-		if !archived && pid != nil && ProcessIsAlive(*pid) {
+		if !archived && pid != nil && (current == "" || *pid != uint32(os.Getpid())) && ProcessIsAlive(*pid) {
 			// A process that is still running may still be writing its log.
 			continue
 		}

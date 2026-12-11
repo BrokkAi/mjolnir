@@ -147,6 +147,9 @@ func lastLoggedAt(paths []string) (time.Time, bool) {
 // launch claim it by reusing that PID. Returns the new paths.
 func keepCrashedLogs(paths []string, launchID *string) []string {
 	kept := []string{}
+	if len(paths) > 1 {
+		paths = []string{slices.Max(paths)}
+	}
 	for _, path := range paths {
 		file := filepath.Base(path)
 		if !utf8.ValidString(file) {
