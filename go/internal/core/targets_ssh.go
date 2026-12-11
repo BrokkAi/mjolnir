@@ -1137,7 +1137,7 @@ func (r SshRefusal) retryMessage() string {
 func (r SshRefusal) logRetry(destination, purpose string, attempt int, delay time.Duration, stderr string) {
 	attrs := []any{"destination", destination, "purpose", purpose, "attempt", attempt,
 		"delay_ms", uint64(delay.Milliseconds()), "stderr", stderr}
-	slog.Debug(r.retryMessage(), attrs...)
+	slog.Debug("retrying SSH connection", append(attrs, "reason", r.retryMessage())...)
 }
 
 // sshPersistentRefusal is how long a refusal that the command's walk cannot

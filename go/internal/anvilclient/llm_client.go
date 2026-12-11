@@ -1567,7 +1567,7 @@ loop:
 				}
 				chunk, err := parseChatCompletionChunk(data)
 				if err != nil {
-					slog.Debug(fmt.Sprintf("skipping unparseable SSE chunk: %v", err))
+					slog.Debug("skipping unparseable SSE chunk", "error", err)
 					continue
 				}
 				for index := range chunk.Choices {

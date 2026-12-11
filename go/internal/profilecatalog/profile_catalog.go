@@ -951,7 +951,7 @@ func (c *ProfileCatalog) upgradeLegacyReview(ctx context.Context, attempt int) e
 	if wrote {
 		if disableAuto {
 			message := "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review."
-			slog.Warn(message)
+			slog.Warn("automatic code review was turned off; no profile offers a supported model")
 			if notice := c.currentNotice(); notice != nil {
 				notice(message)
 			}
