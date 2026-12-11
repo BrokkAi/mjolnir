@@ -327,7 +327,7 @@ func refuseSymlinkedKeepPath(checkout, sessionID string) error {
 		current = rustPathPush(current, name)
 		info, err := os.Lstat(current)
 		switch {
-		case err == nil && info.Mode()&fs.ModeSymlink != 0:
+		case err == nil && ModeIsLink(info.Mode()):
 			return fmt.Errorf("refusing a symlinked session keep path %s", current)
 		case err == nil:
 		case errors.Is(err, fs.ErrNotExist):

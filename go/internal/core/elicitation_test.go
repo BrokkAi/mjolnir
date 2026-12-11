@@ -4,7 +4,6 @@ package core
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -106,7 +105,7 @@ func TestParsesClaudeChoicesPreviewAndCustomAnswerMarker(t *testing.T) {
 	}
 }
 
-func TestASelectWithoutADefaultDefaultsToItsRecommendedOrFirstOption(t *testing.T) {
+func TestASelectKeepsOnlyItsExplicitSchemaDefault(t *testing.T) {
 	request := elicitationTestRequest(t, "elicit-recommended", `{
 		"sessionId": "session-1",
 		"mode": "form",
@@ -146,24 +145,27 @@ func TestASelectWithoutADefaultDefaultsToItsRecommendedOrFirstOption(t *testing.
 			}
 		}
 	}`)
-	singleDefault := func(id string) string {
+	singleDefault := func(id string) *string {
 		single, ok := elicitationTestField(t, &request, id).Kind.(ElicitationFieldKindSingleSelect)
-		if !ok || single.Default == nil {
-			t.Fatalf("%s: expected single-select field with a default", id)
+		if !ok {
+			t.Fatalf("%s: expected single-select field", id)
 		}
-		return *single.Default
+		return single.Default
 	}
-	for id, want := range map[string]string{"recommended": "keep", "own_default": "drop", "unmarked": "keep"} {
-		if got := singleDefault(id); got != want {
-			t.Fatalf("%s: got %s", id, got)
+	if got := singleDefault("own_default"); got == nil || *got != "drop" {
+		t.Fatalf("own_default: got %v, want drop", got)
+	}
+	for _, id := range []string{"recommended", "unmarked"} {
+		if got := singleDefault(id); got != nil {
+			t.Fatalf("%s: expected nil default when schema omits default, got %q", id, *got)
 		}
 	}
 	multi, ok := elicitationTestField(t, &request, "targets").Kind.(ElicitationFieldKindMultiSelect)
 	if !ok {
 		t.Fatal("expected multi-select field")
 	}
-	if !slices.Equal(multi.Default, []string{"macos"}) {
-		t.Fatal(multi.Default)
+	if len(multi.Default) != 0 {
+		t.Fatalf("targets: expected no default when schema omits default, got %v", multi.Default)
 	}
 }
 

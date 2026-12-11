@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestNativeGoalRestoreDoesNotFollowADatabaseSymlink(t *testing.T) {
@@ -19,13 +20,14 @@ func TestNativeGoalRestoreDoesNotFollowADatabaseSymlink(t *testing.T) {
 	target := t.TempDir()
 	codexGoalTestFixture(t, source, "selected", "original")
 	artifact, artifactBytes := codexGoalTestCollect(t, source, "selected")
-	if err := os.Symlink(filepath.Join(source, codexGoalDatabase), filepath.Join(target, codexGoalDatabase)); err != nil {
+	refusable, err := core.InstallFileLink(filepath.Join(source, codexGoalDatabase), filepath.Join(target, codexGoalDatabase))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := codexGoalCollect(target, "selected"); err == nil {
+	if _, _, err := codexGoalCollect(target, "selected"); refusable && err == nil {
 		t.Fatal("collect followed a database symlink")
 	}
-	if err := codexGoalRestore(target, "selected", artifact.RelativePath, artifactBytes); err == nil {
+	if err := codexGoalRestore(target, "selected", artifact.RelativePath, artifactBytes); refusable && err == nil {
 		t.Fatal("restore followed a database symlink")
 	}
 }

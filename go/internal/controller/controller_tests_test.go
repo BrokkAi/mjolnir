@@ -246,7 +246,7 @@ func TestBundleCreationCombinesLocalAndGithubSourcesAndRejectsLocalAliases(t *te
 	id, err := CreateBundleFromSourcesInConfig(&config, sources)
 	requireNoError(t, err)
 	bundle := config.Bundles[id]
-	canonical, err := filepath.EvalSymlinks(root)
+	canonical, err := core.EvalSymlinks(root)
 	requireNoError(t, err)
 	if got := bundle.Primary().Local; got == nil || *got != canonical {
 		t.Fatalf("local = %v, want %q", got, canonical)
@@ -337,7 +337,7 @@ func TestSelectingALinkedCheckoutReusesIdentityAndRetainsItsPushSettings(t *test
 	}
 	bundle := config.Bundles[linkedID]
 	source := bundle.Primary()
-	canonical, err := filepath.EvalSymlinks(worktree)
+	canonical, err := core.EvalSymlinks(worktree)
 	requireNoError(t, err)
 	if source.Local == nil || *source.Local != canonical {
 		t.Fatalf("local = %v, want %q", source.Local, canonical)
@@ -692,7 +692,7 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	workspace := t.TempDir()
-	expected, err := filepath.EvalSymlinks(workspace)
+	expected, err := core.EvalSymlinks(workspace)
 	requireNoError(t, err)
 	config := registrationConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}

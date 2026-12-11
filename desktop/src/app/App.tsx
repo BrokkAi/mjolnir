@@ -4,7 +4,7 @@ import { SessionActionModal } from '@/features/lifecycle/SessionActionModal';
 import { ToastContainer } from '@/components/shell/ToastContainer';
 import { UpgradeBanner } from '@/components/shell/UpgradeBanner';
 import { useConversationRoute } from '@/components/shell/useConversationRoute';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
@@ -167,7 +167,7 @@ function useSystemAttention(): void {
 }
 
 function Welcome({ onConnections }: { onConnections: () => void }) {
-  const count = useSessionStore(state => Object.keys(state.sessionsById).length);
+  const count = useSessionStore(state => state.meta?.total_sessions ?? Object.keys(state.sessionsById).length);
   const ui = () => useUiStore.getState();
   return (
     <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 text-center text-muted">
@@ -440,7 +440,7 @@ export function App() {
 
   const back = () => {
     const ui = useUiStore.getState();
-    if (lastConversation.current && useSessionStore.getState().sessionsById[lastConversation.current]) {
+    if (lastConversation.current && selectSessionRow(useSessionStore.getState(), lastConversation.current)) {
       ui.navigate({ name: 'conversation', sessionId: lastConversation.current });
     } else {
       ui.navigate({ name: 'workspace' });

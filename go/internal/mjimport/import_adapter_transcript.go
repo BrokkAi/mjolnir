@@ -30,6 +30,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // sessionwikiAdapter is the part of `sessionwiki::adapters::Adapter` the
@@ -313,8 +314,9 @@ func projectSession(session sessionwikiSession, source string) (ClaudeTranscript
 	}
 	dialogue := []dialogueEntry{}
 	if session.CompactedPrefix {
+		compacted := l10n.Msg("Earlier turns were compacted by the native harness.")
 		dialogue = append(dialogue, dialogueEntry{
-			body: core.TranscriptBodySystem{Text: "Earlier turns were compacted by the native harness."},
+			body: core.TranscriptBodySystem{Text: compacted.English(), Words: &compacted},
 		})
 	}
 	sawPrompt := false

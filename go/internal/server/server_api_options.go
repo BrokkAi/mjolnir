@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -69,9 +72,45 @@ func launchOptions(snapshot *ViewerSnapshot, preferencesPath string) LaunchOptio
 		Profiles:          profiles,
 		Targets:           launchTargets,
 		Bundles:           bundles,
+		RecentBundles:     recentBundles(snapshot),
 		Hosts:             hosts,
 		Default:           savedDefault(preferencesPath),
 	}
+}
+
+func recentBundles(snapshot *ViewerSnapshot) []RecentBundle {
+	latest := make(map[string]int64)
+	for row := range snapshot.Sessions.Iter() {
+		if row.BundleID == "" {
+			continue
+		}
+		var stamp int64
+		if row.LastActivityAtMs != nil {
+			stamp = *row.LastActivityAtMs
+		} else if t, err := time.Parse(time.RFC3339Nano, row.UpdatedAt); err == nil {
+			stamp = t.UnixMilli()
+		}
+		if prev, ok := latest[row.BundleID]; !ok || stamp > prev {
+			latest[row.BundleID] = stamp
+		}
+	}
+	if len(latest) == 0 {
+		return nil
+	}
+	bundles := make([]RecentBundle, 0, len(latest))
+	for id, stamp := range latest {
+		bundles = append(bundles, RecentBundle{BundleID: id, LastActivityAtMs: stamp})
+	}
+	slices.SortFunc(bundles, func(a, b RecentBundle) int {
+		if a.LastActivityAtMs != b.LastActivityAtMs {
+			if b.LastActivityAtMs > a.LastActivityAtMs {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.BundleID, b.BundleID)
+	})
+	return bundles
 }
 
 func launchTarget(target *ViewerTarget, hosts []ViewerTargetCapacity) LaunchTarget {

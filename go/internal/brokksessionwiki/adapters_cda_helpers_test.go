@@ -33,7 +33,7 @@ func cdaJSON(t testing.TB, value any) string {
 // paths it built from the raw t.TempDir must start from the canonical one.
 func onDiskTempDir(t testing.TB) string {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	dir, err := core.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

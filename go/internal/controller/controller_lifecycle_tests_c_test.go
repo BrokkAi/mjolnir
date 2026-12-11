@@ -377,7 +377,7 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	// directory (`/var` is `/private/var`): Git reports the resolved top
 	// level, and the keep stream must still match the recorded checkout.
 	requireNoError(t, os.Mkdir(filepath.Join(temp, "resolved"), 0o777))
-	requireNoError(t, os.Symlink(filepath.Join(temp, "resolved"), filepath.Join(temp, "linked")))
+	requireNoError(t, core.InstallDirectoryLink(filepath.Join(temp, "resolved"), filepath.Join(temp, "linked")))
 	directory := filepath.Join(temp, "linked")
 	origin, repo := initManagedCloneWithOrigin(t, directory, name)
 	sourceRoot, err := checkpoint.SessionKeepDir(repo, name)
@@ -535,7 +535,7 @@ func TestSuspendRefusalIncludesPathsForGroupedExternalWorktrees(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	// Git reports canonical worktree paths, including macOS /private/var.
-	fixtureRoot, err := filepath.EvalSymlinks(t.TempDir())
+	fixtureRoot, err := core.EvalSymlinks(t.TempDir())
 	requireNoError(t, err)
 	origin, repo := initManagedCloneWithOrigin(t, fixtureRoot, name)
 	worktrees := []string{

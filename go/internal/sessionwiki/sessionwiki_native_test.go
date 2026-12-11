@@ -269,7 +269,7 @@ func TestNativeProfilesSearchAndReconcileOnlyTheirOwnHome(t *testing.T) {
 			// Kimi retains canonical directory keys, including Windows'
 			// extended prefix. Grok/Muse retain the configured home spelling.
 			if kind == core.HarnessKindKimi {
-				canonical, err := filepath.EvalSymlinks(path)
+				canonical, err := core.EvalSymlinks(path)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -347,11 +347,11 @@ func TestNativeProfilesSearchAndReconcileOnlyTheirOwnHome(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the native import reader must locate the indexed %s session: %v", tool, err)
 			}
-			locatedPath, err := filepath.EvalSymlinks(located.SourcePath)
+			locatedPath, err := core.EvalSymlinks(located.SourcePath)
 			if err != nil {
 				t.Fatal(err)
 			}
-			indexedPath, err := filepath.EvalSymlinks(path)
+			indexedPath, err := core.EvalSymlinks(path)
 			if err != nil {
 				t.Fatal(err)
 			}

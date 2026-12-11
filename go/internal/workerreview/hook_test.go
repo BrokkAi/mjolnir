@@ -67,7 +67,7 @@ func hookTestReviewed(t *testing.T, root string) {
 // hookTestCheckout is the canonical checkout of a pushTestRepository.
 func hookTestCheckout(t *testing.T, temp string) string {
 	t.Helper()
-	root, err := filepath.EvalSymlinks(filepath.Join(temp, "checkout"))
+	root, err := core.EvalSymlinks(filepath.Join(temp, "checkout"))
 	if err != nil {
 		t.Fatal(err)
 	}

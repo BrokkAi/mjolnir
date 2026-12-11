@@ -12,6 +12,12 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Windows worker launch fixtures stage a store and root executable, so launcher preparation reaches the assertions; full native worker validation is recorded with the CI fix.
+
+- [ ] (2026-12-11) Monitor discovery runs before mutation admission and is cancelled and joined during service shutdown; native tests cover blocked Git, checkpoint gate closure and process exit. Live acceptance remains pending.
+
+- [ ] (2026-12-11) After managed-harness M2, the monitor uses the shared session-PATH resolver; native tests cover large output, job termination, missing Git, session-only PATH and blocked resolution. Live acceptance remains pending.
+
 - [ ] (2026-12-11) Ported the real Git clone and linked-worktree sandbox target fixture to Windows; live harness enforcement remains pending.
 
 - [ ] (2026-12-11) Speculative check-in option removes cross-operation recovery: an interrupted swap may leave no seed; abandoned trash is never restored and is swept best-effort. A failed in-process publication restores only its own aside immediately. Awaiting the user decision.
@@ -45,6 +51,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 - [x] (2026-12-11) Switched the Windows case-sensitive authorization fixture to the shared long-path, share-delete opener after it landed on master.
 - [ ] (2026-12-11) Memory replica and baseline paths use target OS syntax; direct seeding and live memory checks remain pending.
 - [ ] (2026-12-11) Ported review capture and hook tests to Windows and enabled the platform-neutral capture implementation; the live review gate and harness enforcement checks remain pending.
+- [ ] (2026-12-11) Windows monitor now runs Git Bash in a Job Object; native output, child termination, missing Git and PATH lookup tests pass. Milestone 3 live acceptance remains pending.
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/9f349803de056c639c9da6c792711633/recon.md`, not checked in); plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/dba2eb3b72e9353b7820ed909f8a6de9/windows-tools-review.md` of that session's clone).
@@ -122,6 +129,11 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 - Decision: retain the independent Go capture and self-contained shell hook, with one documented destination-identity rule and a cross-implementation test. Normalize separators only in Windows drive and UNC paths; Unix paths keep their exact bytes. Exact destination strings match even when relative, while stacked receipt identities require non-relative destinations.
   Date/Author: 2026-12-11, parent after review.
+- Decision: resolve the monitor Git through the session environment before registering a monitor or taking its lock. Extract the shared Git-to-shell lookup in the otherwise unassigned core/test_hooks.go to keep one interpretation of the Git layout.
+  Date/Author: 2026-12-11, tools implementer after review.
+
+- Decision: run the Windows agent monitor with Git for Windows Bash in a Job Object, resolving it through the existing Git shell lookup. Interactive user shells are out of scope; no PowerShell is run by the monitor.
+  Date/Author: 2026-12-10, user and parent.
 
 - Decision: fail closed on Windows path authorization by folding only the drive or volume prefix; compare all ordinary components by exact spelling and retain case-distinct additional directories. This supersedes the case-insensitive comparison choice. Two spellings of the same path on ordinary NTFS can consequently be denied; #1969 tracks comparison by filesystem identity.
   Date/Author: 2026-12-10, parent session as the safe default while the user is away.

@@ -373,7 +373,7 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 	}
 	// An earlier session's profile home may be a link to the person's own
 	// profile: the link goes, never what it points at.
-	if info, err := os.Lstat(home); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+	if info, err := os.Lstat(home); err == nil && core.ModeIsLink(info.Mode()) {
 		if err := os.Remove(home); err != nil {
 			return manifest, fmt.Errorf("unlink earlier session profile home link %s: %w", home, err)
 		}
@@ -405,7 +405,7 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 		}
 		info, statErr := os.Lstat(path)
 		switch {
-		case len(protected) == 0 || (statErr == nil && info.Mode()&fs.ModeSymlink != 0):
+		case len(protected) == 0 || (statErr == nil && core.ModeIsLink(info.Mode())):
 			if err := reloadRemove(path); err != nil {
 				return manifest, err
 			}
@@ -1105,7 +1105,7 @@ func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord, m
 			inspected = filepath.Join(inspected, components[index])
 		}
 		info, err := os.Lstat(inspected)
-		if err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		if err == nil && core.ModeIsLink(info.Mode()) {
 			link = true
 			break
 		}

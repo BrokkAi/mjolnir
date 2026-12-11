@@ -20,7 +20,7 @@ import {
 import type { ControllerAction, SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
 import { HeaderActions } from '../../components/shell/HeaderActions';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { useUiStore, type Route } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
@@ -168,7 +168,7 @@ export function ConversationHeader({
   onOpenDiff,
   onOpenInfo,
 }: ConversationHeaderProps) {
-  const parent = useSessionStore(state => (subagentParentId ? state.sessionsById[subagentParentId] : undefined));
+  const parent = useSessionStore(state => (subagentParentId ? selectSessionRow(state, subagentParentId) : undefined));
   const status = statusOf(session);
   const capabilities = session.capabilities;
   const transitioning = Boolean(session.transitioning || session.verdict.transition);
@@ -196,9 +196,10 @@ export function ConversationHeader({
 
   const refresh = useCallback(() => {
     const store = useSessionStore.getState();
-    if (store.sessionsById[sessionId]?.detail === false) {
+    const row = selectSessionRow(store, sessionId);
+    if (!row || !store.sessionsById[sessionId] || row.detail === false || store.staleDetailIds[sessionId]) {
       void store
-        .ensureSessionDetail(sessionId)
+        .ensureSessionDetail(sessionId, { force: true })
         .catch(error => useUiStore.getState().pushToast('error', tf('Could not refresh: %s', describeError(error))));
     }
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });

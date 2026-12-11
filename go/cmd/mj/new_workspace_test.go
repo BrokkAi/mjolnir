@@ -40,7 +40,7 @@ func TestNewChoosesTheWorkspaceTheCurrentFolderIsBoundTo(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The command compares the canonical folder with the bound one.
-	folder, err := filepath.EvalSymlinks(project)
+	folder, err := core.EvalSymlinks(project)
 	if err != nil {
 		t.Fatal(err)
 	}

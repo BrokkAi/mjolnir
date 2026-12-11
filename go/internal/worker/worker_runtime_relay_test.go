@@ -621,6 +621,7 @@ func fatalReports() (chan<- error, <-chan error) {
 // it records a launch failure or returns the error itself.
 func expectDaemonLaunchFailure(t *testing.T, root string, config core.WorkerLaunchConfig) {
 	t.Helper()
+	prepareRuntimeStoreFixture(t, root, &config)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, config) })
@@ -1789,14 +1790,15 @@ func TestInstallingOverASymlinkLeavesTheLinkTargetUntouched(t *testing.T) {
 	home := t.TempDir()
 	elsewhere := filepath.Join(home, "stolen.json")
 	runtimeRelayWriteFile(t, elsewhere, []byte("{}"))
-	runtimeRelayMust(t, os.Symlink(elsewhere, filepath.Join(home, "auth.json")))
+	refusable, err := core.InstallFileLink(elsewhere, filepath.Join(home, "auth.json"))
+	runtimeRelayMust(t, err)
 	config := launchConfig(home)
 	endpoint, err := credentialEndpoint(&config)
 	runtimeRelayMust(t, err)
 
 	_, err = credentialRequest(context.Background(), endpoint, installRequest(codexCredentials("2026-08-05T02:51:00Z")))
 
-	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if refusable && (err == nil || !strings.Contains(err.Error(), "symbolic link")) {
 		t.Fatalf("%v", err)
 	}
 	if got := runtimeRelayReadFile(t, elsewhere); string(got) != "{}" {
@@ -8539,6 +8541,7 @@ func TestAHarnessThatCannotBePreparedEndsTheWorkerWithATypedFailure(t *testing.T
 	root := filepath.Join(temp, "worker")
 	runtimeRelayMkdirAll(t, root)
 	config := launchConfig("profile-home")
+	prepareRuntimeStoreFixture(t, root, &config)
 	// Resolving a bridge that does not exist fails harness preparation.
 	config.BridgeCommand = filepath.Join(temp, "missing-bridge")
 	config.Cwd = temp

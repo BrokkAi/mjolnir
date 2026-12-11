@@ -169,7 +169,7 @@ func TestBarePreflightResolvesDirectoryAndWorktreeDefaultsWithoutMutation(t *tes
 		// A Windows target runs in the selected checkout only (#1791), so it
 		// offers no managed worktree and creates none by default.
 		offered := !config.Targets["local-bare"].HostOS().IsWindows()
-		root, err := filepath.EvalSymlinks(repository)
+		root, err := core.EvalSymlinks(repository)
 		requireNoError(t, err)
 		result, err := controller.PreflightNewSession("", "local-bare", &root, core.ProcessExecutor{})
 		requireNoError(t, err)

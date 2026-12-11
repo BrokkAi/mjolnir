@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -374,7 +373,7 @@ func bundleHasLocalCheckout(bundle core.ProjectBundle, path string) bool {
 		if *repository.Local == path {
 			return true
 		}
-		if root, err := filepath.EvalSymlinks(*repository.Local); err == nil && root == path {
+		if root, err := core.EvalSymlinks(*repository.Local); err == nil && root == path {
 			return true
 		}
 	}

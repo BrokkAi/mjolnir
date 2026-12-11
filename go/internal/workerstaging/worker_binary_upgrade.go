@@ -465,19 +465,22 @@ func ApplyWorkerLaunchReplacement(executor core.CommandExecutor, plan *sessionty
 // config. The running worker is not stopped or replaced, so any failure
 // here leaves the quiet session attachable on its previous build.
 func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
-	// A Windows host runs the harness as it provides it (`Ambient`): there is
-	// no managed install to prepare.
-	if !launch.RequiresHarnessPreparation() || locator.HostOS().IsWindows() {
+	if launch.RunMode == core.WorkerRunModeCheckpointOnly || !launch.RequiresHarnessPreparation() {
 		return nil
+	}
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
+		return prepareWindowsHarnessForUpgrade(executor, locator, sessionID, worker, launch)
 	}
 	workerRoot, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {
 		return err
 	}
-	if err := targets.EnsureRoomFor(locator,
-		[]string{workerRoot, targets.HarnessCachePath(locator), launch.HarnessHome},
-		func() (uint64, error) { return 0, nil }, "prepare the managed harness"); err != nil {
-		return err
+	if !locator.HostOS().IsWindows() {
+		if err := targets.EnsureRoomFor(locator,
+			[]string{workerRoot, targets.HarnessCachePath(locator), launch.HarnessHome},
+			func() (uint64, error) { return 0, nil }, "prepare the managed harness"); err != nil {
+			return err
+		}
 	}
 	if _, ok := locator.ContainerEngine(); ok {
 		return prepareContainerHarnessForUpgrade(executor, locator, sessionID, worker, launch)
@@ -566,6 +569,108 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 		return fmt.Errorf("clean managed harness preparation staging: %w", err)
 	}
 	return nil
+}
+
+// PrepareManagedHarnessForResumeRepair preserves the existing Windows resume
+// behavior until recovery preparation is handled by #2015. Windows resume is
+// refused before reaching repair today; keep this guard until that changes.
+func PrepareManagedHarnessForResumeRepair(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		return nil
+	}
+	return PrepareManagedHarnessForUpgrade(executor, locator, sessionID, worker, launch)
+}
+
+// prepareWindowsHarnessForUpgrade pins the new worker while it prepares the
+// harness without touching the live worker's executable or launch config.
+func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
+	ssh := WindowsHost(locator)
+	if ssh == nil {
+		return errors.New("Windows harness preparation needs an SSH host")
+	}
+	root, err := core.WorkerRoot(locator, sessionID)
+	if err != nil {
+		return err
+	}
+	prepared, err := StageWorkerBinaryForUpgrade(executor, locator, sessionID, worker)
+	if err != nil {
+		if prepared != nil {
+			prepared.Close()
+		}
+		return err
+	}
+	// A transport failure can leave the remote preparation running. Keep its
+	// registered hel.prepared-* pin and .store-harness-config for this daemon's
+	// lifetime in that case; the Windows sweep preserves registered names.
+	cleanup := true
+	defer func() {
+		if cleanup {
+			prepared.Close()
+		}
+	}()
+	executable := windowsJoin(root, prepared.Name())
+	// The store sweep retains this config while its registered pin is live.
+	config := windowsJoin(root, prepared.Name()+".store-harness-config")
+	storeRoot, err := StoreRoot(locator, sessionID)
+	if err != nil {
+		return err
+	}
+	// Cleanup must not depend on the private candidate starting: a definite
+	// non-start is one of the cases in which these files must be removed.
+	source, _ := worker.HostBinary() // StageWorkerBinaryForUpgrade verified this.
+	runner, err := NewWindowsStoreRunnerReadOnly(executor, locator, source)
+	if err != nil {
+		return err
+	}
+	prepared.cleanup = targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, runner.executable,
+		[]string{"windows-store", "--operation", "remove-pin", "--store", windowsText(storeRoot), "--root", executable}).
+		WithPurpose("discard private worker staging")
+	defer func() {
+		if !cleanup {
+			return
+		}
+		cleanup := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, runner.executable,
+			[]string{"windows-store", "--operation", "remove-pin", "--store", windowsText(storeRoot), "--root", config}).
+			WithPurpose("remove private harness preparation config")
+		if _, err := targets.ExecuteChecked(core.NewShutdownOnly(executor), cleanup); err != nil {
+			slog.Warn("could not remove private harness preparation config", "error", err)
+		}
+	}()
+	body, err := upgradeSerdeJSONPretty(launch)
+	if err != nil {
+		return fmt.Errorf("serialize managed harness preparation config: %w", err)
+	}
+	write := targets.WindowsWorkerSubcommand(core.SshTrafficClassBulk, ssh, executable,
+		[]string{"--hel-run", "write-private-file", "--path", config, "--size", strconv.Itoa(len(body))}).
+		WithSensitiveStdin(body).WithPurpose("stage managed harness launch configuration")
+	runCandidate := func(command *core.CommandSpec) (core.CommandOutput, error) {
+		var raw core.CommandOutput
+		var executeErr error
+		output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
+			raw, executeErr = executor.Execute(command)
+			return raw, executeErr
+		}, func() error { return errors.New("staged worker did not start") })
+		if err != nil && (executeErr != nil || !windowsStoreDidNotStart(raw)) {
+			cleanup = false
+			return output, fmt.Errorf("completion unknown; staging retained: %w", err)
+		}
+		return output, err
+	}
+	written, err := runCandidate(&write)
+	if err != nil {
+		return fmt.Errorf("write harness config: %w", err)
+	}
+	if _, err := targets.CheckOutput(&write, written); err != nil {
+		return err
+	}
+	command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, executable,
+		[]string{"--hel-run", "prepare-harness", "--config", config}).WithPurpose("prepare exact managed harness")
+	output, err := runCandidate(&command)
+	if err != nil {
+		return fmt.Errorf("prepare harness: %w", err)
+	}
+	_, err = targets.CheckOutput(&command, output)
+	return err
 }
 
 // prepareContainerHarnessForUpgrade: a private staged binary prepares
