@@ -232,9 +232,6 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 					_, err = workerstaging.NewWindowsStoreRunner(executor, plan.WindowsProbeLocator, source)
 					if err == nil {
 						plan.WindowsProbeSource = source
-						if probeFailed {
-							_, err = workerstaging.ProbeWorkerLiveness(probeExecutor, plan.WindowsProbeLocator, "", plan.WindowsProbeRoot)
-						}
 					}
 				}
 			}
@@ -243,6 +240,9 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				return WorkerRecoveryOutcome{}, cancelled
 			}
 			if err != nil {
+				if probeFailed {
+					return WorkerRecoveryOutcome{}, fmt.Errorf("Windows worker liveness is unknown; if the worker executable is missing, restart the daemon or destroy the session: %w", err)
+				}
 				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery observation: %w", err)
 			}
 		}

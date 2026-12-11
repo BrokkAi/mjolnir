@@ -621,6 +621,18 @@ var errWindowsWorkerDigestMismatch = errors.New("running worker digest mismatch"
 // standard error; any other error is logged, recorded in a worker run's exit
 // record, printed as Rust's main prints an error, and exits 1.
 func Main() int {
+	args := os.Args
+	if len(args) >= 3 && args[1] == "worker" && args[2] == "--hel-run" {
+		fmt.Fprintln(os.Stderr, "hel-run-start")
+		args = append(append([]string{}, args[:2]...), args[3:]...)
+		status := workerMain(args)
+		fmt.Fprintf(os.Stderr, "hel-run-exit: %d\n", status)
+		return status
+	}
+	return workerMain(args)
+}
+
+func workerMain(argv []string) int {
 	if testHooksFeature {
 		core.EnableTestHooks()
 		if os.Getenv("MJ_CHAOS_ISOLATED") == "1" {
@@ -638,7 +650,7 @@ func Main() int {
 	if err := installStderrLogging(); err != nil {
 		return reportMainError(err)
 	}
-	parsed, err := parseCli(os.Args)
+	parsed, err := parseCli(argv)
 	if err != nil {
 		var usage *clapError
 		if errors.As(err, &usage) {
@@ -648,13 +660,11 @@ func Main() int {
 	}
 	args := parsed.command.(commandWorker)
 	if probe, ok := args.command.(workerCommandWindowsProbe); ok {
-		fmt.Fprintln(os.Stderr, "hel-run-start")
 		status := 0
 		if err := runWindowsProbe(probe); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			status = 1
 		}
-		fmt.Fprintf(os.Stderr, "hel-run-exit: %d\n", status)
 		return status
 	}
 	if inspect, ok := args.command.(workerCommandInspectRoot); ok {

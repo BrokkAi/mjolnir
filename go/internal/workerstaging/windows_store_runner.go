@@ -107,7 +107,7 @@ func (r *WindowsStoreRunner) run(args []string, allowEnsure bool) (core.CommandO
 		return core.CommandOutput{}, fmt.Errorf("Windows host required")
 	}
 	run := func() (core.CommandOutput, error) {
-		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, r.executable, args)
+		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, r.executable, append([]string{"--hel-run"}, args...))
 		return r.executor.Execute(&command)
 	}
 	ensure := func() error {

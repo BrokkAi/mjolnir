@@ -569,6 +569,28 @@ func TestWindowsRecoveryReportsUnavailableExitEvidence(t *testing.T) {
 	}
 }
 
+type missingWindowsRecoverySource struct {
+	core.CancellableProcessExecutor
+}
+
+func (missingWindowsRecoverySource) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		return core.CommandOutput{Status: 1}, nil
+	}
+	return core.CommandOutput{}, errors.New("worker source unavailable")
+}
+
+func TestWindowsRecoveryMissingSourceReportsActions(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+	_, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		return missingWindowsRecoverySource{executor}
+	})
+	if err == nil || !strings.Contains(err.Error(), "restart the daemon or destroy the session") || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("guidance: %v", err)
+	}
+}
+
 type liveWindowsRecoveryExecutor struct {
 	core.CancellableProcessExecutor
 	answer string

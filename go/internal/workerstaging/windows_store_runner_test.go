@@ -59,7 +59,8 @@ func TestWindowsReadOnlyRunnerDoesNotPublishMissingBuild(t *testing.T) {
 	calls := 0
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		calls++
-		if !strings.Contains(strings.Join(command.Args, " "), "windows-probe") {
+		args := strings.Join(command.Args, " ")
+		if !strings.Contains(args, "--hel-run") || !strings.Contains(args, "windows-probe") {
 			t.Fatalf("unexpected command: %+v", command)
 		}
 		return core.CommandOutput{Status: 1, Stderr: []byte("missing")}, nil

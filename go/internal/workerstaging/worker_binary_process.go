@@ -136,7 +136,7 @@ func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 			if fallbackErr == nil && missing {
 				return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 			}
-			return output, fmt.Errorf("worker liveness unknown: control error %v (status %d); fallback: %v", err, output.Status, fallbackErr)
+			return output, fmt.Errorf("worker liveness unknown: control error %v (status %d); fallback: %v; if the worker executable is missing, restart the daemon or destroy the session", err, output.Status, fallbackErr)
 		}
 		switch strings.TrimSpace(lossyText(output.Stdout)) {
 		case "alive", "starting", "dead":
