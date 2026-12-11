@@ -251,7 +251,11 @@ func score(args []string) error {
 		if len(pending) == 0 {
 			return errors.New("request file is empty")
 		}
-		factory, err := githubrelevance.NewGuardianEvalScorer(context.Background(), *dir, *model, *gpu, *cpuBundle)
+		provider := "CPU"
+		if *gpu {
+			provider = "WebGPU"
+		}
+		factory, err := githubrelevance.NewGuardianEvalScorer(context.Background(), *dir, *model, provider, *cpuBundle)
 		if err != nil {
 			return fmt.Errorf("prepare scorer: %w", err)
 		}
@@ -283,14 +287,7 @@ func score(args []string) error {
 		if err != nil {
 			return err
 		}
-		metadataPath := filepath.Join(filepath.Dir(*output), "metadata.json")
-		existing, err := os.ReadFile(metadataPath)
-		if errors.Is(err, os.ErrNotExist) {
-			err = os.WriteFile(metadataPath, append(metadataBytes, '\n'), 0600)
-		} else if err == nil && !bytes.Equal(bytes.TrimSpace(existing), metadataBytes) {
-			return errors.New("existing metadata does not match this run")
-		}
-		if err != nil {
+		if err := publishMetadata(filepath.Join(filepath.Dir(*output), "metadata.json"), metadataBytes); err != nil {
 			return err
 		}
 		afterDigest, err := core.FileSHA256(*model)
@@ -416,6 +413,39 @@ func writeNew(path string, write func(io.Writer) error) (retErr error) {
 	closed = true
 	if err := os.Link(partial, path); err != nil {
 		return fmt.Errorf("publish %s: %w", path, err)
+	}
+	return nil
+}
+
+// publishMetadata atomically publishes a complete file or checks the existing one.
+func publishMetadata(path string, data []byte) (retErr error) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".guardian-metadata-*")
+	if err != nil {
+		return err
+	}
+	defer func() { retErr = errors.Join(retErr, os.Remove(f.Name())) }()
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(f.Name(), path); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		existing, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(bytes.TrimSpace(existing), data) {
+			return errors.New("existing metadata does not match this run")
+		}
 	}
 	return nil
 }

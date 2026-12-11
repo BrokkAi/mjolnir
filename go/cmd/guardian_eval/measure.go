@@ -45,7 +45,8 @@ func measure(args []string) error {
 	f := flag.NewFlagSet("measure", flag.ContinueOnError)
 	model := f.String("model", "", "ONNX model path")
 	dir := f.String("data-dir", "", "scratch data directory")
-	gpu := f.Bool("gpu", false, "require WebGPU")
+	gpu := f.Bool("gpu", false, "require WebGPU (alias for --provider webgpu)")
+	providerFlag := f.String("provider", "", "required provider: webgpu, directml or cpu")
 	cpuBundle := f.Bool("cpu-in-webgpu-bundle", false, "use CPU in WebGPU bundle")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -53,7 +54,26 @@ func measure(args []string) error {
 	if *model == "" || *dir == "" || f.NArg() != 0 || (*gpu && *cpuBundle) {
 		return errors.New("measure requires --model and --data-dir")
 	}
-	factory, err := githubrelevance.NewGuardianEvalScorer(context.Background(), *dir, *model, *gpu, *cpuBundle)
+	provider := "CPU"
+	switch *providerFlag {
+	case "", "cpu":
+	case "webgpu":
+		provider = "WebGPU"
+	case "directml":
+		provider = "DirectML"
+	default:
+		return fmt.Errorf("unknown provider %q (use webgpu, directml or cpu)", *providerFlag)
+	}
+	if *gpu {
+		if *providerFlag != "" && provider != "WebGPU" {
+			return errors.New("--gpu conflicts with --provider")
+		}
+		provider = "WebGPU"
+	}
+	if *cpuBundle && provider != "CPU" {
+		return errors.New("--cpu-in-webgpu-bundle requires CPU")
+	}
+	factory, err := githubrelevance.NewGuardianEvalScorer(context.Background(), *dir, *model, provider, *cpuBundle)
 	if err != nil {
 		return err
 	}

@@ -294,7 +294,11 @@ type GuardianEvalScorer struct {
 }
 
 // NewGuardianEvalScorer prepares the production runtime and creates independent scorers.
-func NewGuardianEvalScorer(ctx context.Context, dataDirectory, model string, gpu, cpuBundle bool) (func() (GuardianEvalScorer, GuardianEvalMetadata, error), error) {
+func NewGuardianEvalScorer(ctx context.Context, dataDirectory, model, provider string, cpuBundle bool) (func() (GuardianEvalScorer, GuardianEvalMetadata, error), error) {
+	if provider != "CPU" && provider != "WebGPU" && provider != "DirectML" {
+		return nil, fmt.Errorf("unknown provider %q", provider)
+	}
+	gpu := provider != "CPU"
 	directory, runtimeLib, err := guardianClassifierPrepare(ctx, dataDirectory, gpu || cpuBundle, nil)
 	if err != nil {
 		return nil, err
@@ -325,9 +329,9 @@ func NewGuardianEvalScorer(ctx context.Context, dataDirectory, model string, gpu
 				metadata.Digests[file.Name] = file.SHA256
 			}
 		}
-		if gpu && engine.provider != providerWebGPU {
+		if metadata.Provider != provider {
 			engine.release()
-			return GuardianEvalScorer{}, metadata, errors.New("WebGPU session did not load")
+			return GuardianEvalScorer{}, metadata, fmt.Errorf("%s session required, loaded %s", provider, metadata.Provider)
 		}
 		return GuardianEvalScorer{Score: func(request *core.GuardianReviewRequest) (GuardianStage1Result, error) {
 			if result := guardianClassifierPreflight(request); result != nil {
