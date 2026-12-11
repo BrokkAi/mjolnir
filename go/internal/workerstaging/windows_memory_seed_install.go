@@ -16,7 +16,7 @@ import (
 // InstallWindowsMemorySeed is the creation-time Windows seed path. The
 // refresh and reload paths remain disabled until their Windows lifecycle
 // milestones arrange the seed outside their own critical sections.
-func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source, seed, destination string) (err error) {
+func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source, seed, destination string) error {
 	windows, ok := targets.WindowsTargetOf(locator)
 	if !ok {
 		return errors.New("Windows project memory seed requires a Windows target")
@@ -48,7 +48,7 @@ func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.Targe
 	}
 	defer func() {
 		if removeErr := os.Remove(archive.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			err = errors.Join(err, fmt.Errorf("remove project memory seed input: %w", removeErr))
+			slog.Warn("could not remove project memory seed input", "path", archive.Name(), "error", removeErr)
 		}
 	}()
 	_, writeErr := io.Copy(archive, bytes.NewReader(stream))

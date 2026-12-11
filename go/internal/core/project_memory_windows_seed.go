@@ -154,7 +154,12 @@ func WindowsMemorySeed(operation, destination, boot string, sequence uint64, inp
 				slog.Warn("could not remove previous project memory seed", "path", previousSeed, "error", err)
 			}
 		}
-		return sweepWindowsMemorySeedStages(parent, boot, sequence, true)
+		// This is garbage collection and best-effort invalidation, not the
+		// publication fence; cross-boot ordering is tracked by #1863.
+		if err := sweepWindowsMemorySeedStages(parent, boot, sequence, true); err != nil {
+			slog.Warn("could not remove superseded project memory seed stages", "error", err)
+		}
+		return nil
 	case "discard":
 		return os.RemoveAll(staging)
 	}

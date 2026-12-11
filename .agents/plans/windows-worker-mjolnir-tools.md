@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Speculative review fix: completed seed publication is reported as success when later stage or local input cleanup fails; native handle-contention test confirms the warning. Awaiting the memory-seed check-in decision; cross-boot fencing remains #1863.
+
 - [ ] (2026-12-11) Sequence publication is synced before the seed swap; native tests cover interruption after recording, moving aside, and renaming, with same-sequence retries, later attempts and torn-record recovery. Live memory proof remains pending.
 
 - [ ] (2026-12-11) Review fix preserves the previous seed beside the destination during publication, restores it on a failed rename, and recovers an interrupted swap on the next operation. Native handle-contention and recovery tests pass. The earlier runner fixture now checks its stdout write error, as Windows-target lint requires.
