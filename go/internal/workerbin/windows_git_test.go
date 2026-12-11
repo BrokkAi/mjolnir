@@ -1,0 +1,90 @@
+package workerbin
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func TestWindowsGitRequestHelper(t *testing.T) {
+	if request := os.Getenv("MJ_TEST_WINDOWS_GIT_REQUEST"); request != "" {
+		os.Exit(runGit(request))
+	}
+}
+
+func TestWindowsGitRequestRunsGitAndValidatesProjects(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		result, err := core.RunWithInput(exec.Command("git", args...), nil)
+		if err != nil || !result.Status.Success() {
+			t.Fatalf("git %v: %v %s", args, err, result.Stderr)
+		}
+	}
+	git("-C", repo, "init", "-q")
+	git("-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial", "-q")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(request core.WindowsGitRequest) core.ProcessOutput {
+		t.Helper()
+		encoded, err := core.EncodeWindowsGitRequest(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command(exe, "-test.run=^TestWindowsGitRequestHelper$")
+		c.Env = append(os.Environ(), "MJ_TEST_WINDOWS_GIT_REQUEST="+encoded)
+		result, err := core.RunWithInput(c, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	out := run(core.WindowsGitRequest{Args: []string{"-C", repo, "log", "-1", "--format=%H"}})
+	if !out.Status.Success() || len(strings.TrimSpace(string(out.Stdout))) != 40 {
+		t.Fatalf("status %v stdout %q stderr %q", out.Status, out.Stdout, out.Stderr)
+	}
+	out = run(core.WindowsGitRequest{Args: []string{"config", "--get", "test.example"}, Env: map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "test.example", "GIT_CONFIG_VALUE_0": `value%"&`}})
+	if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != `value%"&` {
+		t.Fatalf("status %v stdout %q stderr %q", out.Status, out.Stdout, out.Stderr)
+	}
+	for _, path := range []string{filepath.Join(repo, "missing"), t.TempDir()} {
+		out = run(core.WindowsGitRequest{ValidateProject: path})
+		if out.Status.ExitCode() != core.WindowsGitMissingDirectoryStatus || !strings.Contains(string(out.Stderr), core.WindowsGitMissingDirectorySentinel) {
+			t.Fatalf("%s: %v %q", path, out.Status, out.Stderr)
+		}
+	}
+	out = run(core.WindowsGitRequest{ValidateProject: repo})
+	if !out.Status.Success() {
+		t.Fatalf("%v %s", out.Status, out.Stderr)
+	}
+}
+
+func TestWindowsGitRunnerDispatchHelper(t *testing.T) {
+	if request := os.Getenv("MJ_TEST_WINDOWS_GIT_DISPATCH"); request != "" {
+		os.Args = []string{"hel", "worker", "--hel-run", "windows-git", "--request", request}
+		os.Exit(Main())
+	}
+}
+
+func TestWindowsGitRunnerPreservesGitStatusAndMarkers(t *testing.T) {
+	encoded, err := core.EncodeWindowsGitRequest(core.WindowsGitRequest{Args: []string{"config", "--get", "missing.fixture-key"}, Env: map[string]string{"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestWindowsGitRunnerDispatchHelper$")
+	cmd.Env = append(os.Environ(), "MJ_TEST_WINDOWS_GIT_DISPATCH="+encoded)
+	output, err := core.RunWithInput(cmd, nil)
+	if err != nil || output.Status.ExitCode() != 1 || !strings.HasPrefix(string(output.Stderr), "hel-run-start\n") || !strings.HasSuffix(string(output.Stderr), "hel-run-exit: 1\n") {
+		t.Fatalf("status %v, stderr %q, error %v", output.Status, output.Stderr, err)
+	}
+}
