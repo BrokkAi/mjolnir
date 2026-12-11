@@ -4,6 +4,7 @@ package sessionruntime
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,7 +43,7 @@ func (e *localRecoveryFixture) Execute(command *core.CommandSpec) (core.CommandO
 			}
 			return core.CommandOutput{Stdout: []byte(answer + "\n")}, nil
 		}
-		if e.probes == 1 || e.alwaysAlive {
+		if e.alwaysAlive {
 			return core.CommandOutput{Stdout: []byte("alive\n")}, nil
 		}
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
@@ -133,7 +134,7 @@ func TestLocalWindowsRecoveryPreparesOutsidePermit(t *testing.T) {
 		fixture.CancellableProcessExecutor = executor
 		return fixture
 	})
-	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || fixture.probes != 3 || fixture.digests != 0 || !fixture.restarted {
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || fixture.probes != 2 || fixture.digests != 0 || !fixture.restarted {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
 	}
 	written, err := os.ReadFile(launchPath)
@@ -195,7 +196,7 @@ func TestLocalWindowsRecoveryAliveSkipsPreparation(t *testing.T) {
 		fixture.CancellableProcessExecutor = executor
 		return fixture
 	})
-	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindAlive || fixture.digests != 0 || fixture.probes != 2 {
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindAlive || fixture.digests != 0 || fixture.probes != 1 {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
 	}
 	storeRoot, err := workerstaging.StoreRoot(locator, id)
@@ -207,9 +208,8 @@ func TestLocalWindowsRecoveryAliveSkipsPreparation(t *testing.T) {
 	}
 }
 
-// A speculative local observation cannot trigger preparation: only the
-// admitted observation decides whether a local store write is needed.
-func TestLocalWindowsRecoveryPreflightNeverPrepares(t *testing.T) {
+// The admitted observation alone decides whether a local store write is needed.
+func TestLocalWindowsRecoveryUsesOnlyAdmittedObservation(t *testing.T) {
 	const marker = "MJ_TEST_LOCAL_PREFLIGHT_NO_PREPARE"
 	if os.Getenv(marker) == "" {
 		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
@@ -224,8 +224,8 @@ func TestLocalWindowsRecoveryPreflightNeverPrepares(t *testing.T) {
 		answers []string
 		unknown bool
 	}{
-		{"dead then alive", []string{"dead", "alive"}, false},
-		{"error then unknown", []string{"error", "error"}, true},
+		{"alive", []string{"alive"}, false},
+		{"unknown", []string{"error"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "workers", id)
@@ -271,7 +271,7 @@ func TestLocalWindowsRecoveryPreflightNeverPrepares(t *testing.T) {
 			} else if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindAlive {
 				t.Fatalf("alive: outcome=%+v err=%v", outcome, err)
 			}
-			if fixture.probes != 2 || wraps != 3 {
+			if fixture.probes != 1 || wraps != 1 {
 				t.Fatalf("probes=%d executor wraps=%d; preparation may have started", fixture.probes, wraps)
 			}
 			storeRoot, err := workerstaging.StoreRoot(locator, id)
@@ -283,4 +283,63 @@ func TestLocalWindowsRecoveryPreflightNeverPrepares(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The SSH launch refresh supplies the selected store to an older launch file.
+func TestWindowsRecoveryRefreshPersistsSelectedStore(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "workers", "test-session")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "launch.json")
+	legacy := core.WorkerLaunchConfig{
+		SessionID: "test-session", CPUAccounting: core.CpuAccountingModeProcessTree,
+		Subagents: core.SubagentPolicy{Mode: core.SubagentPolicyNative}, ReviewTrigger: core.ReviewTriggerOff,
+		RunMode: core.WorkerRunModeHarness, Harness: core.HarnessKindCodex, HarnessHome: root,
+		HarnessRuntime: core.HarnessRuntimePolicyAmbient, ExecutionPolicy: core.ExecutionPolicyUnconstrained,
+		ClaudePermissionMode: core.ClaudePermissionModeAuto,
+	}
+	if err := legacy.Write(path); err != nil {
+		t.Fatal(err)
+	}
+	updated := legacy
+	updated.WindowsWorkerStore = `C:\selected\worker-binaries`
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}, Workspace: `C:\workspace\test-session`}
+	plan, err := workerstaging.WorkerLaunchRefreshPlan(locator, legacy.SessionID, &updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &launchRefreshTestExecutor{path: path}
+	if err := RefreshWorkerLaunchIfStale(executor, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !executor.replaced {
+		t.Fatal("stale launch was not refreshed")
+	}
+	actual, err := core.WorkerLaunchConfigRead(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actual.WindowsWorkerStore != updated.WindowsWorkerStore {
+		t.Fatalf("store=%q want=%q", actual.WindowsWorkerStore, updated.WindowsWorkerStore)
+	}
+}
+
+type launchRefreshTestExecutor struct {
+	core.ProcessExecutor
+	path     string
+	replaced bool
+}
+
+func (e *launchRefreshTestExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if data, ok := command.SensitiveStdin(); ok {
+		e.replaced = true
+		return core.CommandOutput{}, os.WriteFile(e.path, data, 0600)
+	}
+	data, err := os.ReadFile(e.path)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	digest := sha256.Sum256(data)
+	return core.CommandOutput{Stdout: []byte(fmt.Sprintf("%x\n", digest))}, nil
 }
