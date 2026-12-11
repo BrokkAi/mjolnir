@@ -853,7 +853,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 					return loaded.ClearOriginDeltaSuspendAcceptance(sessionID, core.NewShutdownOnly(&executor))
 				})
 				if cleared != nil {
-					return nil, &core.CleanupError{Message: fmt.Sprintf("failed to clear target Suspend acceptance; session remains Closing: %s: %s", errorChainText(cleared), recorded), Wrapped: recorded, Primary: recorded, Cleanup: cleared}
+					return nil, fmt.Errorf("failed to clear target Suspend acceptance; session remains Closing: %s: %w", errorChainText(cleared), recorded)
 				}
 				if executor.ShutdownInterrupted() {
 					return nil, recorded
@@ -862,7 +862,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 				if _, rollback := blocking(ctx, func() (struct{}, error) {
 					return struct{}{}, store.RollbackSuspensionAcceptance(&previous, invocation == suspendInvocationParent)
 				}); rollback != nil {
-					return nil, &core.CleanupError{Message: fmt.Sprintf("failed to restore session after Suspend acceptance failed: %s: %s", errorChainText(rollback), recorded), Wrapped: recorded, Primary: recorded, Cleanup: rollback}
+					return nil, fmt.Errorf("failed to restore session after Suspend acceptance failed: %s: %w", errorChainText(rollback), recorded)
 				}
 				if err := state.ReloadController(ctx); err != nil {
 					return nil, err
@@ -1436,7 +1436,6 @@ func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *co
 		})
 		if restored != nil {
 			slog.Warn("could not roll back accepted suspension state", "session_id", sessionID, "error", errorChainText(restored))
-			err = &core.CleanupError{Message: err.Error(), Wrapped: err, Primary: err, Cleanup: restored}
 		}
 	}
 	return result, err

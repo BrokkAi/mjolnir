@@ -1818,7 +1818,7 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 	record = c.State.Sessions.GetMut(sessionID)
 	record.ResourceAllocation = latest.ResourceAllocation
 	record.AdditionalMounts = latest.AdditionalMounts
-	return &core.CleanupError{Message: failure.Error(), Primary: errorArg, Cleanup: errors.Join(cleanup, worktreeCleanup)}, nil
+	return failure, nil
 }
 
 // A parked source may be restored only by the Move that retained its

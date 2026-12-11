@@ -1882,7 +1882,7 @@ func restoreSessionAfterPersistenceFailure(state *core.StateState, sessionID str
 		panic("restored session record disappeared")
 	}
 	if err := persist(restored); err != nil {
-		return &core.CleanupError{Message: fmt.Sprintf("restored prior session state in memory, but failed to persist the rollback: %v: %s", err, primary), Wrapped: primary, Primary: primary, Cleanup: err}
+		return fmt.Errorf("restored prior session state in memory, but failed to persist the rollback: %v: %w", err, primary)
 	}
 	return primary
 }

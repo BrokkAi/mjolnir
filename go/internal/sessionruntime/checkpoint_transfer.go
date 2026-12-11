@@ -293,7 +293,7 @@ func (t *CheckpointTransfer) run(executor core.CommandExecutor, retainHostStagin
 			if cleanupErr == nil {
 				return fail(transferErr)
 			}
-			return fail(&core.CleanupError{Message: fmt.Sprintf("clean target checkpoint host staging also failed: %v: %s", cleanupErr, transferErr), Wrapped: transferErr, Primary: transferErr, Cleanup: cleanupErr})
+			return fail(fmt.Errorf("clean target checkpoint host staging also failed: %v: %w", cleanupErr, transferErr))
 		}
 		if cleanupErr != nil {
 			return fail(fmt.Errorf("clean target checkpoint host staging: %w", cleanupErr))
@@ -386,7 +386,7 @@ func abandonHostStaging(locator *core.TargetsTargetLocator, staging string, exec
 	if cleanupErr == nil {
 		return err
 	}
-	return &core.CleanupError{Message: fmt.Sprintf("%s: clean target checkpoint host staging also failed: %v: %s", HostStagingNotRemoved{}, cleanupErr, err), Wrapped: fmt.Errorf("%w: %w", HostStagingNotRemoved{}, err), Primary: err, Cleanup: cleanupErr}
+	return fmt.Errorf("%w: clean target checkpoint host staging also failed: %v: %w", HostStagingNotRemoved{}, cleanupErr, err)
 }
 
 // parseRemoteHome is the `$HOME` the staging command printed, if it printed an

@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -170,44 +169,6 @@ func TestInterruptedParkedSuspendWithRawExportRestoresParkedOnCancel(t *testing.
 	}
 	lifecycleCRequireAbsent(t, filepath.Join(workerRoot, core.WorkerSuspendAccepted), "the accepted record")
 	lifecycleCRequireAbsent(t, filepath.Join(workerRoot, core.WorkerSuspendRestart), "the restart record")
-}
-
-// Hard-won: #1989: cancelled parked capture hid a failed rollback.
-func TestCancelledParkedSuspendPreservesRollbackFailure(t *testing.T) {
-	skipLocalBareOnWindows(t)
-	const sessionID = "parked-cancel-rollback-failure"
-	if !inIsolatedStore(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	ctx := t.Context()
-	directory := t.TempDir()
-	controller, _ := interruptedLocalSuspendFixture(t, directory, sessionID)
-	checkout := filepath.Join(directory, "attached")
-	requireNoError(t, os.Mkdir(checkout, 0o777))
-	controller.State.Sessions.IndexMut(sessionID).ProjectDirectory = &checkout
-	controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(directory, "profile"))
-	PersistControllerFixture(&controller)
-	attempt, err := originDeltaSuspendLoad(&controller, sessionID, core.ProcessExecutor{})
-	requireNoError(t, err)
-	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true))
-	manager, err := sessionruntime.SpawnSessionManager(ctx)
-	requireNoError(t, err)
-	defer func() { _ = manager.Shutdown.Shutdown(ctx) }()
-	startup := &cancelOnWorkerProbe{cleanupFailure: fs.ErrPermission}
-	startup.cancelled.Store(true)
-	admission := store.SessionAdmission(sessionID)
-	previous := *controller.State.Sessions.Index(sessionID)
-	_, err = store.RunAdmitted(ctx, &admission, sessionID, func(scoped context.Context) (struct{}, error) {
-		return struct{}{}, controller.restartAfterRefusedOriginDelta(scoped, &admission, sessionID, startup, &manager.Control, &attempt, &previous, core.OperationCancelled("operation cancelled before parked capture"))
-	})
-	var composed *core.CleanupError
-	if !errors.As(err, &composed) || !errors.Is(composed.Primary, core.ErrOperationCancelled) || !errors.Is(composed.Cleanup, fs.ErrPermission) {
-		t.Fatalf("cancelled parked cleanup lost causes: %s; composed=%#v", alternateErrorText(err), composed)
-	}
-	if !strings.Contains(alternateErrorText(err), "restore parked session") {
-		t.Fatalf("error = %v", err)
-	}
 }
 
 func TestInterruptedStoppedRawAndPlainSuspendsRollBack(t *testing.T) {

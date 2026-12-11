@@ -7,15 +7,15 @@ This ExecPlan is a living document. The sections `Progress`, `Surprises & Discov
 
 When a session operation such as create, resume, move, suspend or close really fails, the daemon logs "lifecycle operation failed" at WARN, in the same line it uses when a person cancelled the operation. A search of the daemon log for ERROR therefore misses the most common real failures, and the planned error reporting (`.agents/plans/sentry-error-reporting.md`) would miss them too.
 
-After this change a real failure logs "lifecycle operation failed" at ERROR with its reference ID; an operation that ended only because it was cancelled (by a person, by newer work, by a close or destroy) logs "lifecycle operation cancelled" at DEBUG; an operation stopped by daemon exit keeps its existing INFO line. A failure that happens while an operation is being cancelled, for example a cleanup that hits a permission error, is still a real failure and logs at ERROR. What the caller receives, what the store records and what notices say do not change.
+After this change a real failure logs "lifecycle operation failed" at ERROR with its reference ID; an operation that ended only because it was cancelled (by a person, by newer work, by a close or destroy) logs "lifecycle operation cancelled" at DEBUG; an operation stopped by daemon exit keeps its existing INFO line. An accepted cancellation with another error logs at INFO; an unresolved Suspend logs at WARN. What the caller receives, what the store records and what notices say do not change.
 
 To see it: on a test instance, create a session on an SSH target that refuses connections and the daemon log shows `ERROR lifecycle operation failed ... reference=lifecycle-...`; cancel a slow resume from the dashboard and the log shows no WARN or ERROR for it.
 
 
 ## Progress
 
-- [x] (2026-12-11) Preserve retry-scheduled cleanup and parked Suspend rollback causes, and audit lifecycle cleanup compositions.
-- [x] (2026-12-11) Preserve Move settlement causes for terminal severity, including cancelled cross-target destination cleanup failures; clean Move cancellation logs at DEBUG.
+- [x] (2026-12-11) Simplify cancellation severity after review; remove classification-only cleanup compositions and Move cause carrier.
+
 - [x] (2026-12-11 19:00Z) Research and a first design (one ending record with Settle and Seal), reviewed by the oracle over three rounds.
 - [x] (2026-12-11 22:00Z) The implementer stopped three times on conflicts between that design and the code (Surprises). Replaced it with the smaller design below, which needs none of the conflicting rules.
 - [x] (2026-12-11) Phone publication records the real failure as its cancellation cause; both event-handler orderings are tested.
@@ -69,6 +69,8 @@ To see it: on a test instance, create a session on an SSH target that refuses co
 
 ## Decision Log
 
+- Decision: cancelled operations never log ERROR (owner choice after three review rounds); limitation tracked in #2050. Rationale: with no cancel accepted, ERROR no longer depends on how errors are composed, which removes the category every review round found.
+
 - Decision: the phone publisher records the actual publication error as the failure-cancellation cause before signaling; the caller retains the existing result for either publication/cancellation ordering.
   Rationale: the existing race can return the cancellation observation, but `cancel_cause` still preserves the real publication error on the ERROR line without changing coordination or caller behavior.
   Date/Author: 2026-12-11, parent decision.
@@ -102,7 +104,7 @@ To see it: on a test instance, create a session on an SSH target that refuses co
 
 ## Outcomes & Retrospective
 
-The error classification, failure-driven cancellation, preserved diagnostic causes and Move logging are implemented. Focused lifecycle, phone ordering, real create rollback, child cleanup, Move, restart release and controller tests pass. The full daemon package, focused controller tests, lint and native/macOS/Windows vet passed; the optional named-instance live check was not run.
+The owner chose the simplified cancellation policy after review. The full daemon package and focused lifecycle regressions pass; controller Move/Suspend/Provision testing exposed a temporary relay-directory teardown race, recorded in the implementer report. Native, macOS and Windows vet and lint pass. The optional named-instance live check was not run.
 
 
 ## Context and Orientation
@@ -122,39 +124,11 @@ Cancellation errors. `core.ErrOperationCancelled` (`go/internal/core/targets.go`
 
 ## Plan of Work
 
-### Milestone 1: classify, mark failure-driven cancels, choose the level
+Keep typed cancellation observations and the control's failure-driven cancel state. Determine cancellation-only by walking the ordinary single and joined error chains. Mark only durably scheduled automatic cleanup retries with `core.ErrRetryScheduled`, preserving their text.
 
-In `lifecycleFailure` (`daemon.go`), add `cancellationOnly bool`. In `lifecycleFailureOf`, set it when the error is non-nil and every leaf of the error, walking `Unwrap() error` and `Unwrap() []error`, matches `core.ErrOperationCancelled` or `context.Canceled`. `lifecycleFailureInternal` leaves it false. A joined error such as `errors.Join(context.Canceled, fs.ErrPermission)` is therefore not cancellation-only.
+After handoff, refusal and archive cases, log failure-driven cancels at ERROR; scheduled cleanup retries at DEBUG; accepted ordinary cancels at WARN for SuspendPending, DEBUG for cancellation-only errors, and INFO otherwise; cancellation-only daemon shutdown at INFO; all remaining failures at ERROR. Log reload failures at ERROR regardless of the preceding result. A failed Move value uses its public error, never its raw diagnostic. The controller launch and Move diagnostics stay DEBUG. Caller results, notices, durable state and Move wire shape remain unchanged.
 
-Make every cancellation observation on a lifecycle path match the sentinel: errors built today as plain text, such as "session creation cancelled before publication", become errors that keep their exact text and report `core.ErrOperationCancelled` through `Is` (reuse a core helper if one fits). The test below that cancels each operation kind finds any that are missed.
-
-In `LifecycleControl`, add the state `lifecycleCancelledForFailure` and a method `RequestCancelForFailure(cause string) bool` that goes through `cancelAs` like the others, so it is accepted only when the operation is open, and records the cause. `cancelAccepted()` includes it, so every existing reader of "was a cancel accepted" behaves as today. Add `cancelledForFailure() bool`. Use it in the three failure-driven paths: `runAdmittedCreate`'s publication-failure rollback, the phone action publisher in `server_runtime_run.go:711-741` (before it sends its error, where it calls `requestCancel` today), and the watchdog's stall claim through `activeLifecycle.cancelWith`, keeping that function's phase check and update. Nothing else changes in how the work, rollback, shutdown or upgrade paths behave.
-
-Keep the cause chain where errors are composed into diagnostic text, so the classification sees every cause; the text, public messages and refusal results stay exactly as today. Three known places drop a cause today. `applyFailedNewSessionRollback` (`go/internal/controller/controller_provisioning.go` around 1584) returns `fmt.Errorf("%s; partial target removed ...", recordedError)` with no cause, so a cancelled published create looks like a plain failure. `runAdmittedCreate` (`go/internal/daemon/daemon_create.go` around 1131-1135, through `daemon.go` around 1016-1018) puts the rollback's own error (`provision`, which can be a store failure) in the message only and unwraps solely to `publicationError`. The child startup path (`controller_provisioning.go` around 345-346) formats the real cleanup error with `%s` and wraps only the original failure. Use one small error type in `go/internal/core` for "a primary error plus a cleanup error": its `Error()` returns the text the call site builds today, `Unwrap()` retains that site's previous error chain (nil for the text-only rollback), and `ClassificationCauses()` exposes the primary and cleanup errors to the cancellation-only walk. Thus `core.RefusalOf`, `errors.As` for reasons and public wording behave as today. Search for other `%s`-composed cleanup diagnostics on lifecycle paths and treat them the same way.
-
-The controller's unconditional `slog.Warn("session launch failed", ...)` (`controller_provisioning.go` around 1396) duplicates the lifecycle line and warns for a cancelled launch; make it DEBUG, because the lifecycle level switch is the one place that decides a lifecycle failure's severity. The separate WARN for a controller reload failure that follows an already failed result (`daemon_lifecycle.go` around 1020-1026) becomes ERROR "could not reload the controller after a lifecycle operation", because it needs a person whatever the operation's own outcome.
-
-A Move whose result value is a failed `MoveOutcome` with a nil outer error (`daemon_lifecycle.go` around 1124-1128) is classified as failed for logging only: log "lifecycle operation failed" at ERROR with its public error text, without changing the caller's result or the notice logic.
-
-In the level switch in `run`, after the existing `handedOff`, refusal and archive cases, choose: when the control was cancelled for a failure, log "lifecycle operation failed" at ERROR; when a cancel was accepted (`cancelAccepted()`) and the failure is cancellation-only, log "lifecycle operation cancelled" at DEBUG with `cancel_cause`; otherwise log "lifecycle operation failed" at ERROR. Both ERROR lines keep `session_id`, `kind`, `reference`, `cancel_cause` and `error`. In the launch summary, use the same decision to label a create `cancelled` instead of `failed` when it took the DEBUG branch. Read the control's state once for this decision, under the same owner lookup the switch already does for `cancel_cause`.
-
-### Milestone 2: tests and a live check
-
-Add tests that drive the real lifecycle path with the existing barrier helpers (see `daemon_tests_create_watchdog_test.go` and `daemon_tests_lifecycle_control_test.go`) and assert the logged level and message, and that the caller's result is unchanged from master. They are category 4 in AGENTS.md "Which tests to add" (ordering, cancellation timing, partial failure). Each must fail on master and pass after:
-
-- A person cancels each cancellable operation kind (create before publication, resume, move, suspend): DEBUG "lifecycle operation cancelled", no WARN or ERROR.
-- A publication failure that rolls back a create through `runAdmittedCreate`: ERROR. Through the phone publisher, ERROR with the real publication text in `cancel_cause` for both publication/cancellation orderings; the caller result remains as before.
-- A person's cancel accepted first, then the phone publisher's failure: the cancel wins and the line is DEBUG.
-- A watchdog stall: ERROR. A person's cancel that wins before the stall: DEBUG and no stall.
-- A cancel followed by a cleanup that returns `errors.Join(context.Canceled, fs.ErrPermission)` (use the restart cleanup in `daemon_restart.go:651-706` or the easiest real cleanup to make fail): ERROR.
-- A plain failure with no cancel (for example a target that refuses connections): ERROR.
-- A person cancels a published, non-child create during provisioning and rollback succeeds: DEBUG, and no WARN from the controller.
-- A person cancels an unpublished create and the rollback's persistence fails: ERROR. The same for the child startup path when its cleanup fails.
-- A Move that returns a failed `MoveOutcome` with a nil error: ERROR, caller result unchanged.
-- A person's cancel followed by a controller reload failure: DEBUG for the cancel and ERROR for the reload.
-- A failure of intent release after a person's cancel that is not a cancellation: ERROR.
-
-Keep green: the whole `./internal/daemon` package, including `TestFailedContainerPreparationCanBeCancelledAfterResultPublication` and the other upgrade, watchdog, create, move, resume and registry tests.
+Exercise cancellation, mixed errors, failure-driven publication and watchdog cancellation, committed Move shutdown, retry warnings, unresolved Suspend, reload failure after success and failure, and failed Move public text. Run focused tests, the full daemon package, controller Move/Suspend/Provision tests, vet, formatting and lint.
 
 
 ## Concrete Steps

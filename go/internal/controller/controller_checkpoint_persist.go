@@ -13,7 +13,7 @@ func (c *Controller) persistFailedCheckpointStateOrRestore(sessionID string, pre
 		return c.restorePriorSessionAfterPersistenceFailure(
 			sessionID,
 			previous,
-			&core.CleanupError{Message: fmt.Sprintf("failed to persist the checkpoint rollback state: %v: %s", err, primary), Wrapped: primary, Primary: primary, Cleanup: err},
+			fmt.Errorf("failed to persist the checkpoint rollback state: %v: %w", err, primary),
 		)
 	}
 	return primary

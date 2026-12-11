@@ -375,7 +375,7 @@ func pauseBeforePurgeCommit() {
 
 func discardUnreferenced(path string, errorArg error) error {
 	if removeErr := os.Remove(path); removeErr != nil {
-		return &core.CleanupError{Message: fmt.Sprintf("failed to remove unreferenced purged archive %s: %s: %s", path, core.IOErrorDisplay(removeErr), errorArg), Wrapped: errorArg, Primary: errorArg, Cleanup: removeErr}
+		return fmt.Errorf("failed to remove unreferenced purged archive %s: %s: %w", path, core.IOErrorDisplay(removeErr), errorArg)
 	}
 	return errorArg
 }

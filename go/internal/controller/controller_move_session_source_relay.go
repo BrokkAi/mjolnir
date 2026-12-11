@@ -162,7 +162,7 @@ func (m *MoveSourceRelay) drainSubagentMutations(ctx context.Context, id string,
 		// reopen on the actor's next relay connection.
 		m.releaseManagedConnection()
 		if reopen := m.reopenSubagentMutationsWithRetry(ctx, id); reopen != nil {
-			return nil, &core.CleanupError{Message: fmt.Sprintf("could not reopen sub-agent requests after an ambiguous admission close: %s: %s", alternateErrorText(reopen), err), Wrapped: err, Primary: err, Cleanup: reopen}
+			return nil, fmt.Errorf("could not reopen sub-agent requests after an ambiguous admission close: %s: %w", alternateErrorText(reopen), err)
 		}
 		return nil, err
 	}
@@ -218,7 +218,7 @@ func (m *MoveSourceRelay) drainSubagentMutations(ctx context.Context, id string,
 	deliveryDrain.Close()
 	if drain != nil {
 		if reopen := m.reopenSubagentMutationsWithRetry(ctx, id); reopen != nil {
-			return nil, &core.CleanupError{Message: fmt.Sprintf("could not reopen sub-agent requests after Move stopped waiting: %s: %s", alternateErrorText(reopen), drain), Wrapped: drain, Primary: drain, Cleanup: reopen}
+			return nil, fmt.Errorf("could not reopen sub-agent requests after Move stopped waiting: %s: %w", alternateErrorText(reopen), drain)
 		}
 		return nil, drain
 	}
@@ -266,7 +266,7 @@ func (m *MoveSourceRelay) reopenSubagentMutationsWithRetry(ctx context.Context, 
 	}
 	slog.Warn("could not reopen sub-agent requests on the replacement relay connection",
 		"session_id", id, "error", retryError.Error())
-	return &core.CleanupError{Message: fmt.Sprintf("relay reconnect retry failed: %s: %s", alternateErrorText(retryError), firstError), Wrapped: firstError, Primary: firstError, Cleanup: retryError}
+	return fmt.Errorf("relay reconnect retry failed: %s: %w", alternateErrorText(retryError), firstError)
 }
 
 func (m *MoveSourceRelay) reacquireManagedConnection(ctx context.Context) error {

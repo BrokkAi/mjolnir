@@ -617,7 +617,7 @@ func runDockerAttachmentSmokeTest(ssh *core.SshTarget, container *core.TargetsCo
 	}
 	switch {
 	case result != nil && cleanup != nil:
-		return DockerAttachmentMode{}, &core.CleanupError{Message: fmt.Sprintf("Docker smoke cleanup also failed: %s: %s", cleanup.Error(), result), Wrapped: result, Primary: result, Cleanup: cleanup}
+		return DockerAttachmentMode{}, fmt.Errorf("Docker smoke cleanup also failed: %s: %w", cleanup.Error(), result)
 	case result != nil:
 		return DockerAttachmentMode{}, result
 	case cleanup != nil:

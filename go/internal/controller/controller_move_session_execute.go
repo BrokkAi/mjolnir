@@ -234,7 +234,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 			switch c.State.Sessions.Index(id).State {
 			case core.SessionStateStopped, core.SessionStateClosing, core.SessionStateParked:
 			default:
-				return false, &core.CleanupError{Message: alternateErrorText(failure), Primary: failure}
+				return false, errors.New(alternateErrorText(failure))
 			}
 		}
 	}
@@ -404,7 +404,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 				if err := executor.StopBorrowedWorkersBeforeQuiesce(ctx); err != nil {
 					if closedSubagentAdmission {
 						if reopenErr := sourceRelay.reopenSubagentMutations(ctx, id); reopenErr != nil {
-							return &core.CleanupError{Message: fmt.Sprintf("could not reopen sub-agent requests after stopping children failed: %s", reopenErr), Wrapped: reopenErr, Primary: err, Cleanup: reopenErr}
+							return fmt.Errorf("could not reopen sub-agent requests after stopping children failed: %w", reopenErr)
 						}
 					}
 					return err
@@ -1163,13 +1163,6 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 				"operation_id", operation.OperationID,
 				"error", cleanupResult)
 			preparedCleaned = false
-			cause := cleanupResult
-			if operation.PreparedDestination != nil {
-				if _, pending := operation.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); pending {
-					cause = core.RetryScheduled(cause)
-				}
-			}
-			restoreErr = &core.CleanupError{Message: restoreErr.Error(), Wrapped: restoreErr, Primary: restoreErr, Cleanup: cause}
 		}
 		if operation.RecoverySession != nil {
 			previous := *operation.RecoverySession
@@ -1182,7 +1175,6 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 						"session_id", id,
 						"operation_id", operation.OperationID,
 						"error", restartErr)
-					restoreErr = &core.CleanupError{Message: restoreErr.Error(), Wrapped: restoreErr, Primary: restoreErr, Cleanup: restartErr}
 				case restarted:
 					operation.RecoverySession = nil
 					operation.SourceSnapshot = nil

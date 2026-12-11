@@ -561,13 +561,13 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	}, acceptance, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 		// The acceptance sender ends with the work, accepted or not.
 		defer accepted.Close()
-		outcome, err := func() (controller.MoveResult, error) {
+		outcome, err := func() (core.MoveOutcome, error) {
 			source, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
 			if err != nil {
-				return controller.MoveResult{}, err
+				return core.MoveOutcome{}, err
 			}
 			if source == nil {
-				return controller.MoveResult{}, errors.New("Move session is missing")
+				return core.MoveOutcome{}, errors.New("Move session is missing")
 			}
 			lost := false
 			if quotaMove == nil &&
@@ -575,24 +575,24 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 				controller.RecordedPlacementIsRemote(source.Target) {
 				_, found, err := state.inspectDisconnectedTarget(ctx, source, &control)
 				if err != nil {
-					return controller.MoveResult{}, err
+					return core.MoveOutcome{}, err
 				}
 				lost = found
 			}
 			if lost {
 				preparation, err := state.PrepareMoveSession(ctx, request.Preparation.Selection)
 				if err != nil {
-					return controller.MoveResult{}, err
+					return core.MoveOutcome{}, err
 				}
 				hint, hinted := preparation.RecoveryHint()
 				if !hinted {
-					return controller.MoveResult{}, errors.New("source placement changed; prepare Move again")
+					return core.MoveOutcome{}, errors.New("source placement changed; prepare Move again")
 				}
-				return controller.MoveResult{}, errors.New(hint)
+				return core.MoveOutcome{}, errors.New(hint)
 			}
 			lease, held, err := state.reserveContainerCapacityForMove(ctx, &request)
 			if err != nil {
-				return controller.MoveResult{}, err
+				return core.MoveOutcome{}, err
 			}
 			if held {
 				defer lease.Drop()
@@ -602,7 +602,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 				panic("catalog installed before serving")
 			}
 			return state.runMoveControllerWork(ctx, sessionID, control,
-				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
+				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 					return loaded.MoveSessionManagedControlledWithAdmission(
 						ctx,
 						&sessionAdmission,
@@ -622,7 +622,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 		if outcome.Outcome == "interrupted" && !inPlace {
 			state.armSourceStopRecovery(sessionID, outcome.OperationID, true)
 		}
-		return daemonLifecycleResultMove{value: outcome.MoveOutcome, cause: outcome.Cause}, nil
+		return daemonLifecycleResultMove{value: outcome}, nil
 	})
 	if err != nil {
 		return startedLifecycle{}, err
@@ -754,13 +754,13 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 				holdsThroughDrain:   false,
 			}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 				outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
-					func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
+					func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 						notice, err := loaded.RecoverLegacyMoveOperation(ctx, sessionID, &legacyForTask, executor)
 						if err != nil {
-							return controller.MoveResult{}, err
+							return core.MoveOutcome{}, err
 						}
 						_ = store.DeleteMoveOperation(sessionID)
-						return controller.MoveResult{MoveOutcome: core.MoveOutcome{
+						return core.MoveOutcome{
 							OperationID:      legacyForTask.OperationID,
 							SessionID:        sessionID,
 							ProfileID:        legacyForTask.SourceProfileID,
@@ -769,7 +769,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 							Error:            nil,
 							PublicError:      nil,
 							Recovery:         &notice,
-						}}, nil
+						}, nil
 					})
 				if err != nil {
 					return nil, err
@@ -777,7 +777,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 				if outcome.Recovery != nil {
 					state.pushNotice(sessionID, *outcome.Recovery)
 				}
-				return daemonLifecycleResultMove{value: outcome.MoveOutcome, cause: outcome.Cause}, nil
+				return daemonLifecycleResultMove{value: outcome}, nil
 			})
 			if err != nil {
 				return moveRecoveryOwners{}, err
@@ -843,13 +843,13 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 			holdsThroughDrain:   false,
 		}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 			outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
-				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
+				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 					return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, operation, executor, manager)
 				})
 			if err != nil {
 				return nil, err
 			}
-			return daemonLifecycleResultMove{value: outcome.MoveOutcome, cause: outcome.Cause}, nil
+			return daemonLifecycleResultMove{value: outcome}, nil
 		})
 		if err != nil {
 			return moveRecoveryOwners{}, err
@@ -1047,20 +1047,20 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 	}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
 		id := sessionID
 		outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
-			func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
+			func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 				current, found, err := unsettledSourceStop(id, expected)
 				if err != nil {
-					return controller.MoveResult{}, err
+					return core.MoveOutcome{}, err
 				}
 				if !found {
-					return controller.MoveResult{MoveOutcome: runtimeStateUnchangedMoveOutcome(id, expected)}, nil
+					return runtimeStateUnchangedMoveOutcome(id, expected), nil
 				}
 				return loaded.RecoverMoveManagedControlled(ctx, &admission, current, executor, manager)
 			})
 		if err != nil {
 			return nil, err
 		}
-		return daemonLifecycleResultMove{value: outcome.MoveOutcome, cause: outcome.Cause}, nil
+		return daemonLifecycleResultMove{value: outcome}, nil
 	})
 	admissionGuard.armed = false
 	if err != nil {
@@ -1373,26 +1373,26 @@ func (r *RuntimeState) maybeRecoverFencedInPlaceMove(ctx context.Context, sessio
 		reloadSessionID := sessionID
 		reloadOperationID := recoveryOperationID
 		outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
-			func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
+			func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 				// The row can change between admission and
 				// execution (a person's cancel or another
 				// settlement). Never run stale work.
 				current, err := store.LoadMoveOperation(reloadSessionID)
 				if err != nil {
-					return controller.MoveResult{}, err
+					return core.MoveOutcome{}, err
 				}
 				if current == nil {
-					return controller.MoveResult{MoveOutcome: runtimeStateUnchangedMoveOutcome(reloadSessionID, reloadOperationID)}, nil
+					return runtimeStateUnchangedMoveOutcome(reloadSessionID, reloadOperationID), nil
 				}
 				if current.OperationID != reloadOperationID || !runtimeStateFencedInPlaceMoveNeedsRecovery(current) {
-					return controller.MoveResult{MoveOutcome: runtimeStateUnchangedMoveOutcome(reloadSessionID, reloadOperationID)}, nil
+					return runtimeStateUnchangedMoveOutcome(reloadSessionID, reloadOperationID), nil
 				}
 				return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, *current, executor, manager)
 			})
 		if err != nil {
 			return nil, err
 		}
-		return daemonLifecycleResultMove{value: outcome.MoveOutcome, cause: outcome.Cause}, nil
+		return daemonLifecycleResultMove{value: outcome}, nil
 	})
 	if err != nil {
 		// A person's dormant cancel must report that no recovery
@@ -1821,31 +1821,31 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 		result, err := r.startAutomaticLifecycle(ctx, id, lifecycleKindCleanup,
 			func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 				outcome, err := state.runMoveControllerWork(ctx, id, control,
-					func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
+					func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 						operation, err := store.LoadMoveOperation(id)
 						if err != nil {
-							return controller.MoveResult{}, err
+							return core.MoveOutcome{}, err
 						}
 						if operation == nil {
-							return controller.MoveResult{}, errors.New("Move cleanup intent missing")
+							return core.MoveOutcome{}, errors.New("Move cleanup intent missing")
 						}
 						if err := executor.BeginResumableWork(); err != nil {
-							return controller.MoveResult{}, err
+							return core.MoveOutcome{}, err
 						}
 						cleanupErr := loaded.CleanupPreparedMoveDestination(ctx, operation, executor)
 						operation.UpdatedAt = core.FormatChronoRFC3339(time.Now())
 						if cleanupErr == nil {
 							if err := controller.RecordFinishedMoveRecovery(&loaded.State, operation); err != nil {
-								return controller.MoveResult{}, err
+								return core.MoveOutcome{}, err
 							}
 						} else if err := store.SaveMoveOperation(operation); err != nil {
-							return controller.MoveResult{}, err
+							return core.MoveOutcome{}, err
 						}
 						if err := executor.EndResumableWork("Move control transition"); err != nil {
-							return controller.MoveResult{}, err
+							return core.MoveOutcome{}, err
 						}
 						if cleanupErr != nil {
-							return controller.MoveResult{}, core.RetryScheduled(cleanupErr)
+							return core.MoveOutcome{}, core.RetryScheduled(cleanupErr)
 						}
 						profileID := ""
 						if operation.Selection.ProfileID != nil {
@@ -1855,7 +1855,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 						if operation.Selection.TargetTemplateID != nil {
 							targetID = *operation.Selection.TargetTemplateID
 						}
-						return controller.MoveResult{MoveOutcome: core.MoveOutcome{
+						return core.MoveOutcome{
 							OperationID:      operation.OperationID,
 							SessionID:        id,
 							ProfileID:        profileID,
@@ -1864,12 +1864,12 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 							Error:            nil,
 							PublicError:      nil,
 							Recovery:         nil,
-						}}, nil
+						}, nil
 					})
 				if err != nil {
 					return nil, err
 				}
-				return daemonLifecycleResultMove{value: outcome.MoveOutcome, cause: outcome.Cause}, nil
+				return daemonLifecycleResultMove{value: outcome}, nil
 			})
 		if err != nil {
 			slog.Warn("EC2 Move destination cleanup could not start", "session_id", id, "error", errorChainText(err))
@@ -1905,12 +1905,12 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 //
 // Go: the executor and the manager are passed by pointer, because the
 // controller takes them as interfaces and pointers to shared state.
-func (r *RuntimeState) runMoveControllerWork(ctx context.Context, sessionID string, control LifecycleControl, work func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (controller.MoveResult, error)) (controller.MoveResult, error) {
-	return spawnBlockingJoin(ctx, "Move controller task failed", func() (controller.MoveResult, error) {
+func (r *RuntimeState) runMoveControllerWork(ctx context.Context, sessionID string, control LifecycleControl, work func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error)) (core.MoveOutcome, error) {
+	return spawnBlockingJoin(ctx, "Move controller task failed", func() (core.MoveOutcome, error) {
 		loading := time.Now()
 		loaded, err := r.controllerLoader()
 		if err != nil {
-			return controller.MoveResult{}, err
+			return core.MoveOutcome{}, err
 		}
 		slog.Info("move phase finished",
 			"session_id", sessionID,

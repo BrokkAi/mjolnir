@@ -118,20 +118,22 @@ func (l *LifecycleControl) RequestCancelForFailure(cause string) bool {
 }
 
 func (l *LifecycleControl) cancelledForFailure() bool {
-	_, forFailure := l.cancelState()
+	_, forFailure, _ := l.cancelState()
 	return forFailure
 }
 
 // cancelState answers from one read whether a cancel was accepted and
 // whether a failure asked for it, so a reader never combines two states.
-func (l *LifecycleControl) cancelState() (accepted bool, forFailure bool) {
+func (l *LifecycleControl) cancelState() (accepted bool, forFailure bool, shutdown bool) {
 	switch uint8(l.state.Load()) {
-	case lifecycleCancelled, lifecycleCancelledForShutdown:
-		return true, false
+	case lifecycleCancelled:
+		return true, false, false
+	case lifecycleCancelledForShutdown:
+		return true, false, true
 	case lifecycleCancelledForFailure:
-		return true, true
+		return true, true, false
 	default:
-		return false, false
+		return false, false, false
 	}
 }
 
@@ -188,7 +190,7 @@ func (l *LifecycleControl) isCommitted() bool {
 }
 
 func (l *LifecycleControl) cancelAccepted() bool {
-	accepted, _ := l.cancelState()
+	accepted, _, _ := l.cancelState()
 	return accepted
 }
 
@@ -920,7 +922,6 @@ type daemonLifecycleResultDeferredCleanup struct{}
 
 type daemonLifecycleResultMove struct {
 	value core.MoveOutcome
-	cause error
 }
 
 type daemonLifecycleResultPark struct {
@@ -940,7 +941,7 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 // failure rebuilt from a string alone would arrive as an internal fault.
 type lifecycleFailure struct {
 	cancellationOnly bool
-	retryOnly        bool
+	retryScheduled   bool
 	detail           string
 	refusal          *core.Refusal
 	reason           *sessiontypes.LifecycleFailureReason
@@ -964,31 +965,15 @@ type startedLifecycle struct {
 }
 
 // A joined error is cancellation-only only if every constituent is cancellation.
-func lifecycleCancellationOnly(err error) bool { return lifecycleExpectedOnly(err, true) }
-
-// lifecycleExpectedOnly treats a durable retry as a terminal leaf; its
-// underlying failure remains available to callers through Unwrap.
-func lifecycleExpectedOnly(err error, cancellation bool) bool {
+func lifecycleCancellationOnly(err error) bool {
 	if err == nil {
 		return false
-	}
-	if composed, ok := err.(interface{ ClassificationCauses() []error }); ok {
-		anyCause := false
-		for _, cause := range composed.ClassificationCauses() {
-			if cause != nil {
-				anyCause = true
-				if !lifecycleExpectedOnly(cause, cancellation) {
-					return false
-				}
-			}
-		}
-		return anyCause
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		children := joined.Unwrap()
 		if len(children) != 0 {
 			for _, child := range children {
-				if !lifecycleExpectedOnly(child, cancellation) {
+				if !lifecycleCancellationOnly(child) {
 					return false
 				}
 			}
@@ -997,13 +982,10 @@ func lifecycleExpectedOnly(err error, cancellation bool) bool {
 	}
 	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
 		if child := wrapped.Unwrap(); child != nil {
-			if errors.Is(err, core.ErrRetryScheduled) && !errors.Is(child, core.ErrRetryScheduled) {
-				return true
-			}
-			return lifecycleExpectedOnly(child, cancellation)
+			return lifecycleCancellationOnly(child)
 		}
 	}
-	return errors.Is(err, core.ErrRetryScheduled) || (cancellation && (errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)))
+	return errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)
 }
 
 // Rust: `LifecycleFailure::of`.
@@ -1025,7 +1007,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		refusal := core.RefusalPrecondition(*message)
 		relayRefusal = &refusal
 	}
-	failure := lifecycleFailure{detail: strings.Join(core.ErrorChain(errorArg), ": "), cancellationOnly: lifecycleCancellationOnly(errorArg), retryOnly: lifecycleExpectedOnly(errorArg, false)}
+	failure := lifecycleFailure{detail: strings.Join(core.ErrorChain(errorArg), ": "), cancellationOnly: lifecycleCancellationOnly(errorArg), retryScheduled: errors.Is(errorArg, core.ErrRetryScheduled)}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
 	} else {

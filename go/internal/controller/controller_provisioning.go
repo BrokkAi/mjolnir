@@ -343,7 +343,7 @@ func (c *Controller) RunCreate(ctx context.Context, sessionID string, executor c
 				failure = fmt.Errorf("attempt 1: %s; attempt 2: %s", *previousFailure, alternateErrorText(failure))
 			}
 			if cleanup := c.recordChildStartupFailure(ctx, sessionID, failure, false); cleanup != nil {
-				return struct{}{}, &core.CleanupError{Message: fmt.Sprintf("startup cleanup remains pending: %s: %s", alternateErrorText(cleanup), failure), Wrapped: failure, Primary: failure, Cleanup: cleanup}
+				return struct{}{}, fmt.Errorf("startup cleanup remains pending: %s: %w", alternateErrorText(cleanup), failure)
 			}
 			return struct{}{}, failure
 		case child:
@@ -595,10 +595,7 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 			c.State.Sessions.Insert(sessionID, previous)
 			return struct{}{}, fmt.Errorf("record startup cleanup outcome: %w", err)
 		}
-		if outcome != nil {
-			return struct{}{}, core.RetryScheduled(outcome)
-		}
-		return struct{}{}, nil
+		return struct{}{}, core.RetryScheduled(outcome)
 	})
 	return err
 }
@@ -649,9 +646,7 @@ func (c *Controller) rollbackFailedNewSessionWith(ctx context.Context, sessionID
 		return nil, fmt.Errorf("%s; its target was left in place because the failure could not be recorded: %w", recorded, err)
 	}
 	var cleanupError *string
-	var cleanupCause error
 	if err := c.retireFailedCreateEnvironment(ctx, sessionID, targetCleanupExecutor); err != nil {
-		cleanupCause = err
 		text := alternateErrorText(err)
 		cleanupError = &text
 		slog.Warn("new-session rollback cleanup reported failures", "session_id", sessionID, "error", text)
@@ -660,7 +655,7 @@ func (c *Controller) rollbackFailedNewSessionWith(ctx context.Context, sessionID
 	if err := c.persistSessionState(sessionID); err != nil {
 		return nil, err
 	}
-	return &core.CleanupError{Message: failure.Error(), Primary: errorArg, Cleanup: cleanupCause}, nil
+	return failure, nil
 }
 
 func (c *Controller) reserveProvisioningTarget(sessionID string, target core.TargetLocator) error {

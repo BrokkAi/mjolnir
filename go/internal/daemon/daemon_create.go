@@ -1132,7 +1132,7 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		if provision == nil {
 			return nil, publicationError
 		}
-		return nil, &core.CleanupError{Message: "discard unpublished session: " + errorChainText(provision) + ": " + publicationError.Error(), Wrapped: publicationError, Primary: publicationError, Cleanup: provision}
+		return nil, &errorContext{message: "discard unpublished session: " + errorChainText(provision), cause: publicationError}
 	}
 	if provision != nil {
 		return nil, provision

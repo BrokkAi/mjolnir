@@ -532,7 +532,7 @@ func TestLegacyCancelledSourceStopSettlesDeadAndLiveWorkers(t *testing.T) { //no
 			}
 			lease.Release()
 		}
-		outcome, err := teTimeout(t, 20*time.Second, "legacy cancelled source stop", func(ctx context.Context) (MoveResult, error) {
+		outcome, err := teTimeout(t, 20*time.Second, "legacy cancelled source stop", func(ctx context.Context) (core.MoveOutcome, error) {
 			return controller.RecoverMoveManagedControlled(ctx, &admission, operation, core.ProcessExecutor{}, &channels.Control)
 		})
 		requireNoError(t, err)

@@ -489,12 +489,12 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Context, admission *core.SessionAdmission, catalog *profilecatalog.ProfileCatalog, request core.MoveSessionRequest, quotaMove *struct {
 	V0 string
 	V1 core.QuotaMoveContinuation
-}, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, onAccepted func()) (MoveResult, error) {
+}, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, onAccepted func()) (core.MoveOutcome, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(request.Preparation.Selection.SessionID, request.Preparation.Selection.TargetTemplateID, "move"); err != nil {
-		return MoveResult{}, err
+		return core.MoveOutcome{}, err
 	}
-	return store.RunAdmitted(ctx, admission, request.Preparation.Selection.SessionID, func(ctx context.Context) (MoveResult, error) {
-		none := MoveResult{}
+	return store.RunAdmitted(ctx, admission, request.Preparation.Selection.SessionID, func(ctx context.Context) (core.MoveOutcome, error) {
+		none := core.MoveOutcome{}
 		prepared := &request.Preparation
 		id := prepared.Selection.SessionID
 		started := time.Now()
@@ -653,7 +653,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			record.ResourceAllocation = latest.ResourceAllocation
 			record.AdditionalMounts = latest.AdditionalMounts
 			onAccepted()
-			return MoveResult{MoveOutcome: outcome(prepared.OperationID, &prepared.Selection, "unchanged", nil, nil)}, nil
+			return outcome(prepared.OperationID, &prepared.Selection, "unchanged", nil, nil), nil
 		}
 		if checked.Active && !request.AcknowledgeInterruption {
 			return none, errors.New("active work will be interrupted; confirm Move again with interruption acknowledgement")

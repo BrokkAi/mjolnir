@@ -60,9 +60,9 @@ type moveSourceStopProbe struct {
 	checkpointOnly bool
 }
 
-func (c *Controller) RecoverMoveManagedControlled(ctx context.Context, admission *core.SessionAdmission, operation core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (MoveResult, error) {
+func (c *Controller) RecoverMoveManagedControlled(ctx context.Context, admission *core.SessionAdmission, operation core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 	id := operation.Selection.SessionID
-	return store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (MoveResult, error) {
+	return store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (core.MoveOutcome, error) {
 		err := c.recoverMoveManagedBody(ctx, admission, &operation, executor, manager)
 		return c.finishMoveResultWithSubagentRecovery(
 			ctx,
@@ -478,7 +478,6 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 					"operation_id", operation.OperationID,
 					"error", err.Error(),
 				)
-				rollbackErr = &core.CleanupError{Message: rollbackErr.Error(), Wrapped: rollbackErr, Primary: rollbackErr, Cleanup: err}
 			} else if restarted {
 				operation.RecoverySession = nil
 				operation.SourceSnapshot = nil
@@ -488,15 +487,6 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 				"session_id", id,
 				"operation_id", operation.OperationID,
 			)
-		}
-		if cleanupResult != nil {
-			cause := cleanupResult
-			if operation.PreparedDestination != nil {
-				if _, pending := operation.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); pending {
-					cause = core.RetryScheduled(cause)
-				}
-			}
-			rollbackErr = &core.CleanupError{Message: rollbackErr.Error(), Wrapped: rollbackErr, Primary: rollbackErr, Cleanup: cause}
 		}
 		return rollbackErr
 	case core.RecoveryContinuationRecoverCapture:

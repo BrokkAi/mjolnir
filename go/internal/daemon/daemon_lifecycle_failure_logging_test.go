@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -16,7 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -54,6 +53,9 @@ func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
 		{"person move", lifecycleKindMove, 1, context.Canceled, "DEBUG", "lifecycle operation cancelled"},
 		{"failure driven", lifecycleKindSuspend, 2, context.Canceled, "ERROR", "lifecycle operation failed"},
 		{"person before phone failure", lifecycleKindSuspend, 3, context.Canceled, "DEBUG", "lifecycle operation cancelled"},
+		{"mixed cancellation", lifecycleKindSuspend, 1, errors.Join(context.Canceled, errors.New("cleanup failed")), "INFO", "lifecycle operation cancelled"},
+		{"pending suspension", lifecycleKindSuspend, 1, sessiontypes.LifecycleFailureReasonSuspendPending, "WARN", "lifecycle operation cancelled with unresolved state"},
+		{"committed move shutdown", lifecycleKindMove, 4, context.Canceled, "INFO", "lifecycle operation stopped by daemon exit"},
 		{"plain failure", lifecycleKindSuspend, 0, errors.New("target refused connection"), "ERROR", "lifecycle operation failed"},
 	}
 	for _, tc := range tests {
@@ -98,6 +100,11 @@ func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
 				if phone.requestCancelForFailure("phone action publication failed") {
 					t.Fatal("late phone failure won")
 				}
+			case 4:
+				if !control.GrantCommit() {
+					t.Fatal("commit refused")
+				}
+				control.interrupt()
 			}
 			close(release)
 			_, err = runtimeStateWaitLifecycleResult(t.Context(), result)
@@ -266,7 +273,8 @@ func TestFailedMoveValueLogsErrorAndReachesCaller(t *testing.T) {
 	}
 	state := testRuntimeState(t)
 	message := "move destination failed"
-	want := core.MoveOutcome{SessionID: session.ID, Outcome: "failed", PublicError: &message}
+	raw := "private worker diagnostic"
+	want := core.MoveOutcome{SessionID: session.ID, Outcome: "failed", Error: &raw, PublicError: &message}
 	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 		return daemonLifecycleResultMove{value: want}, nil
 	})
@@ -283,6 +291,9 @@ func TestFailedMoveValueLogsErrorAndReachesCaller(t *testing.T) {
 	}
 	found := false
 	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "level=ERROR") && strings.Contains(line, raw) {
+			t.Fatalf("raw worker diagnostic in log: %s", line)
+		}
 		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "msg=\"lifecycle operation failed\"") && strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, message) {
 			found = true
 		}
@@ -333,127 +344,33 @@ func TestCancelledLifecycleReportsReloadFailureSeparately(t *testing.T) {
 	}
 }
 
-// Hard-won: #1989: an unpublished create's rollback failure was hidden by cancellation.
-func TestUnpublishedCreateCancellationReportsRollbackPersistenceFailure(t *testing.T) {
-	const marker = "MJ_TEST_CREATE_CANCEL_ROLLBACK_FAILURE"
-	if _, child := os.LookupEnv(marker); !child {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()))
+func TestSuccessfulLifecycleReportsReloadFailure(t *testing.T) {
+	if !startupPromptTestStore(t) {
 		return
 	}
-	writer := store.InstallIsolatedTestWriter()
 	previous := slog.Default()
 	logs := &lifecycleLogBuffer{}
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	config := core.DefaultConfig()
-	config.Targets["local"] = core.TargetTemplateLocalBare{}
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
-	config.Bundles["project"] = store.LocalBundle(t.TempDir())
-	if err := config.Save(); err != nil {
-		t.Fatal(err)
-	}
-	workspace, err := store.CreateWorkspace("Rollback failure")
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := runtimeTestSession("rollback-failure", workspace.ID, core.SessionStateProvisioning)
-	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
-		t.Fatal(err)
-	}
-	state := testRuntimeStateLoadingTheStore(t)
-	control := NewLifecycleControl()
-	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
-	defer publisher.Drop()
-	if err := state.startCreateLifecycle(t.Context(), session.ID, control, createInputs{publication: publication}, nil); err != nil {
-		t.Fatal(err)
-	}
-	pollDaemonTest(t, 10*time.Second, "create admission", func() bool { return len(state.sessionGate().ForegroundReservationLabels(session.ID)) > 0 })
-	result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch { return owner.lifecycle[session.ID].result.Clone() })
-	defer result.Close()
-	if err := writer.Shutdown(); err != nil {
-		t.Fatal(err)
-	}
-	if !control.RequestCancel("person") {
-		t.Fatal("cancel refused")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	_, err = runtimeStateWaitLifecycleResult(ctx, result)
-	if err == nil || !strings.Contains(err.Error(), "failure could not be recorded") {
-		t.Fatalf("caller error = %v", err)
-	}
-	found := false
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, "level=ERROR msg=\"lifecycle operation failed\"") && strings.Contains(line, "failure could not be recorded") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("missing rollback failure log:\n%s", logs.String())
-	}
-}
-
-// Hard-won: #1989: a restart intent release failure after cancellation was only a warning.
-func TestCancelledRestartIntentReleaseFailureLogsError(t *testing.T) {
-	const marker = "MJ_TEST_CANCELLED_RESTART_RELEASE_FAILURE"
-	if _, child := os.LookupEnv(marker); !child {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()))
-		return
-	}
-	writer := store.InstallIsolatedTestWriter()
-	previous := slog.Default()
-	logs := &lifecycleLogBuffer{}
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	session := runtimeTestSession("restart-release", core.DefaultWorkspaceID, core.SessionStateRunning)
+	session := runtimeTestSession("reload-after-success", core.DefaultWorkspaceID, core.SessionStateRunning)
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
-	control := NewLifecycleControl()
-	intent, err := store.BeginSessionRestart(session.ID, "release-test", control.Cancelled, true)
-	if err != nil {
-		t.Fatal(err)
-	}
 	state := testRuntimeState(t)
-	started, release := make(chan struct{}), make(chan struct{})
-	result, err := state.startOrJoinLifecycleControlled(t.Context(), session.ID, lifecycleKindRestart, nil, nil, &control, func(_ context.Context, state *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-		if err := state.bindRestartIntent(id, intent.OperationID); err != nil {
-			return nil, err
-		}
-		close(started)
-		<-release
-		return nil, context.Canceled
+	state.controllerLoader = func() (controller.Controller, error) {
+		return controller.Controller{}, errors.New("fixture reload failure")
+	}
+	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		return daemonLifecycleResultDone{}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-started:
-	case <-time.After(30 * time.Second):
-		t.Fatal("restart did not start")
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil {
+		t.Fatal("reload failure not returned")
 	}
-	restart, _, _, found, err := state.requestLifecycleCancel(session.ID, nil, nil)
-	if err != nil || !found || !restart {
-		t.Fatalf("cancel: restart=%v found=%v err=%v", restart, found, err)
-	}
-	if err := writer.Shutdown(); err != nil {
-		t.Fatal(err)
-	}
-	close(release)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	_, err = runtimeStateWaitLifecycleResult(ctx, result)
-	if err == nil || !strings.Contains(err.Error(), "database writer") {
-		t.Fatalf("caller error = %v", err)
-	}
-	foundError := false
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, "level=ERROR msg=\"lifecycle operation failed\"") && strings.Contains(line, "database writer") {
-			foundError = true
-		}
-	}
-	if !foundError {
-		t.Fatalf("missing intent-release error log:\n%s", logs.String())
+	if !strings.Contains(logs.String(), "level=ERROR msg=\"could not reload the controller after a lifecycle operation\"") {
+		t.Fatalf("missing reload failure: %s", logs.String())
 	}
 }
 
@@ -531,124 +448,6 @@ func TestPhonePublicationFailureLogsCauseInBothOrderings(t *testing.T) {
 	}
 }
 
-// Hard-won: #1989: cancelled cross-target Moves hid destination cleanup failures.
-func TestCancelledCrossTargetMoveLogsCleanupFailure(t *testing.T) {
-	skipLocalBareOnWindows(t)
-	if !startupPromptTestStore(t) {
-		return
-	}
-	previous := slog.Default()
-	logs := &lifecycleLogBuffer{}
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	for _, tc := range []struct {
-		name                           string
-		cleanupFailure, retry, failure bool
-	}{
-		{"clean", false, false, false}, {"cleanup-failure", true, false, false}, {"cleanup-retry", true, true, false}, {"failed-retry", true, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			name, cleanupFailure := tc.name, tc.cleanupFailure
-			id := "move-" + name
-			session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateStopped)
-			if err := store.SaveSession(&session); err != nil {
-				t.Fatal(err)
-			}
-			operation := controller.SourceRecoveryOperation(&session)
-			operation.OperationID = id
-			operation.Phase = core.MovePhaseRestoring
-			if cleanupFailure {
-				runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS})
-				instance := "i-0123456789abcdef0"
-				var destinationState core.PreparedDestinationState = core.PreparedDestinationStateCreated{InstanceID: instance}
-				if tc.retry {
-					destinationState = core.PreparedDestinationStateCleanupPending{InstanceID: &instance}
-				}
-				operation.PreparedDestination = &core.PreparedMoveDestination{Runtime: runtime, State: destinationState}
-			}
-			if err := store.SaveMoveOperation(&operation); err != nil {
-				t.Fatal(err)
-			}
-			state := testRuntimeStateLoadingTheStore(t)
-			control := NewLifecycleControl()
-			ready, release := make(chan struct{}), make(chan struct{})
-			result, err := state.startOrJoinLifecycleControlled(t.Context(), id, lifecycleKindMove, nil, nil, &control,
-				func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-					close(ready)
-					<-release
-					finished, err := state.runMoveControllerWork(ctx, id, control, func(ctx context.Context, loaded controller.Controller, _ *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (controller.MoveResult, error) {
-						executor := controller.NewRecordingProcessExecutor(controller.WorkerCheckpoint{})
-						executor.Cancelled.Store(!tc.failure)
-						if cleanupFailure {
-							purpose := "terminate exact EC2 session instance"
-							executor.FailPurpose = &purpose
-						}
-						primary := error(core.ErrOperationCancelled)
-						if tc.failure {
-							primary = errors.New("fixture Move failure")
-						}
-						return controller.FinishMoveResultInTest(ctx, &loaded, &operation, async.Result[struct{}]{Err: primary}, executor)
-					})
-					if err != nil {
-						return nil, err
-					}
-					wrappedJSON, err := json.Marshal(finished)
-					if err != nil {
-						return nil, err
-					}
-					outcomeJSON, err := json.Marshal(finished.MoveOutcome)
-					if err != nil {
-						return nil, err
-					}
-					if !bytes.Equal(wrappedJSON, outcomeJSON) {
-						return nil, errors.New("Move diagnostic changed outcome JSON")
-					}
-					return daemonLifecycleResultMove{value: finished.MoveOutcome, cause: finished.Cause}, nil
-				})
-			if err != nil {
-				t.Fatal(err)
-			}
-			<-ready
-			if !tc.failure {
-				if err := state.CancelLifecycleWithIntent(t.Context(), id); err != nil {
-					t.Fatal(err)
-				}
-			}
-			close(release)
-			value, err := runtimeStateWaitLifecycleResult(t.Context(), result)
-			if err != nil {
-				t.Fatal(err)
-			}
-			moved, ok := value.(daemonLifecycleResultMove)
-			wantOutcome := "cancelled"
-			if tc.failure {
-				wantOutcome = "failed"
-			}
-			if !ok || moved.value.Outcome != wantOutcome {
-				t.Fatalf("outcome = %#v, want %s", value, wantOutcome)
-			}
-			want := "level=DEBUG msg=\"lifecycle operation cancelled\""
-			if tc.failure || (cleanupFailure && !tc.retry) {
-				want = "level=ERROR msg=\"lifecycle operation failed\""
-			}
-			found := false
-			for _, line := range strings.Split(logs.String(), "\n") {
-				if strings.Contains(line, "session_id="+id) && strings.Contains(line, want) {
-					if !cleanupFailure || strings.Contains(line, "terminate exact EC2 session instance failed in this test") {
-						found = true
-					}
-				}
-				if (!cleanupFailure || (tc.retry && !tc.failure)) && strings.Contains(line, "session_id="+id) && (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) {
-					t.Errorf("unexpected warning or error: %s", line)
-				}
-			}
-			if !found {
-				t.Fatalf("missing Move terminal log:\n%s", logs.String())
-			}
-		})
-	}
-}
-
 // Hard-won: #1989: a scheduled Move destination cleanup retry logged every failed attempt at ERROR.
 func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 	skipLocalBareOnWindows(t)
@@ -700,5 +499,69 @@ func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 	}
 	if _, ok := saved.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); !ok {
 		t.Fatalf("destination retry state = %#v", saved.PreparedDestination.State)
+	}
+}
+
+// Hard-won: #1989: a cancelled restart can still report its release failure.
+func TestCancelledRestartIntentReleaseFailureLogsInfo(t *testing.T) {
+	const marker = "MJ_TEST_CANCELLED_RESTART_RELEASE_FAILURE"
+	if _, child := os.LookupEnv(marker); !child {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	session := runtimeTestSession("restart-release", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	control := NewLifecycleControl()
+	intent, err := store.BeginSessionRestart(session.ID, "release-test", control.Cancelled, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	result, err := state.startOrJoinLifecycleControlled(t.Context(), session.ID, lifecycleKindRestart, nil, nil, &control, func(_ context.Context, state *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		if err := state.bindRestartIntent(id, intent.OperationID); err != nil {
+			return nil, err
+		}
+		close(started)
+		<-release
+		return nil, context.Canceled
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("restart did not start")
+	}
+	restart, _, _, found, err := state.requestLifecycleCancel(session.ID, nil, nil)
+	if err != nil || !found || !restart {
+		t.Fatalf("cancel: restart=%v found=%v err=%v", restart, found, err)
+	}
+	if err := writer.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, err = runtimeStateWaitLifecycleResult(ctx, result)
+	if err == nil || !strings.Contains(err.Error(), "database writer") {
+		t.Fatalf("caller error = %v", err)
+	}
+	foundError := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "session_id="+session.ID) && strings.Contains(line, "level=INFO msg=\"lifecycle operation cancelled\"") && strings.Contains(line, "database writer") {
+			foundError = true
+		}
+	}
+	if !foundError {
+		t.Fatalf("missing cancelled intent-release log:\n%s", logs.String())
 	}
 }

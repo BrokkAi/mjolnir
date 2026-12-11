@@ -264,7 +264,7 @@ func stagedRunCase(t *testing.T, mode string) {
 		requireNoError(t, err)
 		requireNoError(t, legacyChannels.Shutdown.Shutdown(ctx))
 		if outcome.Outcome != "completed" {
-			t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+			t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 		}
 		settings, err := os.ReadFile(filepath.Join(fixture.WorkerRoot, "profile", "settings.json"))
 		requireNoError(t, err)
@@ -322,7 +322,7 @@ func stagedRunCase(t *testing.T, mode string) {
 		requireNoError(t, err)
 		requireNoError(t, channels.Shutdown.Shutdown(ctx))
 		if outcome.Outcome != "failed" {
-			t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+			t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 		}
 		session = tcLoadSession(t)
 		if session.LastProfile != InPlaceDestinationProfile {
@@ -452,7 +452,7 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 	outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: executeError}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "interrupted" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	interrupted := tcLoadMove(t)
 	if _, fenced := interrupted.InPlaceState.ExpectedStoreIDOf(); !fenced {
@@ -467,7 +467,7 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "failed" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	session := tcLoadSession(t)
 	if session.LastProfile != InPlaceDestinationProfile {
@@ -585,7 +585,7 @@ func TestInPlaceMoveInterruptDuringReloadReturnsPromptlyAndRecoverySettles(t *te
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "completed" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	if session := tcLoadSession(t); session.LastProfile != InPlaceDestinationProfile {
 		t.Fatalf("last profile = %q, want %q", session.LastProfile, InPlaceDestinationProfile)
@@ -719,7 +719,7 @@ func TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHand
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "cancelled" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	if outcome.Error == nil || !strings.Contains(*outcome.Error, "destination retained") {
 		t.Fatalf("outcome error = %v", outcome.Error)
@@ -808,7 +808,7 @@ func TestLostHoldReplyKeepsTheFenceAndTheSameOperationFinishes(t *testing.T) {
 	outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: executeError}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "interrupted" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	// The lost reply is ambiguous, so sub-agent admission stays closed.
 	if stagedSubagentAdmissionOpen(t, relayRoot) {
@@ -832,7 +832,7 @@ func TestLostHoldReplyKeepsTheFenceAndTheSameOperationFinishes(t *testing.T) {
 	outcome, err = fixture.Controller.FinishMoveResult(&retried, async.Result[struct{}]{}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	if outcome.OperationID != firstID {
 		t.Fatalf("outcome operation id = %q, want %q", outcome.OperationID, firstID)
@@ -880,7 +880,7 @@ func TestInternalHoldErrorAfterCommitKeepsTheFenceUntilRetry(t *testing.T) {
 	outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: executeError}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "interrupted" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	if stagedSubagentAdmissionOpen(t, relayRoot) {
 		t.Fatal("a committed hold with a failed reply must not reopen sub-agent admission")
@@ -892,7 +892,7 @@ func TestInternalHoldErrorAfterCommitKeepsTheFenceUntilRetry(t *testing.T) {
 	outcome, err = fixture.Controller.FinishMoveResult(&retried, async.Result[struct{}]{}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	if outcome.OperationID != firstID {
 		t.Fatalf("outcome operation id = %q, want %q", outcome.OperationID, firstID)
@@ -982,7 +982,7 @@ func TestRetryingDispatchReleasedReleasesAndClearsTheQueueHold(t *testing.T) {
 	outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if operation.Phase != core.MovePhaseCompleted {
@@ -1034,7 +1034,7 @@ func TestDispatchReleasedWithARecreatedStoreCompletesWithoutARelease(t *testing.
 	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), stagedMoveExecutor(), &channels.Control)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	settled := tcLoadMove(t)
@@ -1080,7 +1080,7 @@ func TestCancelledFencedMoveSettlesOnARecreatedStore(t *testing.T) {
 	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), stagedMoveExecutor(), &channels.Control)
 	requireNoError(t, err)
 	if outcome.Outcome != "cancelled" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	settled := tcLoadMove(t)
@@ -1123,7 +1123,7 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), executor, &channels.Control)
 	requireNoError(t, err)
 	if outcome.Outcome != "failed" {
-		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome.MoveOutcome))
+		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
 	}
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	settled := tcLoadMove(t)

@@ -264,7 +264,7 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	}
 	foundCancellation := false
 	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, "session_id="+sessions[0]) && strings.Contains(line, "level=DEBUG msg=\"lifecycle operation cancelled\"") {
+		if strings.Contains(line, "session_id="+sessions[0]) && strings.Contains(line, "level=INFO msg=\"lifecycle operation cancelled\"") {
 			foundCancellation = true
 		}
 		if strings.Contains(line, "session_id="+sessions[0]) && (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) {
