@@ -141,10 +141,10 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		// of stopping at the daemon log.
 		source, err := ResolveLocalRepository(*repository.Local, executor)
 		if err != nil {
-			refusal := RefusalPrecondition(fmt.Sprintf(
+			refusal := RefusalPreconditionf(
 				"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
 				debugString(repository.ID),
-			))
+			)
 			return NetworkGitSource{}, fmt.Errorf("%w: %w", refusal, err)
 		}
 		return source, nil

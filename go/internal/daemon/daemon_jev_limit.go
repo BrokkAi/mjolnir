@@ -55,14 +55,14 @@ func publishNotices(ctx context.Context, state *RuntimeState, cancellation conte
 		previousSessions = sessions
 		if shared && !sharedReported {
 			sharedReported = true
-			state.pushPublicNotice(
+			state.pushPublicNoticef(
 				"",
 				"The shared Jev proxy rate limit was reached. Turn, question, handback, or GitHub relevance checks may fall back. Add your Fastino key in Settings → Jev to use your own quota.",
 			)
 		}
 		if fastino && !fastinoReported {
 			fastinoReported = true
-			state.pushPublicNotice(
+			state.pushPublicNoticef(
 				"",
 				"Fastino rate-limited Jev. Turn, question, handback, or GitHub relevance checks may fall back. Wait for the limit to reset or check your Fastino quota if you supplied a key.",
 			)

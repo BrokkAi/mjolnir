@@ -103,12 +103,20 @@ func (p *phoneProjectSources) resolved(controllerArg *controller.Controller) cor
 	return result
 }
 
+func (g *conversationProjectionGate) addPermits(n int) {
+	g.mu.Lock()
+	g.capacity += n
+	g.inUse += n
+	g.mu.Unlock()
+	for range n {
+		g.release()
+	}
+}
+
 // newConversationProjectionDispatcherWithPermits is projection.rs
 // `ConversationProjectionDispatcher::with_permits`.
 func newConversationProjectionDispatcherWithPermits(results async.MpscSender[conversationProjectionResult], shutdown context.Context, permits int) conversationProjectionDispatcher {
-	dispatcher := newConversationProjectionDispatcher(results, shutdown)
-	dispatcher.permits = async.NewSemaphore(permits)
-	return dispatcher
+	return newConversationProjectionDispatcherWithGate(results, shutdown, newConversationProjectionGate(permits))
 }
 
 // snapshot is publication.rs `ViewerPublication::snapshot`.

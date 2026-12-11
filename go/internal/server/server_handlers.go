@@ -808,18 +808,30 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	conversations := state.conversationRx.Borrow()
 	transcript := conversations.GetShared(sessionID)
+	projectedOnDemand := false
+	if transcript == nil && state.browser.ProjectConversation != nil {
+		transcript, err = state.browser.ProjectConversation(ctx, sessionID)
+		if err != nil {
+			slog.Error("could not project conversation", "error", err)
+			return nil, newApiError(http.StatusInternalServerError, "could not create conversation")
+		}
+		projectedOnDemand = transcript != nil
+	}
 	if transcript == nil {
 		return nil, apiErrorNotFoundf("conversation unavailable")
 	}
 	// Presentation grouping can remove or reorder rows without moving the
 	// relay cursor. A client carrying a key from the previous Rich topology
 	// must replace its append-only DOM when that topology changed.
+	// A one-shot on-demand projection has no prior projector state to advance
+	// UpdatedSeq for in-place updates, so force a full reset.
 	presentationMismatch := query.PresentationKey != nil && *query.PresentationKey != transcript.PresentationKey
 	var reset bool
 	if query.AfterSeq != nil {
-		reset = presentationMismatch || *query.AfterSeq < transcript.WindowStartSeq
+		missingHistory := query.PresentationKey == nil && transcript.ResetThroughSeq > 0 && *query.AfterSeq <= transcript.ResetThroughSeq
+		reset = projectedOnDemand || presentationMismatch || missingHistory || *query.AfterSeq < transcript.WindowStartSeq
 	} else {
-		reset = presentationMismatch || transcript.Reset
+		reset = projectedOnDemand || presentationMismatch || transcript.Reset
 	}
 	response := client.WebBrowserTranscript{
 		LatestSeq:       transcript.LatestSeq,
@@ -1383,7 +1395,14 @@ func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*
 			return false
 		}
 	}
+	var releaseConversations func()
+	if state.browser.WatchConversations != nil {
+		releaseConversations = state.browser.WatchConversations()
+	}
 	finish := func() {
+		if releaseConversations != nil {
+			releaseConversations()
+		}
 		stopOnShutdown()
 		cancel()
 		close(events)

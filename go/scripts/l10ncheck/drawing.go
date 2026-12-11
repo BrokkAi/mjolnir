@@ -183,8 +183,6 @@ const libraryScope = "/internal/cli"
 // unconverted is the packages of the drawing scope whose text is not all
 // translated yet, which a run reports only with -strict.
 var unconverted = map[string]bool{
-	modulePath + "/internal/cli":            true,
-	modulePath + "/internal/setup":          true,
 	modulePath + "/internal/server":         true,
 	modulePath + "/internal/daemon":         true,
 	modulePath + "/internal/controller":     true,
@@ -219,7 +217,7 @@ func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File
 	if inScope == nil || !inScope(filePath) {
 		return
 	}
-	// The command line and the doctor are converted a package at a time;
+	// Packages are converted a package at a time;
 	// until a package is done a run checks its text only when asked
 	// (-strict).
 	if unconverted[pkg.PkgPath] && !c.strict {

@@ -62,7 +62,7 @@ func reportWorkerUpgrade(state *RuntimeState, result *WorkerUpgradeResult) {
 			}
 			return sessionID
 		})
-		state.pushNotice(sessionID, fmt.Sprintf("Upgraded the worker for %s.", name))
+		state.pushNoticef(sessionID, "Upgraded the worker for %s.", name)
 	case controller.WorkerUpgradeOutcomeAlreadyCurrent:
 		slog.Debug("session worker already runs the current build", "session_id", sessionID, "build", outcome.Build)
 	case controller.WorkerUpgradeOutcomeDeferred:

@@ -151,11 +151,11 @@ func rawRecoveryCredentialState(session *core.SessionRecord, conversion *rawToWo
 // exact guidance.
 func ensureLegacyWorktreeCrossTargetBaseOnOrigin(previous *core.SessionRecord, worktree *core.ManagedWorktree, archivePath string, archiveManifest *core.ArchiveManifest, executor core.CommandExecutor, githubToken *string) error {
 	refusal := func() error {
-		return core.RefusalPrecondition(fmt.Sprintf(
+		return core.RefusalPreconditionf(
 			"this older session's starting commit exists only in %s on %s; resume it there, push, then move it",
 			worktree.SourceRepository,
 			previous.TargetTemplateID,
-		))
+		)
 	}
 	if len(archiveManifest.Repositories) != 1 {
 		return refusal()

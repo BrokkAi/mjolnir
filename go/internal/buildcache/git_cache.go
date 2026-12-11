@@ -253,9 +253,9 @@ func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.
 	for _, mount := range *mounts {
 		if pathStartsWith(mount.Destination, cacheContainerRoot) || pathStartsWith(cacheContainerRoot, mount.Destination) {
 			if requiredSources != "" {
-				return nil, core.RefusalPrecondition(fmt.Sprintf(
+				return nil, core.RefusalPreconditionf(
 					"Cannot mount the host-only Git sources %s. Move the attached directory that overlaps %s.",
-					requiredSources, cacheContainerRoot))
+					requiredSources, cacheContainerRoot)
 			}
 			executor.NotifyNotice("Clone cache disabled because an attached directory overlaps /run/hel/git-cache.")
 			return nil, nil
@@ -267,9 +267,9 @@ func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.
 	home, err := cacheHome(host, executor)
 	if err != nil {
 		if requiredSources != "" {
-			return nil, core.RefusalPrecondition(fmt.Sprintf(
+			return nil, core.RefusalPreconditionf(
 				"Cannot prepare host-only Git sources %s on the container host. Make sure Git and sh are available and the host has an absolute home directory.",
-				requiredSources)).Wrap(err)
+				requiredSources).Wrap(err)
 		}
 		executor.NotifyNotice(fmt.Sprintf("Clone cache unavailable on the container host: %s; using direct clones.", alternate(err)))
 		return nil, nil
@@ -316,9 +316,9 @@ func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.
 		case result.err == nil:
 			references[result.name] = result.reference
 		case result.required:
-			failures = append(failures, core.RefusalPrecondition(fmt.Sprintf(
+			failures = append(failures, core.RefusalPreconditionf(
 				"Cannot prepare %s on the container host. Verify that the host can fetch the source with Git and write its cache. For a pinned checkout, verify that the requested commits are available from the source.",
-				core.DisplayURL(result.source))).Wrap(result.err))
+				core.DisplayURL(result.source)).Wrap(result.err))
 		default:
 			executor.NotifyNotice(fmt.Sprintf("Clone cache preparation failed: %s; using a direct checkout for that repository.", alternate(result.err)))
 		}

@@ -385,7 +385,7 @@ func (g *Gate) publishLocked() {
 }
 
 func handoffUnderway() error {
-	return RefusalPrecondition("daemon upgrade handoff is underway").WithCode(HandoffRefusalCode)
+	return RefusalPreconditionf("daemon upgrade handoff is underway").WithCode(HandoffRefusalCode)
 }
 
 // EnterAfterDraining admits resumable work, which owns no admission while
@@ -576,7 +576,7 @@ func (g *Gate) EnterUnlessDrainingDescribed(label string, describer Describe) (*
 		return nil, handoffUnderway()
 	}
 	if g.state.draining() {
-		return nil, RefusalPrecondition("a daemon upgrade handoff is waiting").WithCode(HandoffRefusalCode)
+		return nil, RefusalPreconditionf("a daemon upgrade handoff is waiting").WithCode(HandoffRefusalCode)
 	}
 	return g.registerAs(label, nil, describer), nil
 }

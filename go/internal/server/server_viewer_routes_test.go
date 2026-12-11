@@ -6,6 +6,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -693,4 +694,47 @@ func hashedAssetPath(t *testing.T, extension string) string {
 	}
 	t.Fatalf("the build ships no hashed %s bundle", extension)
 	return ""
+}
+
+func TestOnDemandBrowserReads(t *testing.T) {
+	app := newPlainViewerApp(t)
+	var conversationCalled bool
+	app.server.options.browser.ProjectConversation = func(ctx context.Context, id string) (*client.WebBrowserTranscript, error) {
+		conversationCalled = id == "session-1"
+		return &client.WebBrowserTranscript{
+			LatestSeq:       42,
+			PresentationKey: "k",
+			WindowStartSeq:  1,
+			Entries:         []*client.BrowserTranscriptEntry{{UpdatedSeq: 10}},
+		}, nil
+	}
+	app.handler = serve(app.server.options)
+	cookie := loginCookie(t, app.handler)
+	response := request(app.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=42&presentation_key=k", cookieHeader(cookie), "")
+	body := jsonBody(t, response)
+	entries, _ := body["entries"].([]any)
+	if response.Code != http.StatusOK || !conversationCalled || body["latest_seq"] != float64(42) || body["reset"] != true || len(entries) != 1 {
+		t.Fatalf("conversation fallback: status %d called %v body %v", response.Code, conversationCalled, body)
+	}
+	cached := client.WebBrowserTranscript{
+		LatestSeq:       10,
+		PresentationKey: "g2:k",
+		WindowStartSeq:  1,
+		ResetThroughSeq: 8,
+		Entries:         []*client.BrowserTranscriptEntry{{UpdatedSeq: 5}, {UpdatedSeq: 10}},
+	}
+	resetApp := newViewerApp(t, map[string]client.WebBrowserTranscript{"session-1": cached}, nil, nil)
+	resetCookie := loginCookie(t, resetApp.handler)
+	noKeyReset := jsonBody(t, request(resetApp.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=8", cookieHeader(resetCookie), ""))
+	if noKeyReset["reset"] != true || len(noKeyReset["entries"].([]any)) != 2 {
+		t.Fatalf("omitted key at reset baseline: %v", noKeyReset)
+	}
+	noKeyDelta := jsonBody(t, request(resetApp.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=9", cookieHeader(resetCookie), ""))
+	if noKeyDelta["reset"] != false || len(noKeyDelta["entries"].([]any)) != 1 {
+		t.Fatalf("omitted key past reset baseline: %v", noKeyDelta)
+	}
+	sameKeyDelta := jsonBody(t, request(resetApp.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=8&presentation_key=g2:k", cookieHeader(resetCookie), ""))
+	if sameKeyDelta["reset"] != false || len(sameKeyDelta["entries"].([]any)) != 1 {
+		t.Fatalf("matching generation key delta: %v", sameKeyDelta)
+	}
 }

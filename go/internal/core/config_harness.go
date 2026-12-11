@@ -2973,7 +2973,7 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 // profileRefusal is a profile that cannot start, as the reason its client is
 // given.
 func profileRefusal(id string, err error) error {
-	return RefusalPrecondition(fmt.Sprintf("profile %s: %s", debugString(id), err.Error()))
+	return RefusalPreconditionf("profile %s: %s", debugString(id), err.Error())
 }
 
 // ModelService is the service a profile's harness sends model requests to,
