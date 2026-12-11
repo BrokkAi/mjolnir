@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Review fixes prepare the Windows seed helper before a child wake acquires its permit; refresh and candidate seeds use a read-only prepared runner (or local in-process operation). Windows profile clearing and candidate manifest staging use direct worker commands. Native refresh/candidate tests pass. Windows SSH Move and resume still require their owners to prepare and pass the runner before the permit when those refusals lift.
+
 - [ ] (2026-12-11) Prepared Windows MCP registration, Claude tool-boundary mailbox, Codex turn-end mailbox, monitor and project-memory gates after isolated live proofs. Review gate remains closed until Windows child cleanup lands and a clean review permits a push; Kimi history registration remains closed. Native endpoint and profile tests and cross-target staging tests pass.
 
 - [ ] (2026-12-11) The target-aware join now applies only to borrowed-child folders; all existing exported path helpers retain their prior behavior. Review pending.
@@ -114,7 +116,11 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Decision Log
 
-- Decision (tools implementer, 2026-12-11): keep Windows Git sandbox and gh approvals gated while opening verified tool, mailbox and memory integrations. Keep the independent Windows tool-cache gate, use the existing account-home choice for Claude instruction exclusion, and leave Kimi history staging closed pending its own proof.
+- Decision (parent, 2026-12-11): POSIX parked-child refresh already installs the seed under the session permit (`controller_subagent_park.go` RunAdmitted and `worker_launch.go` refresh); Windows inherits that small seed transfer and lock. Prepare the helper with `workerstaging.PrepareWindowsMemorySeedRunner` before RunAdmitted and use its read-only runner inside. `controller_move_session_execute.go` candidate staging and `controller_resume_restore.go` refresh must prepare and pass the same runner before their permits when their Windows refusals lift; they fail visibly without it today.
+
+- Decision (parent, 2026-12-11): Windows profile clearing uses one direct Go worker subcommand with protected native paths, shared with local Windows; candidate manifest staging uses the existing private-file writer. The supporting changes in `worker_binary_install.go`, `core/windows_profile_clear.go`, and workerbin dispatch were authorized for this review.
+
+- Decision (tools implementer, 2026-12-11): keep Windows Git sandbox and gh approvals gated while opening verified tool, mailbox and memory integrations. Keep the independent Windows tool-cache gate, use the existing account-home choice for Claude instruction exclusion, and leave Kimi history staging closed pending target-aware direct registration and live proof (#2049).
 
 - Decision (user, 2026-12-11): change only the sub-agent folder join, keeping JoinForSSH and all other exported path helper behavior on master.
 

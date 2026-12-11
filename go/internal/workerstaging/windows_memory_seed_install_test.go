@@ -2,6 +2,7 @@ package workerstaging
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -144,5 +145,65 @@ func TestWindowsMemorySeedFailedStageCleansWithoutPublishing(t *testing.T) {
 	}
 	if _, err := os.Stat(inputPath); !os.IsNotExist(err) {
 		t.Fatalf("temporary seed input remains: %v", err)
+	}
+}
+
+func TestPreparedWindowsMemorySeedNeverPublishesUnderPermit(t *testing.T) {
+	root := t.TempDir()
+	seed := filepath.Join(root, "seed")
+	if err := os.Mkdir(seed, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "topic"), bytes.Repeat([]byte("seed"), 20000), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	if err := InstallPreparedWindowsMemorySeed(&workerTestExecutor{}, locator, "session", seed, `profile\.hel-memory-seed`, nil); !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		t.Fatalf("missing preparation: %v", err)
+	}
+	for _, missing := range []bool{false, true} {
+		var calls []string
+		executor := &workerTestExecutor{}
+		executor.executeWithStdin = func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+			args := strings.Join(command.Args, " ")
+			if !strings.Contains(args, "windows-memory-seed") || !strings.Contains(args, "stage") {
+				t.Fatalf("unexpected command: %v", command.Args)
+			}
+			body, err := io.ReadAll(input)
+			if err != nil || len(body) <= 64*1024 {
+				t.Fatalf("seed input %d: %v", len(body), err)
+			}
+			calls = append(calls, "stage")
+			if missing {
+				return core.CommandOutput{Status: 1, Stderr: []byte("missing")}, nil
+			}
+			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}
+		executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+			args := strings.Join(command.Args, " ")
+			if strings.Contains(args, "windows-store") {
+				t.Fatal("prepared seed tried to publish a worker")
+			}
+			if strings.Contains(args, "publish") {
+				calls = append(calls, "publish")
+			} else if strings.Contains(args, "discard") {
+				calls = append(calls, "discard")
+			} else {
+				t.Fatalf("unexpected command: %v", command.Args)
+			}
+			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}
+		runner := &WindowsStoreRunner{executor: executor, locator: locator, executable: "prepared.exe", readOnly: true}
+		err := InstallPreparedWindowsMemorySeed(executor, locator, "session", seed, `profile\.hel-memory-seed`, runner)
+		if missing {
+			if err == nil || !strings.Contains(err.Error(), "unavailable") {
+				t.Fatalf("missing helper: %v", err)
+			}
+			if strings.Join(calls, ",") != "stage,discard" {
+				t.Fatalf("calls = %v", calls)
+			}
+		} else if err != nil || strings.Join(calls, ",") != "stage,publish" {
+			t.Fatalf("calls = %v, error = %v", calls, err)
+		}
 	}
 }

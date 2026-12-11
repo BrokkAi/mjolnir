@@ -280,8 +280,24 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	}
 	projectMemory := launch.ProjectMemory
 	targetOS := core.SshHostOsPosix
-	if _, windows := targets.WindowsTargetOf(backend); windows {
+	if windows, ok := targets.WindowsTargetOf(backend); ok {
 		targetOS = core.SshHostOsWindows
+		if projectMemory != nil && preparation.Kind != workerstaging.WorkerFilePreparationInstall && !windows.Local() && preparation.WindowsMemorySeedRunner == nil {
+			return fail(workerstaging.ErrWindowsWorkerNeedsPreparation)
+		}
+	}
+	installSeed := func(source string) error {
+		if projectMemory == nil {
+			return nil
+		}
+		destination := core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS)
+		if _, windows := targets.WindowsTargetOf(backend); windows {
+			if preparation.Kind == workerstaging.WorkerFilePreparationInstall {
+				return workerstaging.InstallWindowsMemorySeed(executor, backend, sessionID, source, seedStage, destination)
+			}
+			return workerstaging.InstallPreparedWindowsMemorySeed(executor, backend, sessionID, seedStage, destination, preparation.WindowsMemorySeedRunner)
+		}
+		return workerstaging.InstallMemorySeed(executor, backend, sessionID, seedStage, destination)
 	}
 	launchPath := filepath.Join(staging, "launch.json")
 	if err := launch.Write(launchPath); err != nil {
@@ -527,13 +543,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			return fail(err)
 		}
 		if preparation.WorkerProtocol >= core.RelayProjectMemorySeedProtocol && projectMemory != nil {
-			if err := workerstaging.InstallMemorySeed(
-				executor,
-				backend,
-				sessionID,
-				seedStage,
-				core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS),
-			); err != nil {
+			if err := installSeed(""); err != nil {
 				return fail(err)
 			}
 		}
@@ -590,13 +600,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			return fail(err)
 		}
 		if projectMemory != nil {
-			if err := workerstaging.InstallMemorySeed(
-				executor,
-				backend,
-				sessionID,
-				seedStage,
-				core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS),
-			); err != nil {
+			if err := installSeed(""); err != nil {
 				return fail(err)
 			}
 		}
@@ -631,18 +635,9 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	); err != nil {
 		return fail(err)
 	}
-	if projectMemory != nil {
-		destination := core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS)
-		var err error
-		if _, windows := targets.WindowsTargetOf(backend); windows {
-			source, _ := worker.HostBinary()
-			err = workerstaging.InstallWindowsMemorySeed(executor, backend, sessionID, source, seedStage, destination)
-		} else {
-			err = workerstaging.InstallMemorySeed(executor, backend, sessionID, seedStage, destination)
-		}
-		if err != nil {
-			return fail(err)
-		}
+	source, _ := worker.HostBinary()
+	if err := installSeed(source); err != nil {
+		return fail(err)
 	}
 	if session.BuildCache != nil {
 		if err := InstallBuildCacheShim(session, backend, &launch, executor); err != nil {

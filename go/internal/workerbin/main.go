@@ -483,6 +483,7 @@ func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
 func (workerCommandEnsureDirectory) isWorkerCommand()        {}
+func (workerCommandClearWindowsProfile) isWorkerCommand()    {}
 func (workerCommandWritePrivateFile) isWorkerCommand()       {}
 func (workerCommandWindowsStore) isWorkerCommand()           {}
 func (workerCommandLaunch) isWorkerCommand()                 {}
@@ -906,6 +907,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return worker.PrepareManagedHarness(ctx, launch)
+	case workerCommandClearWindowsProfile:
+		return core.ClearWindowsProfile(command.home, command.clear, command.protected)
 	case workerCommandEnsureDirectory:
 		return os.MkdirAll(command.path, 0700)
 	case workerCommandWritePrivateFile:

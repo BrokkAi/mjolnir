@@ -11,6 +11,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -884,6 +885,95 @@ func TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi(t *testing.T) {
 		}
 		if want := `.local\share\hel\profiles\` + id; launch.HarnessHome != want {
 			t.Fatalf("%v: harness home %q, want %q", kind, launch.HarnessHome, want)
+		}
+	}
+}
+
+func TestWindowsBorrowedChildCapturedLaunchUsesTargetDirectory(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_CAPTURED_CHILD"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	const parentID, childID = "11111111111111111111111111111111", "22222222222222222222222222222222"
+	ssh := core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}
+	template := core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = template
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	target := core.SshTargetFromSshConnection(&ssh)
+	workerID := childID
+	workspace := "workspace/" + parentID
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &target, Workspace: workspace, WorkerID: &workerID}
+	project := `C:\work\repo`
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
+	parent := store.CheckpointTestSession(parentID)
+	parent.LastProfile, parent.HarnessKind = "codex", core.HarnessKindCodex
+	parent.TargetTemplateID, parent.ProjectDirectory = "winbox", &project
+	parent.TargetRuntime = &runtime
+	parent.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: workspace}
+	parent.NoProjectMemory = true
+	workerLaunchMust(t, store.SaveSession(&parent))
+	child := store.CheckpointTestSession(childID)
+	child.LastProfile, child.HarnessKind = "codex", core.HarnessKindCodex
+	child.TargetTemplateID, child.ProjectDirectory = "winbox", nil
+	child.TargetRuntime = &runtime
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: workspace, WorkerID: &workerID}
+	child.NoProjectMemory = true
+	relation := core.SubagentRecord{ChildSessionID: childID, ParentSessionID: parentID, TaskName: "test", ProfileID: "codex", WorkingDirectory: `C:\work\repo`, RequestKey: "cwd-test", CreatedAt: child.CreatedAt, Kind: core.SubagentKindWorker, InitialPrompt: "test"}
+	workerLaunchMust(t, store.RegisterSubagentWithStartup(&child, &relation, nil, nil, nil, false))
+	state := workerLaunchValue[core.StateState](t)(store.LoadState())
+	launch, _, _, err := sessionLaunchConfigWithSource(&config, &state, childID, backend, workerstaging.LaunchHistoryStored{}, nil, nil)
+	workerLaunchMust(t, err)
+	if launch.Cwd != `C:\work\repo` {
+		t.Fatalf("captured child cwd = %q", launch.Cwd)
+	}
+}
+
+func TestWindowsRefreshAndCandidateRequirePreparedSeedHelper(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_UNPREPARED_SEED"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	const id = "66666666666666666666666666666666"
+	ssh := core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}
+	template := core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = template
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	target := core.SshTargetFromSshConnection(&ssh)
+	workspace := "workspace/" + id
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &target, Workspace: workspace}
+	root := workerLaunchValue[string](t)(core.WorkerRoot(backend, id))
+	project := `C:\work\repo`
+	session := store.CheckpointTestSession(id)
+	session.LastProfile, session.HarnessKind = "codex", core.HarnessKindCodex
+	session.TargetTemplateID, session.ProjectDirectory = "winbox", &project
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
+	session.TargetRuntime = &runtime
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: workspace}
+	session.NoProjectMemory = false
+	workerLaunchMust(t, store.SaveSession(&session))
+	state := workerLaunchValue[core.StateState](t)(store.LoadState())
+	for _, preparation := range []workerstaging.WorkerFilePreparation{
+		{Kind: workerstaging.WorkerFilePreparationRefreshProfileOnly},
+		{Kind: workerstaging.WorkerFilePreparationStageCandidate, OperationID: "move", ExpectedStoreID: "store", CandidateID: "candidate", WorkerProtocol: core.RelayProtocolVersion},
+	} {
+		host := &windowsLaunchHost{}
+		store.WorkerTestScope(context.Background(), id, func(ctx context.Context) struct{} {
+			_, _, err := StageWorkerFilesFor(ctx, &config, &state, id, backend, root, host, preparation, workerstaging.LaunchHistoryStored{}, nil)
+			if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+				t.Fatalf("preparation %v: %v", preparation.Kind, err)
+			}
+			return struct{}{}
+		})
+		if host.archive != nil || host.launch != nil {
+			t.Fatal("unprepared refresh transferred profile files")
 		}
 	}
 }

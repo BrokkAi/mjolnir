@@ -39,6 +39,8 @@ type WorkerFilePreparation struct {
 	ExpectedStoreID string
 	CandidateID     string
 	WorkerProtocol  uint32
+	// WindowsMemorySeedRunner is prepared before the session permit for refresh or candidate staging.
+	WindowsMemorySeedRunner *WindowsStoreRunner
 }
 
 const (
