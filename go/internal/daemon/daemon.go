@@ -107,12 +107,43 @@ const lifecycleCommitted uint8 = 2
 // Cancelled because the daemon is stopping, not by a person or a close.
 const lifecycleCancelledForShutdown uint8 = 3
 
+// A failure stopped the operation to roll it back; it remains a failure.
+const lifecycleCancelledForFailure uint8 = 4
+
 func (l *LifecycleControl) RequestCancel(cause string) bool {
 	return l.cancelAs(lifecycleCancelled, cause)
 }
 
 func (l *LifecycleControl) cancelForShutdown() bool {
 	return l.cancelAs(lifecycleCancelledForShutdown, "server shutdown")
+}
+
+// cancelForFailure stops work after an internal failure. A real failure
+// supersedes an earlier external cancellation, but never a committed result.
+func (l *LifecycleControl) cancelForFailure(cause string) bool {
+	causeSlot := l.cancelCauseField.Lock()
+	defer l.cancelCauseField.Unlock()
+	for {
+		state := l.state.Load()
+		if state == uint32(lifecycleCommitted) {
+			return false
+		}
+		if l.state.CompareAndSwap(state, uint32(lifecycleCancelledForFailure)) {
+			break
+		}
+	}
+	recorded := cause
+	*causeSlot = &recorded
+	l.Cancelled.Store(true)
+	return true
+}
+
+// cancellationDisposition classifies the outcome from one state snapshot.
+func (l *LifecycleControl) cancellationDisposition() (external, failure bool) {
+	state := l.state.Load()
+	failure = state == uint32(lifecycleCancelledForFailure)
+	external = !failure && (state == uint32(lifecycleCancelled) || state == uint32(lifecycleCancelledForShutdown) || l.StoppedForShutdown())
+	return external, failure
 }
 
 // The state is written before the flag the executor reads, so an
@@ -165,7 +196,7 @@ func (l *LifecycleControl) isCommitted() bool {
 
 func (l *LifecycleControl) cancelAccepted() bool {
 	state := l.state.Load()
-	return state == uint32(lifecycleCancelled) || state == uint32(lifecycleCancelledForShutdown)
+	return state == uint32(lifecycleCancelled) || state == uint32(lifecycleCancelledForShutdown) || state == uint32(lifecycleCancelledForFailure)
 }
 
 func (l *LifecycleControl) cancelCause() (string, bool) {
@@ -796,6 +827,14 @@ func (a *activeLifecycle) isVisible() bool {
 
 func (a *activeLifecycle) requestCancel(sessionID string, cause string) bool {
 	accepted := a.cancelWith(func(control *LifecycleControl) bool { return control.RequestCancel(cause) })
+	if accepted {
+		slog.Info("lifecycle cancellation accepted", "session_id", sessionID, "kind", a.kind.label(), "reference", a.operationID, "cause", cause)
+	}
+	return accepted
+}
+
+func (a *activeLifecycle) requestFailureCancel(sessionID string, cause string) bool {
+	accepted := a.cancelWith(func(control *LifecycleControl) bool { return control.cancelForFailure(cause) })
 	if accepted {
 		slog.Info("lifecycle cancellation accepted", "session_id", sessionID, "kind", a.kind.label(), "reference", a.operationID, "cause", cause)
 	}

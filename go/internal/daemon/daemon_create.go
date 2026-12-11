@@ -1088,12 +1088,13 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	}
 	publicationTiming := workerlaunch.NewLaunchPhaseTimer(sessionID, "await publication")
 	var publicationError error
+	var publicationFailed bool
 	if inputs.publication != nil {
-		publicationError = awaitCreatePublication(ctx, inputs.publication, &control)
+		publicationError, publicationFailed = awaitCreatePublication(ctx, inputs.publication, &control)
 	}
 	publicationTiming.End()
-	if publicationError != nil {
-		control.RequestCancel("session publication failed")
+	if publicationFailed {
+		control.cancelForFailure("session publication failed")
 	}
 	executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 	// The commit and the write that marks the session running
@@ -1146,20 +1147,30 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 // awaitCreatePublication waits until the phone was told the session exists,
 // and answers why it was not, if it was not. A create cancelled meanwhile
 // stops waiting.
-func awaitCreatePublication(ctx context.Context, receiver publication, control *LifecycleControl) error {
+func awaitCreatePublication(ctx context.Context, receiver publication, control *LifecycleControl) (error, bool) {
 	cancelled, stopWatching := watchCancelled(ctx, control)
 	defer stopWatching()
+	receive := func() (error, bool) {
+		published, _, err := receiver.TryRecv()
+		if err != nil {
+			return fmt.Errorf("session publication owner stopped: %w", err), true
+		}
+		return published.Err, published.Err != nil
+	}
 	select {
 	case <-receiver.Ready():
-		published, err := receiver.Recv(ctx)
-		if err != nil {
-			return fmt.Errorf("session publication owner stopped: %w", err)
-		}
-		return published.Err
+		return receive()
 	case <-cancelled:
-		return errors.New("session creation cancelled before publication")
+		// A publication failure sends its reason before stopping work. Keep
+		// that reason when both the reply and cancellation are ready.
+		select {
+		case <-receiver.Ready():
+			return receive()
+		default:
+			return errors.New("session creation cancelled before publication"), false
+		}
 	case <-ctx.Done():
-		return ctx.Err()
+		return ctx.Err(), false
 	}
 }
 

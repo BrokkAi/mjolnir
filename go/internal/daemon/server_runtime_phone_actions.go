@@ -274,6 +274,13 @@ func (p *phoneActionControl) stopForServerShutdown() {
 	p.requestCancel("server shutdown")
 }
 
+func (p *phoneActionControl) requestFailureCancel(cause string) bool {
+	if p.lifecycle != nil {
+		return p.lifecycle.cancelForFailure(cause)
+	}
+	return p.cancelled.CompareAndSwap(false, true)
+}
+
 func (p *phoneActionControl) requestCancel(cause string) bool {
 	var accepted bool
 	if p.lifecycle != nil {

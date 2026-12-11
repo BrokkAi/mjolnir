@@ -1072,10 +1072,10 @@ func (t *lifecycleTask) run() {
 	}
 	// Both the launch summary and lifecycle failure use this one snapshot of
 	// the operation's own cancellation decision.
-	cancelled := t.operationControl.Cancelled.Load()
+	cancelled, failureCancellation := t.operationControl.cancellationDisposition()
 	if kind == lifecycleKindCreate && !t.scheduledAt.IsZero() {
 		outcome := "completed"
-		if handedOff {
+		if handedOff && !failureCancellation {
 			outcome = "interrupted"
 		} else if failed && cancelled {
 			outcome = "cancelled"
@@ -1086,7 +1086,7 @@ func (t *lifecycleTask) run() {
 	}
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
-	if handedOff {
+	if handedOff && !failureCancellation {
 		slog.Info("lifecycle operation yielded to the replacement daemon", "session_id", sessionID, "kind", kind.label())
 	} else if failed {
 		var cancelCause *string
@@ -1099,6 +1099,8 @@ func (t *lifecycleTask) run() {
 			return struct{}{}
 		})
 		switch {
+		case failureCancellation:
+			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		case !lifecycleWasAccepted && failure.refusal != nil && kind == lifecycleKindSuspend:
 			// Every suspend refusal, whether the daemon's own checks or the
 			// worker's idle reservation refused it, so its reason can be read
