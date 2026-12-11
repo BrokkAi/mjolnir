@@ -239,8 +239,20 @@
       "Setup": "Configurações"
     },
     "shell command": {
+      "%s · %d ms": "%s · %d ms",
       "Ran": "Executado",
-      "Running": "Executando"
+      "Running": "Executando",
+      "cancelled": "cancelado",
+      "done": "concluído",
+      "failed": "falhou",
+      "failed (exit %d)": "falhou (código de saída %d)",
+      "finished": "finalizado",
+      "interrupted": "interrompido",
+      "queued": "na fila",
+      "running": "em execução",
+      "signaled (%s)": "encerrado por sinal (%s)",
+      "signaled (unknown signal)": "encerrado por sinal (sinal desconhecido)",
+      "timed out": "tempo esgotado"
     },
     "short age": {
       "now": "agora"
@@ -327,6 +339,10 @@
   "language": "pt-BR",
   "messages": {
     "\n\nLeft out:\n%s": "\n\nDeixados de fora:\n%s",
+    "\n\nerror: %s": "\n\nerro: %s",
+    "\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstderr:\n%s\n[a saída continua; o final será mostrado na conclusão]",
+    "\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstdout:\n%s\n[a saída continua; o final será mostrado na conclusão]",
+    "\nerror: %s": "\nerro: %s",
     "      (empty)": "      (vazio)",
     "    fix: %s": "    correção: %s",
     "    handback:": "    relatório de devolução:",
@@ -3203,6 +3219,7 @@
     "Shell cancellation failed: see daemon log reference %s": "O cancelamento do shell falhou: consulte a referência %s do log do daemon",
     "Shell command was not sent: %s": "O comando de shell não foi enviado: %s",
     "Shell command was not sent: %s\n%s": "O comando de shell não foi enviado: %s\n%s",
+    "Shell · %s\n$ %s%s%s%s": "Shell · %s\n$ %s%s%s%s",
     "Show Priority": "Mostrar Prioridade",
     "Show a finished review's per-reviewer output: each reviewer's model, effort and profile, its full handback, its verdict, and its usage. Works after the reviewer sessions have been destroyed": "Mostrar a saída por revisor de uma revisão concluída: o modelo, o esforço e o perfil de cada revisor, o relatório de devolução completo, o veredito e o uso. Funciona depois que as sessões dos revisores foram destruídas",
     "Show a session in the conversation area, or in a new pane beside it": "Mostrar uma sessão na área de conversa, ou em um novo painel ao lado dela",
