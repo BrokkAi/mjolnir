@@ -174,7 +174,12 @@ func WindowsWorkerSubcommand(class core.SshTrafficClass, ssh *core.SshTarget, ex
 // refuses.
 func (s ControlScript) IntoLocatorCommand(class core.SshTrafficClass, locator *core.TargetsTargetLocator, purpose string) ControlCommand {
 	if locator.Kind == core.TargetsTargetLocatorSshBare && s.windows != nil && s.root != nil && locator.SSH.Os.IsWindows() {
-		command := WindowsWorkerControlCommand(locator.SSH, *s.root, s.windows.subcommand, s.windows.kill)
+		args := []string{WindowsWorkerBinary(*s.root), "worker", s.windows.subcommand}
+		if s.windows.kill {
+			args = append(args, "--kill")
+		}
+		args = append(args, "--root", *s.root)
+		command := core.SSHWindowsOptionalDirectCommandInHome(class, locator.SSH, args, s.windows.subcommand == "liveness")
 		return ControlCommand{root: nil, command: command.WithPurpose(purpose)}
 	}
 	return s.IntoCommand(func(script string) core.CommandSpec {

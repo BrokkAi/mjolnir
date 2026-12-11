@@ -44,6 +44,12 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: the direct Windows control path checks the fixed worker executable with cmd's built-in `if exist`. A missing root answers dead for liveness and success with no output for holder or stop; an existing root runs the requested control command. This keeps failed-create cleanup from requiring a staged binary.
+  Date/Author: 2026-12-10, parent after review.
+
+- Decision: candidate self-verification addresses transport corruption, not an attacker who can already write the user's Windows home. The worker executes before its self-check; same-account tampering is outside this boundary. Tar extraction errors, self-digest verification and atomic store publication detect corruption.
+  Date/Author: 2026-12-10, user after the no-PowerShell decision; review override recorded by parent.
+
 - Decision: `EnsureWindowsWorkerPublished` publishes or verifies the daemon's worker on a Windows host without a session or pin, refreshing the entry's timestamp under the store lock. Its consumer's subcommands write `hel-run-start` before any work and `hel-run-exit: <n>` at completion; the runner retries once only if no start line exists, never if a start has no trailer, and removes both markers without changing stdout.
   Date/Author: 2026-12-10, parent after advisor review.
 

@@ -380,6 +380,25 @@ func SSHWindowsDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args [
 	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
 }
 
+// SSHWindowsOptionalDirectCommandInHome runs args only when its program exists.
+// A missing liveness worker prints dead; other missing controls succeed silently.
+func SSHWindowsOptionalDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args []string, missingDead bool) CommandSpec {
+	direct, err := WindowsDirectCommandLine(args)
+	var program string
+	if err == nil {
+		program, err = WindowsDirectCommandLine(args[:1])
+	}
+	absent := "exit /b 0"
+	if missingDead {
+		absent = "echo dead"
+	}
+	line := `cd /d "%USERPROFILE%" && if exist ` + program + " (" + direct + ") else (" + absent + ")"
+	if err == nil && utf8.RuneCountInString(line) > WindowsCmdMaxChars {
+		err = fmt.Errorf("Windows command line exceeds cmd.exe's limit of %d", WindowsCmdMaxChars)
+	}
+	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
+}
+
 // WindowsDirectCommandLineInHome is WindowsDirectCommandLine after a change
 // into the profile directory.
 func WindowsDirectCommandLineInHome(args []string) (string, error) {
