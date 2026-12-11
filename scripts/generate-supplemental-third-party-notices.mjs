@@ -83,11 +83,15 @@ async function checkedInLegalFile(relativePath) {
 }
 
 async function onnxRuntimeNotice() {
-  const { version } = JSON.parse(await readFile(path.join(repositoryRoot, onnxRuntimeManifest), "utf8"));
-  if (version !== auditedOnnxRuntime) {
-    throw new Error(
-      `${onnxRuntimeManifest} pins ONNX Runtime ${version}, but the audited notice is for ${auditedOnnxRuntime}`,
-    );
+  const { platforms } = JSON.parse(await readFile(path.join(repositoryRoot, onnxRuntimeManifest), "utf8"));
+  for (const [target, platform] of Object.entries(platforms)) {
+    const webgpu = target.endsWith("-webgpu");
+    const version = webgpu ? "1.32.0" : auditedOnnxRuntime;
+    if (platform.version !== version) throw new Error(`${target} has unaudited ONNX Runtime ${platform.version}`);
+    if (webgpu && !platform.archives.some((archive) => archive.url.includes("onnxruntime") && archive.url.includes("1.32.0"))) throw new Error(`${target} lacks its audited ONNX Runtime 1.32.0 core`);
+    const names = new Set(platform.archives.flatMap((archive) => archive.files.map((file) => file.name)));
+    if (!["LICENSE", "ThirdPartyNotices.txt"].every((name) => names.has(name))) throw new Error(`${target} lacks core notices`);
+    if (webgpu && (!platform.provider_library || !names.has(platform.provider_library) || !["webgpu-LICENSE", "webgpu-ThirdPartyNotices.txt"].every((name) => names.has(name)) || !platform.archives.some((archive) => /onnxruntime_ep_webgpu-0\.6\.0-.*\.whl$/.test(archive.url)))) throw new Error(`${target} lacks the audited WebGPU 0.6.0 plugin or notices`);
   }
   return {
     component: "Downloaded ONNX inference runtime",
@@ -96,7 +100,8 @@ async function onnxRuntimeNotice() {
     text: [
       `ONNX Runtime ${auditedOnnxRuntime} is MIT licensed. Its LICENSE and ThirdPartyNotices.txt accompany the verified native library in the Mjolnir data-directory cache.`,
       `GPU-eligible Windows hosts additionally download Microsoft.ML.OnnxRuntime.DirectML ${auditedOnnxRuntime} and Microsoft.AI.DirectML 1.15.4. Their LICENSE, ThirdPartyNotices.txt, DirectML-LICENSE.txt and DirectML-LICENSE-CODE.txt accompany the cached DLLs.`,
-      "Only the official URL, size and SHA-256 pinned in runtime.json are accepted. The ORT main library is never selected from the system or PATH. Linux CUDA uses administrator-installed CUDA 12 and cuDNN 9 dependencies.",
+      "Linux and macOS WebGPU hosts download ONNX Runtime 1.32.0 and onnxruntime-ep-webgpu 0.6.0; both packages’ LICENSE and ThirdPartyNotices.txt accompany the cached libraries under distinct names.",
+      "Only the official URL, size and SHA-256 pinned in runtime.json are accepted. The ORT main library is never selected from the system or PATH.",
     ].join("\n"),
   };
 }

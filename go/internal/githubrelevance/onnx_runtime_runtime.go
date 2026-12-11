@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,19 +30,17 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 type runtimeManifest struct {
-	Version   string                     `json:"version"`
 	Platforms map[string]runtimePlatform `json:"platforms"`
 }
 
 func (m *runtimeManifest) UnmarshalJSON(data []byte) error {
-	if err := serdejson.RequireFields(data, "version", "platforms"); err != nil {
+	if err := serdejson.RequireFields(data, "platforms"); err != nil {
 		return err
 	}
 	type wire runtimeManifest
@@ -49,12 +48,14 @@ func (m *runtimeManifest) UnmarshalJSON(data []byte) error {
 }
 
 type runtimePlatform struct {
-	Library  string           `json:"library"`
-	Archives []runtimeArchive `json:"archives"`
+	Version         string           `json:"version"`
+	ProviderLibrary string           `json:"provider_library"`
+	Library         string           `json:"library"`
+	Archives        []runtimeArchive `json:"archives"`
 }
 
 func (p *runtimePlatform) UnmarshalJSON(data []byte) error {
-	if err := serdejson.RequireFields(data, "library", "archives"); err != nil {
+	if err := serdejson.RequireFields(data, "version", "library", "archives"); err != nil {
 		return err
 	}
 	type wire runtimePlatform
@@ -177,90 +178,107 @@ func files(platform *runtimePlatform) []artifact {
 	return artifacts
 }
 
+type runtimeGPU int
+
+const (
+	runtimeGPUNone runtimeGPU = iota
+	runtimeGPUWebGPU
+	runtimeGPUDirectML
+)
+
 type selection struct {
-	target   string
-	missing  []string
-	cuda     bool
-	directml bool
+	target string
+	gpu    runtimeGPU
 }
 
-// runtimeSelection is the SELECTION OnceLock: the native-library choice,
-// made once per process before ORT loads (set with CompareAndSwap from nil).
 var runtimeSelection atomic.Pointer[selection]
+var runtimeSelectionMu sync.Mutex
 
-func directmlSelected() bool {
-	selected := runtimeSelection.Load()
-	return selected != nil && selected.directml
+func selectedRuntimeGPU() runtimeGPU {
+	if selected := runtimeSelection.Load(); selected != nil {
+		return selected.gpu
+	}
+	return runtimeGPUNone
 }
 
-func cudaSelected() bool {
-	selected := runtimeSelection.Load()
-	return selected != nil && selected.cuda
+// excludeWebGPU retires the provider without changing the loaded core.
+func excludeWebGPU() {
+	for {
+		selected := runtimeSelection.Load()
+		if selected == nil || selected.gpu != runtimeGPUWebGPU {
+			return
+		}
+		replacement := *selected
+		replacement.gpu = runtimeGPUNone
+		if runtimeSelection.CompareAndSwap(selected, &replacement) {
+			return
+		}
+	}
 }
 
-// selectRuntime is runtime.rs's select (a Go keyword): the native library
-// for this host, probing CUDA's libraries on x86-64 Linux and DirectX 12 on
-// Windows when useGPU asks for a GPU. Only those probes change the
-// selection.
-func selectRuntime(useGPU bool) (selection, error) {
-	target, err := target()
+func selectRuntime(useGPU bool, gpuDevice ...*uint32) (selection, error) {
+	base, err := target()
 	if err != nil {
 		return selection{}, err
 	}
-	selected := selection{target: target}
-	if useGPU {
-		if missing, driver := probeCUDA(); driver {
-			selected.missing = missing
-			if len(missing) == 0 {
-				selected.target += "-cuda"
-				selected.cuda = true
-			}
+	selected := selection{target: base}
+	if !useGPU {
+		return selected, nil
+	}
+	if (runtime.GOOS == "linux" && runtime.GOARCH == "amd64") || (runtime.GOOS == "darwin" && runtime.GOARCH == "arm64") {
+		if len(gpuDevice) > 0 && gpuDevice[0] != nil {
+			slog.Warn("gpu_device cannot select a GPU under WebGPU; clear it to let Stage 1 use the GPU automatically")
+		} else if err := webGPUAvailable(); err != nil {
+			slog.Info("WebGPU not selected", "reason", err.Error())
+		} else {
+			selected.target += "-webgpu"
+			selected.gpu = runtimeGPUWebGPU
 		}
-		if runtime.GOOS == "windows" && directx12Available() {
-			selected.target += "-directml"
-			selected.directml = true
+	} else if runtime.GOOS == "windows" && directx12Available() {
+		if len(gpuDevice) > 0 && gpuDevice[0] != nil {
+			slog.Info("DirectML uses the default adapter", "gpu_device", *gpuDevice[0])
 		}
+		selected.target += "-directml"
+		selected.gpu = runtimeGPUDirectML
 	}
 	return selected, nil
-}
-
-// cudaDeviceName is the name a CUDA driver wrote into buffer: the text up to
-// its first NUL, trimmed; false when that is not valid UTF-8 or is empty.
-func cudaDeviceName(buffer []byte) (string, bool) {
-	end := slices.Index(buffer, 0)
-	if end < 0 {
-		end = len(buffer)
-	}
-	if !utf8.Valid(buffer[:end]) {
-		return "", false
-	}
-	name := strings.TrimSpace(string(buffer[:end]))
-	return name, name != ""
 }
 
 // prepareSelected chooses the native library once per process and returns
 // the path of its verified copy under root. The owner chooses before
 // loading ORT; a later preference change cannot replace a process-global
 // native library underneath live sessions.
-func prepareSelected(ctx context.Context, root string, useGPU bool, notice Notice, client *http.Client) (string, error) {
+func prepareSelectedGPU(ctx context.Context, root string, useGPU bool, gpuDevice *uint32, _ Notice, client *http.Client) (string, error) {
+	runtimeSelectionMu.Lock()
 	if runtimeSelection.Load() == nil {
-		choice, err := selectRuntime(useGPU)
+		choice, err := selectRuntime(useGPU, gpuDevice)
 		if err != nil {
+			runtimeSelectionMu.Unlock()
 			return "", err
 		}
-		if runtimeSelection.CompareAndSwap(nil, &choice) && len(choice.missing) > 0 {
-			notice(RuntimeNoticeCudaLibrariesMissing{Missing: slices.Clone(choice.missing)})
-		}
+		runtimeSelection.Store(&choice)
 	}
+	runtimeSelectionMu.Unlock()
 	selected := runtimeSelection.Load()
-	if selected == nil {
-		return "", errors.New("runtime selection missing")
-	}
 	platform, ok := pinnedRuntimeManifest().Platforms[selected.target]
 	if !ok {
 		return "", errors.New("unsupported runtime target")
 	}
-	return preparePlatform(ctx, root, selected.target, platform, client)
+	path, err := preparePlatform(ctx, root, selected.target, platform, client)
+	if err != nil && selected.gpu == runtimeGPUWebGPU && ctx.Err() == nil {
+		slog.Warn("WebGPU runtime preparation failed; using CPU", "error", err.Error())
+		fallbackToCPU(selected)
+		selected = runtimeSelection.Load()
+		return preparePlatform(ctx, root, selected.target, pinnedRuntimeManifest().Platforms[selected.target], client)
+	}
+	return path, err
+}
+
+func fallbackToCPU(selected *selection) {
+	base, err := target()
+	if err == nil {
+		runtimeSelection.CompareAndSwap(selected, &selection{target: base})
+	}
 }
 
 // cacheDirectory includes the entire pin inventory in the key: DirectML's
@@ -268,7 +286,7 @@ func prepareSelected(ctx context.Context, root string, useGPU bool, notice Notic
 // daemon.
 func cacheDirectory(root, target string) string {
 	digest := sha256.Sum256(runtimeManifestJSON)
-	return filepath.Join(root, fmt.Sprintf("%s-%s-%s", pinnedRuntimeManifest().Version, target, core.LowerHex(digest[:])))
+	return filepath.Join(root, fmt.Sprintf("%s-%s-%s", pinnedRuntimeManifest().Platforms[target].Version, target, core.LowerHex(digest[:])))
 }
 
 // cachedCPULibrary is the verified CPU library already cached under root (a
@@ -313,32 +331,71 @@ func preparePlatform(ctx context.Context, root, target string, platform runtimeP
 		return "", err
 	}
 	defer staging.drop()
-	downloads := make([]func(ctx context.Context) error, len(platform.Archives))
+	work := make([]func(context.Context) error, len(platform.Archives))
 	for i, archive := range platform.Archives {
 		path := filepath.Join(staging.path(), fmt.Sprintf("download-%d", i))
-		downloads[i] = func(ctx context.Context) error { return download(ctx, archive.URL, path, client) }
+		work[i] = func(ctx context.Context) error {
+			if reuseRuntimeArchive(root, target, archive, staging.path()) {
+				return nil
+			}
+			if err := download(ctx, archive.URL, path, client); err != nil {
+				return err
+			}
+			if err := verifyFile(path, archive.Bytes, archive.SHA256); err != nil {
+				return preparationFailureError(FailureKindVerification, err, nil)
+			}
+			if err := extract(path, &archive, staging.path()); err != nil {
+				return preparationFailureError(FailureKindVerification, err, nil)
+			}
+			return os.Remove(path)
+		}
 	}
-	if err := tryJoinAll(ctx, downloads); err != nil {
+	if err := tryJoinAll(ctx, work); err != nil {
 		return "", err
-	}
-	for i := range platform.Archives {
-		archive := &platform.Archives[i]
-		path := filepath.Join(staging.path(), fmt.Sprintf("download-%d", i))
-		if err := verifyFile(path, archive.Bytes, archive.SHA256); err != nil {
-			return "", preparationFailureError(FailureKindVerification, err, nil)
-		}
-		if err := extract(path, archive, staging.path()); err != nil {
-			return "", preparationFailureError(FailureKindVerification, err, nil)
-		}
-		if err := os.Remove(path); err != nil {
-			return "", err
-		}
 	}
 	directory, err := staging.publish(destination, files(&platform))
 	if err != nil {
 		return "", err
 	}
 	return resolveVerifiedRuntime(directory, platform.Library)
+}
+
+// reuseRuntimeArchive copies a complete verified archive payload from an older
+// publication of the same target. Publication verifies the copies again.
+func reuseRuntimeArchive(root, target string, archive runtimeArchive, destination string) bool {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		marker := "-" + target + "-"
+		index := strings.LastIndex(name, marker)
+		if !entry.IsDir() || index < 1 || len(name[index+len(marker):]) != 64 {
+			continue
+		}
+		source := filepath.Join(root, name)
+		valid := true
+		for _, file := range archive.Files {
+			if verifyFile(filepath.Join(source, file.Name), file.Bytes, file.SHA256) != nil {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		for _, file := range archive.Files {
+			if err := copyFile(filepath.Join(source, file.Name), filepath.Join(destination, file.Name)); err != nil {
+				for _, copied := range archive.Files {
+					_ = os.Remove(filepath.Join(destination, copied.Name))
+				}
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // extract writes archive's pinned files from the downloaded archive at path
@@ -358,7 +415,7 @@ func extract(path string, archive *runtimeArchive, directory string) error {
 		}
 		return output.Close()
 	}
-	if strings.HasSuffix(archive.URL, ".nupkg") || strings.HasSuffix(archive.URL, ".zip") {
+	if strings.HasSuffix(archive.URL, ".nupkg") || strings.HasSuffix(archive.URL, ".zip") || strings.HasSuffix(archive.URL, ".whl") {
 		reader, err := zip.OpenReader(path)
 		if err != nil {
 			return err
@@ -453,7 +510,7 @@ var runtimeEnvironment struct {
 
 // environment loads the ORT library at path. Only called after every native
 // payload and its notices have been verified.
-func environment(path string) (*ortEnvironment, error) {
+func environmentWithContext(ctx context.Context, path string, client *http.Client) (*ortEnvironment, error) {
 	if err := checkWindowsRuntime(); err != nil {
 		return nil, err
 	}
@@ -466,8 +523,27 @@ func environment(path string) (*ortEnvironment, error) {
 		return nil, err
 	}
 	loaded, err := loadOrtEnvironment(path)
+	selected := runtimeSelection.Load()
+	if err != nil && ortLoadedAPI.Load() == nil && selected != nil && selected.gpu == runtimeGPUWebGPU {
+		slog.Warn("WebGPU runtime load failed; using CPU", "error", err.Error())
+		fallbackToCPU(selected)
+		cpu := runtimeSelection.Load()
+		root := filepath.Dir(filepath.Dir(path))
+		path, err = preparePlatform(ctx, root, cpu.target, pinnedRuntimeManifest().Platforms[cpu.target], client)
+		if err == nil {
+			loaded, err = loadOrtEnvironment(path)
+		}
+	}
 	if err != nil {
 		return nil, err
+	}
+	selected = runtimeSelection.Load()
+	if selected != nil && selected.gpu == runtimeGPUWebGPU {
+		platform := pinnedRuntimeManifest().Platforms[selected.target]
+		if err := loaded.registerProviderLibrary("webgpu", filepath.Join(filepath.Dir(path), platform.ProviderLibrary)); err != nil {
+			slog.Warn("WebGPU provider registration failed; using CPU", "error", err.Error())
+			excludeWebGPU()
+		}
 	}
 	runtimeEnvironment.value = loaded
 	return loaded, nil
