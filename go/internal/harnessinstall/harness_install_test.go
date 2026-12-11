@@ -38,12 +38,37 @@ func TestMain(m *testing.M) {
 	if os.Getenv("MJ_TEST_FAKE_NODE") == "1" {
 		if len(os.Args) > 1 && os.Args[1] == "--version" {
 			fmt.Println("v" + core.NodeVersion)
+		} else if slices.Contains(os.Args, "install-scripts") {
+			fmt.Println("[]")
 		} else {
 			fmt.Println("12.0.0")
 		}
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+func TestWindowsNpmUsesManagedNodeWithoutExeInPathext(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows executable semantics")
+	}
+	t.Setenv("PATHEXT", ".CMD;.BAT")
+	temp := t.TempDir()
+	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
+	_, environment := harnessTestFakeNodeServer(t, archive, temp)
+	environment["PATHEXT"] = ".CMD;.BAT"
+	node, err := installManagedNode(context.Background(), filepath.Join(temp, "node"), environment, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Release()
+	staging := filepath.Join(temp, "staging")
+	if err := os.Mkdir(staging, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := installNpm(context.Background(), staging, []byte("{}"), []byte("{}"), core.HarnessKindCodex, environment, node); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // This package's tests choose the baked harness root themselves (Rust's
@@ -2559,7 +2584,7 @@ exit "$MJ_NPM_STATUS"
 			"MJ_NPM_STATUS":    status,
 			"npm_config_cache": filepath.Join(root, "wrong-cache"),
 		}
-		err := installNpm(context.Background(), staging, []byte("{}"), []byte("{}"), core.HarnessKindCodex, environment)
+		err := installNpm(context.Background(), staging, []byte("{}"), []byte("{}"), core.HarnessKindCodex, environment, nil)
 		if (err == nil) != (status == "0") {
 			t.Fatalf("status %s: %v", status, err)
 		}

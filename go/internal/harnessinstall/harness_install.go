@@ -827,7 +827,7 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 			}
 			defer oldLease.Drop()
 		}
-		if err := installInto(ctx, harnessRoot, install, harness, selected, environment); err != nil {
+		if err := installInto(ctx, harnessRoot, install, harness, selected, environment, managedNode); err != nil {
 			return nil, err
 		}
 	}
@@ -1086,7 +1086,7 @@ func setAsideIncomplete(parent, install, what string) error {
 	return nil
 }
 
-func installInto(ctx context.Context, harnessRoot, finalPath string, harness core.HarnessKind, selected core.HarnessPin, environment map[string]string) error {
+func installInto(ctx context.Context, harnessRoot, finalPath string, harness core.HarnessKind, selected core.HarnessPin, environment map[string]string, managedNode *ManagedNodeRuntime) error {
 	staging, err := os.MkdirTemp(harnessRoot, ".install-")
 	if err != nil {
 		return fmt.Errorf("create staging directory in %s: %w", harnessRoot, err)
@@ -1099,9 +1099,9 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	}()
 	switch harness {
 	case core.HarnessKindCodex:
-		err = installNpm(ctx, staging, codexPackageJSON, codexPackageLock, harness, environment)
+		err = installNpm(ctx, staging, codexPackageJSON, codexPackageLock, harness, environment, managedNode)
 	case core.HarnessKindClaude:
-		err = installNpm(ctx, staging, claudePackageJSON, claudePackageLock, harness, environment)
+		err = installNpm(ctx, staging, claudePackageJSON, claudePackageLock, harness, environment, managedNode)
 	case core.HarnessKindKimi:
 		err = installKimi(ctx, staging, environment)
 	case core.HarnessKindGrok:
@@ -1113,9 +1113,9 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	case core.HarnessKindAntigravity:
 		err = installAntigravity(ctx, staging, environment)
 	case core.HarnessKindMcode:
-		err = installNpm(ctx, staging, mcodePackageJSON, mcodePackageLock, harness, environment)
+		err = installNpm(ctx, staging, mcodePackageJSON, mcodePackageLock, harness, environment, managedNode)
 	case core.HarnessKindDsh:
-		err = installNpm(ctx, staging, dshPackageJSON, dshPackageLock, harness, environment)
+		err = installNpm(ctx, staging, dshPackageJSON, dshPackageLock, harness, environment, managedNode)
 	}
 	if err != nil {
 		return err
@@ -1249,7 +1249,17 @@ func harnessStripPrefix(path, prefix string) (string, bool) {
 	return filepath.Join(pathParts[len(prefixParts):]...), true
 }
 
-func installNpm(ctx context.Context, staging string, packageJSON, packageLock []byte, harness core.HarnessKind, environment map[string]string) error {
+func installNpm(ctx context.Context, staging string, packageJSON, packageLock []byte, harness core.HarnessKind, environment map[string]string, managedNode *ManagedNodeRuntime) error {
+	npm := "npm"
+	if managedNode != nil {
+		if runtime.GOOS == "windows" {
+			npm = filepath.Join(nodeBinDir(managedNode.Path()), nodeExecutableName())
+		} else {
+			npm = filepath.Join(nodeBinDir(managedNode.Path()), "npm")
+		}
+	} else if runtime.GOOS == "windows" {
+		return errors.New("managed Node.js is required to install an npm harness on Windows")
+	}
 	if err := os.WriteFile(filepath.Join(staging, "package.json"), packageJSON, 0o666); err != nil {
 		return fmt.Errorf("write managed harness package.json: %w", err)
 	}
@@ -1267,20 +1277,20 @@ func installNpm(ctx context.Context, staging string, packageJSON, packageLock []
 	defer os.RemoveAll(npmCache)
 	npmEnvironment := maps2Clone(environment)
 	npmEnvironment["npm_config_cache"] = npmCache
-	command := npmCommand([]string{"ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", npmCache}, npmEnvironment)
+	command := npmCommand([]string{"ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", npmCache}, npmEnvironment, npm)
 	command.Dir = staging
 	if err := runBoundedCommandChecked(ctx, command, "install exact managed npm harness", managedInstallTimeout); err != nil {
 		return err
 	}
-	return verifyInstallScriptsRan(ctx, staging, harness, npmEnvironment)
+	return verifyInstallScriptsRan(ctx, staging, harness, npmEnvironment, npm)
 }
 
 // verifyInstallScriptsRan: npm 12 and later refuse dependency install scripts
 // unless the package is listed in the root `allowScripts` field. A refused
 // script is only a warning, so report it before probing the CLI, which may
 // still be the package's "not installed" stub.
-func verifyInstallScriptsRan(ctx context.Context, staging string, harness core.HarnessKind, environment map[string]string) error {
-	command := npmCommand([]string{"install-scripts", "ls", "--json"}, environment)
+func verifyInstallScriptsRan(ctx context.Context, staging string, harness core.HarnessKind, environment map[string]string, npm string) error {
+	command := npmCommand([]string{"install-scripts", "ls", "--json"}, environment, npm)
 	command.Dir = staging
 	output, err := core.RunBounded(ctx, command, 1024*1024, harnessCommandTimeout)
 	if err != nil {
@@ -2469,13 +2479,11 @@ func nodeRuntimeFileExists(path string) bool {
 	}
 	return EntrypointIsExecutable(path)
 }
-func npmCommand(args []string, environment map[string]string) *exec.Cmd {
+func npmCommand(args []string, environment map[string]string, npm string) *exec.Cmd {
 	if runtime.GOOS == "windows" {
-		path, _ := environmentPath(environment)
-		node, _ := FindExecutableOnPath("node.exe", path, true)
-		return harnessCommand(node, append([]string{filepath.Join(filepath.Dir(node), "node_modules", "npm", "bin", "npm-cli.js")}, args...), environment)
+		return harnessCommand(npm, append([]string{filepath.Join(filepath.Dir(npm), "node_modules", "npm", "bin", "npm-cli.js")}, args...), environment)
 	}
-	return harnessCommand("npm", args, environment)
+	return harnessCommand(npm, args, environment)
 }
 func environmentPath(environment map[string]string) (string, bool) {
 	return core.LookupEnvironment(environment, "PATH")
