@@ -264,7 +264,7 @@ func revokeViewer(ctx context.Context, state *serverState, headers http.Header) 
 		}
 		done <- err
 	}()
-	failed := newApiError(http.StatusInternalServerError, "could not persist logout; retry")
+	failed := newApiErrorf(http.StatusInternalServerError, "could not persist logout; retry")
 	select {
 	case err := <-done:
 		if err != nil {
@@ -290,7 +290,7 @@ func sessionCookieHeader(value string, maxAge *uint64, secure bool) (string, err
 	// `HeaderValue::from_str` refuses control characters other than tab.
 	for i := 0; i < len(header); i++ {
 		if c := header[i]; c < 32 && c != '\t' || c == 127 {
-			return "", newApiError(http.StatusInternalServerError, "cookie creation failed")
+			return "", newApiError(http.StatusInternalServerError, "cookie creation failed") //l10n:ignore an in-process random-number failure, not something a person acts on; the log has the cause
 		}
 	}
 	return header, nil

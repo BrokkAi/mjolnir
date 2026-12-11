@@ -3,10 +3,10 @@
 package server
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -37,6 +37,24 @@ func newApiError(status int, message string) *apiError {
 	return &apiError{status: status, message: message}
 }
 
+// apiErrorWording is the error for a refusal's sentence, with the pieces the
+// reader's language words it from when the refusal was made in pieces. It
+// carries no code.
+func apiErrorWording(status int, refusal core.Refusal) *apiError {
+	failure := newApiError(status, refusal.Message())
+	failure.words = refusal.Words()
+	return failure
+}
+
+// apiErrorFromRefusal is apiErrorWording with the refusal's code.
+func apiErrorFromRefusal(status int, refusal core.Refusal) *apiError {
+	failure := apiErrorWording(status, refusal)
+	if code, ok := refusal.Code(); ok {
+		failure.code = &code
+	}
+	return failure
+}
+
 func (e *apiError) withCode(code *string) *apiError {
 	e.code = code
 	return e
@@ -61,7 +79,7 @@ func newApiErrorf(status int, format l10n.Text, args ...any) *apiError {
 }
 
 func apiErrorUnauthorized() *apiError {
-	return newApiError(http.StatusUnauthorized, "unauthorized")
+	return newApiErrorf(http.StatusUnauthorized, "unauthorized")
 }
 
 func apiErrorBadRequest(message string) *apiError {
@@ -73,7 +91,7 @@ func apiErrorNotFound(message string) *apiError {
 }
 
 func apiErrorControllerUnavailable() *apiError {
-	return newApiError(http.StatusServiceUnavailable, "controller unavailable")
+	return newApiErrorf(http.StatusServiceUnavailable, "controller unavailable")
 }
 
 // Error makes *apiError an error; the text is the message.
@@ -81,7 +99,9 @@ func (e *apiError) Error() string { return e.message }
 
 // apiErrorFromFailure is `From<ApiFailure> for ApiError`.
 func apiErrorFromFailure(failure *ApiFailure) *apiError {
-	return newApiError(failure.Status, failure.Message).withCode(failure.Code)
+	converted := newApiError(failure.Status, failure.Message).withCode(failure.Code)
+	converted.words = failure.Words
+	return converted
 }
 
 // IntoResponse is `{"error": message[, "code": code]}` with the status. The
@@ -120,10 +140,10 @@ func namedBodyLimit(limit int) Middleware {
 		if response.Body != nil {
 			response.Body.Close()
 		}
-		refusal := newApiError(
+		refusal := apiFailureFromApiError(newApiErrorf(
 			http.StatusRequestEntityTooLarge,
-			fmt.Sprintf("the request body is larger than this request accepts (%d bytes)", limit),
-		).IntoResponse()
+			"the request body is larger than this request accepts (%d bytes)", limit,
+		)).wordedIn(requestLocalizer(r.Context())).IntoResponse()
 		response.Header.Del("Content-Length")
 		if contentType := refusal.Header.Get("Content-Type"); contentType != "" {
 			response.Header.Set("Content-Type", contentType)
