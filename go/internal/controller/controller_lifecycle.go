@@ -4243,10 +4243,6 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 	if !ok {
 		return nil
 	}
-	// A Windows session runs in the attached checkout and never wrote one.
-	if template.HostOS().IsWindows() {
-		return nil
-	}
 	switch template := template.(type) {
 	case core.TargetTemplateLocalBare:
 		if info, err := os.Stat(projectDirectory); err != nil || !info.IsDir() {
@@ -4271,29 +4267,11 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 			"rm -f \"$common/mj/sessions/$id/launch\"; " +
 			"rmdir \"$common/mj/sessions/$id\" 2>/dev/null || true"
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
-		if template.SSH.Os.IsWindows() {
-			dir, err := core.PowershellLiteral(projectDirectory)
+		locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
+		if _, windows := targets.WindowsTargetOf(locator); windows {
+			output, err := workerstaging.RunWindowsWorkerOperation(executor, locator, []string{"remove-raw-launch-record", "--checkout", projectDirectory, "--session-id", session.ID})
 			if err != nil {
-				return err
-			}
-			id, err := core.PowershellLiteral(session.ID)
-			if err != nil {
-				return err
-			}
-			// Like the POSIX branch, a failed Git probe is a no-op: the
-			// checkout may have ceased to be a repository.
-			script := "$ErrorActionPreference='Stop'; try { " + core.WindowsVerbatimPathPowerShell + "$dir=" + dir + "; if (-not [IO.Path]::IsPathRooted($dir)) { $dir=[IO.Path]::Combine($env:USERPROFILE,$dir) }; " +
-				"if (-not [IO.Directory]::Exists((V $dir))) { exit 0 }; " +
-				"$ErrorActionPreference='Continue'; $common = & git -C $dir rev-parse --path-format=absolute --git-common-dir 2>$null; $gitStatus=$LASTEXITCODE; $ErrorActionPreference='Stop'; if ($gitStatus -ne 0) { exit 0 }; " +
-				"$common=V $common; " +
-				"$record=[IO.Path]::Combine($common,'mj\\sessions'," + id + "); " +
-				"if ([IO.Directory]::Exists($record)) { [IO.File]::Delete([IO.Path]::Combine($record,'launch')); " +
-				"if ([IO.Directory]::GetFileSystemEntries($record).Length -eq 0) { [IO.Directory]::Delete($record) } }; exit 0 " +
-				"} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
-			spec := core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, &ssh, script, nil)
-			output, err := executor.Execute(&spec)
-			if err != nil {
-				return fmt.Errorf("remove remote raw launch record: %w", err)
+				return fmt.Errorf("remove remote raw launch record; retry destroy: %w", err)
 			}
 			if output.Status != 0 {
 				return fmt.Errorf("remote raw launch record removal failed: %s", strings.TrimSpace(core.LossyUTF8(output.Stderr)))

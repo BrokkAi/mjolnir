@@ -615,6 +615,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var suspendPreflight workerCommandSuspendPreflight
 	var restoreCheckpoint workerCommandRestoreCheckpoint
 	var removeRawLaunch workerCommandRemoveRawLaunchRecord
+	var windowsCleanup workerCommandWindowsCleanup
 	var discardQueued workerCommandDiscardQueuedPrompts
 	var installResource workerCommandInstallResource
 	var utilMcp workerCommandUtilMcp
@@ -747,6 +748,12 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				path(flags, &removeRawLaunch.checkout, "checkout", "")
 				text(flags, &removeRawLaunch.sessionID, "session_id", "")
 			}, func() workerCommand { return removeRawLaunch }),
+		leaf("windows-cleanup", "Stop a worker and remove its exact owned paths", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &windowsCleanup.root, "root", "")
+				flag(flags, &windowsCleanup.stop, "stop", "", true)
+				repeated(flags, &windowsCleanup.paths, "paths", "path", "", true)
+			}, func() workerCommand { return windowsCleanup }),
 		leaf("restore-checkpoint", "Restore a verified archive into a freshly cloned target", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &restoreCheckpoint.spec, "spec", "")

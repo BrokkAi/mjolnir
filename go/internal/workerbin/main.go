@@ -272,8 +272,13 @@ type workerCommandCaptureCheckpoint struct{}
 // dispatch has resumed (hidden).
 type workerCommandPackCheckpoint struct{}
 
-// workerCommandRestoreCheckpoint restores a verified archive into a freshly
-// cloned target.
+// workerCommandWindowsCleanup stops a worker and removes its owned paths.
+type workerCommandWindowsCleanup struct {
+	root  string
+	stop  bool
+	paths []string
+}
+
 type workerCommandRemoveRawLaunchRecord struct{ checkout, sessionID string }
 
 // workerCommandRestoreCheckpoint restores a verified archive into a freshly cloned target.
@@ -487,6 +492,7 @@ func (workerCommandSuspendPreflight) isWorkerCommand()       {}
 func (workerCommandCaptureCheckpoint) isWorkerCommand()      {}
 func (workerCommandPackCheckpoint) isWorkerCommand()         {}
 func (workerCommandRestoreCheckpoint) isWorkerCommand()      {}
+func (workerCommandWindowsCleanup) isWorkerCommand()         {}
 func (workerCommandRemoveRawLaunchRecord) isWorkerCommand()  {}
 func (workerCommandDiscardQueuedPrompts) isWorkerCommand()   {}
 func (workerCommandInstallResource) isWorkerCommand()        {}
@@ -1016,6 +1022,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return printJSONLine(packed)
+	case workerCommandWindowsCleanup:
+		return worker.WindowsCleanup(command.root, command.stop, command.paths)
 	case workerCommandRemoveRawLaunchRecord:
 		return worker.RemoveRawLaunchRecord(command.checkout, command.sessionID)
 	case workerCommandRestoreCheckpoint:

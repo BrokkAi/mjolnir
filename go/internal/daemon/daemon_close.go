@@ -524,6 +524,11 @@ func (r *RuntimeState) suspendWorkspaceMember(ctx context.Context, sessionID str
 }
 
 func (r *RuntimeState) startSuspendSessionOrigin(ctx context.Context, sessionID string, consent core.SuspendConsent, control LifecycleControl, invocation suspendInvocation) (startedLifecycle, error) {
+	if invocation != suspendInvocationParent {
+		if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
+			return startedLifecycle{}, err
+		}
+	}
 	origin := core.LifecycleOriginPerson
 	if invocation == suspendInvocationRecovery {
 		origin = core.LifecycleOriginAutomatic

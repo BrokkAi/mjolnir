@@ -54,6 +54,10 @@ type controlStager struct {
 	staged      *atomic.Int64
 }
 
+func (controlStager) RunWindowsStoreOperation(core.CommandExecutor, *core.TargetsTargetLocator, []string) (core.CommandOutput, error) {
+	return core.CommandOutput{}, fmt.Errorf("unexpected Windows store operation")
+}
+
 func (s controlStager) StageControlWorker(_ core.CommandExecutor, _ *core.TargetsTargetLocator, _ string, root string) error {
 	s.staged.Add(1)
 	if s.createsRoot {

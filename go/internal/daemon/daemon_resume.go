@@ -279,6 +279,15 @@ func (r *RuntimeState) borrowerResumeGuard(sessionID string) (*restartWorkspaceH
 }
 
 func (r *RuntimeState) startResumeSession(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl) (startedLifecycle, error) {
+	failed, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadFailedLaunchRecord(request.SessionID) })
+	if err != nil {
+		return startedLifecycle{}, err
+	}
+	if failed != nil {
+		if err := prepareWindowsCleanupTree(ctx, request.SessionID); err != nil {
+			return startedLifecycle{}, err
+		}
+	}
 	return r.startResumeSessionInner(ctx, request, control, false)
 }
 
@@ -1092,6 +1101,9 @@ func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string)
 }
 
 func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest) (startedLifecycle, error) {
+	if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
+		return startedLifecycle{}, err
+	}
 	requestedSessionID := sessionID
 	return r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID, struct {
 		V0 bool

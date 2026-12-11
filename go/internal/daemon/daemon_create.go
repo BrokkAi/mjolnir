@@ -758,6 +758,15 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			return client.RegisteredSession{}, nil, nil, err
 		}
 	}
+	// Failed create cleanup must have the daemon's helper available even if
+	// the session worker never got installed. Prepare before admission.
+	if template, ok := config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
+		ssh := core.SshTargetFromSshConnection(&template.SSH)
+		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
+		if err := prepareWindowsCleanupHosts(ctx, []core.TargetsTargetLocator{locator}); err != nil {
+			return client.RegisteredSession{}, nil, nil, err
+		}
+	}
 	containerAdmission, err := r.admitContainerLaunch(ctx, request.TargetTemplateID, request.ResourceAllocation, nil, nil, nil)
 	if err != nil {
 		return client.RegisteredSession{}, nil, nil, err
@@ -908,6 +917,12 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 // under its own request key, so a replayed spawn joins it instead of
 // starting a second one.
 func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID string, control LifecycleControl, inputs createInputs, recoveryOperation *string) error {
+	if recoveryOperation != nil {
+		if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
+			inputs.dropPublication()
+			return err
+		}
+	}
 	recovering := recoveryOperation != nil
 	scheduledAt := time.Now()
 	automatic := recovering || inputs.child != nil

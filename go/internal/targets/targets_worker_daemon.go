@@ -81,6 +81,7 @@ fi
 // the means to stage what it needs.
 type ControlWorkerStager interface {
 	StageControlWorker(caller core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, root string) error
+	RunWindowsStoreOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error)
 }
 
 // RunStagedControlCommand runs one control command, staging the control
@@ -294,6 +295,16 @@ type WorkerControlPlan struct {
 	// localCleanup, run after the commands, stops a local Windows worker
 	// and removes files of its session on this machine, in Go.
 	localCleanup *localWindowsCleanup
+	windowsStore *windowsStoreOperation
+}
+
+type windowsStoreOperation struct {
+	locator core.TargetsTargetLocator
+	args    []string
+}
+
+func windowsStoreOperationPlan(description string, locator *core.TargetsTargetLocator, args []string) WorkerControlPlan {
+	return WorkerControlPlan{description: description, windowsStore: &windowsStoreOperation{locator: *locator, args: args}}
 }
 
 // localWindowsCleanupPlan is a plan whose one step is cleanup.
@@ -395,6 +406,16 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 		}
 		outputs = append(outputs, checked)
 	}
+	if p.windowsStore != nil {
+		output, err := stager.RunWindowsStoreOperation(executor, &p.windowsStore.locator, p.windowsStore.args)
+		if err != nil {
+			return nil, fmt.Errorf("Windows cleanup failed; retry the operation: %w", err)
+		}
+		if output.Status != 0 {
+			return nil, fmt.Errorf("Windows cleanup failed (status %d): %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+		}
+		outputs = append(outputs, output)
+	}
 	if p.localCleanup != nil {
 		cleaned, err := p.localCleanup.run(executor)
 		if err != nil {
@@ -409,6 +430,9 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 // control worker, for a caller that composes them itself. A plan that does
 // run it is refused: running its scripts would skip staging.
 func (p *WorkerControlPlan) CommandsWithoutStaging() ([]core.CommandSpec, error) {
+	if p.windowsStore != nil {
+		return nil, fmt.Errorf("%s uses the Windows worker store, so it must run through `execute`", p.description)
+	}
 	if p.localCleanup != nil || p.localWorkers != nil {
 		return nil, fmt.Errorf("%s stops a local Windows worker in this process, so it must run through `execute`", p.description)
 	}
@@ -427,7 +451,7 @@ func (p *WorkerControlPlan) Scripts() []core.CommandSpec {
 // Equal compares plans by value, as Rust's derived PartialEq does.
 func (p *WorkerControlPlan) Equal(other *WorkerControlPlan) bool {
 	if p.description != other.description || len(p.commands) != len(other.commands) ||
-		!reflect.DeepEqual(p.localWorkers, other.localWorkers) || !reflect.DeepEqual(p.localCleanup, other.localCleanup) {
+		!reflect.DeepEqual(p.localWorkers, other.localWorkers) || !reflect.DeepEqual(p.localCleanup, other.localCleanup) || !reflect.DeepEqual(p.windowsStore, other.windowsStore) {
 		return false
 	}
 	for i := range p.commands {

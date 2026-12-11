@@ -12,3 +12,14 @@ func TestRemoveRawLaunchRecordCommandArguments(t *testing.T) {
 		t.Fatalf("unexpected command: %#v", parsed.command)
 	}
 }
+
+func TestWindowsCleanupCommandArguments(t *testing.T) {
+	parsed, err := parseCli([]string{"hel", "worker", "windows-cleanup", "--root", `C:\worker`, "--stop", "--path", `C:\worker`, "--path", `C:\notice`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, ok := parsed.command.(commandWorker).command.(workerCommandWindowsCleanup)
+	if !ok || command.root != `C:\worker` || !command.stop || len(command.paths) != 2 || command.paths[1] != `C:\notice` {
+		t.Fatalf("unexpected command: %#v", parsed.command)
+	}
+}

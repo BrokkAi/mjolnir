@@ -110,6 +110,10 @@ func (ControlWorker) ResolveWindowsControlFailure(executor core.CommandExecutor,
 	return core.CommandOutput{}, nil
 }
 
+func (ControlWorker) RunWindowsStoreOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
+	return RunWindowsWorkerOperation(executor, locator, args)
+}
+
 func (ControlWorker) StageControlWorker(caller core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, root string) error {
 	return stageControlWorker(caller, locator, sessionID, root)
 }
@@ -1134,6 +1138,22 @@ func RunWindowsWorkerProbeForRecovery(executor core.CommandExecutor, locator *co
 }
 
 func runWindowsWorkerProbe(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string, recovery bool) (core.CommandOutput, error) {
+	return runWindowsWorkerOperation(executor, locator, []string{"windows-probe", "--root", root, "--mode", mode}, recovery)
+}
+
+// RunWindowsWorkerOperation runs the daemon's pinned Windows build without
+// publishing or waiting for the worker store. It is safe on cleanup paths.
+func RunWindowsWorkerOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
+	return runWindowsWorkerOperation(executor, locator, args, false)
+}
+
+// RunWindowsWorkerOperationForRecovery reports a confirmed missing executable
+// as ErrWindowsWorkerNeedsPreparation, without publishing or retrying work.
+func RunWindowsWorkerOperationForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
+	return runWindowsWorkerOperation(executor, locator, args, true)
+}
+
+func runWindowsWorkerOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string, recovery bool) (core.CommandOutput, error) {
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
 		return core.CommandOutput{}, err
@@ -1164,5 +1184,5 @@ func runWindowsWorkerProbe(executor core.CommandExecutor, locator *core.TargetsT
 		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
 	}
 	runner := newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest)
-	return runner.run([]string{"windows-probe", "--root", root, "--mode", mode}, false, recovery)
+	return runner.run(args, false, recovery)
 }

@@ -15,7 +15,7 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/4f6d9df8b86e711e8d817cf586085b72/recon.md`, not checked in); cross-OS follow-up filed as #1957; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
 - [x] (2026-12-11) Milestone 1: capture and real-worker live-sync tests ported and passed natively on Windows; SQLite and large-append tests passed.
-- [ ] Milestone 2: Go worker cleanup and its native tests implemented; host-store pin and native destroy check pending the upgrade track. Checkpoint export refusal removed and raw launch baseline enabled, with Windows cleanup. Live mirror and delta checks remain pending managed-harness Milestone 2 on `master`. Suspend preflight remains guarded until Milestone 3.
+- [ ] Milestone 2: Go raw-record and owned-root cleanups use the read-only host-store runner; native Windows cleanup tests cover long paths, read-only and absent files, stop-before-remove, sharing retries and runner markers. The live SSH destroy with a non-ASCII linked common directory remains pending managed-harness Milestone 2. Checkpoint export refusal removed and raw launch baseline enabled, with Windows cleanup. Live mirror and delta checks remain pending managed-harness Milestone 2 on `master`. Suspend preflight remains guarded until Milestone 3.
 - [ ] Milestone 3: live checks pending managed-harness Milestone 2; suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
 
 
@@ -23,7 +23,7 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 - Observation: `checkpoint.RemoveLaunchRecord` already reads Git output as bytes, validates the session ID and reports file removal errors, while tolerating failure to remove the empty session directory. A wrapper treats only a failed Git probe as a successful no-op, matching the POSIX cleanup's treatment of all `rev-parse` failures.
 
-- Observation: the launch record captures initial refs, stash and worktrees. Without it, raw capture includes all local refs and stashes; Windows needs the same baseline as POSIX. Removal happens after worker teardown, so the Windows cleanup uses PowerShell and Git because a worker executable is not guaranteed to remain.
+- Observation: the launch record captures initial refs, stash and worktrees. Without it, raw capture includes all local refs and stashes; Windows needs the same baseline as POSIX. Removal happens after worker teardown, so the Windows cleanup uses the daemon build in the host worker store because a session worker executable is not guaranteed to remain.
 
 - Observation: the worker's live-capture code is already compiled for Windows. Its file name contains `unix`, but Go reads only a final `_<GOOS>` or `_<GOOS>_<GOARCH>` suffix as a build constraint, so `worker_runtime_unix_live_sync.go` has none.
   Evidence: `go/internal/worker/worker_runtime_unix_live_sync.go` has no `//go:build` line; its prepare, read and release handlers (around `go/internal/worker/worker_runtime_unix.go:4282`) contain no Windows refusal.
@@ -35,7 +35,16 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Decision Log
 
-- Decision: run raw launch record cleanup in Go with the current daemon build from the host worker store, pinned for the operation. Publish and link a temporary pin before invoking the worker and remove it on every exit. This replaces the PowerShell script after three non-clean reviews exposed Windows path, error, and encoding fragility.
+- Decision: prepare the daemon's Windows build before lifecycle admission for destroy and its owned child and retired hosts, and before creation so failed-create cleanup can run even when no session executable exists. A read-only probe first decides whether the helper started. Only the established no-start, non-255 signal permits downloading or publishing; an unlaunchable existing image may incur an extra upload, whose publication then reports the access error. Transport failures and started-but-incomplete commands never trigger publication. After admission cleanup only reads the store; collection between preparation and execution is a visible retryable failure.
+  Date/Author: 2026-12-11, parent.
+
+- Decision: `daemon_create.go` and new daemon/workerstaging preparation helpers are needed to publish before admission, including recovery and failed creation. Extend the existing `ControlWorkerStager` boundary for read-only store operations; coordinate the upgrade track's local-owner additions on that same boundary. Replace the obsolete PowerShell cleanup test with exact-path, stopped-proof, stop-before-remove and sharing-retry coverage.
+  Date/Author: 2026-12-11, parent and implementer.
+
+- Decision: Mjolnir sends no PowerShell to Windows targets; use direct programs or Go worker subcommands. The interactive user shell is outside this rule.
+  Date/Author: 2026-12-10, user.
+
+- Decision: run raw launch record cleanup and exact owned-root cleanup in Go with the current daemon build from the host worker store. A running Windows image cannot be deleted, so no temporary pin is needed. Cleanup paths use the already-published build without publication or waiting for the store lock; prepare it before admission on main paths. The shared runner recognizes `hel-run-start` before work and `hel-run-exit: <n>` on completion, strips both markers and never retries a started operation. This replaces the PowerShell script after three non-clean reviews exposed Windows path, error, and encoding fragility.
   Date/Author: 2026-12-10, user after Milestone 2 review check-in.
 
 - Decision: refuse all Move operations with a Windows endpoint, including same-target and Windows-to-Windows, before state changes; explain that same-target suspend/resume is supported. Move still uses POSIX commands.
@@ -102,7 +111,7 @@ Milestone 1 finishes proving capture on Windows. Port `go/internal/worker/worker
 
 Milestone 2 enables running checkpoints. Narrow the operating-system check so that a Windows source with a Windows (or no) destination passes, and remove the checkpoint refusal at its call sites in `controller_checkpoint_mirror_source.go` and `controller_lifecycle.go`. Find out what the raw launch record (`worker_launch.go:1080`) records and whether a Windows checkpoint baseline needs it; if it does, remove the gate and make its deletion at `controller_lifecycle.go:4221` and `4245-4249` run on Windows too. Prove live that a Windows session's mirror is published and that a later edit produces a delta, not a full copy.
 
-Milestone 3 enables suspend and in-place resume. Remove the suspend and resume refusals (`controller_lifecycle.go`, `controller_resume_session.go`, `daemon_close.go:635`, `daemon_resume.go:345`), keeping the failed-launch retry first. Fix `restoreTargetPath` to use the target-path helpers in `go/internal/core/target_path.go` (a Windows drive or UNC path is absolute; home expansion uses the Windows form), and give `mkdir -p` and every other target-side step on the suspend and resume paths a Windows form: prefer a `hel.exe` subcommand started with the direct-command builder; use the PowerShell builder only for a step no worker executable can do. Make relay clearing and the in-place root reset in `targets_worker_daemon.go` work on Windows if these paths need them. Follow the attached-checkout rules in the Decision Log. Check native harness state: in a live Windows session with real Claude Code, and then with Codex, list the directories each harness writes for the session's `C:\...` working directory, compare them with the names `checkpoint_harness_paths.go` computes and `checkpoint_restore.go` relocates, and fix any mismatch (outside `snapshot*.go`) before claiming resume works. Reword the cross-OS refusal per the Decision Log and add a test that resume between a Windows target and a Linux target refuses, in both directions, before any state changes. Prove it live (Validation).
+Milestone 3 enables suspend and in-place resume. Remove the suspend and resume refusals (`controller_lifecycle.go`, `controller_resume_session.go`, `daemon_close.go:635`, `daemon_resume.go:345`), keeping the failed-launch retry first. Fix `restoreTargetPath` to use the target-path helpers in `go/internal/core/target_path.go` (a Windows drive or UNC path is absolute; home expansion uses the Windows form), and give `mkdir -p` and every other target-side step on the suspend and resume paths a Windows form: use a `hel.exe` subcommand or another direct program started with the Windows direct-command builder; do not send PowerShell to the target. Make relay clearing and the in-place root reset in `targets_worker_daemon.go` work on Windows if these paths need them. Follow the attached-checkout rules in the Decision Log. Check native harness state: in a live Windows session with real Claude Code, and then with Codex, list the directories each harness writes for the session's `C:\...` working directory, compare them with the names `checkpoint_harness_paths.go` computes and `checkpoint_restore.go` relocates, and fix any mismatch (outside `snapshot*.go`) before claiming resume works. Reword the cross-OS refusal per the Decision Log and add a test that resume between a Windows target and a Linux target refuses, in both directions, before any state changes. Prove it live (Validation).
 
 
 ## Concrete Steps
@@ -175,7 +184,7 @@ Live tests use only the isolated instance and scratch directories under `%TEMP%`
 
 - POSIX raw-record cleanup: missing directory and any failed Git probe (including not a repository) return success; an absent record returns success; a present record is removed. The POSIX script's final `rmdir ... || true` also masks an `rm` failure. Windows deliberately reports deletion failures, as requested in review, instead of masking them; a non-empty session directory is retained. Native scratch tests passed: missing directory, not a repository, absent record, present record and other Git failure exit 0; a record held without FILE_SHARE_DELETE exits 1.
 
-- Windows raw launch cleanup: PowerShell resolves Git common directory on the target and uses verbatim Windows paths and .NET to remove the session launch record; a 270-character record path passed the native scratch check.
+- Windows raw launch cleanup: a Go worker subcommand resolves Git common directory from bytes and removes the record with Go file operations. Native tests cover a long record path, non-ASCII common directory and a locked record. The Windows native owned-root and runner-marker tests pass on minastirith; live destroy over SSH remains pending.
 
 - Native minastirith: `TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles`, `TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging`, `TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot`, and `TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes` passed.
 
@@ -183,6 +192,8 @@ Record here the target-side commands given Windows forms, the harness-state dire
 
 
 ## Interfaces and Dependencies
+
+The cleanup subcommands accept exact owned paths (files or directories) and use the shared host-store runner; they do not name an attached checkout. The runner requires start and exit markers supplied by `worker --hel-run`.
 
 At the end of this plan the operating-system check in `go/internal/controller/controller.go` refuses only paths that cross between Windows and POSIX (with a message naming #1957) and every Move with a Windows endpoint (until the later Move plan); the suspend, resume and checkpoint paths have no other Windows refusal; `restoreTargetPath` handles Windows paths. No new Go package is created.
 
