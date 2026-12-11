@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -463,6 +464,17 @@ func TestSuspendWithoutCheckpointRespectsCancellationWithoutSettlingStopped(t *t
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + sessionID)}
 	config := core.DefaultConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	if runtime.GOOS == "windows" {
+		// A Windows controller suspends its own machine's worker directly, not
+		// through the executor that cancels here, so the session sits on a POSIX
+		// SSH host.
+		session.Target = core.TargetLocatorSshBare{Host: "box.example.test", Workspace: "/workspace/" + sessionID}
+		config.Targets["local"] = core.TargetTemplateSshBare{
+			SSH:             core.SshConnection{Host: "box.example.test"},
+			Permissions:     core.PermissionModeYolo,
+			WorkspacePrefix: ".local/share/hel/workspaces",
+		}
+	}
 	state := core.NewStateState()
 	state.Sessions.Insert(sessionID, session)
 	controller := Controller{Config: config, State: state}

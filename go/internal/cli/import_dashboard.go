@@ -132,7 +132,7 @@ func persistImportedSessionCancellable(
 	if err != nil {
 		return false, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	api, err := daemon.HTTP(ctx)
 	if err != nil {
 		return false, err

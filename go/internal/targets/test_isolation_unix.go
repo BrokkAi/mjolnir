@@ -88,7 +88,7 @@ func (t *IsolatedTest) outputUnix() core.ProcessOutput {
 	readAll := func(pipe *os.File) <-chan collected {
 		done := make(chan collected, 1)
 		go func() {
-			defer pipe.Close()
+			defer pipe.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 			bytes, err := io.ReadAll(pipe)
 			done <- collected{bytes, err}
 		}()

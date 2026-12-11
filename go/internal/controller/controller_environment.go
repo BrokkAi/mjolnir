@@ -1291,7 +1291,7 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 	if err != nil {
 		return "", err
 	}
-	defer guard.Close()
+	defer guard.Close() //nolint:errcheck // config lock: closing releases the lock; nothing is written
 	current, err := store.ReadDurableSessionRecord(session.ID)
 	if err != nil {
 		return "", err

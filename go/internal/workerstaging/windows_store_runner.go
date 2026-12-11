@@ -2,7 +2,10 @@ package workerstaging
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -44,7 +47,7 @@ func runWindowsStoreOperation(run func() (core.CommandOutput, error), ensure fun
 		stderr := append([]byte{}, output.Stderr[:start]...)
 		stderr = append(stderr, output.Stderr[start+len(windowsStoreStart):]...)
 		end := bytes.LastIndex(stderr, windowsStoreExit)
-		if end < 0 || (end > 0 && stderr[end-1] != '\n') || len(stderr) == 0 || stderr[len(stderr)-1] != '\n' {
+		if end <= 0 || stderr[end-1] != '\n' || len(stderr) == 0 || stderr[len(stderr)-1] != '\n' {
 			output.Stderr = stderr
 			return output, fmt.Errorf("Windows worker started but did not report completion: %s", stderr)
 		}
@@ -53,7 +56,8 @@ func runWindowsStoreOperation(run func() (core.CommandOutput, error), ensure fun
 			output.Stderr = stderr
 			return output, fmt.Errorf("Windows worker reported an invalid exit status: %s", stderr[end:])
 		}
-		output.Stderr = stderr[:end]
+		// The writer adds exactly one newline to put the marker on its own line.
+		output.Stderr = stderr[:end-1]
 		return output, nil
 	}
 }
@@ -116,15 +120,52 @@ func newWindowsStoreRunnerReadOnlyDigest(executor core.CommandExecutor, locator 
 func (r *WindowsStoreRunner) Run(args []string) (core.CommandOutput, error) {
 	return r.run(args, !r.readOnly, false)
 }
+
+// RunWithInput opens a local file afresh for every attempt, including retries.
+func (r *WindowsStoreRunner) RunWithInput(args []string, inputPath string) (core.CommandOutput, error) {
+	if inputPath == "" {
+		return core.CommandOutput{}, errors.New("Windows worker input file is required")
+	}
+	return r.runWithInput(args, !r.readOnly, false, inputPath)
+}
+
+func runWindowsStoreWithInput(path string, execute func(io.Reader) (core.CommandOutput, error)) (core.CommandOutput, error) {
+	input, err := os.Open(path)
+	if err != nil {
+		return core.CommandOutput{}, fmt.Errorf("open Windows worker input: %w", err)
+	}
+	output, runErr := execute(input)
+	if closeErr := input.Close(); closeErr != nil {
+		return output, errors.Join(runErr, fmt.Errorf("close Windows worker input: %w", closeErr))
+	}
+	return output, runErr
+}
+
 func (r *WindowsStoreRunner) run(args []string, allowEnsure, recovery bool) (core.CommandOutput, error) {
+	return r.runWithInput(args, allowEnsure, recovery, "")
+}
+
+func (r *WindowsStoreRunner) runWithInput(args []string, allowEnsure, recovery bool, inputPath string) (core.CommandOutput, error) {
 	ssh := WindowsHost(r.locator)
 	if ssh == nil {
 		return core.CommandOutput{}, fmt.Errorf("Windows host required")
 	}
 	var last core.CommandOutput
 	run := func() (core.CommandOutput, error) {
-		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, r.executable, append([]string{"--hel-run"}, args...))
-		output, err := r.executor.Execute(&command)
+		traffic := core.SshTrafficClassControl
+		if inputPath != "" {
+			traffic = core.SshTrafficClassBulk
+		}
+		command := targets.WindowsWorkerSubcommand(traffic, ssh, r.executable, append([]string{"--hel-run"}, args...))
+		var output core.CommandOutput
+		var err error
+		if inputPath == "" {
+			output, err = r.executor.Execute(&command)
+		} else {
+			output, err = runWindowsStoreWithInput(inputPath, func(input io.Reader) (core.CommandOutput, error) {
+				return r.executor.ExecuteWithStdin(&command, input)
+			})
+		}
 		last = output
 		return output, err
 	}

@@ -216,7 +216,7 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 	if err != nil {
 		return nil, exportFailure(err)
 	}
-	defer fetched.Close()
+	defer fetched.Close() //nolint:errcheck // anonymous fetch spool: discarded on close, nothing to keep
 	if action.Ls {
 		listing, err := apiBlocking(ctx, "decode fetched listing", func() (checkpoint.SessionListing, error) {
 			var listing checkpoint.SessionListing

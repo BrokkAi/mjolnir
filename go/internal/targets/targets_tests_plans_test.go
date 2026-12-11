@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1060,7 +1061,7 @@ esac
 // preflight refuses), and only a bare session or the shared build cache asks
 // about the host itself.
 func TestFilesystemProbeNamesThisHostsFilesystemsInOrder(t *testing.T) {
-	if !core.LocalSessionsAvailable {
+	if runtime.GOOS == "windows" {
 		t.Skip("#1291, #1293: nothing probes a Windows host's own filesystems; it runs no local bare session and no shared build cache, and its container engines run in a VM")
 	}
 	root := t.TempDir()

@@ -178,7 +178,7 @@ func spawnDetachedPlatform(command *exec.Cmd) (uint32, error) {
 	if err != nil {
 		return 0, fmt.Errorf("create detached spawn pid pipe: %w", err)
 	}
-	defer reportRead.Close()
+	defer reportRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	specRead, specWrite, err := os.Pipe()
 	if err != nil {
 		_ = reportWrite.Close()

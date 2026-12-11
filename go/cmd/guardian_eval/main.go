@@ -76,7 +76,7 @@ func eachLine(path string, fn func([]byte) error) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer f.Close() //nolint:errcheck // read-only handle
 	r := bufio.NewReader(f)
 	for line := 1; ; line++ {
 		b, e := r.ReadBytes('\n')

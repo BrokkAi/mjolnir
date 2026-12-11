@@ -216,6 +216,30 @@ describe('new session wizard', () => {
     expect(await screen.findByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
   });
 
+  // Hard-won: #2010: the one-time defaults replaced the account the user had
+  // already picked.
+  it('keeps the account picked before the defaults are applied', async () => {
+    let releaseProviders: () => void = () => {};
+    const providersReady = new Promise<void>(resolve => { releaseProviders = resolve; });
+    mockFetch({
+      '/api/v1/options': () => jsonResponse({ ...LAUNCH_OPTIONS, primary_configured: true }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/profiles/providers': async () => {
+        await providersReady;
+        return jsonResponse({ providers: { p1: 'Anthropic' } });
+      },
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    // Auto (Primary) is on screen while the provider lookup is pending, and the
+    // defaults (account p1) wait for that lookup.
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Primary)' }));
+    releaseProviders();
+    // The defaults expand the preferred account's group once they are applied.
+    expect(await screen.findByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'Auto (Primary)' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('keeps profiles missing from the provider map available for manual selection', async () => {
     mockFetch({
       '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),

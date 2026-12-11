@@ -285,6 +285,10 @@ func (i *WorkerPeerInfo) UnmarshalJSON(data []byte) error {
 // WorkerLaunchConfig is serialized with deny_unknown_fields; see its
 // MarshalJSON and UnmarshalJSON for the defaults, aliases and omissions.
 type WorkerLaunchConfig struct {
+	// WindowsWorkerStore is staging's target store; SSH paths may be home-relative.
+	// Omitted on POSIX so released workers see no new field. No Windows
+	// worker has shipped yet (#1799).
+	WindowsWorkerStore        string
 	ParkedMove                *ParkedMoveLaunch
 	AcceptedReloadOperationID *string
 	// CPUAccounting is chosen from the target locator, never from ambient
@@ -426,6 +430,7 @@ type WorkerLaunchConfig struct {
 }
 
 type workerLaunchConfigWireOut struct {
+	WindowsWorkerStore        string                     `json:"windows_worker_store,omitempty"`
 	ParkedMove                *ParkedMoveLaunch          `json:"parked_move,omitempty"`
 	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id,omitempty"`
 	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting,omitempty"`
@@ -470,6 +475,7 @@ type workerLaunchConfigWireOut struct {
 
 func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 	out := workerLaunchConfigWireOut{
+		WindowsWorkerStore:        c.WindowsWorkerStore,
 		ParkedMove:                c.ParkedMove,
 		AcceptedReloadOperationID: c.AcceptedReloadOperationID,
 		NoGithubCredentials:       c.NoGithubCredentials,
@@ -527,6 +533,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 }
 
 type workerLaunchConfigWireIn struct {
+	WindowsWorkerStore        string                     `json:"windows_worker_store"`
 	ParkedMove                *ParkedMoveLaunch          `json:"parked_move"`
 	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id"`
 	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting"`
@@ -657,6 +664,7 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	out := WorkerLaunchConfig{
+		WindowsWorkerStore:        in.WindowsWorkerStore,
 		ParkedMove:                in.ParkedMove,
 		AcceptedReloadOperationID: in.AcceptedReloadOperationID,
 		CPUAccounting:             CpuAccountingModeProcessTree,
@@ -833,7 +841,16 @@ func (c *ProjectMemoryLaunchConfig) UnmarshalJSON(data []byte) error {
 // ProjectMemorySeedRoot is the session's seed: a sibling of its baseline and
 // never part of a profile overlay.
 func ProjectMemorySeedRoot(baselineRoot string) string {
-	return filepath.Join(filepath.Dir(baselineRoot), ".hel-memory-seed")
+	targetOS := SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		targetOS = SshHostOsWindows
+	}
+	return ProjectMemorySeedRootForTarget(baselineRoot, targetOS)
+}
+
+// ProjectMemorySeedRootForTarget computes a worker path on any controller.
+func ProjectMemorySeedRootForTarget(baselineRoot string, targetOS SshHostOs) string {
+	return JoinForSSH(targetOS, ParentForSSH(targetOS, baselineRoot), ".hel-memory-seed")
 }
 
 type ProjectMemoryMcpDelivery int
@@ -1195,11 +1212,11 @@ func (c *WorkerLaunchConfig) Write(path string) error {
 		}
 		created = true
 		if _, err := file.Write(body); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		if err := file.Sync(); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		if err := file.Close(); err != nil {

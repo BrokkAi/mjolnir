@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -850,13 +851,12 @@ func TestOrdinaryChildrenGetNoReviewToolsWhenTheParentReviews(t *testing.T) {
 }
 
 // skipLocalBareOnWindows skips a test whose fixture records a local bare
-// session, a worker on the controller's own machine, which a Windows
-// controller does not run yet (core.LocalSessionsAvailable). #1291: the test
-// runs on Windows once local Windows sessions launch
-// (.agents/plans/windows-local-sessions.md).
+// session, a worker on the controller's own machine, in its POSIX form.
+// #1291: the test runs on Windows once Milestone 5 of
+// .agents/plans/windows-local-sessions.md gives it a Windows fixture.
 func skipLocalBareOnWindows(t *testing.T) {
 	t.Helper()
-	if !core.LocalSessionsAvailable {
-		t.Skip("#1291: records a local bare session, which a Windows controller does not run yet")
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: records a local bare session in its POSIX form; its Windows fixture is Milestone 5 of .agents/plans/windows-local-sessions.md")
 	}
 }

@@ -313,6 +313,27 @@ func TestContainerAttachmentGuidanceMatchesEnginePermissionsAndHarnessInstructio
 	core.AssertGolden(t, "testdata", "container-attachment-instructions", output.String())
 }
 
+func TestProjectMemoryLaunchUsesTargetPathSyntax(t *testing.T) {
+	key := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	session := &core.SessionRecord{ID: "session-a"}
+	for _, check := range []struct {
+		os                   core.SshHostOs
+		home, root, baseline string
+	}{
+		{core.SshHostOsWindows, `C:\Users\test\profile`, `C:\Users\test\profile\projects\hel-0123456789abcdef-session-a\memory`, `C:\Users\test\profile\projects\hel-0123456789abcdef-session-a\.hel-memory-baseline`},
+		{core.SshHostOsPosix, `/home/test/profile`, `/home/test/profile/projects/hel-0123456789abcdef-session-a/memory`, `/home/test/profile/projects/hel-0123456789abcdef-session-a/.hel-memory-baseline`},
+	} {
+		backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Os: check.os}}
+		launch, err := ProjectMemoryLaunch(session, nil, nil, "", nil, check.home, backend, nil, &key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if launch.Root != check.root || launch.BaselineRoot != check.baseline {
+			t.Errorf("%s: root=%q baseline=%q", check.os, launch.Root, launch.BaselineRoot)
+		}
+	}
+}
+
 func TestProjectMemoryReplicasAreSessionPrivate(t *testing.T) {
 	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if got := ProjectMemoryReplicaSlug(key, "session-a"); got != "hel-0123456789abcdef-session-a" {
@@ -400,7 +421,7 @@ func TestRemoteUpgradePreparesManagedHarnessWithoutTouchingRunningWorker(t *test
 }
 
 func TestLocalUpgradePreflightUsesCurrentBinaryAndPreservesLaunchPolicy(t *testing.T) {
-	if !core.LocalSessionsAvailable {
+	if runtime.GOOS == "windows" {
 		t.Skip("#1291: prepares a local bare worker's managed harness; a Windows host runs the harness it provides")
 	}
 	var recorded *core.CommandSpec
@@ -751,11 +772,11 @@ func TestStagedClaudeMailboxHookMergesAndRestagesWithoutDuplicates(t *testing.T)
 	writeFixture(t, path, settings)
 
 	const remoteRoot = ".local/share/hel/workers/session"
-	if err := ConfigureClaudeMailboxHook(stage, remoteRoot); err != nil {
+	if err := ConfigureClaudeMailboxHook(stage, remoteRoot, core.SshHostOsPosix); err != nil {
 		t.Fatal(err)
 	}
 	first := readFixture(t, path)
-	if err := ConfigureClaudeMailboxHook(stage, remoteRoot); err != nil {
+	if err := ConfigureClaudeMailboxHook(stage, remoteRoot, core.SshHostOsPosix); err != nil {
 		t.Fatal(err)
 	}
 	if readFixture(t, path) != first {
@@ -800,12 +821,39 @@ func TestStagedClaudeMailboxHookMergesAndRestagesWithoutDuplicates(t *testing.T)
 		t.Fatalf("%v", hooks[0]["timeout"])
 	}
 
-	if err := ConfigureClaudeMailboxHook(stage, "/worker path/session"); err != nil {
+	if err := ConfigureClaudeMailboxHook(stage, "/worker path/session", core.SshHostOsPosix); err != nil {
 		t.Fatal(err)
 	}
 	updated := mailboxHooks(readJSONFile(t, path))
 	if len(updated) != 1 || !strings.Contains(updated[0]["command"].(string), "'/worker path/session/control.sock'") {
 		t.Fatalf("%v", updated)
+	}
+}
+
+func TestWindowsStagedClaudeMailboxKeepsUserHelHook(t *testing.T) {
+	stage := t.TempDir()
+	path := filepath.Join(stage, "settings.json")
+	settings := `{"hooks":{"PostToolBatch":[{"hooks":[{"type":"command","command":"C:\\Users\\person\\hel.exe","args":["worker","mailbox-hook"]}]}]}}`
+	if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := `.local\share\hel\workers\session`
+	for range 2 {
+		if err := ConfigureClaudeMailboxHook(stage, root, core.SshHostOsWindows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	groups := jsonAt(readJSONFile(t, path), "hooks", "PostToolBatch").([]any)
+	if len(groups) != 2 {
+		t.Fatalf("groups = %v", groups)
+	}
+	userHook := jsonAt(groups[0], "hooks").([]any)[0].(map[string]any)
+	if userHook["command"] != `C:\Users\person\hel.exe` {
+		t.Fatalf("user hook changed: %v", userHook)
+	}
+	hook := jsonAt(groups[1], "hooks").([]any)[0].(map[string]any)
+	if hook["command"] != root+`\hel.exe` || !jsonEquals(t, hook["args"], `["worker","mailbox-hook","--socket",".local\\share\\hel\\workers\\session\\control.sock","--event","PostToolBatch"]`) {
+		t.Fatalf("Mjolnir hook = %v", hook)
 	}
 }
 
@@ -1658,5 +1706,24 @@ func TestNonUtf8SkillNamesStageAndSyncWithoutBlockingValidSkills(t *testing.T) {
 	}
 	if !reflect.DeepEqual(installed.Entries(), expected.Entries()) {
 		t.Fatalf("staged %v, collected %v", installed.Entries(), expected.Entries())
+	}
+}
+
+func TestProjectMemorySeedRootUsesTargetPathSyntax(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		os             core.SshHostOs
+		baseline, seed string
+	}{
+		{"windows-drive", core.SshHostOsWindows, `C:\Users\test\profile\projects\one\.hel-memory-baseline`, `C:\Users\test\profile\projects\one\.hel-memory-seed`},
+		{"windows-unc", core.SshHostOsWindows, `\\server\share\profile\projects\two\.hel-memory-baseline`, `\\server\share\profile\projects\two\.hel-memory-seed`},
+		{"windows-relative", core.SshHostOsWindows, `.local\share\hel\profile\projects\three\.hel-memory-baseline`, `.local\share\hel\profile\projects\three\.hel-memory-seed`},
+		{"posix-backslash", core.SshHostOsPosix, `/home/test/a\b/.hel-memory-baseline`, `/home/test/a\b/.hel-memory-seed`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := core.ProjectMemorySeedRootForTarget(test.baseline, test.os); got != test.seed {
+				t.Fatalf("seed = %q, want %q", got, test.seed)
+			}
+		})
 	}
 }

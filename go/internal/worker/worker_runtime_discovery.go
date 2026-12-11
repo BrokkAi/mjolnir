@@ -117,7 +117,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	if err != nil {
 		return core.ProfileConfig{}, err
 	}
-	defer os.RemoveAll(setup)
+	defer core.RemoveAllLeftover(setup, core.LeftoverScratch)
 	if err := prepared.Spec.writeSpec(supervisor); err != nil {
 		return core.ProfileConfig{}, err
 	}
@@ -150,7 +150,7 @@ func freezeDiscoveryEntrypoints(ctx context.Context, prepared *PreparedHarnessLa
 	}
 	before := maps.Clone(prepared.Spec.Environment)
 	if err := freezeNodeEntrypoints(ctx, setup, prepared); err != nil {
-		os.RemoveAll(setup)
+		core.RemoveAllLeftover(setup, core.LeftoverScratch)
 		return "", err
 	}
 	for name, value := range prepared.Spec.Environment {

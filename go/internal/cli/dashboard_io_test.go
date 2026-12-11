@@ -709,11 +709,16 @@ func TestStoredSummaryBurstsLeaveTheBlockingPoolAvailable(t *testing.T) {
 	// burst and the blocking work that must still run are the same.
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	permits := make(chan struct{}, 4)
+	started := time.Now()
 	for id := range 64 {
 		spawnStoredSessionSummary(strconv.Itoa(id), 0, uint64(id), permits, updates)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Starvation never answers, so the bound only has to be long enough for a
+	// loaded machine: this test's parent runs its isolated children side by
+	// side, and a four-core runner time-shares them with every other package.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	defer func() { t.Logf("the burst was answered in %v", time.Since(started)) }()
 	for range 64 {
 		update, ok := updates.Recv(ctx)
 		if !ok {

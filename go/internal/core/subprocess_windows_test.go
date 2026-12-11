@@ -270,7 +270,7 @@ func TestDetachedWorkerInheritsNoHandleItIsNotGiven(t *testing.T) {
 		}
 		command := exec.Command(os.Args[0], "-test.run", test, "-test.v")
 		command.Env = append(os.Environ(), role+"=sleeper")
-		pid, err := SpawnDetachedWorkerWindows(command, filepath.Join(t.TempDir(), "worker.log"))
+		pid, _, err := SpawnDetachedWorkerWindows(command, filepath.Join(t.TempDir(), "worker.log"), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -333,7 +333,7 @@ func TestDetachedWorkerBreaksAwayOnlyWhenJobAllowsIt(t *testing.T) {
 		}
 		var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 		limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-		if current == "allowed" {
+		if current == "allowed" || current == "allowed-accepting" {
 			limits.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
 		}
 		if _, err := windows.SetInformationJobObject(handle, windows.JobObjectExtendedLimitInformation,
@@ -350,7 +350,8 @@ func TestDetachedWorkerBreaksAwayOnlyWhenJobAllowsIt(t *testing.T) {
 		marker := os.Getenv(markerVariable)
 		command := exec.Command(os.Args[0], "-test.run", test)
 		command.Env = append(os.Environ(), role+"=detached")
-		_, err = SpawnDetachedWorkerWindows(command, strings.TrimSuffix(marker, filepath.Ext(marker))+".log")
+		_, stayedInJob, err := SpawnDetachedWorkerWindows(command, strings.TrimSuffix(marker, filepath.Ext(marker))+".log",
+			current == "accepted" || current == "allowed-accepting")
 		if current == "denied" {
 			if err == nil || !strings.Contains(err.Error(), "does not allow CREATE_BREAKAWAY_FROM_JOB") {
 				t.Fatalf("err = %v", err)
@@ -360,13 +361,18 @@ func TestDetachedWorkerBreaksAwayOnlyWhenJobAllowsIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			subprocessTestWaitFile(t, marker, "detached worker did not start")
+			// A launcher that accepts the job stays in it only when the job
+			// forbids breakaway, and says so.
+			if stayedInJob != (current == "accepted") {
+				t.Fatalf("stayedInJob = %v in the %s case", stayedInJob, current)
+			}
 		}
 		// Closing this job kills the helper itself; the handle is retained
 		// until process exit.
 		return
 	}
 	directory := t.TempDir()
-	for _, current := range []string{"allowed", "denied"} {
+	for _, current := range []string{"allowed", "denied", "accepted", "allowed-accepting"} {
 		command := exec.Command(os.Args[0], "-test.run", test, "-test.v")
 		command.Env = append(os.Environ(), role+"="+current, markerVariable+"="+filepath.Join(directory, current))
 		output, err := RunWithInput(command, nil)

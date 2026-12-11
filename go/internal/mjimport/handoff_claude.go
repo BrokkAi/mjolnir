@@ -60,7 +60,7 @@ func priorCompactionFromArchive(ctx context.Context, archivePath string, manifes
 		if err != nil {
 			return err
 		}
-		defer reader.Close()
+		defer reader.Close() //nolint:errcheck // read-only handle
 		return reader.CopyPayload(descriptor, writer)
 	})
 	if err != nil {
@@ -116,7 +116,7 @@ func priorCompactionFromHome(ctx context.Context, harnessHome string, nativeSess
 	}
 	// Directory order, as Rust's read_dir yields it.
 	entries, err := directory.ReadDir(-1)
-	directory.Close()
+	directory.Close() //nolint:errcheck // read-only handle
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +138,7 @@ func priorCompactionFromHome(ctx context.Context, harnessHome string, nativeSess
 			if err != nil {
 				return nil, err
 			}
-			defer file.Close()
+			defer file.Close() //nolint:errcheck // read-only handle
 			return priorCompactionFromReader(ctx, file, snapshot)
 		}
 	}

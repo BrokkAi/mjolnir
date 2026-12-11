@@ -727,6 +727,57 @@ func isNonRelativeRemoteURL(url string) bool {
 	return ok && host != "" && path != "" && !strings.ContainsAny(host, "/\\")
 }
 
+// windowsLocalDestination recognizes only unambiguous local drive and UNC
+// paths. It is used only on Windows; every other destination stays byte-exact.
+func windowsLocalDestination(value string) (string, bool) {
+	if value == "" || strings.ContainsAny(value, "\r\n") {
+		return "", false
+	}
+	drive := len(value) >= 3 && isASCIIAlpha(value[0]) && value[1] == ':' && (value[2] == '/' || value[2] == '\\')
+	if drive && strings.HasPrefix(value[1:], "://") {
+		return "", false
+	}
+	unc := len(value) >= 2 && (value[0] == '/' || value[0] == '\\') && (value[1] == '/' || value[1] == '\\')
+	if !drive && !unc {
+		return "", false
+	}
+	normalized := strings.ReplaceAll(value, `\`, "/")
+	for strings.Contains(normalized, "//") {
+		normalized = strings.ReplaceAll(normalized, "//", "/")
+	}
+	parts := strings.Split(strings.TrimPrefix(normalized, "/"), "/")
+	check := normalized
+	if drive {
+		check = normalized[2:]
+	}
+	if strings.ContainsAny(check, `:?*`) {
+		return "", false
+	}
+	if unc {
+		if len(parts) < 2 || parts[0] == "" || parts[1] == "" || parts[0] == "?" || parts[0] == "." {
+			return "", false
+		}
+	}
+	for _, part := range parts {
+		if part == "." || part == ".." {
+			return "", false
+		}
+	}
+	if unc {
+		return "unc:/" + normalized, true
+	}
+	return "drive:" + normalized, true
+}
+
+func sameWindowsLocalDestination(first, second string) bool {
+	a, ok := windowsLocalDestination(first)
+	if !ok {
+		return false
+	}
+	b, ok := windowsLocalDestination(second)
+	return ok && a == b
+}
+
 // originURLID names origin by a hash of its URL when fetch and push agree
 // on one non-relative URL; nil otherwise.
 func originURLID(runner checkpoint.GitCommandRunner, root string) (*string, error) {
@@ -738,14 +789,19 @@ func originURLID(runner checkpoint.GitCommandRunner, root string) (*string, erro
 	if err != nil {
 		return nil, err
 	}
-	if fetch.Status != 0 || push.Status != 0 || !bytes.Equal(fetch.Stdout, push.Stdout) {
-		return nil, nil
-	}
-	if !utf8.Valid(fetch.Stdout) {
+	if fetch.Status != 0 || push.Status != 0 || !utf8.Valid(fetch.Stdout) || !utf8.Valid(push.Stdout) {
 		return nil, nil
 	}
 	url := strings.TrimRight(string(fetch.Stdout), "\r\n")
-	if !isNonRelativeRemoteURL(url) || strings.ContainsAny(url, "\r\n") {
+	pushURL := strings.TrimRight(string(push.Stdout), "\r\n")
+	if strings.ContainsAny(url, "\r\n") || strings.ContainsAny(pushURL, "\r\n") {
+		return nil, nil
+	}
+	windowsLocal := runtime.GOOS == "windows" && sameWindowsLocalDestination(url, pushURL)
+	if !bytes.Equal(fetch.Stdout, push.Stdout) && !windowsLocal {
+		return nil, nil
+	}
+	if !isNonRelativeRemoteURL(url) && !windowsLocal {
 		return nil, nil
 	}
 	output, err := runner.Run(root, &checkpoint.GitCommand{

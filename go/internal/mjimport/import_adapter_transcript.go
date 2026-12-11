@@ -207,7 +207,7 @@ func sessionwikiLineReader(path string) (io.ReadCloser, error) {
 	if extension, ok := importPathExtension(path); ok && (extension == "zst" || extension == "zstd") {
 		decoder, err := zstd.NewReader(bufio.NewReader(file))
 		if err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // read-only handle
 			return nil, err
 		}
 		return sessionwikiDecoder{decoder: decoder, file: file}, nil

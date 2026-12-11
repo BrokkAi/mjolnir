@@ -209,11 +209,15 @@ func WriteWithRecentLog(
 	if err != nil {
 		return fmt.Errorf("open the reserved worker exit record %s: %w", path, err)
 	}
-	defer file.Close()
 	if _, err := file.WriteAt(padded, 0); err != nil {
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return fmt.Errorf("write the reserved worker exit record %s: %w", path, err)
 	}
 	if err := file.Sync(); err != nil {
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
+		return fmt.Errorf("write the reserved worker exit record %s: %w", path, err)
+	}
+	if err := file.Close(); err != nil {
 		return fmt.Errorf("write the reserved worker exit record %s: %w", path, err)
 	}
 	return nil

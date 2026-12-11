@@ -5,8 +5,6 @@ package daemon
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -37,15 +35,25 @@ func installRoleConfig(owner *async.Mutex[runtimeStateOwner], config core.Config
 }
 
 func TestRoleSyncDrainsInOwnerInstallOrderAndAckIsDurable(t *testing.T) {
+	// The role sync writes through the daemon's write lane, which a test
+	// installs only alone in its process.
+	if isolateRuntimeFeedTest(t, daemonTestsModule) {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	t.Cleanup(func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Errorf("shut the isolated writer down: %v", err)
+		}
+	})
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "roles.sqlite")
 	config := core.DefaultConfig()
 	snapshot := core.RoleAssignmentSnapshotFromConfig(&config)
-	if _, err := store.SyncRoleAssignmentSnapshotAt(path, &snapshot, 0); err != nil {
+	if _, err := store.SyncRoleAssignmentSnapshot(&snapshot, 0); err != nil {
 		t.Fatal(err)
 	}
 	owner := roleSyncTestOwner()
-	requests, task := spawnRoleSync(path, owner)
+	requests, task := spawnRoleSync(owner)
 	owner.With(func(held *runtimeStateOwner) { held.setRoleSync(requests) })
 	first := roleSyncConfigured("a")
 	firstAck := installRoleConfig(owner, first)
@@ -77,7 +85,7 @@ func TestRoleSyncDrainsInOwnerInstallOrderAndAckIsDurable(t *testing.T) {
 		}
 	}
 	mustAck(firstAck)
-	changes, err := store.LoadRoleAssignmentChangesAt(path, 0, int64(^uint64(0)>>1))
+	changes, err := store.LoadRoleAssignmentChanges(0, int64(^uint64(0)>>1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +94,7 @@ func TestRoleSyncDrainsInOwnerInstallOrderAndAckIsDurable(t *testing.T) {
 	}
 	mustAck(secondAck)
 	mustAck(barrier)
-	changes, err = store.LoadRoleAssignmentChangesAt(path, 0, int64(^uint64(0)>>1))
+	changes, err = store.LoadRoleAssignmentChanges(0, int64(^uint64(0)>>1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +113,7 @@ func TestRoleSyncDrainsInOwnerInstallOrderAndAckIsDurable(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustAck(pending)
-	changes, err = store.LoadRoleAssignmentChangesAt(path, 0, int64(^uint64(0)>>1))
+	changes, err = store.LoadRoleAssignmentChanges(0, int64(^uint64(0)>>1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,15 +160,12 @@ func TestRoleSyncWriteHoldsDaemonAdmissionUntilPersisted(t *testing.T) {
 // transition instead of believing it persisted.
 func TestRoleSyncWriteFailureIsAcknowledgedAndRetried(t *testing.T) {
 	ctx := context.Background()
-	dir := t.TempDir()
-	// A regular file blocks directory creation, so opening the store fails.
-	blocker := filepath.Join(dir, "blocker")
-	if err := os.WriteFile(blocker, []byte("not a directory"), 0o666); err != nil {
-		t.Fatal(err)
+	// With no write lane installed in this process, the write is refused.
+	if store.DatabaseWriterInstalled() {
+		t.Fatal("a database writer is installed")
 	}
-	path := filepath.Join(blocker, "roles.sqlite")
 	owner := roleSyncTestOwner()
-	requests, task := spawnRoleSync(path, owner)
+	requests, task := spawnRoleSync(owner)
 	owner.With(func(held *runtimeStateOwner) { held.setRoleSync(requests) })
 	config := roleSyncConfigured("a")
 	ack := installRoleConfig(owner, config)
