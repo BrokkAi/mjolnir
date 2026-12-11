@@ -232,7 +232,7 @@ func readStoredConfig(path string) (slopcopStoredConfig, error) {
 	if err != nil {
 		return slopcopStoredConfig{}, fmt.Errorf("read slopcop login %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	data, err := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
 	if err != nil {
 		return slopcopStoredConfig{}, fmt.Errorf("read slopcop login %s: %w", path, err)

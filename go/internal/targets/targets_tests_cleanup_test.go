@@ -24,6 +24,7 @@ import (
 // forget, so the kill has to be part of the same cleanup command.
 // Hard-won: 2e7f5ec9: a detached worker recreated the root after close and broke resume.
 func TestBareCleanupStopsTheRecordedWorkerBeforeRemovingItsRoot(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	workerRoot := "/var/lib/hel/workers/" + testSession
 	local, err := ClosePlan(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}, testSession)
 	if err != nil {
@@ -78,6 +79,7 @@ func clearRelayStateScript(t *testing.T, locator *core.TargetsTargetLocator) cor
 // and any stale relay state has to go before the restore seeds it.
 // Hard-won: 2e7f5ec9: closing a bare session left stale relay state that broke the next resume.
 func TestResumeCleanupClearsRelayStateOnlyForReusedBareRoots(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	local := clearRelayStateScript(t, &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/var/lib/hel/workers/" + testSession})
 	if local.Purpose != "stop a leaked local Mjolnir worker and clear its relay state" {
 		t.Fatal(local.Purpose)
@@ -175,6 +177,7 @@ func inPlaceResetScript(t *testing.T, locator *core.TargetsTargetLocator, previo
 // to take the old harness out of it: its daemon, its relay state, the
 // installed worker files, and its per-session profile home.
 func TestInPlaceWorkerResetPlanStopsDaemonClearsRelayStateAndOldProfileHome(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	localRoot := "/var/lib/hel/workers/" + testSession
 	local := inPlaceResetScript(t, &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: localRoot}, localRoot+"/profile")
 	if local.Purpose != "reset the worker root for an in-place harness replacement" {

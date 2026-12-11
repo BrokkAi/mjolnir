@@ -52,6 +52,48 @@ func TestDshNodeEntrypointIsFrozenOutsideProjectCwd(t *testing.T) {
 	}
 }
 
+// A provider script whose shebang passes interpreter flags still runs through
+// the selected Node, with those flags and the script's own path quoted.
+func TestProviderLauncherRunsAFlaggedShebangScriptThroughTheSelectedNode(t *testing.T) {
+	skipOnWindows(t, windowsLacksHarnessResolution+"; provider launchers are POSIX scripts")
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin dir")
+	if err := os.Mkdir(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	arguments := filepath.Join(root, "arguments")
+	node := filepath.Join(bin, "node")
+	core.InstallFakeCommand(bin, "node", "#!/bin/sh\nprintf '%s\\n' \"$@\" > "+core.PosixQuote(arguments)+"\n")
+	entry := filepath.Join(bin, "muse")
+	if err := os.WriteFile(entry, []byte("#!/usr/bin/env -S node --no-warnings\n"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	launch := PreparedHarnessLaunch{
+		harness:             core.HarnessKindMuse,
+		usesBridgeProviders: true,
+		managedNode:         &harnessinstall.ManagedNodeRuntime{Node: node},
+		Spec:                AcpSupervisorSpec{Command: filepath.Join(root, "bridge"), Environment: map[string]string{}},
+		environment:         map[string]string{"MUSE_CLI": entry},
+	}
+	if err := freezeNodeEntrypoints(context.Background(), t.TempDir(), &launch); err != nil {
+		t.Fatal(err)
+	}
+	launcher := launch.Spec.Environment["MUSE_CLI"]
+	if launcher == "" || launcher == entry {
+		t.Fatalf("provider was not replaced by a launcher: %q", launcher)
+	}
+	if output, err := exec.Command(launcher, "--version").CombinedOutput(); err != nil {
+		t.Fatalf("run the launcher: %v: %s", err, output)
+	}
+	got, err := os.ReadFile(arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "--no-warnings\n" + entry + "\n--version\n"; string(got) != want {
+		t.Fatalf("node arguments %q, want %q", got, want)
+	}
+}
+
 // Hard-won: dsh-acp 0.8 always drives the JavaScript DSH runtime.
 func TestDshAlwaysPreparesACompatibleNodeRuntime(t *testing.T) {
 	ctx := context.Background()
@@ -193,35 +235,54 @@ func TestHarnessLaunchResolvesEmptyPathEntryInBridgeCwd(t *testing.T) {
 // A native harness may be configured with a JavaScript entrypoint even when
 // it does not normally use npm. Preparation must select Node before freezing.
 func TestNativeHarnessJavaScriptEntrypointNeedsOnlyImageInterpreter(t *testing.T) {
-	root := t.TempDir()
-	bin := filepath.Join(root, "bin")
-	if err := os.Mkdir(bin, 0755); err != nil {
-		t.Fatal(err)
-	}
-	node := filepath.Join(bin, "node")
-	core.InstallFakeCommand(bin, "node", "#!/bin/sh\nprintf '%s\\n' "+core.PosixQuote(fmt.Sprintf(`{"version":"v8.0.0","execPath":%q}`, node))+"\n")
-	entry := filepath.Join(root, "custom")
-	if err := os.WriteFile(entry, []byte("#!/usr/bin/env node\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
-		AcpSupervisorSpec{Command: entry, Cwd: root, Environment: map[string]string{"PATH": bin}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer prepared.Release()
-	if prepared.managedNode == nil || prepared.managedNode.Node != node || prepared.managedNode.Npm != "" {
-		t.Fatalf("interpreter: %+v", prepared.managedNode)
-	}
-	if err := freezeNodeEntrypoints(context.Background(), t.TempDir(), prepared); err != nil {
-		t.Fatal(err)
-	}
-	if prepared.Spec.Command != node || !slices.Equal(prepared.Spec.Args, []string{entry}) {
-		t.Fatalf("launch: %q %q", prepared.Spec.Command, prepared.Spec.Args)
+	// Interpreter flags in the shebang do not hide the script from the selected
+	// Node, and they run with it as the kernel would have run them.
+	for _, test := range []struct {
+		name    string
+		shebang string
+		flags   []string
+	}{
+		{"plain", "#!/usr/bin/env node\n", nil},
+		{"flags", "#!/usr/bin/env -S node --no-warnings --stack-size=2000\r\n", []string{"--no-warnings", "--stack-size=2000"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			skipOnWindows(t, windowsLacksHarnessResolution+"; image policy runs in Linux containers")
+			// The launch resolves symbolic links, as macOS's /var -> /private/var is.
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(root, "bin")
+			if err := os.Mkdir(bin, 0755); err != nil {
+				t.Fatal(err)
+			}
+			node := filepath.Join(bin, "node")
+			core.InstallFakeCommand(bin, "node", "#!/bin/sh\nprintf '%s\\n' "+core.PosixQuote(fmt.Sprintf(`{"version":"v8.0.0","execPath":%q}`, node))+"\n")
+			entry := filepath.Join(root, "custom")
+			if err := os.WriteFile(entry, []byte(test.shebang), 0755); err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
+				AcpSupervisorSpec{Command: entry, Cwd: root, Environment: map[string]string{"PATH": bin}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prepared.Release()
+			if prepared.managedNode == nil || prepared.managedNode.Node != node || prepared.managedNode.Npm != "" {
+				t.Fatalf("interpreter: %+v", prepared.managedNode)
+			}
+			if err := freezeNodeEntrypoints(context.Background(), t.TempDir(), prepared); err != nil {
+				t.Fatal(err)
+			}
+			if prepared.Spec.Command != node || !slices.Equal(prepared.Spec.Args, append(slices.Clone(test.flags), entry)) {
+				t.Fatalf("launch: %q %q", prepared.Spec.Command, prepared.Spec.Args)
+			}
+		})
 	}
 }
 
 func TestShimInterpreterIsFrozenForBridgeInWorkspace(t *testing.T) {
+	skipOnWindows(t, windowsLacksHarnessResolution+"; image policy runs in Linux containers")
 	root := t.TempDir()
 	shim, real, workspace := filepath.Join(root, "shim"), filepath.Join(root, "real"), filepath.Join(root, "workspace")
 	for _, dir := range []string{shim, real, workspace} {
@@ -259,7 +320,12 @@ func TestShimInterpreterIsFrozenForBridgeInWorkspace(t *testing.T) {
 }
 
 func TestImageNativeCustomCodexDoesNotNeedNode(t *testing.T) {
-	root := t.TempDir()
+	skipOnWindows(t, windowsLacksHarnessResolution+"; image policy runs in Linux containers")
+	// The launch resolves symbolic links, as macOS's /var -> /private/var is.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	command := filepath.Join(root, "custom")
 	if err := os.WriteFile(command, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)

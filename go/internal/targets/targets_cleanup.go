@@ -88,6 +88,21 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 	var command ControlCommand
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalBare:
+		if isLocalWindows(locator) {
+			// The same order in Go: the worker's job ends before its root
+			// and the nested profile root go.
+			cleanup := &localWindowsCleanup{
+				root:    sessionWorkerRoot,
+				stop:    localStopKill,
+				purpose: "stop the local Mjolnir worker and remove exact local Mjolnir worker state",
+				remove:  []string{sessionWorkerRoot, LocalNestedProfileRoot(sessionID)},
+			}
+			if stopped != nil {
+				cleanup.stop = localStopNone
+				cleanup.purpose = "remove exact stopped local Mjolnir worker state"
+			}
+			return localWindowsCleanupPlan(description, cleanup), nil
+		}
 		// The daemon dies before its root does: a survivor's next durable
 		// write would recreate the directory this command removes. The
 		// session's staged profile home, and with it the project-memory
@@ -256,11 +271,24 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 	if err := core.VerifyLocator(locator, childSessionID); err != nil {
 		return WorkerControlPlan{}, err
 	}
-	if err := EnsureNotWindows(locator, "cleaning up a sub-agent worker"); err != nil {
-		return WorkerControlPlan{}, err
-	}
 	workerRoot, err := core.WorkerRoot(locator, childSessionID)
 	if err != nil {
+		return WorkerControlPlan{}, err
+	}
+	if isLocalWindows(locator) {
+		cleanup := &localWindowsCleanup{
+			root:    workerRoot,
+			stop:    localStopKill,
+			purpose: "stop a borrowed-target sub-agent and remove its private worker state",
+			remove:  []string{workerRoot, sessionProfileRoot(locator, childSessionID)},
+		}
+		if stopped != nil {
+			cleanup.stop = localStopNone
+			cleanup.purpose = "remove a stopped borrowed-target sub-agent's private worker state"
+		}
+		return localWindowsCleanupPlan("clean up sub-agent worker "+childSessionID, cleanup), nil
+	}
+	if err := EnsureNotWindows(locator, "cleaning up a sub-agent worker"); err != nil {
 		return WorkerControlPlan{}, err
 	}
 	script := KillWorkerDaemonScript(workerRoot)

@@ -471,6 +471,33 @@ linters and these checks over `go/` and `go/voice-worker`, and CI fails on any
 finding, so run `golangci-lint run ./...` from `go/` before pushing. Where a
 linter is wrong about a line, mark it `//nolint:<linter> // <why>`. Prefer clear package boundaries that match the existing runtime/UI split. Name Go files with `snake_case`. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
 
+## Logging
+
+Every process logs through `log/slog` into the handler in `go/internal/logfmt`.
+Choose the level by what a reader has to do:
+
+- ERROR: a failure that needs a person. A requested operation failed and
+  nothing will retry it, data was lost or not saved, or an invariant broke.
+  Every ERROR line should be worth a bug report.
+- WARN: something unexpected that was recovered from or will be retried; say
+  what happens next. A WARN that repeats for the same object with the same
+  error is a retry without a state change: fix the retry, don't lower the level.
+- INFO: one line per completed operation or state change, with elapsed time
+  and outcome. No "started" line when a "finished" line follows, no line per
+  stage, and no repeated report of a state that has not changed.
+- DEBUG: stages, per-event detail and polling.
+
+Expected conditions are never WARN or ERROR: cancellation caused by shutdown,
+handoff or session close, a wait that completes, data for a removed harness.
+Decide from the error value (`errors.Is`, for example with
+`core.ErrOperationCancelled`), not from its text.
+
+Messages are constant strings; values go in attributes. Keys are snake_case,
+with `session_id`, `profile_id`, `target_id`, `request_id` and `error` as the
+standard names. The `target` key is reserved for the log filter name (such as
+`mj_jev`); never put an ID, a path or a struct there. sloglint enforces the
+message and key rules.
+
 ## Interface text
 
 Text a person reads in the terminal, the web viewer, the desktop app and the

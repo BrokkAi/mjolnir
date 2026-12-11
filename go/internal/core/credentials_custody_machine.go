@@ -148,11 +148,12 @@ const (
 // judged first; a session an earlier release staged with a copy keeps
 // CustodyCopy until it is staged again. Staging asks with
 // LinkObservationToBeStaged: only a worker on this machine, for a harness
-// that can share its login (SharesLocalLogin), links. owningProfileFile is
-// the file a link must point at to be the profile's.
+// that can share its login (SharesLocalLogin), links, and only where a staged
+// login may be a link (loginMayLink, StagedLoginMayLink). owningProfileFile
+// is the file a link must point at to be the profile's.
 func LoginCustody(
 	kind HarnessKind,
-	hostRunsWorkers bool,
+	loginMayLink bool,
 	target TargetKind,
 	scheme LoginScheme,
 	link LinkObservation,
@@ -171,7 +172,7 @@ func LoginCustody(
 		return CustodyNotALogin
 	case LoginSchemeNativeFile:
 		_, toBeStaged := link.(LinkObservationToBeStaged)
-		if toBeStaged && hostRunsWorkers && target == TargetKindLocalBare && kind.SharesLocalLogin() {
+		if toBeStaged && loginMayLink && target == TargetKindLocalBare && kind.SharesLocalLogin() {
 			return CustodyLinkedToProfile
 		}
 		return CustodyCopy

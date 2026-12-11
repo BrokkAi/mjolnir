@@ -192,7 +192,7 @@ func forEachMirrorEntry(path string, visit func(os.DirEntry) (bool, error), miss
 		}
 		return false, err
 	}
-	defer directory.Close()
+	defer directory.Close() //nolint:errcheck // read-only handle
 	for {
 		entries, err := directory.ReadDir(mirrorEntryBatch)
 		for _, entry := range entries {
@@ -545,7 +545,7 @@ func reconcileTurnSelections(ctx context.Context, cancellation context.Context) 
 					return err
 				}
 				if batch.Err != nil {
-					slog.Warn("could not reconcile turn selections", "session", session, "error", batch.Err)
+					slog.Warn("could not reconcile turn selections", "session_id", session, "error", batch.Err)
 					break
 				}
 				if batch.Value == nil {

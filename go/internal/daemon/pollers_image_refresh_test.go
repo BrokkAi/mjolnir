@@ -116,7 +116,7 @@ func TestTheImageRefresherSkipsAStoppedAppleContainerServiceWithoutStartingIt(t 
 	var reports refreshReports
 
 	stopped := newExecutor(false, "")
-	recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.DiscardHandler))
 	if ok := refreshOneHost(refresh(), stopped, recorder); ok {
 		t.Fatal("a stopped service has nothing to record")
 	}
@@ -201,7 +201,7 @@ func TestAFailedPullIsReportedAndLeavesTheOtherHostAlone(t *testing.T) {
 	executor := newFailingPullExecutor(failingImage)
 
 	var reports refreshReports
-	recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.DiscardHandler))
 
 	_, err := RefreshHostImage(&broken, executor, reports.record())
 	if err == nil {
@@ -297,7 +297,7 @@ destination = "app"
 		plan := targets.ImageRefreshPlanFor(&config, []string{"first", "second"}, nil)
 		executor := newFailingPullExecutor(failedImage)
 		var reports refreshReports
-		refreshHostImages(&host, plan, executor, newImageRefreshRecorder(reports.record(), slog.New(slog.NewTextHandler(io.Discard, nil))))
+		refreshHostImages(&host, plan, executor, newImageRefreshRecorder(reports.record(), slog.New(slog.DiscardHandler)))
 		maintenance := []struct {
 			index   int
 			command string
@@ -471,7 +471,7 @@ func TestAMissingImageIsPulledOnceAndNotAgainWhenPresent(t *testing.T) {
 // once, and hears again only when something changes.
 func TestAFailedPullIsReportedOnceUntilTheErrorChanges(t *testing.T) {
 	var reports refreshReports
-	recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.DiscardHandler))
 	host := "podman on builder.example.test"
 	image := "ghcr.io/example/dev:latest"
 	fail := func(message string) {
@@ -704,7 +704,7 @@ func TestDockerRefreshContinuesWhenRemoteVersionCommandIsRestricted(t *testing.T
 				}
 				return core.CommandOutput{Stdout: []byte("id")}, nil
 			}}
-			recorder := newImageRefreshRecorder(func(daemonfeed.ImageRefreshReport) {}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			recorder := newImageRefreshRecorder(func(daemonfeed.ImageRefreshReport) {}, slog.New(slog.DiscardHandler))
 			if !refreshHostImages(&host, targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{refresh}}, executor, recorder) || !pulled {
 				t.Fatal("restricted version command prevented pull")
 			}
@@ -975,7 +975,7 @@ func TestImageRefreshCauseOwnershipAcrossHostsAndRecovery(t *testing.T) {
 
 	t.Run("transport error preserves the error chain", func(t *testing.T) {
 		var reports refreshReports
-		recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.DiscardHandler))
 		refresh := imageRefreshOf(t, core.ImageHostLocalPodman, "example:latest")
 		inner := fmt.Errorf("start podman: %w", &os.PathError{Op: "fork/exec", Path: "/usr/bin/podman", Err: syscall.EACCES})
 		executor := &imageTestExecutor{}

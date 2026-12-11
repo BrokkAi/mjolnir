@@ -985,7 +985,7 @@ func dictationHandoff(ctx context.Context, preferredProfile string, updates *asy
 		return "", recording.err
 	}
 	// The recording is a temporary file, removed once it is transcribed.
-	defer os.Remove(recording.path)
+	defer core.RemoveLeftover(recording.path, core.LeftoverScratch)
 	transcribeCtx, stopTranscribe := context.WithCancel(ctx)
 	defer stopTranscribe()
 	cancelled := make(chan struct{})

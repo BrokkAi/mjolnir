@@ -1,0 +1,270 @@
+// A session on the controller's own machine, run end to end: the real `mj`,
+// its daemon in an isolated instance, the real worker and a stand-in harness
+// (stand_in_harness_test.go). On Windows this is the local Windows session of
+// .agents/plans/windows-local-sessions.md: the worker is a native Windows
+// worker, staged, launched, probed, connected and removed without a shell.
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// localSessionWait bounds each wait for the session to change state. It is a
+// hang guard: a worker, its harness and a daemon start on a loaded runner.
+const localSessionWait = 3 * time.Minute
+
+func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDestroyed(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("on Linux and macOS a local session runs a Mjolnir-managed harness install, which this stand-in is not; " +
+			"a local Windows session runs its harness from PATH (core.WindowsAmbientLaunch)")
+	}
+	root := newTempRoot(t, "mj-local-session-")
+	data := filepath.Join(root, "data")
+	config := filepath.Join(root, "config")
+	project := filepath.Join(root, "project")
+	tools := filepath.Join(root, "tools")
+	harnessHome := filepath.Join(root, "kimi-home")
+	mustMkdirAll(t, data, config, project, tools, harnessHome)
+	storage := newDaemonStorage(t, root, config, data)
+	worker := workerExecutable(t)
+	installStandInHarness(t, tools)
+
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"-c", "user.name=Mjolnir Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "start"},
+	} {
+		command := exec.Command("git", args...)
+		command.Dir = project
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+		}
+	}
+	// The harness sees only the stand-in and the system's own programs.
+	path := strings.Join([]string{tools, filepath.Join(os.Getenv("SystemRoot"), "System32")}, string(os.PathListSeparator))
+	quoted := func(text string) string {
+		encoded, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	mustWrite(t, filepath.Join(config, "config.toml"), []byte(`version = 1
+
+[phone]
+enabled = false
+
+[profiles.stand-in]
+kind = "kimi"
+home = `+quoted(harnessHome)+`
+environment = { PATH = `+quoted(path)+` }
+`), 0o666)
+	if _, err := store.CreateWorkspaceAt(filepath.Join(data, "mj.sqlite3"), "Local"); err != nil {
+		t.Fatal(err)
+	}
+
+	mj := func(args ...string) core.ProcessOutput {
+		t.Helper()
+		command := mjCommand(t, append([]string{"--instance", "local-session"}, args...)...)
+		ownTestDaemons(command)
+		agentIsolationUnder(t, root).apply(command)
+		setEnv(command, "MJ_DATA_DIR", data)
+		setEnv(command, "MJ_CONFIG_DIR", config)
+		setEnv(command, "MJOLNIR_NO_UPDATE_CHECK", "1")
+		setEnv(command, "MJ_WORKER_BINARY", worker)
+		return runCaptured(t, command)
+	}
+	succeed := func(args ...string) []byte {
+		t.Helper()
+		output := mj(args...)
+		if !output.Status.Success() {
+			t.Fatalf("mj %s failed: %s\n%s", strings.Join(args, " "), output.Status, output.Stderr)
+		}
+		return output.Stdout
+	}
+
+	var created struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(succeed("new", "--workspace", "Local", "--profile", "stand-in", "--target", "localhost",
+		"--project-directory", project, "--subagents", "none", "--title", "Local session", "--json"), &created); err != nil {
+		t.Fatal(err)
+	}
+	session := created.SessionID
+	workerRoot := core.DataLayoutAt(data).WorkerRoot(session)
+	t.Cleanup(func() {
+		if t.Failed() {
+			logWorkerRoot(t, workerRoot)
+			logLaunchDiagnostics(t, filepath.Join(data, "diagnostics"))
+		}
+	})
+
+	waitUntilRunning := func(what string) {
+		t.Helper()
+		deadline := time.Now().Add(localSessionWait)
+		for {
+			var view struct {
+				State  string  `json:"state"`
+				IsIdle bool    `json:"is_idle"`
+				Error  *string `json:"error"`
+			}
+			output := mj("sessions", "--session", session, "--json")
+			if output.Status.Success() {
+				if err := json.Unmarshal(output.Stdout, &view); err != nil {
+					t.Fatalf("read the session: %v: %s", err, output.Stdout)
+				}
+				if view.Error != nil {
+					t.Fatalf("%s: the session failed in state %s: %s", what, view.State, *view.Error)
+				}
+				if view.State == "running" && view.IsIdle {
+					return
+				}
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatalf("%s: the session did not become running and idle: %s\n%s", what, output.Stdout, output.Stderr)
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+	answer := func(prompt string) {
+		t.Helper()
+		var waited struct {
+			Outcome      string  `json:"outcome"`
+			FinalMessage *string `json:"final_message"`
+		}
+		if err := json.Unmarshal(succeed("prompt", "--session", session, "--timeout", "180", "--json", prompt), &waited); err != nil {
+			t.Fatal(err)
+		}
+		if waited.Outcome != "finished" || waited.FinalMessage == nil ||
+			!strings.Contains(*waited.FinalMessage, standInReplyPrefix) || !strings.Contains(*waited.FinalMessage, prompt) {
+			t.Fatalf("the turn for %q ended as %+v", prompt, waited)
+		}
+	}
+
+	waitUntilRunning("after create")
+	pid := workerPID(t, workerRoot)
+	answer("hello from a local session")
+
+	// The worker owns the turn and runs on without the daemon: a restarted
+	// daemon finds the same worker, with the session running again, and the
+	// session answers a second prompt through it.
+	succeed("daemon", "restart")
+	waitUntilRunning("after the daemon restart")
+	if after := workerPID(t, workerRoot); after != pid {
+		t.Fatalf("the daemon restart replaced the worker: pid %d, then %d", pid, after)
+	}
+	if !processExists(pid) {
+		t.Fatalf("the worker %d did not outlive the daemon restart", pid)
+	}
+	answer("hello again after a daemon restart")
+
+	succeed("destroy", "--session", session, "--json")
+	// `mj destroy` answers once the daemon has accepted it, so the session
+	// and its worker root go away afterwards. The fixture's daemon must not
+	// stop before they do.
+	destroyDeadline := time.Now().Add(localSessionWait)
+	for {
+		listing := mj("sessions", "--all", "--json")
+		listed := !listing.Status.Success() || strings.Contains(string(listing.Stdout), session)
+		_, rootErr := os.Lstat(workerRoot)
+		if !listed && errors.Is(rootErr, fs.ErrNotExist) {
+			break
+		}
+		if !time.Now().Before(destroyDeadline) {
+			t.Fatalf("the destroy did not finish: session listed %v, worker root %s: %v", listed, workerRoot, rootErr)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for processExists(pid) {
+		if !time.Now().Before(deadline) {
+			t.Fatalf("the worker %d outlived its session", pid)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	storage.close()
+}
+
+// installStandInHarness puts this test binary into tools under the stand-in
+// harness's program name.
+func installStandInHarness(t *testing.T, tools string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := standInHarnessProgram
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	destination := filepath.Join(tools, name)
+	if err := os.Link(self, destination); err == nil {
+		return
+	}
+	contents, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, destination, contents, 0o755)
+}
+
+// workerPID is the pid the running worker recorded in its root.
+func workerPID(t *testing.T, workerRoot string) uint32 {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(workerRoot, core.WorkerStartupFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		Pid *uint32 `json:"pid"`
+	}
+	if err := json.Unmarshal(body, &record); err != nil || record.Pid == nil {
+		t.Fatalf("read the worker's startup record: %v: %s", err, body)
+	}
+	return *record.Pid
+}
+
+// logLaunchDiagnostics logs the diagnostics the daemon saved for a failed
+// launch. They outlive the worker root, which a failed launch removes.
+func logLaunchDiagnostics(t *testing.T, directory string) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Logf("diagnostics %s: %v", directory, err)
+		return
+	}
+	for _, entry := range entries {
+		if tail, err := fileTail(filepath.Join(directory, entry.Name()), 16384); err == nil {
+			t.Logf("diagnostic %s:\n%s", entry.Name(), tail)
+		}
+	}
+}
+
+// logWorkerRoot logs what a failed test's worker root holds, and its logs.
+func logWorkerRoot(t *testing.T, workerRoot string) {
+	entries, err := os.ReadDir(workerRoot)
+	if err != nil {
+		t.Logf("worker root %s: %v", workerRoot, err)
+		return
+	}
+	for _, entry := range entries {
+		t.Logf("worker root entry: %s", entry.Name())
+		name := entry.Name()
+		if strings.HasSuffix(name, ".log") || name == core.WorkerExitFile || name == core.WorkerStartupFile {
+			if tail, err := fileTail(filepath.Join(workerRoot, name), 16384); err == nil {
+				t.Logf("%s:\n%s", name, tail)
+			}
+		}
+	}
+}

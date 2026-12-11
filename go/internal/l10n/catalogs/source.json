@@ -1264,11 +1264,6 @@
       ],
       "other": " (%d started turns without a completion report)"
     },
-    " A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.": {
-      "in": [
-        "internal/cli/api_commands.go"
-      ]
-    },
     " AFK ": {
       "in": [
         "internal/tui/operator_away.go"
@@ -2889,6 +2884,21 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "%s, built %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
+    "%s, committed %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
+    "%s, committed %s, built %s": {
+      "in": [
+        "internal/client/build_identity.go"
+      ]
+    },
     "%s, or %s": {
       "in": [
         "internal/core/config_harness.go"
@@ -3031,6 +3041,16 @@
     "%s; the session is not idle: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "%s; viewer code %s": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
+    "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": {
+      "in": [
+        "internal/client/daemon.go"
       ]
     },
     "'%s %s' exists": {
@@ -3917,6 +3937,16 @@
     "Apple container over SSH": {
       "in": [
         "internal/tui/wizards.go"
+      ]
+    },
+    "Apple container requires Apple silicon; Intel Macs are unsupported.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "Apple container requires macOS %d or newer (found %d).": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Apple container runtime": {
@@ -5440,6 +5470,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Continuing requested work automatically · %d of 3": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -6331,6 +6366,11 @@
     "Daemon %d is recorded but not running; the next command starts one from this build.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Daemon %d runs %s (version %s), while this client runs %s (version %s)": {
+      "in": [
+        "internal/client/executable.go"
       ]
     },
     "Daemon %d runs this build (version %s).": {
@@ -10521,6 +10561,11 @@
     "Not set": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Not shown because you were away: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "Nothing has been reported yet.": {
@@ -17239,6 +17284,11 @@
         "internal/cli/root.go"
       ]
     },
+    "Work interrupted: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "Work was interrupted": {
       "in": [
         "internal/tui/notify.go"
@@ -17921,6 +17971,11 @@
     "an operation is in progress": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "an unknown file": {
+      "in": [
+        "internal/client/executable.go"
       ]
     },
     "another container launch with different sizing or a different target is already in progress; wait for it to finish and retry": {
@@ -18860,6 +18915,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "disabled": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
     "disabled, so sub-agents do not use it": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -18984,7 +19044,8 @@
     },
     "error: %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/client/daemon.go"
       ]
     },
     "error: %s (%s)": {
@@ -19196,6 +19257,11 @@
     "harness default": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "harness session started": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "history": {
@@ -19760,6 +19826,16 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "macOS only": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "macOS only (current platform: %s)": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "machine or target %s already exists": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -19907,12 +19983,12 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q.%s Pass --target with one of: %s": {
+    "mj new: there is no target named %q. Pass --target with one of: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).": {
+    "mj new: there is no target named %q. This instance has no targets (see `mj hosts`).": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -20769,6 +20845,11 @@
     "per-type sub-agent overrides require --subagents mjolnir or an omitted --subagents": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "permission auto-approved: %s (%s)": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "pinned": {
@@ -22055,6 +22136,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "starting": {
+      "in": [
+        "internal/client/daemon.go"
+      ]
+    },
     "startup request queue is unavailable: channel closed": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -22079,6 +22165,11 @@
       "in": [
         "internal/cli/daemon_process_windows.go",
         "internal/cli/daemon_signal_unix.go"
+      ]
+    },
+    "stopped unexpectedly": {
+      "in": [
+        "internal/client/daemon.go"
       ]
     },
     "storage-preserving upgrades do not support this container's device, privilege, port, or namespace overrides; the existing container is unchanged": {
@@ -22469,6 +22560,11 @@
     "the daemon has pinned no worker": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "the daemon is a descendant of session %s's worker; stopping that session can stop the daemon. Restart the daemon from a terminal outside any session.": {
+      "in": [
+        "internal/core/daemon_ancestry.go"
       ]
     },
     "the daemon is shutting down": {
@@ -23416,7 +23512,8 @@
     "warning: %s": {
       "in": [
         "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/transcript/projection_observation.go"
       ]
     },
     "warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.": {

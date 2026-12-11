@@ -133,7 +133,8 @@
             "kind": "podman",
             "label": "Podman",
             "detail": "Podman is supported on Linux hosts only; on macOS use Apple container or Docker.",
-            "remediation": null
+            "remediation": null,
+            "unsupported": true
           },
           {
             "kind": "docker",
@@ -145,7 +146,8 @@
             "kind": "apple-container",
             "label": "Apple container",
             "detail": "Apple container requires macOS 26 or newer (found 25).",
-            "remediation": null
+            "remediation": null,
+            "unsupported": true
           }
         ],
         "machines": []

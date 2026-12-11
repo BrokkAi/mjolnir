@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // acceptMailboxEvent records that the worker accepted a mailbox event.
@@ -235,7 +236,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 	case core.RelayObservationAgentInitialized:
 	case core.RelayObservationSessionOpened:
 		if !observation.Resumed {
-			pushSystem(mutation, event, "harness session started")
+			pushSystemMessage(mutation, event, l10n.Msg("harness session started"))
 		}
 	case core.RelayObservationSessionConfigured:
 		configuration := cloneSessionConfiguration(current.Configuration)
@@ -256,7 +257,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 	case core.RelayObservationGuardianReviewed:
 	case core.RelayObservationPermissionAutoApproved:
-		pushSystem(mutation, event, fmt.Sprintf("permission auto-approved: %s (%s)", observation.OptionName, observation.OptionID))
+		pushSystemMessage(mutation, event, l10n.Msg("permission auto-approved: %s (%s)", observation.OptionName, observation.OptionID))
 	case core.RelayObservationElicitationRequested:
 		request := observation.Request
 		pending := slices.DeleteFunc(slices.Clone(current.PendingElicitations), func(existing core.ElicitationRequest) bool {
@@ -286,7 +287,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 					continue
 				}
 				title, _ := core.NormalizeSessionTitle(request.Message)
-				pushSystem(mutation, event, "Not shown because you were away: "+title)
+				pushSystemMessage(mutation, event, l10n.Msg("Not shown because you were away: %s", title))
 				break
 			}
 		} else if reply := observation.Reply; reply != nil {
@@ -364,9 +365,9 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			return err
 		}
 	case core.RelayObservationWarning:
-		pushSystem(mutation, event, "warning: "+observation.Message)
+		pushSystemMessage(mutation, event, l10n.Msg("warning: %s", observation.Message))
 	case core.RelayObservationSessionFault:
-		pushSystem(mutation, event, "warning: "+observation.Message)
+		pushSystemMessage(mutation, event, l10n.Msg("warning: %s", observation.Message))
 	case core.RelayObservationSessionRestarted:
 		setPendingElicitations(mutation, []core.ElicitationRequest{})
 		configuration := cloneSessionConfiguration(current.Configuration)
@@ -613,7 +614,7 @@ func projectCommandQueued(
 	// handback reminder, a quota resume) included.
 	if _, prompt := core.RelayCommandPromptBlocks(observation.Command); prompt {
 		if continued, ok := observation.Command.(core.RelayCommandContinueAuthorizedWork); ok {
-			pushSystem(mutation, event, fmt.Sprintf("Continuing requested work automatically · %d of 3", continued.Attempt))
+			pushSystemMessage(mutation, event, l10n.Msg("Continuing requested work automatically · %d of 3", continued.Attempt))
 		}
 		if wake, ok := observation.Command.(core.RelayCommandMailboxWake); ok {
 			keys := make([]string, 0, len(wake.Events))
@@ -1046,9 +1047,10 @@ func projectCommandFailure(
 			upsert(mutation, item)
 		}
 	case promptWasStarted && !failure.rejected:
-		pushSystemWithID(mutation, event,
+		words := l10n.Msg("Work interrupted: %s", message)
+		pushSystemWithWords(mutation, event,
 			fmt.Sprintf("%s%d", core.WorkInterruptedItemPrefix, event.Ordinal),
-			"Work interrupted: "+message)
+			words.English(), &words)
 	case !controllerCoordination(command) || (failure.reason != nil && !failure.reason.ExpectedCancellation()):
 		// The command id is internal. The relay event keeps it for
 		// diagnosis, and the log line below ties it to the notice.

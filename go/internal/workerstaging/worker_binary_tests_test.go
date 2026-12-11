@@ -7,6 +7,7 @@ package workerstaging
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -65,8 +66,8 @@ func requireErrorContains(t *testing.T, err error, expected ...string) {
 
 func TestNativeWorkerBesideControllerTakesPrecedenceOverStaleIsolatedWorker(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "target")
-	sibling := filepath.Join(target, "debug", "mj-worker")
-	stale := filepath.Join(target, "worker", "debug", "mj-worker")
+	sibling := filepath.Join(target, "debug", nativeWorkerName())
+	stale := filepath.Join(target, "worker", "debug", nativeWorkerName())
 	for _, file := range []string{sibling, stale} {
 		writeFixture(t, file, []byte("worker"))
 	}
@@ -80,7 +81,51 @@ func TestNativeWorkerBesideControllerTakesPrecedenceOverStaleIsolatedWorker(t *t
 	}
 }
 
+// A release directory holds the machine's own worker beside `mj` and the
+// static Linux workers for containers. A local target must run the former
+// (`mj-worker.exe` on Windows) and a container the latter; a local target
+// whose native worker is missing must not fall back to a Linux worker on a
+// machine that cannot run one.
+func TestALocalTargetRunsThisMachinesWorkerAndAContainerTheLinuxOne(t *testing.T) {
+	directory := t.TempDir()
+	controller := filepath.Join(directory, "mj")
+	if runtime.GOOS == "windows" {
+		controller += ".exe"
+	}
+	native := filepath.Join(directory, nativeWorkerName())
+	linux := filepath.Join(directory, "mj-worker-"+rustArch()+"-unknown-linux-musl")
+	writeFixture(t, controller, []byte("controller"))
+	writeFixture(t, native, StampedWorker([]byte("native")))
+	writeFixture(t, linux, StampedWorker([]byte("linux")))
+	resolve := func(requirement WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return WorkerBinaryPrerequisiteForCurrent(rustArch(), requirement, controller, isFile)
+	}
+	for _, want := range []struct {
+		requirement WorkerBinaryRequirement
+		path        string
+	}{{WorkerBinaryRequirementLocalHost, native}, {WorkerBinaryRequirementPortableLinux, linux}} {
+		selected, err := resolve(want.requirement)
+		if err != nil {
+			t.Fatalf("%s: %v", want.requirement, err)
+		}
+		if local, ok := selected.(WorkerBinaryAvailabilityLocal); !ok || local.Path != want.path {
+			t.Fatalf("%s selected %#v, want %s", want.requirement, selected, want.path)
+		}
+	}
+	if err := os.Remove(native); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "linux" {
+		if selected, err := resolve(WorkerBinaryRequirementLocalHost); err == nil {
+			t.Fatalf("a local target without its native worker selected %#v", selected)
+		}
+	}
+}
+
 func TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the daemon image runs Linux, so no Windows controller runs in it")
+	}
 	const child = "MJ_TEST_DAEMON_IMAGE_RUNTIME"
 	if _, ok := os.LookupEnv(child); !ok {
 		targets.NewIsolatedTest(targets.TestName(testsModule, "TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment")).

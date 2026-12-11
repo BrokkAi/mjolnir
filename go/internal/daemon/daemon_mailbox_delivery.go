@@ -30,6 +30,11 @@ const deliveryTimeout time.Duration = 15 * time.Second
 
 const workerSweep time.Duration = 5 * time.Second
 
+// parentRetryCeiling is the longest wait between attempts at reconciling one
+// parent's reports. It is the ceiling the session manager gives its reconnects
+// to the same workers (sessionruntime.reconnectBackoffCeiling).
+const parentRetryCeiling time.Duration = 30 * time.Second
+
 type reportTarget struct {
 	full     bool
 	children map[string]struct{}
@@ -69,6 +74,28 @@ type mailboxReconcileWake struct {
 	retryQuestionsAt     time.Time
 	retryUncheckedAt     time.Time
 	retryParents         map[reportRetryKey]time.Time
+	// parentFailures counts each parent's consecutive failed reconciles. The
+	// wake owns the retry deadlines, so it owns how far apart they are.
+	parentFailures map[string]uint32
+}
+
+// parentBackoff counts one more failed reconcile of parent's reports and
+// returns how long to wait before the next attempt.
+func (w *mailboxReconcileWake) parentBackoff(parent string) time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.parentFailures == nil {
+		w.parentFailures = make(map[string]uint32)
+	}
+	w.parentFailures[parent] = saturatingIncrement(w.parentFailures[parent])
+	return core.BackoffDelay(workerSweep, parentRetryCeiling, w.parentFailures[parent])
+}
+
+// parentReconciled ends parent's run of failed reconciles.
+func (w *mailboxReconcileWake) parentReconciled(parent string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.parentFailures, parent)
 }
 
 func normalizeDeadline(at time.Time) time.Time {
@@ -571,15 +598,19 @@ func reconcileMailboxParents(ctx context.Context, state *RuntimeState, stop cont
 		if err != nil {
 			var connecting *delegationQueueConnecting
 			if !errors.As(err, &connecting) {
-				slog.Warn("parent report reconciliation failed; retrying", "parent_session_id", parent, "error", errorChainText(err))
+				delay := state.mailboxWake.parentBackoff(parent)
+				slog.Warn("parent report reconciliation failed; retrying with backoff",
+					"parent_session_id", parent, "error", errorChainText(err), "retry_in_seconds", uint64(delay/time.Second))
 				if target.full {
-					state.mailboxWake.scheduleRetry(workerSweep, false, false, parent)
+					state.mailboxWake.scheduleRetry(delay, false, false, parent)
 				} else {
 					for child := range target.children {
-						state.mailboxWake.scheduleChildAt(time.Now().Add(workerSweep), parent, child)
+						state.mailboxWake.scheduleChildAt(time.Now().Add(delay), parent, child)
 					}
 				}
 			}
+		} else {
+			state.mailboxWake.parentReconciled(parent)
 		}
 	}
 }
@@ -685,10 +716,13 @@ func reconcileDurableState(ctx context.Context, state *RuntimeState, stop contex
 			if errors.As(err, &connecting) {
 				slog.Debug("parent report reconciliation deferred while delegation queue connects", "parent_session_id", parent)
 			} else {
-				slog.Warn("parent report reconciliation failed; retrying",
-					"parent_session_id", parent, "error", errorChainText(err))
-				state.mailboxWake.scheduleRetry(workerSweep, false, false, parent)
+				delay := state.mailboxWake.parentBackoff(parent)
+				slog.Warn("parent report reconciliation failed; retrying with backoff",
+					"parent_session_id", parent, "error", errorChainText(err), "retry_in_seconds", uint64(delay/time.Second))
+				state.mailboxWake.scheduleRetry(delay, false, false, parent)
 			}
+		} else {
+			state.mailboxWake.parentReconciled(parent)
 		}
 	}
 	return nil

@@ -649,6 +649,27 @@ func TestMailboxScopedWakesAndRetries(t *testing.T) {
 	}
 }
 
+// A parent whose reports keep failing is retried further apart each time, up
+// to the ceiling, and starts over at the sweep once a reconcile works.
+func TestParentReportRetryBacksOffAndRestartsAfterSuccess(t *testing.T) {
+	var wake mailboxReconcileWake
+	var waits []time.Duration
+	for range 6 {
+		waits = append(waits, wake.parentBackoff("parent"))
+	}
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second}
+	if !slices.Equal(waits, want) {
+		t.Fatalf("waits = %v, want %v", waits, want)
+	}
+	if other := wake.parentBackoff("other"); other != workerSweep {
+		t.Fatalf("another parent's first failure waits %v, want %v", other, workerSweep)
+	}
+	wake.parentReconciled("parent")
+	if again := wake.parentBackoff("parent"); again != workerSweep {
+		t.Fatalf("first failure after a success waits %v, want %v", again, workerSweep)
+	}
+}
+
 func drainWake(wake *mailboxReconcileWake, now time.Time) (bool, bool, []string, bool) {
 	questions, unchecked, targets, startup := wake.drainScopes(now)
 	var parents []string

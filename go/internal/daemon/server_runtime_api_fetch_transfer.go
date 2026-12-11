@@ -109,24 +109,24 @@ func finishFetch(attempt fetchAttempt) (checkpoint.FetchedPath, error) {
 	spool := attempt.spool
 	output, err := attempt.output.Value, attempt.output.Err
 	if err != nil {
-		spool.Close()
+		spool.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
 	}
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
-		spool.Close()
+		spool.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
 	}
 	if output.Status == checkpoint.ExportRefusedExitCode {
 		// Precondition refusals contain a diagnostic, never a payload.
 		diagnostic, err := io.ReadAll(spool)
 		if err != nil {
-			spool.Close()
+			spool.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
 		}
 		output.Stdout = append(output.Stdout, diagnostic...)
 	}
 	if output.Status != 0 {
-		spool.Close()
+		spool.Close() //nolint:errcheck // already failing; the earlier error is reported
 		_, err := workerOutput(output, "session file fetch")
 		if err == nil {
 			panic("a failing worker status is an error")
@@ -153,7 +153,7 @@ func fetchWithStager(layout *controller.SessionExportLayout, session string, arg
 	}
 	// The first spool holds at most a diagnostic from a command that did not
 	// run; the retry gets its own so an absent `hel` cannot leak into it.
-	first.spool.Close()
+	first.spool.Close() //nolint:errcheck // anonymous spool discarded for the retry; its contents are not used
 	root, err := core.WorkerRoot(&layout.Backend, session)
 	if err != nil {
 		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}

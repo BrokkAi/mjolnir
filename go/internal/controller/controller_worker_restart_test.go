@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -163,9 +164,10 @@ func failingStop() *checkpointTestsExecutor {
 	}
 }
 
-// stopSucceedsThenFails fails every command after the first two (the
-// control-worker check and the stop), so a restart gets past its stop and
-// then loses the worker it was replacing. executed holds the programs run.
+// stopSucceedsThenFails fails every command after the first (the stop: a
+// local bare target's host is this machine, so nothing probes it first), so a
+// restart gets past its stop and then loses the worker it was replacing.
+// executed holds the programs run.
 func stopSucceedsThenFails() (executor *checkpointTestsExecutor, executed func() []string) {
 	var mutex sync.Mutex
 	var programs []string
@@ -174,8 +176,8 @@ func stopSucceedsThenFails() (executor *checkpointTestsExecutor, executed func()
 			mutex.Lock()
 			defer mutex.Unlock()
 			programs = append(programs, command.Program)
-			// The first two commands are the control-worker check and the stop.
-			if len(programs) <= 2 {
+			// The first command is the stop.
+			if len(programs) <= 1 {
 				return core.CommandOutput{Status: 0}, nil
 			}
 			return core.CommandOutput{Status: 1, Stderr: []byte("no such target")}, nil
@@ -194,9 +196,27 @@ func bareRestartController() Controller {
 
 // restartError restarts the worker of a session that has no durable record
 // and reports why it failed; restarted is true when it unexpectedly did not.
+//
+// The restart asks the executor to stop the worker. A Windows controller runs
+// its own machine's worker control directly (a local root is not read through
+// the executor), so there the session sits on a POSIX SSH host, whose control
+// scripts go through it, as a local bare root's do elsewhere.
 func restartError(sessionID string, executor core.CommandExecutor) (failure error, restarted bool) {
-	workerRoot := "/tmp/mjolnir-restart-test/" + sessionID
+	workerRoot := core.LocalPathFixture("/tmp/mjolnir-restart-test/" + sessionID)
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
+	if runtime.GOOS == "windows" {
+		backend = core.TargetsTargetLocator{
+			Kind:      core.TargetsTargetLocatorSshBare,
+			SSH:       &core.SshTarget{Destination: "user@restart.example", SSHArgs: []string{}},
+			Workspace: "/w",
+			WorkerID:  &sessionID,
+		}
+		root, err := core.WorkerRoot(&backend, sessionID)
+		if err != nil {
+			return err, false
+		}
+		workerRoot = root
+	}
 	reconnect := core.NewCommandSpec("unused", nil)
 	controller := bareRestartController()
 	type outcome struct {
@@ -245,8 +265,8 @@ func TestARestartThatStoppedTheWorkerAndThenFailedIsMarked(t *testing.T) {
 		if !WorkerRestartLeftNoWorkerMarks(failure) {
 			t.Fatalf("the worker was stopped and nothing replaced it: %v", failure)
 		}
-		if len(executed()) <= 1 {
-			t.Fatal("the restart should have failed after its stop, not during it")
+		if len(executed()) == 0 {
+			t.Fatal("the restart should have failed after its stop, not before it")
 		}
 	})
 }

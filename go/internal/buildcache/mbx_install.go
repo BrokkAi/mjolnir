@@ -701,7 +701,7 @@ func stageBinary(host CacheHost, home, binary, program string, executor core.Com
 		return "", err
 	}
 	output, err := executor.ExecuteWithStdin(&upload, file)
-	file.Close()
+	file.Close() //nolint:errcheck // read-only handle
 	if err == nil {
 		_, err = installChecked(output, &upload)
 	}
@@ -733,7 +733,7 @@ func stageLocalBinary(parent, binary string, executor core.CommandExecutor) (sta
 			err = fmt.Errorf("retain staged mbx binary: %w", closeErr)
 		}
 		if err != nil {
-			os.Remove(path)
+			core.RemoveLeftover(path, core.LeftoverScratch)
 			staged = ""
 		}
 	}()
@@ -741,7 +741,7 @@ func stageLocalBinary(parent, binary string, executor core.CommandExecutor) (sta
 	if err != nil {
 		return "", fmt.Errorf("open downloaded mbx binary %s: %w", binary, err)
 	}
-	defer source.Close()
+	defer source.Close() //nolint:errcheck // read-only handle
 	if _, err := io.Copy(temporary, source); err != nil {
 		return "", fmt.Errorf("copy downloaded mbx binary into the install directory: %w", err)
 	}
@@ -857,7 +857,7 @@ type localMbxLock struct {
 
 func (l *localMbxLock) release() {
 	l.lock.Drop()
-	l.file.Close()
+	l.file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 }
 
 func lockLocalMbx(home string, executor core.CommandExecutor) (*localMbxLock, error) {
@@ -867,7 +867,7 @@ func lockLocalMbx(home string, executor core.CommandExecutor) (*localMbxLock, er
 	}
 	lock, err := core.AcquireFileLockCancellable(file, executor.CancellationRequested)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		if cancelled := checkCancelled(executor); cancelled != nil {
 			return nil, cancelled
 		}
@@ -1131,7 +1131,7 @@ func PinnedLinuxBinary(triple string, executor core.CommandExecutor) (string, er
 	if err != nil {
 		return "", fmt.Errorf("create mbx download staging directory: %w", err)
 	}
-	defer os.RemoveAll(directory)
+	defer core.RemoveAllLeftover(directory, core.LeftoverScratch)
 	url := releaseURL(triple)
 	// The download runs in its own goroutine; this one watches the
 	// executor's cancellation and abandons it, as Rust drops the future.
@@ -1200,13 +1200,13 @@ func retainVerifiedDownload(destination string, binary []byte) (published string
 	path := temporary.Name()
 	// The temporary name never outlives this call: it is removed once linked
 	// to the destination, or on failure (Rust: the NamedTempFile dropped).
-	defer os.Remove(path)
+	defer core.RemoveLeftover(path, core.LeftoverScratch)
 	if _, err := temporary.Write(binary); err != nil {
-		temporary.Close()
+		temporary.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return "", err
 	}
 	if err := temporary.Sync(); err != nil {
-		temporary.Close()
+		temporary.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return "", err
 	}
 	if err := temporary.Close(); err != nil {

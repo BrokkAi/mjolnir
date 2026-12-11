@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -201,7 +202,7 @@ func (m *grokAuthManager) resolve(ctx context.Context, rejectedToken *string) (g
 	if err != nil {
 		return grokCredential{}, err
 	}
-	defer lockFile.Close()
+	defer lockFile.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 
 	store, err = readGrokStore(m.path)
 	if err != nil {
@@ -416,7 +417,7 @@ func acquireGrokLock(path string) (*os.File, error) {
 			return file, nil
 		}
 		if time.Since(start) >= grokLockTimeout {
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			if err == nil {
 				err = errors.New("the lock is held by another process")
 			}
@@ -462,9 +463,14 @@ func writeGrokStore(path string, store grokAuthStore) error {
 		return os.Rename(tempPath, path)
 	}
 	if err := write(); err != nil {
-		temp.Close()
-		os.Remove(tempPath)
-		return fmt.Errorf("atomically writing Grok OAuth credentials at %s: %w", path, err)
+		_ = temp.Close() // write may have closed it already; the write's error is the one to report
+		err = fmt.Errorf("atomically writing Grok OAuth credentials at %s: %w", path, err)
+		// The temporary file holds the credentials: a failure to remove it
+		// goes to the caller with the path, so a person can delete it.
+		if removeErr := os.Remove(tempPath); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("temporary Grok credentials remain at %s: %w", tempPath, removeErr))
+		}
+		return err
 	}
 	return nil
 }

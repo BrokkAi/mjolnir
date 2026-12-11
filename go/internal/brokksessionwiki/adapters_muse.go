@@ -387,7 +387,7 @@ func firstStream(path string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	defer reader.Close()
+	defer reader.Close() //nolint:errcheck // read-only handle
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {

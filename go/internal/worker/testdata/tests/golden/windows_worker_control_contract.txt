@@ -1,0 +1,6 @@
+liveness: cd /d "%USERPROFILE%" && ".local\share\hel\workers\contract\hel.exe" "worker" "liveness" "--root" ".local\share\hel\workers\contract"
+holder: cd /d "%USERPROFILE%" && ".local\share\hel\workers\contract\hel.exe" "worker" "holder" "--root" ".local\share\hel\workers\contract"
+stop: cd /d "%USERPROFILE%" && ".local\share\hel\workers\contract\hel.exe" "worker" "stop" "--root" ".local\share\hel\workers\contract"
+stop --kill: cd /d "%USERPROFILE%" && ".local\share\hel\workers\contract\hel.exe" "worker" "stop" "--kill" "--root" ".local\share\hel\workers\contract"
+startup: {"pid":1234,"process_birth":"birth/one"}
+job: Local\mj-worker-1234-birth-one

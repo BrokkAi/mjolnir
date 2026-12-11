@@ -1102,12 +1102,8 @@ func workerFreshnessChecks(config configStatus) []DoctorCheck {
 		err          error
 	}
 	sources := []source{}
-	// A machine that runs no worker, such as Windows, has none of its own
-	// to resolve; its sessions use the Linux workers checked below.
-	if core.HostRunsWorkers {
-		availability, err := workerstaging.NativeWorkerBinaryPrerequisite()
-		sources = append(sources, source{"this host", l10n.T("this host"), availability, err})
-	}
+	availability, err := workerstaging.NativeWorkerBinaryPrerequisite()
+	sources = append(sources, source{"this host", l10n.T("this host"), availability, err})
 	for _, arch := range containerWorkerArchitectures(config) {
 		availability, err := workerstaging.WorkerBinaryPrerequisiteForArch(arch)
 		sources = append(sources, source{arch + " Linux targets", l10n.F("%s Linux targets", arch), availability, err})

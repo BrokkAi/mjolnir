@@ -439,9 +439,14 @@ func projectToolsAppendLog(ctx context.Context, workerRoot string, text string) 
 	if err != nil {
 		return fmt.Errorf("open project tools log: %w", err)
 	}
-	defer log.Close()
-	_, err = log.WriteString(text)
-	return err
+	if _, err := log.WriteString(text); err != nil {
+		log.Close() //nolint:errcheck // already failing; the earlier error is reported
+		return err
+	}
+	if err := log.Close(); err != nil {
+		return fmt.Errorf("close project tools log: %w", err)
+	}
+	return nil
 }
 
 const projectToolsMessageSource = "project-tools"
@@ -507,7 +512,14 @@ func (i *projectToolsInstall) install(ctx context.Context, workerRoot string) ([
 	if err != nil {
 		return nil, nil, fmt.Errorf("open project tools log: %w", err)
 	}
-	defer log.Close()
+	// The log is a record of the install, not its result: a failure to close
+	// it is reported without hiding what the install did.
+	defer func() {
+		if err := log.Close(); err != nil {
+			slog.Warn("could not finish writing the project tools log; its tail may be missing",
+				"path", logPath, "error", err.Error())
+		}
+	}()
 	var notices, failures []string
 	for _, missing := range i.missing {
 		for _, args := range [][]string{{"bootstrap", "packages", "apply", "--yes"}, {"install"}} {

@@ -667,8 +667,8 @@ func TestAPresentControllerStillLooksBesideItself(t *testing.T) {
 // into separate words.
 // Hard-won: 2fd45e3: worker records without a trailing newline were mistaken for empty output
 func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
-	if !core.HostRunsWorkers {
-		t.Skip("#1291: probes a local bare worker, which a Windows controller does not run; needs the stand-in container placement")
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: probes a local bare worker, which a Windows controller does not run yet")
 	}
 	const session = "0123456789abcdef0123456789abcdef"
 	root := filepath.Join(t.TempDir(), "Application Support", "0123456789abcdef0123456789abcdef")
@@ -704,17 +704,38 @@ func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
 }
 
 // Output that is not the probe's document is an error, not a worker with
-// nothing to report.
+// nothing to report. The probe script runs through the executor on a POSIX
+// SSH host everywhere and on a local bare root everywhere but Windows,
+// where a local root is read directly (localWindowsWorkerProbe).
 func TestAProbeThatPrintsSomethingElseIsAnError(t *testing.T) {
 	const session = "0123456789abcdef0123456789abcdef"
-	garbage := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
-		return commandOutputOf(0, "{\"startup\":{\"step\":\"start\"}--- worker.log", ""), nil
-	}}
-	root := "/nonexistent/" + session
-	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
-
-	_, err := ProbeWorker(garbage, &locator, session, root)
-	requireErrorContains(t, err, "read the worker probe")
+	garbage := func() *workerTestExecutor {
+		return &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return commandOutputOf(0, "{\"startup\":{\"step\":\"start\"}--- worker.log", ""), nil
+		}}
+	}
+	type placement struct {
+		name    string
+		locator core.TargetsTargetLocator
+		root    string
+	}
+	ssh := sshBareLocator(session)
+	sshRoot, err := core.WorkerRoot(&ssh, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placements := []placement{{"ssh bare", ssh, sshRoot}}
+	if runtime.GOOS != "windows" {
+		root := core.LocalPathFixture("/nonexistent/" + session)
+		placements = append(placements, placement{"local bare",
+			core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, root})
+	}
+	for _, placed := range placements {
+		t.Run(placed.name, func(t *testing.T) {
+			_, err := ProbeWorker(garbage(), &placed.locator, session, placed.root)
+			requireErrorContains(t, err, "read the worker probe")
+		})
+	}
 }
 
 func workerPermitFor(t *testing.T, session, reason string) *store.WorkerPermit {
@@ -734,6 +755,9 @@ func workerPermitFor(t *testing.T, session, reason string) *store.WorkerPermit {
 // as this worker's and gives up on a healthy daemon.
 // Hard-won: a6ad3cc: concurrent checkpoint, upgrade, and recovery paths shared worker launch logs
 func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: starts a local bare worker with its POSIX launch, which a Windows controller does not run yet")
+	}
 	const child = "MJ_TEST_PRIVATE_WORKER_LAUNCH_LOGS"
 	if _, ok := os.LookupEnv(child); !ok {
 		directory := t.TempDir()
@@ -755,7 +779,7 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 		t.Fatal(err)
 	}
 	for _, locator := range []core.TargetsTargetLocator{
-		{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/worker/root/" + id},
+		{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: core.LocalPathFixture("/worker/root/" + id)},
 		{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: podman},
 	} {
 		session := store.CheckpointTestSession(id)

@@ -63,15 +63,17 @@ func BridgeLaunch(harness core.HarnessKind, policy core.ExecutionPolicy) (string
 }
 
 func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile, executor core.CommandExecutor) error {
+	// A Windows session, over SSH or on this machine, takes its harness from
+	// the host as it is (`HarnessRuntimePolicyAmbient`), so it needs a
+	// Windows launch at all, and the Node.js check below never runs for it.
+	if template.HostOS().IsWindows() {
+		if _, _, err := core.WindowsAmbientLaunch(profile.Kind, core.ExecutionPolicyConfiguredApprovals); err != nil {
+			return err
+		}
+	}
 	if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
 		ssh := core.SshTargetFromSshConnection(&sshBare.SSH)
 		if ssh.Os.IsWindows() {
-			// A Windows session takes its harness from the host as it is
-			// (`HarnessRuntimePolicyAmbient`), so only Git is checked, after
-			// the harness is known to have a Windows launch at all.
-			if _, _, err := core.WindowsAmbientLaunch(profile.Kind, core.ExecutionPolicyConfiguredApprovals); err != nil {
-				return err
-			}
 			if _, err := targets.ExecuteChecked(executor, core.SSHWindowsDirectCommand(
 				core.SshTrafficClassControl,
 				&ssh,
@@ -79,28 +81,15 @@ func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile
 			).WithPurpose("preflight remote Git")); err != nil {
 				return fmt.Errorf("Git is missing or unusable on the Windows target; install Git for Windows: %w", err)
 			}
-			return nil
-		}
-		if _, err := targets.ExecuteChecked(executor, targets.SSHLoginScript(&ssh,
+		} else if _, err := targets.ExecuteChecked(executor, targets.SSHLoginScript(&ssh,
 			"git --version >/dev/null || { echo 'Git is missing or unusable; install Git and, on macOS, the Xcode Command Line Tools on the target' >&2; exit 1; }",
 		).WithPurpose("preflight remote Git")); err != nil {
 			return err
 		}
 	}
-	if !core.HarnessUsesNodeRuntime(profile.Kind) {
-		return nil
-	}
 	// Only a managed installation downloads Node.js. A daemon container's
 	// local sessions run the image's harnesses and never reach this check.
-	managed := false
-	switch template.(type) {
-	case core.TargetTemplateLocalBare:
-		managed = core.LocalHarnessRuntime() == core.HarnessRuntimePolicyManaged
-	case core.TargetTemplateSshBare:
-		managed = true
-	default:
-	}
-	if !managed {
+	if !core.HarnessUsesNodeRuntime(profile.Kind) || TemplateHarnessRuntimePolicy(template) != core.HarnessRuntimePolicyManaged {
 		return nil
 	}
 	// Mjolnir installs its own pinned Node.js when the target has no
@@ -126,10 +115,14 @@ func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile
 			command = targets.SSHLoginScript(&ssh, script)
 		}
 		destination = ssh.Destination
-	case core.TargetTemplateAppleContainer, core.TargetTemplateAwsEc2, core.TargetTemplateLocalDocker,
+	case core.TargetTemplateAwsEc2:
+		// The instance does not exist before provisioning creates it, and
+		// its worker installs Node.js there itself.
+		return nil
+	case core.TargetTemplateAppleContainer, core.TargetTemplateLocalDocker,
 		core.TargetTemplateLocalPodman, core.TargetTemplateSshAppleContainer, core.TargetTemplateSshDocker,
 		core.TargetTemplateSshNitro, core.TargetTemplateSshPodman:
-		panic("unreachable: only bare targets reach the managed Node.js preflight")
+		panic("unreachable: a container's image provides its harness (TemplateHarnessRuntimePolicy)")
 	}
 	command = command.WithPurpose("preflight managed harness Node.js")
 	output, err := executor.Execute(&command)

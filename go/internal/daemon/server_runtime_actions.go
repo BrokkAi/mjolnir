@@ -84,6 +84,9 @@ func recordUserPrompt(ctx context.Context, sessionID string, commandID string, t
 	}).Join(ctx)
 	var message string
 	switch {
+	case errors.Is(joinErr, context.Canceled) || core.IsRuntimeShuttingDown(joinErr):
+		slog.Debug("prompt history recording was interrupted", "session_id", sessionID, "error", joinErr)
+		return
 	case joinErr != nil:
 		message = fmt.Sprintf("the history task failed: %v", joinErr)
 	case recorded != nil:
@@ -91,7 +94,7 @@ func recordUserPrompt(ctx context.Context, sessionID string, commandID string, t
 	default:
 		return
 	}
-	slog.Warn("prompt history could not be stored", "error", message, "session_id", sessionID)
+	slog.Error("prompt history could not be stored", "error", message, "session_id", sessionID)
 }
 
 func preparePhonePrompt(text string, images []server.ViewerPromptImage, files []core.FileAttachmentRef) ([]schema.ContentBlock, string, error) {

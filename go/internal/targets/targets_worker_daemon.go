@@ -48,11 +48,13 @@ const WorkerControlUnstagedStatus = 78
 // WorkerControlUnstagedStatus before doing anything. The decision is made on
 // the target against the file about to run, so the daemon keeps no record of
 // which build can do what. A root without a `hel` never had a worker started
-// from it, so whenNoBinary answers for it. The contract the subcommands keep
-// is in `mj-worker/src/worker_stop.rs`.
-func installedWorkerScript(workerRoot string, subcommand string, args string, whenNoBinary string) ControlScript {
+// from it, so whenNoBinary answers for it; withoutWorker is what it prints,
+// the same answer for a local Windows root without `hel.exe`. The contract
+// the subcommands keep is in `mj-worker/src/worker_stop.rs`.
+func installedWorkerScript(workerRoot string, subcommand string, args string, whenNoBinary string, withoutWorker string) ControlScript {
 	root := core.PosixQuote(workerRoot)
-	return newControlScript(workerRoot, &windowsControl{subcommand: subcommand, kill: strings.Contains(args, "--kill")}, fmt.Sprintf(`hel_root=%[1]s
+	windows := &windowsControl{subcommand: subcommand, kill: strings.Contains(args, "--kill"), withoutWorker: withoutWorker}
+	return newControlScript(workerRoot, windows, fmt.Sprintf(`hel_root=%[1]s
 if [ -e "$hel_root/hel" ]; then
     hel_bin=
     for hel_candidate in "$hel_root/hel" "$hel_root"/%[2]s*; do
@@ -144,6 +146,9 @@ type ControlScript struct {
 type windowsControl struct {
 	subcommand string
 	kill       bool
+	// withoutWorker is what the command prints for a root without its
+	// worker binary (installedWorkerScript's whenNoBinary).
+	withoutWorker string
 }
 
 func newControlScript(root string, windows *windowsControl, script string) ControlScript {
@@ -160,22 +165,31 @@ func (s ControlScript) MapScript(compose func(string) string) ControlScript {
 	return s
 }
 
+// WindowsWorkerSubcommand runs a worker subcommand from an explicit executable
+// path on a Windows SSH target. Paths are interpreted relative to the user's home.
+func WindowsWorkerSubcommand(class core.SshTrafficClass, ssh *core.SshTarget, executable string, arguments []string) core.CommandSpec {
+	argv := append([]string{core.TextForSSH(core.SshHostOsWindows, executable), "worker"}, arguments...)
+	return core.SSHWindowsDirectCommandInHome(class, ssh, argv)
+}
+
 // IntoLocatorCommand is this control command run at locator: the script under
 // `sh -c`, or on a Windows host `hel.exe worker <subcommand>` run directly (a
 // Windows root has no control worker to stage). A composed script has no
 // Windows form, so on a Windows host it becomes a command the executor
 // refuses.
 func (s ControlScript) IntoLocatorCommand(class core.SshTrafficClass, locator *core.TargetsTargetLocator, purpose string) ControlCommand {
-	if locator.Kind == core.TargetsTargetLocatorSshBare && s.windows != nil && s.root != nil && locator.SSH.Os.IsWindows() {
-		// A retired root may never have received its worker (a failed
-		// create), so a kill runs `hel.exe` only where it exists.
-		var command core.CommandSpec
-		if s.windows.kill {
-			command = WindowsCleanupCommand(locator.SSH, *s.root, nil, true)
-		} else {
-			command = WindowsWorkerControlCommand(locator.SSH, *s.root, s.windows.subcommand, false)
+
+	if windows, ok := WindowsTargetOf(locator); ok && s.windows != nil && s.root != nil {
+		if windows.Local() {
+			return ControlCommand{command: windows.ControlCommand(*s.root, s.windows.subcommand, s.windows.kill).WithPurpose(purpose), localWorker: &localWorkerControl{root: *s.root, withoutWorker: s.windows.withoutWorker}}
 		}
-		return ControlCommand{root: nil, command: command.WithPurpose(purpose)}
+		args := []string{WindowsWorkerBinary(*s.root), "worker", s.windows.subcommand}
+		if s.windows.kill {
+			args = append(args, "--kill")
+		}
+		args = append(args, "--root", *s.root)
+		command := core.SSHWindowsDirectCommandInHome(class, locator.SSH, args)
+		return ControlCommand{root: nil, command: command.WithPurpose(purpose), windows: &windowsControlCommand{locator: *locator, root: *s.root, subcommand: s.windows.subcommand}}
 	}
 	return s.IntoCommand(func(script string) core.CommandSpec {
 		return core.LocatorCommand(class, locator, []string{"sh", "-c", script}).WithPurpose(purpose)
@@ -197,6 +211,52 @@ func (s *ControlScript) UnstagedScript() string {
 type ControlCommand struct {
 	root    *string
 	command core.CommandSpec
+
+	windows     *windowsControlCommand
+	localWorker *localWorkerControl
+}
+type windowsControlCommand struct {
+	locator          core.TargetsTargetLocator
+	root, subcommand string
+}
+
+// WindowsControlFallback resolves a failed direct control without staging.
+type WindowsControlFallback interface {
+	ResolveWindowsControlFailure(core.CommandExecutor, *core.TargetsTargetLocator, string, string, core.CommandOutput, error) (core.CommandOutput, error)
+}
+
+// localWorkerControl is the worker root a local Windows control command
+// runs `hel.exe` from, and what it prints when the root has none: a root
+// without its worker never had one started (a create that failed before
+// staging), so there is nothing to stop and the worker is dead.
+type localWorkerControl struct {
+	root          string
+	withoutWorker string
+}
+
+// answerWithoutWorker is the command's output when the root has no worker
+// binary; false when it has one and the command must run.
+func (l *localWorkerControl) answerWithoutWorker() (core.CommandOutput, bool, error) {
+	present, err := LocalWorkerBinaryExists(l.root)
+	if err != nil || present {
+		return core.CommandOutput{}, false, err
+	}
+	return core.CommandOutput{Status: 0, Stdout: []byte(l.withoutWorker)}, true, nil
+}
+
+// RunControl runs one control command: on a local Windows root only when
+// its worker binary exists (localWorkerControl), otherwise through
+// RunStagedControlCommand, staging the control worker when the root needs
+// it.
+func RunControl(caller core.CommandExecutor, stager ControlWorkerStager, locator *core.TargetsTargetLocator, sessionID string, command ControlCommand) (core.CommandOutput, error) {
+	if local := command.localWorker; local != nil {
+		if output, answered, err := local.answerWithoutWorker(); err != nil || answered {
+			return output, err
+		}
+	}
+	spec := command.command
+	return RunStagedControlCommand(caller, stager, locator, sessionID, &spec)
+
 }
 
 // UnstagedCommand is only for a caller that handles status 78 itself or
@@ -225,6 +285,21 @@ type WorkerControlPlan struct {
 	description string
 	commands    []core.CommandSpec
 	control     *workerControl
+
+	windows []*windowsControlCommand
+
+	// localWorkers holds, beside each command, its localWorkerControl, or
+	// nil; nil when no command has one.
+	localWorkers []*localWorkerControl
+	// localCleanup, run after the commands, stops a local Windows worker
+	// and removes files of its session on this machine, in Go.
+	localCleanup *localWindowsCleanup
+}
+
+// localWindowsCleanupPlan is a plan whose one step is cleanup.
+func localWindowsCleanupPlan(description string, cleanup *localWindowsCleanup) WorkerControlPlan {
+	return WorkerControlPlan{description: description, commands: []core.CommandSpec{}, localCleanup: cleanup}
+
 }
 
 func NewWorkerControlPlan(description string, commands []ControlCommand, locator *core.TargetsTargetLocator, sessionID string) (WorkerControlPlan, error) {
@@ -238,8 +313,18 @@ func NewWorkerControlPlan(description string, commands []ControlCommand, locator
 		}
 	}
 	plan := WorkerControlPlan{description: description, commands: make([]core.CommandSpec, 0, len(commands))}
-	for _, command := range commands {
+	for index, command := range commands {
 		plan.commands = append(plan.commands, command.command)
+
+		plan.windows = append(plan.windows, command.windows)
+
+		if command.localWorker != nil {
+			if plan.localWorkers == nil {
+				plan.localWorkers = make([]*localWorkerControl, len(commands))
+			}
+			plan.localWorkers[index] = command.localWorker
+		}
+
 	}
 	if root != nil {
 		plan.control = &workerControl{locator: *locator, sessionID: sessionID, root: *root}
@@ -266,6 +351,16 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 	outputs := make([]core.CommandOutput, 0, len(p.commands))
 	for i := range p.commands {
 		command := &p.commands[i]
+		if p.localWorkers != nil && p.localWorkers[i] != nil {
+			output, answered, err := p.localWorkers[i].answerWithoutWorker()
+			if err != nil {
+				return nil, err
+			}
+			if answered {
+				outputs = append(outputs, output)
+				continue
+			}
+		}
 		var output core.CommandOutput
 		if control := p.control; control != nil {
 			root, err := core.WorkerRoot(&control.locator, control.sessionID)
@@ -282,6 +377,14 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 		} else {
 			var err error
 			output, err = executor.Execute(command)
+			if i < len(p.windows) && p.windows[i] != nil && (err != nil || output.Status != 0) {
+				detail := p.windows[i]
+				fallback, ok := stager.(WindowsControlFallback)
+				if !ok {
+					return nil, fmt.Errorf("Windows worker control is unknown: %v (status %d)", err, output.Status)
+				}
+				output, err = fallback.ResolveWindowsControlFailure(executor, &detail.locator, detail.root, detail.subcommand, output, err)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -292,6 +395,13 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 		}
 		outputs = append(outputs, checked)
 	}
+	if p.localCleanup != nil {
+		cleaned, err := p.localCleanup.run(executor)
+		if err != nil {
+			return nil, err
+		}
+		outputs = append(outputs, cleaned...)
+	}
 	return outputs, nil
 }
 
@@ -299,6 +409,9 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 // control worker, for a caller that composes them itself. A plan that does
 // run it is refused: running its scripts would skip staging.
 func (p *WorkerControlPlan) CommandsWithoutStaging() ([]core.CommandSpec, error) {
+	if p.localCleanup != nil || p.localWorkers != nil {
+		return nil, fmt.Errorf("%s stops a local Windows worker in this process, so it must run through `execute`", p.description)
+	}
 	if p.control != nil {
 		return nil, fmt.Errorf("%s runs the staged control worker, so it must run through `execute`", p.description)
 	}
@@ -313,10 +426,21 @@ func (p *WorkerControlPlan) Scripts() []core.CommandSpec {
 
 // Equal compares plans by value, as Rust's derived PartialEq does.
 func (p *WorkerControlPlan) Equal(other *WorkerControlPlan) bool {
-	if p.description != other.description || len(p.commands) != len(other.commands) {
+	if p.description != other.description || len(p.commands) != len(other.commands) ||
+		!reflect.DeepEqual(p.localWorkers, other.localWorkers) || !reflect.DeepEqual(p.localCleanup, other.localCleanup) {
 		return false
 	}
 	for i := range p.commands {
+		var left, right *windowsControlCommand
+		if i < len(p.windows) {
+			left = p.windows[i]
+		}
+		if i < len(other.windows) {
+			right = other.windows[i]
+		}
+		if !reflect.DeepEqual(left, right) {
+			return false
+		}
 		if !workerControlCommandEqual(p.commands[i], other.commands[i]) {
 			return false
 		}
@@ -367,13 +491,13 @@ func WorkerControlPlanFromCommandPlan(plan core.CommandPlan) WorkerControlPlan {
 // `starting` or `dead`; transport or shell failures stay distinguishable
 // from a confirmed absent worker.
 func WorkerDaemonLivenessScript(workerRoot string) ControlScript {
-	return installedWorkerScript(workerRoot, "liveness", "", "printf 'dead\\n'")
+	return installedWorkerScript(workerRoot, "liveness", "", "printf 'dead\\n'", "dead\n")
 }
 
 // WorkerDaemonHolderScript prints the pid of the worker that holds the
 // root's lock, alone, or nothing.
 func WorkerDaemonHolderScript(workerRoot string) ControlScript {
-	return installedWorkerScript(workerRoot, "holder", "", ":")
+	return installedWorkerScript(workerRoot, "holder", "", ":", "")
 }
 
 // StopWorkerDaemonScript stops the detached worker daemon rooted at
@@ -382,7 +506,7 @@ func WorkerDaemonHolderScript(workerRoot string) ControlScript {
 // the root, so the worker and its harness can shut down in order. Returns
 // once the root's lock is free and nothing the worker started is left.
 func StopWorkerDaemonScript(workerRoot string) ControlScript {
-	return installedWorkerScript(workerRoot, "stop", "", ":")
+	return installedWorkerScript(workerRoot, "stop", "", ":", "")
 }
 
 // KillWorkerDaemonScript kills a retired worker daemon rooted at workerRoot,
@@ -390,7 +514,7 @@ func StopWorkerDaemonScript(workerRoot string) ControlScript {
 // root next, and a sealed checkpoint (or a discard) means nothing in it
 // needs an orderly shutdown.
 func KillWorkerDaemonScript(workerRoot string) ControlScript {
-	return installedWorkerScript(workerRoot, "stop", " --kill", ":")
+	return installedWorkerScript(workerRoot, "stop", " --kill", ":", "")
 }
 
 // ClearRelayStatePlan stops a leaked worker and deletes the durable relay
@@ -410,11 +534,22 @@ func ClearRelayStatePlan(locator *core.TargetsTargetLocator, sessionID string) (
 	if err := core.VerifyLocator(locator, sessionID); err != nil {
 		return nil, err
 	}
-	if err := EnsureNotWindows(locator, "clearing a worker's relay state"); err != nil {
-		return nil, err
-	}
 	sessionWorkerRoot, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {
+		return nil, err
+	}
+	if isLocalWindows(locator) {
+		// A Windows controller's local sessions started with this design, so
+		// no earlier release left a staged home that is a link to unlink.
+		plan := localWindowsCleanupPlan("clear a leaked worker's relay state", &localWindowsCleanup{
+			root:    sessionWorkerRoot,
+			stop:    localStopGraceful,
+			purpose: "stop a leaked local Mjolnir worker and clear its relay state",
+			remove:  rootFiles(sessionWorkerRoot, core.RelayRootArtifacts),
+		})
+		return &plan, nil
+	}
+	if err := EnsureNotWindows(locator, "clearing a worker's relay state"); err != nil {
 		return nil, err
 	}
 	stagedHome := core.PosixQuote(sessionWorkerRoot + "/profile")
@@ -497,11 +632,30 @@ func workerResetPlan(locator *core.TargetsTargetLocator, sessionID string, previ
 	if err := core.VerifyLocator(locator, sessionID); err != nil {
 		return WorkerControlPlan{}, err
 	}
-	if err := EnsureNotWindows(locator, "resetting a worker root"); err != nil {
-		return WorkerControlPlan{}, err
-	}
 	sessionWorkerRoot, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {
+		return WorkerControlPlan{}, err
+	}
+	if isLocalWindows(locator) {
+		// What the script below removes, in Go; the worker binary is
+		// `hel.exe` here.
+		cleanup := &localWindowsCleanup{
+			root:    sessionWorkerRoot,
+			stop:    localStopGraceful,
+			purpose: "reset the worker root for an in-place harness replacement",
+		}
+		if previousProfileRoot != nil {
+			cleanup.remove = rootFiles(sessionWorkerRoot, append(slices.Clone(core.RelayRootDurableArtifacts),
+				"hel.exe", "launch.json", "ownership.json"))
+			cleanup.remove = append(cleanup.remove, *previousProfileRoot)
+			cleanup.recreate = sessionWorkerRoot
+		} else {
+			cleanup.remove = rootFiles(sessionWorkerRoot, append(slices.Clone(core.RelayRootArtifacts),
+				"launch.json", "ownership.json", core.NativeSessionIdentityFile))
+		}
+		return localWindowsCleanupPlan("reset the worker root", cleanup), nil
+	}
+	if err := EnsureNotWindows(locator, "resetting a worker root"); err != nil {
 		return WorkerControlPlan{}, err
 	}
 	// A root that is a link left for a session an earlier release started

@@ -10,6 +10,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -57,10 +58,10 @@ func startupPromptTestStore(t *testing.T) bool {
 }
 
 // unstartedLocalBareRoot is the worker root of a local bare session that a
-// test records but never starts: nothing is read or written under it, so it
-// is a POSIX path, which every controller accepts for a local bare session.
+// test records but never starts: nothing is read or written under it, but it
+// must be absolute on this machine, as every local bare worker root is.
 func unstartedLocalBareRoot(sessionID string) string {
-	return "/workers/" + sessionID
+	return core.LocalPathFixture("/workers/" + sessionID)
 }
 
 // skipWhenUnported skips the test when body reaches a stub of a unit that has
@@ -382,13 +383,12 @@ func operationalView(id string, live core.RelayOperationalState) wiretypes.Runti
 }
 
 // skipLocalBareOnWindows skips a test whose fixture records a local bare
-// session, a worker on the controller's own machine. A Windows controller
-// runs none (core.HostRunsWorkers), so the store refuses the fixture's
-// worker root there. #1291: the test runs on Windows once it has a second
-// placement on the stand-in container, as the park and fenced Move tests do.
+// session, a worker on the controller's own machine, in its POSIX form.
+// #1291: the test runs on Windows once Milestone 5 of
+// .agents/plans/windows-local-sessions.md gives it a Windows fixture.
 func skipLocalBareOnWindows(t *testing.T) {
 	t.Helper()
-	if !core.HostRunsWorkers {
-		t.Skip("#1291: records a local bare session, which a Windows controller does not run; needs the stand-in container placement")
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: records a local bare session in its POSIX form; its Windows fixture is Milestone 5 of .agents/plans/windows-local-sessions.md")
 	}
 }

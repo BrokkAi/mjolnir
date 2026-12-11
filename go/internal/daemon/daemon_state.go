@@ -69,7 +69,7 @@ func sessionMessageTerminalReason(state *core.SessionState) (string, bool) {
 // Rust: `RuntimeState::new`.
 func newRuntimeState(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord) *RuntimeState {
 	state := runtimeStateNewWithControllerLoader(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, workspaces, controller.ControllerLoad)
-	requests, task := spawnRoleSync(store.DatabasePath(), state.ownerField)
+	requests, task := spawnRoleSync(state.ownerField)
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.setRoleSync(requests)
 		return struct{}{}
@@ -1598,13 +1598,21 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 	return ordinal, true, nil
 }
 
+func logPromptHistoryFailure(sessionID string, err error) {
+	if errors.Is(err, context.Canceled) || core.IsRuntimeShuttingDown(err) || isUpgradeHandoffRefusal(err) {
+		slog.Debug("prompt history recording was interrupted", "session_id", sessionID, "error", err)
+		return
+	}
+	slog.Error("prompt history could not be stored", "session_id", sessionID, "error", err)
+}
+
 func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error) {
 	if historyText != nil {
 		text := *historyText
 		if _, err := blocking(ctx, func() (struct{}, error) {
 			return struct{}{}, store.RecordUserPrompt(sessionID, commandID, text)
 		}); err != nil {
-			slog.Warn("prompt history could not be stored", "session_id", sessionID, "error", errorChainText(err))
+			logPromptHistoryFailure(sessionID, err)
 		}
 	}
 	var priorOrdinal uint64
@@ -1629,7 +1637,7 @@ func (r *RuntimeState) submitStartupPrompt(ctx context.Context, sessionID string
 	if _, err := blocking(ctx, func() (struct{}, error) {
 		return struct{}{}, store.RecordUserPrompt(sessionID, commandID, text)
 	}); err != nil {
-		slog.Warn("the queued prompt's history could not be stored", "session_id", sessionID, "error", errorChainText(err))
+		logPromptHistoryFailure(sessionID, err)
 	}
 	blocks := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}}
 	if prompt != nil {
@@ -1902,7 +1910,7 @@ func (c childReview) holds() bool {
 	return c != childReviewClosed
 }
 
-func spawnRoleSync(path string, owner *async.Mutex[runtimeStateOwner]) (*async.Unbounded[roleSyncRequest], *core.JoinHandle[struct{}]) {
+func spawnRoleSync(owner *async.Mutex[runtimeStateOwner]) (*async.Unbounded[roleSyncRequest], *core.JoinHandle[struct{}]) {
 	requests := async.NewUnbounded[roleSyncRequest]()
 	task := core.Spawn(func() struct{} {
 		for {
@@ -1910,7 +1918,7 @@ func spawnRoleSync(path string, owner *async.Mutex[runtimeStateOwner]) (*async.U
 			if !ok {
 				return struct{}{}
 			}
-			runRoleSyncRequest(path, owner, request)
+			runRoleSyncRequest(owner, request)
 		}
 	})
 	return requests, task
@@ -2277,7 +2285,7 @@ func WithControllerOf[T any](r *RuntimeState, read func(*controller.Controller) 
 // answers its acknowledgement; the admission it holds ends after SQLite
 // answered. A panic ends the request like a dropped one: no acknowledgement,
 // no admission held.
-func runRoleSyncRequest(path string, owner *async.Mutex[runtimeStateOwner], request roleSyncRequest) {
+func runRoleSyncRequest(owner *async.Mutex[runtimeStateOwner], request roleSyncRequest) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Warn("role assignment sync task failed", "panic", recovered, "stack", string(debug.Stack()))
@@ -2290,7 +2298,7 @@ func runRoleSyncRequest(path string, owner *async.Mutex[runtimeStateOwner], requ
 	// Held until SQLite answers: released at the end of this function, after
 	// the write below has finished.
 	defer request.admission.Release()
-	_, writeErr := store.SyncRoleAssignmentSnapshotAt(path, &request.snapshot, request.observedAtMs)
+	_, writeErr := store.SyncRoleAssignmentSnapshot(&request.snapshot, request.observedAtMs)
 	if writeErr != nil {
 		slog.Warn("could not persist role assignments", "error", writeErr)
 		// A failed write must not swallow the transition: forget the snapshot

@@ -219,6 +219,7 @@ func restorePre194SessionNoticeWords(t testing.TB, connection *Connection) {
 // already has that shape.
 func restoreBeforeFinishedPin(t testing.TB, connection *Connection) {
 	t.Helper()
+	restorePre194SessionNoticeWords(t, connection)
 	schemaTestExecWhenColumn(t, connection, "mailbox_delivery_state", "pin_id", "ALTER TABLE mailbox_delivery_state DROP COLUMN pin_id")
 }
 

@@ -192,9 +192,15 @@ def refused(lab: SwitchLab, old: str, new: str, pid: int, when: str) -> None:
     result = lab.command("sessions", "--json", check=False)
     if result.returncode == 0:
         raise ScenarioFailure(f"the {old} build {when} read the store the {new} build upgraded")
-    # The refusal names the store's revision and what this build supports, so
-    # a person can tell which build to run.
-    if not re.search(r"database schema \d+ requires at least build schema \d+", result.stderr):
+    # The refusal says why, so a person can tell which build to run: the store's
+    # revision and what this build supports, or, once the new build's wire
+    # protocol is past the old one's (the pinned Rust build speaks 130), that
+    # the daemon uses a newer protocol, naming both builds.
+    if not re.search(
+        r"database schema \d+ requires at least build schema \d+"
+        r"|the daemon uses a newer protocol \(\d+\) than this client \(\d+\)",
+        result.stderr,
+    ):
         raise ScenarioFailure(f"the {old} build {when} failed without saying why: {result.stderr.strip()}")
     lab.expect_daemon(new, keeping=pid)
     print(f"the {old} build {when} refused the store and left the {new} daemon {pid} running", flush=True)

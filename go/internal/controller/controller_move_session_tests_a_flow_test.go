@@ -33,12 +33,16 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 	dir := t.TempDir()
 	config := core.DefaultConfig()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
-	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	// An SSH bare target is a bare target with fixed resources like the local
+	// one, and unlike the local one it is a POSIX host on every controller: a
+	// Windows target refuses a Move before it reads the size (#1795).
+	config.Targets["bare"] = lifecycleDSSHBareTemplate("builder", "agent")
 	session := store.CheckpointTestSession("explicit-size")
 	session.State = core.SessionStateRunning
 	session.LastProfile = "codex"
 	session.TargetTemplateID = "bare"
-	session.ProjectDirectory = &dir
+	project := "/srv/project"
+	session.ProjectDirectory = &project
 	requireNoError(t, store.SaveSession(&session))
 	controller := Controller{Config: config, State: core.NewStateState()}
 	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
@@ -356,22 +360,23 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	installIsolatedWriter(t)
 	ctx := context.Background()
 	dir := t.TempDir()
-	checkout := filepath.Join(dir, "checkout")
 	sourceHome := filepath.Join(dir, "source-home")
 	destHome := filepath.Join(dir, "dest-home")
-	requireNoError(t, os.MkdirAll(checkout, 0o777))
 	requireNoError(t, os.MkdirAll(sourceHome, 0o777))
 	requireNoError(t, os.MkdirAll(destHome, 0o777))
 	config := core.DefaultConfig()
 	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, sourceHome)
 	config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindClaude, destHome)
-	config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
+	// An SSH bare target, not the local one: the Move is the subject, and a
+	// Windows controller refuses a Move to or from its own machine (#1795).
+	config.Targets["ssh-bare"] = lifecycleDSSHBareTemplate("builder", "agent")
 	session := store.CheckpointTestSession("sess-locked-queue")
 	session.HarnessKind = core.HarnessKindClaude
 	session.State = core.SessionStateStopped
 	session.LastProfile = "source"
-	session.TargetTemplateID = "local-bare"
+	session.TargetTemplateID = "ssh-bare"
 	session.Target = nil
+	checkout := "/srv/project"
 	session.ProjectDirectory = &checkout
 	requireNoError(t, store.SaveSession(&session))
 	controller := Controller{Config: config, State: core.NewStateState()}
@@ -380,6 +385,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
 
 	failed := SourceRecoveryOperation(&session)
+	failed.Selection.TargetTemplateID = &session.TargetTemplateID
 	failed.Phase = core.MovePhaseFailed
 	failed.Queue = core.ResumeQueueDispositionStart
 	failed.QueueAdmissionStarted = true
@@ -395,7 +401,27 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	catalog := profilecatalog.NewProfileCatalog(ctx)
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
-	executor := core.ProcessExecutor{}
+	// The SSH host is a stand-in that answers what preparing the Move asks
+	// about the project and the host, and nothing after: the Move stops
+	// where it first needs the host, once it was accepted.
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch command.Purpose {
+		case "verify SSH connectivity", "validate bare SSH Git project":
+			return core.CommandOutput{Status: 0}, nil
+		case "detect target platform":
+			return core.CommandOutput{Stdout: []byte("Linux x86_64\n")}, nil
+		case "read current branch":
+			return core.CommandOutput{Stdout: []byte("main\n")}, nil
+		case "list Git remotes":
+			return core.CommandOutput{Stdout: []byte("origin\n")}, nil
+		case "read Git fetch URL", "read Git push URL":
+			return core.CommandOutput{Stdout: []byte("https://example.invalid/project.git\n")}, nil
+		}
+		if strings.HasPrefix(command.Purpose, "read Git configuration key") {
+			return core.CommandOutput{Status: 1}, nil
+		}
+		return core.CommandOutput{}, fmt.Errorf("the SSH host of this test does not answer %q", command.Purpose)
+	}}
 	admission := store.SessionAdmission(session.ID)
 
 	// 1) Empty captured queue: explicit conflicting choice is still refused;

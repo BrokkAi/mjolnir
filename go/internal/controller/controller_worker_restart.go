@@ -632,7 +632,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 		return nil, err
 	}
 	preStop := func() error {
-		if err := workerstaging.InstallStagedWorkerBinary(owner, staging.Name(), executor, &backend, sessionID); err != nil {
+		if err := staging.Install(owner); err != nil {
 			return fmt.Errorf("install the prepared worker under its idle reservation: %w", err)
 		}
 		return store.AdvanceWorkerRestart(ctx, sessionID, operationID, store.WorkerRestartPhaseSwapping)
@@ -650,7 +650,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, workerRoot); err != nil {
 		return nil, fmt.Errorf("%s: %w", restartForUpgrade.Stop, err)
 	}
-	slog.Info("worker restart confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
+	slog.Debug("worker restart confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
 	// Old workers reject unknown launch fields and may reread on stop.
 	if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, &backend, sessionID, &launch); err != nil {
 		return nil, withWorkerRestartLeftNoWorker(fmt.Errorf("install the worker launch configuration under its idle reservation: %w", err))
@@ -704,7 +704,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 func (c *Controller) projectMemoryTargetAfterRestart(sessionID string, message string) *sessiontypes.ProjectMemorySyncTarget {
 	target, present, err := c.ProjectMemorySyncTarget(sessionID)
 	if err != nil {
-		slog.Warn(message, "session_id", sessionID, "error", err.Error())
+		slog.Warn("project memory target unavailable after restart", "detail", message, "session_id", sessionID, "error", err.Error())
 		return nil
 	}
 	if !present {
@@ -870,7 +870,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		onAccepted()
 		preStop := func() error {
-			if err := workerstaging.InstallStagedWorkerBinary(owner, staging.Name(), executor, &backend, sessionID); err != nil {
+			if err := staging.Install(owner); err != nil {
 				return fmt.Errorf("install the prepared worker under its idle reservation: %w", err)
 			}
 			return store.AdvanceWorkerRestart(ctx, sessionID, operationID, store.WorkerRestartPhaseSwapping)
@@ -1132,26 +1132,19 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 				}
 			}
 			if restart.DiscardQueuedPrompts != nil {
-				command, err := core.CommandOnLocator(
-					core.SshTrafficClassControl,
-					restart.Backend,
-					sessionID,
-					[]string{
-						restart.WorkerRoot + "/hel",
-						"worker",
-						"discard-queued-prompts",
-						"--root",
-						restart.WorkerRoot,
-						"--session-id",
-						sessionID,
-						"--command-id",
-						*restart.DiscardQueuedPrompts,
-					},
-					"discard queued prompts before repaired worker startup",
-				)
-				if err != nil {
-					return err
+				var command core.CommandSpec
+				arguments := []string{"discard-queued-prompts", "--root", restart.WorkerRoot, "--session-id", sessionID, "--command-id", *restart.DiscardQueuedPrompts}
+				if ssh := workerstaging.WindowsHost(restart.Backend); ssh != nil {
+					command = targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, targets.WindowsWorkerBinary(restart.WorkerRoot), arguments).WithPurpose("discard queued prompts before repaired worker startup")
+				} else {
+					argv := append([]string{restart.WorkerRoot + "/hel", "worker"}, arguments...)
+					var err error
+					command, err = core.CommandOnLocator(core.SshTrafficClassControl, restart.Backend, sessionID, argv, "discard queued prompts before repaired worker startup")
+					if err != nil {
+						return err
+					}
 				}
+
 				if _, err := targets.ExecuteChecked(executor, command); err != nil {
 					return err
 				}

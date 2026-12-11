@@ -36,6 +36,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // BuildIdentity is one build of Mjolnir, as far as it can be ordered against
@@ -120,16 +121,25 @@ func (b BuildIdentity) Describe() string {
 		text += "+" + (*b.revision)[:8]
 	}
 	const layout = "2006-01-02 15:04:05 UTC"
+	var committed, built string
 	if b.commitTime != nil {
 		if at, ok := buildIdentityTimestamp(*b.commitTime, 0); ok {
-			text += ", committed " + at.Format(layout)
+			committed = at.Format(layout)
 		}
 	}
 	if b.executableModified != nil {
 		nanos := *b.executableModified
 		if at, ok := buildIdentityTimestamp(int64(nanos/1_000_000_000), int64(nanos%1_000_000_000)); ok {
-			text += ", built " + at.Format(layout)
+			built = at.Format(layout)
 		}
+	}
+	switch {
+	case committed != "" && built != "":
+		return l10n.F("%s, committed %s, built %s", text, committed, built)
+	case committed != "":
+		return l10n.F("%s, committed %s", text, committed)
+	case built != "":
+		return l10n.F("%s, built %s", text, built)
 	}
 	return text
 }

@@ -51,12 +51,6 @@ const InstanceTag = "dev.mj.instance"
 // path under it; see ContainerWorkspaceRoot.
 const ContainerWorkspace = "/workspace"
 
-// HostRunsWorkers reports whether this machine runs Mjolnir workers itself.
-// Windows is a controller only: its sessions run on Linux, in a container or
-// on an SSH host, so it has no local bare target and no local worker to probe
-// a profile with.
-const HostRunsWorkers = runtime.GOOS != "windows"
-
 // ProvisionStageKind names a ProvisionStage variant. The values are the Rust
 // variant names, which serde writes for this externally tagged enum.
 type ProvisionStageKind string
@@ -2065,7 +2059,7 @@ func streamCommandWithStdin(
 			// --spec -`, never exits while the write end is still open. It
 			// closes before the progress guard reports the end.
 			defer func() {
-				stdin.Close()
+				stdin.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 				if progress != nil {
 					progress.end()
 				}
@@ -2715,7 +2709,7 @@ func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool) (child *targe
 	var parentEnds, childEnds []*os.File
 	closeAll := func(files []*os.File) {
 		for _, file := range files {
-			file.Close()
+			file.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		}
 	}
 	pipe := func(open func() (*os.File, *os.File, error)) (read, write *os.File, err error) {
@@ -2848,7 +2842,7 @@ func pipeCollectorSpawnObserved(pipe *os.File, gate *StartGate, output *os.File,
 	go func() {
 		defer close(collector.task.done)
 		// Stopping drops this end of the pipe.
-		defer pipe.Close()
+		defer pipe.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		var scan *StartScan
 		if gate != nil {
 			scan = NewStartScan()
@@ -3004,7 +2998,7 @@ func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *
 		if err != nil {
 			return CommandOutput{}, fmt.Errorf("create compressed SSH output: %w", err)
 		}
-		defer compressed.Close()
+		defer compressed.Close() //nolint:errcheck // unnamed scratch file, already read back
 		result, err := e.runOnceOutput(command, gate, compressed)
 		if err != nil {
 			return CommandOutput{}, err
@@ -4890,18 +4884,22 @@ func CommandOverSSH(class SshTrafficClass, command CommandSpec, ssh *SshTarget) 
 	return command
 }
 
-// ContainerEndpoint is the container this locator names and where its
-// engine runs; false for a target without one.
-// HostOS is the operating system of the host this locator's commands run on.
-// Only a bare SSH runtime can name `Windows` (see
-// TargetConversionErrorWindowsHostNeedsBareRuntime).
+// HostOS is the operating system of the host this locator's worker runs on
+// (sessionHostOS): this machine's for a local bare session, the configured
+// one for a bare SSH session.
 func (l *TargetsTargetLocator) HostOS() SshHostOs {
-	if l.Kind == TargetsTargetLocatorSshBare {
-		return l.SSH.hostOS()
+	switch l.Kind {
+	case TargetsTargetLocatorLocalBare:
+		return sessionHostOS(sessionHostThisMachine, SshHostOsPosix)
+	case TargetsTargetLocatorSshBare:
+		return sessionHostOS(sessionHostSSHMachine, l.SSH.hostOS())
+	default:
+		return sessionHostOS(sessionHostPOSIX, SshHostOsPosix)
 	}
-	return SshHostOsPosix
 }
 
+// ContainerEndpoint is the container this locator names and where its
+// engine runs; false for a target without one.
 func (l *TargetsTargetLocator) ContainerEndpoint() (ContainerEndpoint, bool) {
 	var ssh *SshTarget
 	switch l.Kind {
@@ -5162,6 +5160,9 @@ func LocatorCommand(class SshTrafficClass, locator *TargetsTargetLocator, args [
 	}
 }
 
+// WindowsWorkerDataRoot is the home-relative root for Windows SSH workers.
+func WindowsWorkerDataRoot() string { return `.local\share\hel` }
+
 // WorkerRoot is the worker root of a session on its target.
 func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error) {
 	if err := VerifyLocator(locator, sessionID); err != nil {
@@ -5183,7 +5184,7 @@ func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error)
 		case SshHostOsPosix:
 			return ".local/share/hel/workers/" + worker, nil
 		case SshHostOsWindows:
-			return `.local\share\hel\workers\` + worker, nil
+			return JoinForSSH(SshHostOsWindows, WindowsWorkerDataRoot(), `workers\`+worker), nil
 		}
 		panic("unclassified SSH host os " + string(locator.SSH.hostOS()))
 	default:

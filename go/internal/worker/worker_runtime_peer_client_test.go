@@ -625,6 +625,9 @@ func TestSubmitPeerMailboxDeliversOnceAcrossIdempotentResubmits(t *testing.T) {
 // bounded write expires, and the ambiguous frame is reported as a lost ACK
 // so the idempotent resubmit decides.
 func TestStalledPeerBoundsTheSubmitWriteAndReportsALostAck(t *testing.T) {
+	// Windows run 48712160565: loopback TCP took a whole 8 MiB frame, the
+	// largest the protocol carries, from a peer that read nothing.
+	skipOnWindows(t, "Windows loopback TCP buffers a whole frame for a peer that stops reading, so the frame's write never stalls there; the submit ends at its reply deadline instead")
 	pair := newWorkerPair(t, peerTestInstance)
 	spawnStalledTestPeer(t, pair.childRoot, peerTestChildID)
 	text := strings.Repeat("x", 2*1024*1024)
