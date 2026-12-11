@@ -57,7 +57,7 @@ func transcriptHistory(ctx context.Context, state *serverState, r *http.Request)
 		before = &core.TranscriptCursor{Position: *query.BeforePosition, StableID: *query.BeforeID}
 	case query.BeforePosition == nil && query.BeforeID == nil:
 	default:
-		return nil, ApiFailureBadRequest("both before_position and before_id are required")
+		return nil, ApiFailureBadRequestf("both before_position and before_id are required")
 	}
 	backend, err := backend(state)
 	if err != nil {
@@ -203,7 +203,7 @@ func marshalStatusTagged(status string, fields any) ([]byte, error) {
 // failure when there is none.
 func renderToolCallDetail(ctx context.Context, stableID string, detail core.ToolCallDetailResult) (*Response, error) {
 	if detail == nil {
-		return nil, ApiFailureNotFound("unknown transcript item")
+		return nil, ApiFailureNotFoundf("unknown transcript item")
 	}
 	switch detail := detail.(type) {
 	case core.ToolCallDetailResultUnavailable:
@@ -377,14 +377,14 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 		case <-snapshotRx.ChangedReady():
 			if err := snapshotRx.Changed(ctx); err != nil {
 				if errors.Is(err, async.ErrChannelClosed) {
-					return 0, ApiFailureUnavailable("the daemon is shutting down")
+					return 0, ApiFailureUnavailablef("the daemon is shutting down")
 				}
 				return 0, err
 			}
 		case <-deadline.C:
-			return 0, ApiFailureConflict(fmt.Sprintf(
+			return 0, ApiFailureConflictf(
 				"this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again",
-				int(promptReadinessWait/time.Second)))
+				int(promptReadinessWait/time.Second))
 		case <-hold.withdrawnReady():
 			return 0, withdrawnPrompt()
 		case <-ctx.Done():
@@ -395,7 +395,7 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 	// for the prompt instead of ending the daemon between them.
 	admission, err := core.UpgradeActivity("API prompt submission")
 	if err != nil {
-		return 0, ApiFailureUnavailable("the daemon is shutting down")
+		return 0, ApiFailureUnavailablef("the daemon is shutting down")
 	}
 	defer admission.Release()
 	// A caller that names its command can retry it; one that does not sends
@@ -429,7 +429,7 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 }
 
 func withdrawnPrompt() *ApiFailure {
-	return ApiFailureConflict("this prompt was withdrawn: its turn was interrupted before the session could take it")
+	return ApiFailureConflictf("this prompt was withdrawn: its turn was interrupted before the session could take it")
 }
 
 // HeldPrompts are the prompts the API is holding until startup or lifecycle
@@ -635,7 +635,7 @@ func usage(ctx context.Context, state *serverState, r *http.Request) (*Response,
 		return nil, err
 	}
 	if page == nil {
-		return nil, ApiFailureNotFound("no usage history is recorded for that session")
+		return nil, ApiFailureNotFoundf("no usage history is recorded for that session")
 	}
 	return JSONResponse(http.StatusOK, page), nil
 }
@@ -652,7 +652,7 @@ func usageTree(ctx context.Context, state *serverState, r *http.Request) (*Respo
 		return nil, err
 	}
 	if tree == nil {
-		return nil, ApiFailureNotFound("no accounting identity exists for that session")
+		return nil, ApiFailureNotFoundf("no accounting identity exists for that session")
 	}
 	return JSONResponse(http.StatusOK, tree), nil
 }
@@ -708,7 +708,7 @@ func transcript(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	roles := query.Role
 	if query.FinishedOnly {
 		if slices.ContainsFunc(query.Role, func(role core.TranscriptRole) bool { return role != core.TranscriptRoleAgent }) {
-			return nil, ApiFailureBadRequest("finished_only can only be combined with role=agent")
+			return nil, ApiFailureBadRequestf("finished_only can only be combined with role=agent")
 		}
 		roles = []core.TranscriptRole{core.TranscriptRoleAgent}
 	}
@@ -721,7 +721,7 @@ func transcript(ctx context.Context, state *serverState, r *http.Request) (*Resp
 		return nil, err
 	}
 	if page == nil {
-		return nil, ApiFailureNotFound("no transcript is recorded for that session")
+		return nil, ApiFailureNotFoundf("no transcript is recorded for that session")
 	}
 	items := make([]TranscriptItemView, 0, len(page.Items))
 	for _, item := range page.Items {
@@ -953,7 +953,7 @@ func turnControl(ctx context.Context, state *serverState, r *http.Request) (*Res
 		return nil, JSONDataRejection(err)
 	}
 	if !IsTurnControlCommand(command) {
-		return nil, ApiFailureBadRequest("unsupported turn-control command")
+		return nil, ApiFailureBadRequestf("unsupported turn-control command")
 	}
 	return sendAction(ctx, state, ControllerActionTurnControl{SessionID: sessionID, Command: command})
 }
@@ -1028,7 +1028,7 @@ func finishedReview(ctx context.Context, state *serverState, r *http.Request) (*
 		return nil, err
 	}
 	if review == nil && query.Review != nil {
-		return nil, ApiFailureNotFound(fmt.Sprintf("no finished review %s for session %s", *query.Review, sessionID))
+		return nil, ApiFailureNotFoundf("no finished review %s for session %s", *query.Review, sessionID)
 	}
 	return JSONResponse(http.StatusOK, FinishedReviewResponse{SessionID: sessionID, Review: review}), nil
 }
@@ -1041,11 +1041,11 @@ func sendAction(ctx context.Context, state *serverState, action ControllerAction
 	}
 	reply, outcomeRx := async.NewOneshot[ActionOutcome]()
 	if err := state.actionTx.Send(ctx, ControllerRequest{Action: action, Reply: reply}); err != nil {
-		return nil, ApiFailureUnavailable("the controller is not accepting actions")
+		return nil, ApiFailureUnavailablef("the controller is not accepting actions")
 	}
 	outcome, err := outcomeRx.Recv(ctx)
 	if err != nil {
-		return nil, ApiFailureUnavailable("the controller dropped this action")
+		return nil, ApiFailureUnavailablef("the controller dropped this action")
 	}
 	if rejection := outcome.rejection(); rejection != nil {
 		return nil, apiFailureFromApiError(rejection)
@@ -1091,7 +1091,7 @@ func clearQueue(ctx context.Context, state *serverState, r *http.Request) (*Resp
 		return nil, ApiFailureFromError(ctx, err)
 	}
 	if handle == nil {
-		return nil, ApiFailureConflict("session has no live worker")
+		return nil, ApiFailureConflictf("session has no live worker")
 	}
 	turnID, err := handle.Submit(ctx, commandID, core.RelayCommandClearQueuedPrompts{})
 	if err != nil {
@@ -1137,7 +1137,7 @@ func upgradeContainer(ctx context.Context, state *serverState, r *http.Request) 
 		return nil, err
 	}
 	if request.Selection.SessionID != sessionID {
-		return nil, ApiFailureBadRequest("upgrade selection belongs to another session")
+		return nil, ApiFailureBadRequestf("upgrade selection belongs to another session")
 	}
 	recordRequestSession(ctx, request.Selection.SessionID)
 	return sendAction(ctx, state, ControllerActionUpgradeContainer{Request: request})
