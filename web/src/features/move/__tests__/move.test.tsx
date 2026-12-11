@@ -103,6 +103,7 @@ function preparation(skip: string[]): MovePreparation {
 }
 
 beforeEach(() => {
+  useSessionStore.setState({ auth: 'signed_in' });
   location.hash = '';
   useUiStore.setState({
     toasts: [],

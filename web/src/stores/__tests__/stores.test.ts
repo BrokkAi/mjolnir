@@ -70,8 +70,7 @@ describe('session store: snapshot and stream frames', () => {
     const before = sessions();
     sessions().applyFrame(delta(1, 2));
     expect(sessions().sessionsById).toBe(before.sessionsById);
-    expect(sessions().staleDetailIds).toBe(before.staleDetailIds);
-    expect(sessions().detailEpochs).toBe(before.detailEpochs);
+    expect(sessions().details).toBe(before.details);
     expect(sessions().conversationVersions).toBe(before.conversationVersions);
     expect(sessions().attentionCount).toBe(attentionCount(Object.values(sessions().sessionsById), sessions().meta?.launch_failures, sessions().decisionCards));
   });
@@ -80,10 +79,10 @@ describe('session store: snapshot and stream frames', () => {
     sessions().applySnapshot(snapshot([], { sequence: 1 }));
     mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ row: liveRow('s1') }) });
     await sessions().ensureSessionDetail('s1');
-    expect(sessions().onDemandSessionsById.s1).toBeDefined();
+    expect(sessions().details['s1']?.row).toBeDefined();
     expect(sessions().sessionsById.s1).toBeUndefined();
     sessions().applyFrame(delta(1, 2, { sessions: [['s1', liveRow('s1')]] }));
-    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    expect(sessions().details['s1']?.row).toBeUndefined();
     expect(sessions().sessionsById.s1).toBeDefined();
   });
 
@@ -96,9 +95,9 @@ describe('session store: snapshot and stream frames', () => {
     for (let i = 0; i < 64; i++) await sessions().ensureSessionDetail(`s${i}`);
     await sessions().ensureSessionDetail('s0');
     await sessions().ensureSessionDetail('s64');
-    expect(Object.keys(sessions().onDemandSessionsById)).toHaveLength(64);
-    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
-    expect(sessions().onDemandSessionsById.s0).toBeDefined();
+    expect(sessions().onDemandOrder).toHaveLength(64);
+    expect(sessions().details['s1']?.row).toBeUndefined();
+    expect(sessions().details['s0']?.row).toBeDefined();
     await sessions().ensureSessionDetail('s0', { force: true });
     expect(calls.filter(call => call.url.endsWith('/s0/row'))).toHaveLength(3);
   });
@@ -112,11 +111,11 @@ describe('session store: snapshot and stream frames', () => {
     const release = retainSessionDetail('s0');
     await sessions().ensureSessionDetail('s0');
     for (let i = 1; i <= 65; i++) await sessions().ensureSessionDetail(`s${i}`);
-    expect(sessions().onDemandSessionsById.s0).toBeDefined();
-    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    expect(sessions().details['s0']?.row).toBeDefined();
+    expect(sessions().details['s1']?.row).toBeUndefined();
     release();
     await sessions().ensureSessionDetail('s66');
-    expect(sessions().onDemandSessionsById.s0).toBeUndefined();
+    expect(sessions().details['s0']?.row).toBeUndefined();
   });
 
   it('revalidates cached stopped rows and evicts them on 404', async () => {
@@ -128,11 +127,11 @@ describe('session store: snapshot and stream frames', () => {
     } });
     await sessions().ensureSessionDetail('s1');
     await sessions().ensureSessionDetail('s1');
-    expect(sessions().onDemandSessionsById.s1.title).toBe('Version 2');
+    expect(sessions().details['s1']?.row?.title).toBe('Version 2');
     await expect(sessions().ensureSessionDetail('s1')).rejects.toThrow();
-    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    expect(sessions().details['s1']?.row).toBeUndefined();
     expect(sessions().onDemandOrder).not.toContain('s1');
-    expect(sessions().detailErrors.s1).toBeTruthy();
+    expect(sessions().details['s1']).toBeUndefined();
   });
 
   it('fetches a removed live row into the stopped cache and records missing rows', async () => {
@@ -144,9 +143,9 @@ describe('session store: snapshot and stream frames', () => {
     sessions().applyFrame(delta(1, 2, { sessions: [['s1', null]] }));
     expect(sessions().sessionRemovalEpoch).toBe(1);
     await sessions().ensureSessionDetail('s1', { force: true });
-    expect(sessions().onDemandSessionsById.s1.lifecycle).toBe('suspended');
+    expect(sessions().details['s1']?.row?.lifecycle).toBe('suspended');
     await expect(sessions().ensureSessionDetail('missing')).rejects.toThrow();
-    expect(sessions().detailErrors.missing).toBeTruthy();
+    expect(sessions().details['missing']).toBeUndefined();
   });
 
   it('keeps the count equal to the shared selector through row changes', () => {
@@ -177,7 +176,7 @@ describe('session store: snapshot and stream frames', () => {
   });
 
   it('invalidates the appropriate catalog when a cached session is destroyed', () => {
-    useSessionStore.setState({ onDemandSessionsById: { child: liveRow('child', { subagent_parent_id: 'parent' }), root: liveRow('root') }, onDemandOrder: ['child', 'root'] });
+    useSessionStore.setState({ details: { child: { row: liveRow('child', { subagent_parent_id: 'parent' }), epoch: 1 }, root: { row: liveRow('root'), epoch: 2 } }, onDemandOrder: ['child', 'root'] });
     const before = sessions().suspendedCatalogEpoch;
     sessions().forgetDestroyedSession('child');
     expect(sessions().suspendedCatalogEpoch).toBe(before);
@@ -193,28 +192,27 @@ describe('session store: snapshot and stream frames', () => {
     mockFetch({ '/api/v1/sessions/stopped-1/row': () => missing
       ? jsonResponse({ error: 'gone' }, { status: 404 })
       : jsonResponse({ row: liveRow('stopped-1', { title: 'Updated' }) }) });
-    useSessionStore.setState({ onDemandSessionsById: { 'stopped-1': liveRow('stopped-1') }, onDemandOrder: ['stopped-1'] });
+    useSessionStore.setState({ details: { 'stopped-1': { row: liveRow('stopped-1'), epoch: 1 } }, onDemandOrder: ['stopped-1'] });
     const before = sessions();
     sessions().applyFrame(delta(1, 2, { detail_changed: ['stopped-1', 'unknown-stopped'] }));
     expect(sessions().sessionsById).toBe(before.sessionsById);
-    expect(sessions().staleDetailIds['stopped-1']).toBe(true);
-    expect(sessions().detailEpochs['stopped-1']).toBeDefined();
-    expect(sessions().detailEpochs['unknown-stopped']).toBeUndefined();
-    expect(sessions().staleDetailIds['unknown-stopped']).toBeUndefined();
+    expect(sessions().details['stopped-1']?.stale).toBe(true);
+    expect(sessions().details['stopped-1']?.epoch).toBeDefined();
+    expect(sessions().details['unknown-stopped']?.epoch).toBeUndefined();
+    expect(sessions().details['unknown-stopped']?.stale).toBeUndefined();
     await sessions().ensureSessionDetail('stopped-1');
-    expect(sessions().onDemandSessionsById['stopped-1'].title).toBe('Updated');
-    expect(sessions().staleDetailIds['stopped-1']).toBeUndefined();
+    expect(sessions().details['stopped-1']?.row?.title).toBe('Updated');
+    expect(sessions().details['stopped-1']?.stale).toBeUndefined();
     missing = true;
     sessions().applyFrame(delta(2, 3, { detail_changed: ['stopped-1'] }));
     await expect(sessions().ensureSessionDetail('stopped-1')).rejects.toThrow();
-    expect(sessions().onDemandSessionsById['stopped-1']).toBeUndefined();
-    expect(sessions().staleDetailIds['stopped-1']).toBeUndefined();
-    expect(sessions().detailErrors['stopped-1']).toBeTruthy();
+    expect(sessions().details['stopped-1']?.row).toBeUndefined();
+    expect(sessions().details['stopped-1']?.stale).toBeUndefined();
+    expect(sessions().details['stopped-1']).toBeUndefined();
     const current = sessions();
     sessions().applyFrame(delta(3, 4, { detail_changed: ['unrelated'] }));
     expect(sessions().sessionsById).toBe(current.sessionsById);
-    expect(sessions().staleDetailIds).toBe(current.staleDetailIds);
-    expect(sessions().detailEpochs).toBe(current.detailEpochs);
+    expect(sessions().details).toBe(current.details);
   });
 
   it('keeps detail epochs only for sessions still held, cached or being fetched', async () => {
@@ -229,32 +227,32 @@ describe('session store: snapshot and stream frames', () => {
     // Both leave the feed: only the one with a request in flight keeps an epoch,
     // and that request still sees that its session changed.
     sessions().applyFrame(delta(1, 2, { sessions: [['a', null], ['b', null]] }));
-    expect(Object.keys(sessions().detailEpochs)).toEqual(['b']);
+    expect(Object.keys(sessions().details)).toEqual(['b']);
     release(jsonResponse({ row: liveRow('b', { title: 'Old' }) }));
     await pending;
-    expect(sessions().staleDetailIds.b).toBe(true);
+    expect(sessions().details['b']?.stale).toBe(true);
 
     // Every way out of the cache releases the epoch too: a 404 once its request ends,
     // eviction, and forgetting a destroyed session.
     const old = Array.from({ length: 64 }, (_, index) => `old-${index}`);
     useSessionStore.setState(state => ({
-      onDemandSessionsById: { ...state.onDemandSessionsById, gone: liveRow('gone'), ...Object.fromEntries(old.map(id => [id, liveRow(id)])) },
+      details: { ...state.details, gone: { row: liveRow('gone'), epoch: 1 }, ...Object.fromEntries(old.map(id => [id, { row: liveRow(id), epoch: 1 }])) },
       onDemandOrder: [...old, ...state.onDemandOrder, 'gone'],
     }));
     sessions().applyFrame(delta(2, 3, { detail_changed: ['gone', 'old-0'] }));
-    expect(sessions().detailEpochs.gone).toBeDefined();
-    expect(sessions().detailEpochs['old-0']).toBeDefined();
+    expect(sessions().details['gone']?.epoch).toBeDefined();
+    expect(sessions().details['old-0']?.epoch).toBeDefined();
     await expect(sessions().ensureSessionDetail('gone')).rejects.toThrow();
-    expect(sessions().detailEpochs.gone).toBeUndefined();
+    expect(sessions().details['gone']?.epoch).toBeUndefined();
     await sessions().ensureSessionDetail('new');
-    expect(sessions().onDemandSessionsById['old-0']).toBeUndefined();
-    expect(sessions().detailEpochs['old-0']).toBeUndefined();
+    expect(sessions().details['old-0']?.row).toBeUndefined();
+    expect(sessions().details['old-0']?.epoch).toBeUndefined();
     sessions().forgetDestroyedSession('b');
-    expect(sessions().detailEpochs.b).toBeUndefined();
+    expect(sessions().details['b']?.epoch).toBeUndefined();
 
     // A replacement snapshot keeps epochs for its rows and the cached detail, not for history.
     sessions().applySnapshot(snapshot([liveRow('c')], { sequence: 4 }));
-    expect(Object.keys(sessions().detailEpochs).sort()).toEqual(['c', ...Object.keys(sessions().onDemandSessionsById)].sort());
+    expect(Object.keys(sessions().details).sort()).toEqual(['c', ...sessions().onDemandOrder].sort());
   });
 
   it('keeps on-demand detail stale when it changes during an in-flight fetch', async () => {
@@ -266,18 +264,18 @@ describe('session store: snapshot and stream frames', () => {
       : jsonResponse({ row: liveRow('stopped', { title: 'Fresh' }) }) });
     const pending = sessions().ensureSessionDetail('stopped');
     sessions().applyFrame(delta(1, 2, { detail_changed: ['stopped'] }));
-    expect(sessions().detailEpochs.stopped).toBeDefined();
+    expect(sessions().details['stopped']?.epoch).toBeDefined();
     release(jsonResponse({ row: liveRow('stopped', { title: 'Old' }) }));
     await pending;
-    expect(sessions().staleDetailIds.stopped).toBe(true);
+    expect(sessions().details['stopped']?.stale).toBe(true);
     await sessions().ensureSessionDetail('stopped');
-    expect(sessions().onDemandSessionsById.stopped.title).toBe('Fresh');
-    expect(sessions().staleDetailIds.stopped).toBeUndefined();
+    expect(sessions().details['stopped']?.row?.title).toBe('Fresh');
+    expect(sessions().details['stopped']?.stale).toBeUndefined();
   });
 
   it('does not clear reconnect staleness with an older in-flight response', async () => {
     sessions().applySnapshot(snapshot([], { sequence: 1 }));
-    useSessionStore.setState({ onDemandSessionsById: { stopped: liveRow('stopped') }, onDemandOrder: ['stopped'] });
+    useSessionStore.setState({ details: { stopped: { row: liveRow('stopped'), epoch: 1 } }, onDemandOrder: ['stopped'] });
     let release!: (response: Response) => void;
     let count = 0;
     mockFetch({ '/api/v1/sessions/stopped/row': () => ++count === 1
@@ -287,18 +285,18 @@ describe('session store: snapshot and stream frames', () => {
     sessions().applySnapshot(snapshot([], { sequence: 2 }));
     release(jsonResponse({ row: liveRow('stopped', { title: 'Old' }) }));
     await pending;
-    expect(sessions().staleDetailIds.stopped).toBe(true);
+    expect(sessions().details['stopped']?.stale).toBe(true);
     await sessions().ensureSessionDetail('stopped');
-    expect(sessions().onDemandSessionsById.stopped.title).toBe('Fresh');
-    expect(sessions().staleDetailIds.stopped).toBeUndefined();
+    expect(sessions().details['stopped']?.row?.title).toBe('Fresh');
+    expect(sessions().details['stopped']?.stale).toBeUndefined();
   });
 
   it('marks remaining on-demand rows stale after reconnect but not initial boot', () => {
-    useSessionStore.setState({ onDemandSessionsById: { stopped: liveRow('stopped') }, onDemandOrder: ['stopped'] });
+    useSessionStore.setState({ details: { stopped: { row: liveRow('stopped'), epoch: 1 } }, onDemandOrder: ['stopped'] });
     sessions().applySnapshot(snapshot([], { sequence: 1 }));
-    expect(sessions().staleDetailIds.stopped).toBeUndefined();
+    expect(sessions().details['stopped']?.stale).toBeUndefined();
     sessions().applySnapshot(snapshot([], { sequence: 2 }));
-    expect(sessions().staleDetailIds.stopped).toBe(true);
+    expect(sessions().details['stopped']?.stale).toBe(true);
   });
 
   it('installs a snapshot, expanding interned fields, and merges deltas without touching other rows', () => {
@@ -380,12 +378,12 @@ describe('session store: snapshot and stream frames', () => {
     sessions().applyFrame(delta(1, 2, { detail_changed: ['s1'] }));
     // The mounted row stays a detail row, marked stale, so a view never unmounts.
     expect(sessions().sessionsById.s1).toBe(mounted);
-    expect(sessions().staleDetailIds.s1).toBe(true);
+    expect(sessions().details['s1']?.stale).toBe(true);
 
     fresh = liveRow('s1', { title: 'Fresher' });
     await sessions().ensureSessionDetail('s1');
     expect(sessions().sessionsById.s1.title).toBe('Fresher');
-    expect(sessions().staleDetailIds.s1).toBeUndefined();
+    expect(sessions().details['s1']?.stale).toBeUndefined();
   });
 
   it('overlays a changed summary row on the detail row instead of dropping back to a summary', async () => {
@@ -403,7 +401,7 @@ describe('session store: snapshot and stream frames', () => {
     expect(row.title).toBe('Renamed');
     expect(row.notifications_ignored).toBe(false);
     expect('queued_prompt_count' in row).toBe(false);
-    expect(sessions().staleDetailIds.s1).toBe(true);
+    expect(sessions().details['s1']?.stale).toBe(true);
   });
 
   it('mounts the detail row from the first answer even when the stream moved the row mid-fetch, then reads it again once after a backoff', async () => {
@@ -430,7 +428,7 @@ describe('session store: snapshot and stream frames', () => {
       // The older detail row replaces the summary placeholder at once and is marked stale.
       expect(isSummaryRow(sessions().sessionsById.s1)).toBe(false);
       expect(sessions().sessionsById.s1).toMatchObject({ profile_id: 'p1', harness_kind: 'claude' });
-      expect(sessions().staleDetailIds.s1).toBe(true);
+      expect(sessions().details['s1']?.stale).toBe(true);
       // No tight loop: nothing else is fetched until the backoff passes.
       await vi.advanceTimersByTimeAsync(DETAIL_RETRY_BACKOFF_MS - 1);
       expect(requests).toBe(1);
@@ -438,7 +436,7 @@ describe('session store: snapshot and stream frames', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(requests).toBe(2);
       expect(sessions().sessionsById.s1.title).toBe('Fresh');
-      expect(sessions().staleDetailIds.s1).toBeUndefined();
+      expect(sessions().details['s1']?.stale).toBeUndefined();
       await vi.advanceTimersByTimeAsync(DETAIL_RETRY_BACKOFF_MS * 3);
       expect(requests).toBe(2);
     } finally {
@@ -490,10 +488,10 @@ describe('session store: snapshot and stream frames', () => {
 
     releases[0]();
     await old;
-    expect(sessions().detailLoadingIds.s1).toBe(true);
+    expect(sessions().details['s1']?.request).toBeDefined();
     releases[1]();
     await replacement;
-    expect(sessions().detailLoadingIds.s1).toBeUndefined();
+    expect(sessions().details['s1']?.request).toBeUndefined();
     expect(sessions().sessionsById.s1.detail).not.toBe(false);
   });
 });

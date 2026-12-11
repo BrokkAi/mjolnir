@@ -6,7 +6,7 @@ import { ArrowLeft, FolderKanban, Plus, RotateCw, TriangleAlert, X } from 'lucid
 import { useEffect, useMemo, useState } from 'react';
 import type { SessionRow, ViewerSession } from '../../api/types';
 import { selectedWorkspaceId } from '../../stores/selectors';
-import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionGone, selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { t, tf, tn } from '../../l10n';
 import { SessionCard } from './SessionCard';
@@ -43,14 +43,14 @@ function childIds(parent: ViewerSession | SessionRow | undefined, reviewer: bool
 
 function workspaceChain(
   parentId: string,
-  rows: Record<string, SessionRow>,
+  rowById: (id: string) => SessionRow | undefined,
 ): { id: string; row?: SessionRow }[] {
   const chain: { id: string; row?: SessionRow }[] = [];
   const seen = new Set<string>();
   let current: string | undefined = parentId;
   while (current && !seen.has(current)) {
     seen.add(current);
-    const row: SessionRow | undefined = rows[current];
+    const row: SessionRow | undefined = rowById(current);
     chain.push({ id: current, row });
     current = row?.subagent_parent_id;
   }
@@ -64,19 +64,20 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   const page = useViewerSessionsPage(subagentParentId ? { scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent' } : null, { enabled: Boolean(subagentParentId) });
   const children = useMemo(() => Object.fromEntries(page.rows.map(row => [row.id, row])), [page.rows]);
   const rows = useSessionStore(state => state.sessionsById);
-  const cachedRows = useSessionStore(state => state.onDemandSessionsById);
+  const sessionState = useSessionStore();
   const navigate = useUiStore(state => state.navigate);
   const setSelectedWorkspaceId = useUiStore(state => state.setSelectedWorkspaceId);
   const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<number>>(() => new Set());
   const [dismissedFailures, setDismissedFailures] = useState<ReadonlySet<string>>(() => new Set());
 
   const parent = useSessionStore(state => subagentParentId ? selectSessionRow(state, subagentParentId) : undefined);
+  const parentGone = useSessionStore(state => subagentParentId ? selectSessionGone(state, subagentParentId) : false);
   const reviewer = childKind === 'reviewer';
   const detailLoading = useSessionStore(state =>
-    subagentParentId ? state.detailLoadingIds[subagentParentId] === true : false,
+    subagentParentId ? selectDetailLoading(state, subagentParentId) : false,
   );
   const detailError = useSessionStore(state =>
-    subagentParentId ? state.detailErrors[subagentParentId] : undefined,
+    subagentParentId ? selectDetailError(state, subagentParentId) : undefined,
   );
 
   useRetainedSessionDetail(subagentParentId);
@@ -108,14 +109,14 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
     );
   }, [parent, reviewer, rows, children, subagentParentId, workspaceId]);
 
-  const parentPending = Boolean(subagentParentId && !parent && (detailLoading || !detailError));
+  const parentPending = Boolean(subagentParentId && !parent && (detailLoading || (!detailError && !parentGone)));
   const parentFailed = Boolean(subagentParentId && !parent && !detailLoading && detailError);
   const notices = (noticesValue ?? []).filter(notice => !dismissedNotices.has(notice.id));
   const launchFailures = (failuresValue ?? []).filter(
     failure => !dismissedFailures.has(failure.id),
   );
 
-  const chain = subagentParentId ? workspaceChain(subagentParentId, { ...cachedRows, ...rows }) : [];
+  const chain = subagentParentId ? workspaceChain(subagentParentId, id => selectSessionRow(sessionState, id)) : [];
   const missingAncestor = chain.find(segment => !segment.row || segment.row.detail === false)?.id;
   useEffect(() => {
     if (missingAncestor) void useSessionStore.getState().ensureSessionDetail(missingAncestor).catch(() => {});
@@ -304,7 +305,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         </section>
       )}
 
-      {parentFailed ? (
+      {parentGone ? <p role="status">{t('This session no longer exists.')}</p> : parentFailed ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/50 bg-danger/10 p-3 text-sm text-danger">
           <p>{tf('Could not load the parent session: %s', detailError ?? '')}</p>
           <button
@@ -334,7 +335,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
 
       {page.error && <div role="alert">{page.error} <button type="button" disabled={page.loading} onClick={page.retry}>{t('Retry')}</button></div>}
       {visibleSessions.length === 0 ? (
-        !page.error && !page.loading && !parentPending && !parentFailed && (
+        !page.error && !page.loading && !parentPending && !parentFailed && !parentGone && (
           <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
             <FolderKanban className="size-9 text-muted" aria-hidden />
             <h2 className="text-lg font-semibold text-fg">

@@ -13,7 +13,7 @@ import {
   type ViewerProfile,
   type ViewerTarget,
 } from '../../api/types';
-import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionGone, selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
@@ -152,9 +152,10 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const selected = useSessionStore(state => selectedId ? selectSessionRow(state, selectedId) : undefined) ?? suspended.find(row => row.id === selectedId);
   const detail = selected && !isSummaryRow(selected) ? selected : undefined;
   const detailLoading = useSessionStore(state =>
-    selectedId ? state.detailLoadingIds[selectedId] === true : false,
+    selectedId ? selectDetailLoading(state, selectedId) : false,
   );
-  const detailError = useSessionStore(state => (selectedId ? (state.detailErrors[selectedId] ?? '') : ''));
+  const gone = useSessionStore(state => selectedId ? selectSessionGone(state, selectedId) : false);
+  const detailError = useSessionStore(state => (selectedId ? (selectDetailError(state, selectedId) ?? '') : ''));
 
   useEffect(() => {
     if (!detail || initialized.current === detail.id) return;
@@ -380,7 +381,8 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
             )}
           </div>
 
-          {!selected && !detailLoading && !detailError && (
+          {gone && <p role="status">{t('This session no longer exists.')}</p>}
+          {!selected && !gone && !detailLoading && !detailError && (
             <p className="flex items-center gap-2 text-sm text-muted" role="status">
               <LoaderCircle className="size-4 animate-spin" aria-hidden />
               {t('Loading session details…')}

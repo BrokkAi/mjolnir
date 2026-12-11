@@ -9,7 +9,7 @@ import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion }
 import { describeError } from '@/features/conversation/format';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
-import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { selectDetailError, selectDetailStale, selectSessionGone, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -99,7 +99,8 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const session = useSessionStore(state => selectSessionRow(state, sessionId));
   const parent = useSessionStore(state => (session?.subagent_parent_id ? selectSessionRow(state, session.subagent_parent_id) : undefined));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
-  const detailError = useSessionStore(state => state.detailErrors[sessionId]);
+  const detailError = useSessionStore(state => selectDetailError(state, sessionId));
+  const gone = useSessionStore(state => selectSessionGone(state, sessionId));
   const split = useDesktop(state => state.splitId !== null);
   const focused = useDesktop(state => state.focused === pane);
   const { focus, open } = useDesktop.getState();
@@ -132,7 +133,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
     const store = useSessionStore.getState();
     const row = selectSessionRow(store, sessionId);
-    if (!row || !store.sessionsById[sessionId] || row.detail === false || store.staleDetailIds[sessionId]) {
+    if (!row || !store.sessionsById[sessionId] || row.detail === false || selectDetailStale(store, sessionId)) {
       void store.ensureSessionDetail(sessionId, { force: true }).catch(error => console.warn('Could not load session detail', describeError(error)));
     }
   }, [sessionId]);
@@ -144,7 +145,9 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
       <p>{text}</p>
     </Centered>
   );
-  if (!session) {
+  if (gone) {
+    body = <p>{t('This session no longer exists.')}</p>;
+  } else if (!session) {
     body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
   } else if (isSummaryRow(session)) {
     body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));

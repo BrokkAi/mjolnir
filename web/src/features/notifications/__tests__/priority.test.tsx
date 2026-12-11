@@ -9,7 +9,7 @@ import { attentionCount } from '../../../stores/selectors';
 import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, inboxItems, priorityEntries } from '../notificationsLogic';
 import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
-import { jsonResponse, liveRow, loadScreens, metadata, mockFetch } from '../../../test-utils';
+import { jsonResponse, liveRow, loadScreens, metadata, mockFetch, summaryRow } from '../../../test-utils';
 import { ElicitationHost } from '../../elicitation/ElicitationHost';
 import NotificationsView from '../NotificationsView';
 
@@ -98,6 +98,17 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
     Element.prototype.getBoundingClientRect = originalRect;
   };
 }
+
+// Muted summary rows must not inflate the Priority badge.
+it('counts review check-ins but not ordinary decisions on muted summary rows', () => {
+  const row = { ...summaryRow('s1'), notifications_ignored: true } as SessionRow;
+  const ordinary = decision('ordinary', 's1', NOW);
+  hydrate([row], [ordinary]);
+  expect(useSessionStore.getState().attentionCount).toBe(0);
+  const checkin = decision('checkin', 's1', NOW, { kind: 'review_checkin' });
+  useSessionStore.setState({ decisionCards: [ordinary, checkin] });
+  expect(useSessionStore.getState().attentionCount).toBe(1);
+});
 
 const originalDispatch = useSessionStore.getState().dispatchAction;
 
@@ -744,7 +755,7 @@ describe('Decisions tab', () => {
       last_message_at_ms: NOW - 500,
     });
     hydrate([staleRow], []);
-    useSessionStore.setState({ staleDetailIds: { s1: true } });
+    useSessionStore.setState(state => ({ details: { ...state.details, s1: { ...state.details.s1, epoch: state.details.s1?.epoch ?? 1, stale: true } } }));
     const fetchMock = mockFetch({
       '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 2, row: freshRow }),
     });
@@ -778,13 +789,13 @@ describe('Decisions tab', () => {
 
     // A summary/detail_changed update marks the holder stale while e1 is still pending.
     act(() => {
-      useSessionStore.setState({ staleDetailIds: { s1: true } });
+      useSessionStore.setState(state => ({ details: { ...state.details, s1: { ...state.details.s1, epoch: state.details.s1?.epoch ?? 1, stale: true } } }));
     });
     // The editor stays mounted and keeps focus while the refresh is in flight.
     expect(screen.getByLabelText(/Colour/)).toBe(input);
     expect(input).toHaveFocus();
     resolveRefresh?.(jsonResponse({ revision: 2, row }));
-    await waitFor(() => expect(useSessionStore.getState().staleDetailIds.s1).toBeUndefined());
+    await waitFor(() => expect(useSessionStore.getState().details['s1']?.stale).toBeUndefined());
     expect(screen.getByLabelText(/Colour/)).toBe(input);
   });
 

@@ -3,7 +3,7 @@ import { AlertTriangle, LoaderCircle, RefreshCw } from 'lucide-react';
 import { isSummaryRow } from '../../api/types';
 import type { ViewerSession } from '../../api/types';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
-import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectDetailStale, selectSessionGone, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '../../stores/useTranscriptStore';
 import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
@@ -123,8 +123,9 @@ function notLiveMessage(session: ViewerSession): string {
 export default function ConversationView({ sessionId, subagentParentId, childKind }: ConversationViewProps) {
   const session = useSessionStore(state => selectSessionRow(state, sessionId));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
-  const detailLoading = useSessionStore(state => Boolean(state.detailLoadingIds[sessionId]));
-  const detailError = useSessionStore(state => state.detailErrors[sessionId]);
+  const detailLoading = useSessionStore(state => selectDetailLoading(state, sessionId));
+  const detailError = useSessionStore(state => selectDetailError(state, sessionId));
+  const gone = useSessionStore(state => selectSessionGone(state, sessionId));
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const closeSheet = useCallback(() => setSheet(null), []);
 
@@ -154,7 +155,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
   const retryTranscript = useCallback(() => {
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
     const store = useSessionStore.getState();
-    if (!session || isSummaryRow(session) || !store.sessionsById[sessionId] || store.staleDetailIds[sessionId]) {
+    if (!session || isSummaryRow(session) || !store.sessionsById[sessionId] || selectDetailStale(store, sessionId)) {
       void store
         .ensureSessionDetail(sessionId, { force: true })
         .catch(error => console.warn('Could not load session detail', describeError(error)));
@@ -162,7 +163,9 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
   }, [session, sessionId]);
 
   let body: ReactNode;
-  if (!session) {
+  if (gone) {
+    body = <p>{t('This session no longer exists.')}</p>;
+  } else if (!session) {
     body = detailError ? <ErrorCard message={detailError} onRetry={retryTranscript} /> : (
       <Centered>
         <LoaderCircle className="size-5 animate-spin" aria-hidden />

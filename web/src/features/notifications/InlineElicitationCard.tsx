@@ -9,7 +9,7 @@
 import { useEffect, useState } from 'react';
 import { isSummaryRow, type ElicitationRequest, type SessionRow, type ViewerSession } from '../../api/types';
 import { t, tf } from '../../l10n';
-import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailStale, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { parseReviewerQuestionId, useUiStore } from '../../stores/useUiStore';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
 import { elicitationTimestamp, openRouteFor, relativeTime } from './notificationsLogic';
@@ -51,7 +51,7 @@ export function InlineElicitationCard({
   // For a reviewer permission (`review.<role>.<inner>`), the reviewer child's
   // own detail holds the raw `<inner>` id while the reviewed parent's detail
   // carries the prefixed `review.<role>.<inner>` projection. Refresh whenever
-  // the needed detail is missing or marked stale in `staleDetailIds`.
+  // the needed detail is missing or marked stale.
   const publishedRequestId = row.notification_card?.form?.request_id;
   const parsedReviewer = parseReviewerQuestionId(publishedRequestId);
   const holderId = row.notification_card?.holder ?? row.form_holder ?? row.id;
@@ -68,8 +68,8 @@ export function InlineElicitationCard({
   const reviewedParentRow =
     useSessionStore(state => selectSessionRow(state, reviewedParentId)) ??
     (reviewedParentId === row.id ? row : undefined);
-  const holderStale = useSessionStore(state => state.staleDetailIds[holderId] === true);
-  const parentStale = useSessionStore(state => state.staleDetailIds[reviewedParentId] === true);
+  const holderStale = useSessionStore(state => selectDetailStale(state, holderId));
+  const parentStale = useSessionStore(state => selectDetailStale(state, reviewedParentId));
   const holderDetail = holderRow && !isSummaryRow(holderRow) ? holderRow : undefined;
   const reviewedParentDetail =
     reviewedParentRow && !isSummaryRow(reviewedParentRow) ? reviewedParentRow : undefined;

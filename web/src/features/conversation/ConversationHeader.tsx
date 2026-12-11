@@ -20,7 +20,7 @@ import {
 import type { ControllerAction, SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
 import { HeaderActions } from '../../components/shell/HeaderActions';
-import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailStale, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { useUiStore, type Route } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
@@ -197,7 +197,7 @@ export function ConversationHeader({
   const refresh = useCallback(() => {
     const store = useSessionStore.getState();
     const row = selectSessionRow(store, sessionId);
-    if (!row || !store.sessionsById[sessionId] || row.detail === false || store.staleDetailIds[sessionId]) {
+    if (!row || !store.sessionsById[sessionId] || row.detail === false || selectDetailStale(store, sessionId)) {
       void store
         .ensureSessionDetail(sessionId, { force: true })
         .catch(error => useUiStore.getState().pushToast('error', tf('Could not refresh: %s', describeError(error))));

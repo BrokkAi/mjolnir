@@ -1481,6 +1481,7 @@
     "This session is suspending. Its conversation is paused.": "Esta sessão está sendo suspensa. A conversa está pausada.",
     "This session is transitioning…": "Esta sessão está mudando de estado…",
     "This session needs a person.": "Esta sessão precisa de uma pessoa.",
+    "This session no longer exists.": "Esta sessão não existe mais.",
     "This target allows at most %d CPU per container.": {
       "one": "Este destino permite no máximo %d CPU por contêiner.",
       "other": "Este destino permite no máximo %d CPUs por contêiner."

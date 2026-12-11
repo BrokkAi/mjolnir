@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyTranscript, useTranscriptStore } from '../../../stores/useTranscriptStore';
-import { useSessionStore } from '../../../stores/useSessionStore';
+import { selectDetailLoading, selectSessionGone, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../../stores/useSessionStore';
 import { useConversationRoute } from '../../../components/shell/useConversationRoute';
 import { useUiStore } from '../../../stores/useUiStore';
 import { cursor, entry, jsonResponse, liveRow, mockFetch, snapshot } from '../../../test-utils';
@@ -15,6 +15,7 @@ import ConversationView from '../ConversationView';
 
 beforeEach(() => {
   useSessionStore.getState().handleSignedOut();
+  useSessionStore.setState({ auth: 'signed_in' });
   useTranscriptStore.getState().clearAll();
   useSessionStore.getState().applySnapshot(snapshot([liveRow('s1', { title: 'Build the thing' })]));
   useTranscriptStore.setState({
@@ -195,9 +196,50 @@ describe('ConversationView', () => {
     expect(fetchMock.urls().some(url => url.startsWith('/api/v1/conversations/s1'))).toBe(true);
   });
 
+  // A destroyed pinned session must not be reinstalled by its old request.
+  it('ends a destroyed session request and protects its replacement', async () => {
+    useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+    const pending: Array<(response: Response) => void> = [];
+    mockFetch({ '/api/v1/sessions/s1/row': () => new Promise<Response>(resolve => pending.push(resolve)) });
+    function RetainedView() {
+      useRetainedSessionDetail('s1');
+      return <ConversationView sessionId="s1" />;
+    }
+    render(<RetainedView />);
+    expect(pending).toHaveLength(1);
+    expect(selectDetailLoading(useSessionStore.getState(), 's1')).toBe(true);
+    act(() => useSessionStore.getState().forgetDestroyedSession('s1'));
+    expect(selectDetailLoading(useSessionStore.getState(), 's1')).toBe(false);
+    expect(selectSessionGone(useSessionStore.getState(), 's1')).toBe(true);
+    expect(screen.getByText('This session no longer exists.')).toBeInTheDocument();
+    await act(async () => pending[0](jsonResponse({ row: liveRow('s1', { title: 'Before destroy' }) })));
+    expect(selectSessionRow(useSessionStore.getState(), 's1')).toBeUndefined();
+    expect(selectSessionGone(useSessionStore.getState(), 's1')).toBe(true);
+
+    // A later live publication revives the id. A second old response must not end its new request.
+    act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' }, sessions: [['s1', liveRow('s1')]], detail_changed: [], interned: {} }));
+    let oldResolve!: (response: Response) => void;
+    mockFetch({ '/api/v1/sessions/s1/row': () => new Promise<Response>(resolve => { oldResolve = resolve; }) });
+    let oldRequest!: Promise<unknown>;
+    act(() => { oldRequest = useSessionStore.getState().ensureSessionDetail('s1', { force: true }); });
+    act(() => useSessionStore.getState().forgetDestroyedSession('s1'));
+    // A subsequent live update clears gone and authorizes a replacement request.
+    act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(2), cursor: cursor(3), metadata: { revision: 3, server_time_ms: 3, generated_at: 't3' }, sessions: [['s1', liveRow('s1')]], detail_changed: [], interned: {} }));
+    let replacementResolve!: (response: Response) => void;
+    mockFetch({ '/api/v1/sessions/s1/row': () => new Promise<Response>(resolve => { replacementResolve = resolve; }) });
+    let replacement!: Promise<unknown>;
+    act(() => { replacement = useSessionStore.getState().ensureSessionDetail('s1', { force: true }); });
+    await act(async () => { oldResolve(jsonResponse({ row: liveRow('s1', { title: 'Obsolete' }) })); await oldRequest; });
+    expect(selectDetailLoading(useSessionStore.getState(), 's1')).toBe(true);
+    expect(selectSessionRow(useSessionStore.getState(), 's1')?.title).not.toBe('Obsolete');
+    await act(async () => { replacementResolve(jsonResponse({ row: liveRow('s1', { title: 'Replacement' }) })); await replacement; });
+    expect(selectDetailLoading(useSessionStore.getState(), 's1')).toBe(false);
+    expect(selectSessionRow(useSessionStore.getState(), 's1')?.title).toBe('Replacement');
+  });
+
   it.each(['updated', 'destroyed'])('refreshes an open stopped session when detail changes: %s', async outcome => {
     useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
-    useSessionStore.setState({ onDemandSessionsById: { s1: liveRow('s1', { title: 'Cached' }) }, onDemandOrder: ['s1'] });
+    useSessionStore.setState({ details: { s1: { row: liveRow('s1', { title: 'Cached' }), epoch: 1 } }, onDemandOrder: ['s1'] });
     useUiStore.setState({ route: { name: 'conversation', sessionId: 's1' }, implicitRoute: false });
     let rowRequests = 0;
     mockFetch({
@@ -212,18 +254,18 @@ describe('ConversationView', () => {
     function Harness() { useConversationRoute(); return null; }
     render(<Harness />);
     await waitFor(() => expect(rowRequests).toBe(1));
-    await waitFor(() => expect(useSessionStore.getState().detailLoadingIds.s1).toBeUndefined());
+    await waitFor(() => expect(useSessionStore.getState().details['s1']?.request).toBeUndefined());
     act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' }, sessions: [], detail_changed: ['s1'], interned: {} }));
     await waitFor(() => expect(rowRequests).toBe(2));
-    await waitFor(() => expect(useSessionStore.getState().detailLoadingIds.s1).toBeUndefined());
+    await waitFor(() => expect(useSessionStore.getState().details['s1']?.request).toBeUndefined());
     const state = useSessionStore.getState();
-    expect(state.staleDetailIds.s1).toBeUndefined();
+    expect(state.details['s1']?.stale).toBeUndefined();
     if (outcome === 'destroyed') {
-      expect(state.onDemandSessionsById.s1).toBeUndefined();
-      expect(state.detailErrors.s1).toBeTruthy();
+      expect(state.details['s1']?.row).toBeUndefined();
+      expect(state.details['s1']?.gone).toBe(true);
     } else {
-      expect(state.onDemandSessionsById.s1.title).toBe('Updated');
-      expect(state.detailErrors.s1).toBeUndefined();
+      expect(state.details['s1']?.row?.title).toBe('Updated');
+      expect(state.details['s1']?.error).toBeUndefined();
     }
     warning.mockRestore();
   });
@@ -284,7 +326,7 @@ describe('ConversationView', () => {
     await waitFor(() => expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Refreshed'));
     expect(screen.getByLabelText('Message')).toBe(textarea);
     expect(document.activeElement).toBe(textarea);
-    expect(useSessionStore.getState().staleDetailIds.s1).toBeUndefined();
+    expect(useSessionStore.getState().details['s1']?.stale).toBeUndefined();
   });
 
   it('retires an optimistic prompt once the session queues it, and it does not return when the queue empties', () => {
@@ -364,10 +406,10 @@ describe('ConversationView', () => {
       });
     });
     await waitFor(() => expect(rowAttempts).toBe(2));
-    await waitFor(() => expect(useSessionStore.getState().detailLoadingIds.s1).toBeUndefined());
-    expect(useSessionStore.getState().staleDetailIds.s1).toBe(true);
+    await waitFor(() => expect(useSessionStore.getState().details['s1']?.request).toBeUndefined());
+    expect(useSessionStore.getState().details['s1']?.stale).toBe(true);
 
-    // A subsequent invalidation advances detailEpochs and retries even though staleDetailIds stayed true.
+    // A subsequent invalidation advances the detail epoch and retries even though it stayed stale.
     act(() => {
       useSessionStore.getState().applyFrame({
         kind: 'delta',
@@ -381,7 +423,7 @@ describe('ConversationView', () => {
     });
     await waitFor(() => expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Recovered stopped'));
     expect(rowAttempts).toBe(3);
-    expect(useSessionStore.getState().staleDetailIds.s1).toBeUndefined();
+    expect(useSessionStore.getState().details['s1']?.stale).toBeUndefined();
 
     // Clicking Refresh re-fetches the stopped session row even when a full row is cached and clean.
     fireEvent.click(screen.getAllByRole('button', { name: 'More actions' })[0]);

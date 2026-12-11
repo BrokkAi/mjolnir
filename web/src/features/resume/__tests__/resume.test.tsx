@@ -142,6 +142,7 @@ function seedStore(sessions: ViewerSession[], targets?: ViewerTarget[], profiles
 }
 
 beforeEach(() => {
+  useSessionStore.setState({ auth: 'signed_in' });
   location.hash = '';
   useUiStore.setState({
     toasts: [],
@@ -210,7 +211,7 @@ describe('resume and session history', () => {
     expect(screen.queryByText(/no longer in the snapshot/i)).not.toBeInTheDocument();
 
     await act(async () => resolvePage(jsonResponse({ error: 'catalog unavailable' }, { status: 500 })));
-    await act(async () => resolveDetail(jsonResponse({ error: 'row missing' }, { status: 404 })));
+    await act(async () => resolveDetail(jsonResponse({ error: 'row missing' }, { status: 500 })));
     expect(await screen.findByText('catalog unavailable')).toBeInTheDocument();
     expect(screen.getByText('row missing')).toBeInTheDocument();
     expect(screen.queryByText(/No suspended sessions/)).not.toBeInTheDocument();
