@@ -738,6 +738,29 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	}
 	elAppendGoldenState(&output, "Claude second click after reflow picks its current target", elRenderedInPane(double, 100, 20), steps)
 
+	// The same option clicked twice is a double-click even when the pointer
+	// drifts a cell between the clicks, and focusing a confirmed answer's
+	// accompanying text keeps it confirmed.
+	drift := newElicitationDialog(claude.req)
+	driftAt := start.Add(DoubleClickInterval * 5)
+	column, row := elLabelCell(t, drift, "Memcached")
+	elClickCellAt(drift, column, row, driftAt)
+	column, row = elLabelCell(t, drift, "Memcached")
+	elClickCellAt(drift, column+1, row, driftAt.Add(DoubleClickInterval/2))
+	revisit := newElicitationDialog(claude.req)
+	revisitAt := start.Add(DoubleClickInterval * 7)
+	elClickQuestionButtonAt(t, revisit, "Memcached", revisitAt)
+	elClickQuestionButtonAt(t, revisit, "Memcached", revisitAt.Add(DoubleClickInterval/2))
+	elKey(revisit, tea.KeyLeft, tea.ModAlt)
+	elClickQuestionButtonAt(t, revisit, "Other", revisitAt.Add(DoubleClickInterval*3))
+	if !drift.confirmed.contains(0) || !revisit.confirmed.contains(0) {
+		t.Fatalf("drifted double-click answered=%t, confirmed answer after clicking Other=%t", drift.confirmed.contains(0), revisit.confirmed.contains(0))
+	}
+	elAppendGoldenState(&output, "Claude double-click by option and the Other label keep the answer", elRenderedInPane(revisit, 100, 20), []string{
+		fmt.Sprintf("double-click on Memcached with a one-cell drift: answered=%t, now on question %d", drift.confirmed.contains(0), drift.currentQuestion+1),
+		fmt.Sprintf("back to question 1, click Other: %s, answered=%t", pageAnswer(revisit), revisit.confirmed.contains(0)),
+	})
+
 	// Enter submits what is already there; it never turns the cursor into a
 	// pick. A required question with no pick or Other text stays unanswered.
 	empty := newElicitationDialog(claude.req)

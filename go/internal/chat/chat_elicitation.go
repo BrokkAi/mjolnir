@@ -638,20 +638,17 @@ type elicitationView struct {
 	// option list is taller than the space left above the answer controls.
 	focusScroll int
 	// lastOptionClick is the last click on an option of a page that picks on
-	// purpose. The dialog decides double-clicks there by screen cell,
-	// because the first click moves the cursor and reflows the rows below
-	// it: the second click lands on the same cell but often on a different
-	// row.
+	// purpose. A second completed click on the same option within the
+	// interval is a double-click, wherever the first click's reflow has
+	// moved that option; a click that reflow put on another option is a
+	// click of its own.
 	lastOptionClick *optionClick
 }
 
-// optionClick is a click on an option: the screen cell it landed on, the
-// option drawn there at the time, and when.
+// optionClick is a click on an option: which option, and when.
 type optionClick struct {
 	field  int
 	option int
-	column int
-	row    int
 	at     time.Time
 }
 
@@ -1162,15 +1159,14 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 	if click && d.view.lastOptionClick != nil {
 		first := *d.view.lastOptionClick
 		d.view.lastOptionClick = nil
-		if clicked && clickedIndex == first.field && clickedRow == first.option &&
-			first.column == event.X && first.row == event.Y && now.Sub(first.at) <= DoubleClickInterval {
+		if clicked && clickedIndex == first.field && clickedRow == first.option && now.Sub(first.at) <= DoubleClickInterval {
 			return d.doubleClickOption(first.field, first.option)
 		}
 	}
 	if result.Action != nil {
 		interaction := result.Action
 		if clicked && clickedIndex < len(d.displayFields) && d.picksOnPurpose(d.displayFields[clickedIndex]) {
-			return d.clickOptionOnPurpose(clickedIndex, clickedRow, event, now)
+			return d.clickOptionOnPurpose(clickedIndex, clickedRow, now)
 		}
 		// A click on a multi-select option toggles it, as Space does.
 		toggle := false
@@ -1567,17 +1563,24 @@ func (d *elicitationDialog) scrollMessage(delta int) {
 // purpose, the list's own activation included. On an option it toggles the
 // option as Space does and records the click for double-click detection.
 // On the text row it starts writing.
-func (d *elicitationDialog) clickOptionOnPurpose(index, row int, mouse tea.Mouse, now time.Time) *core.ElicitationResponse {
+func (d *elicitationDialog) clickOptionOnPurpose(index, row int, now time.Time) *core.ElicitationResponse {
 	d.focusControl(index)
 	d.selectOption(row)
 	display := d.displayFields[index]
 	optionCount, _ := selectOptionCount(&d.req.Fields[display.field])
 	if row >= optionCount {
+		// The text row. Beside an answer it always rides along with, or on
+		// an alternative that already is the answer, a click only starts
+		// writing: the answer and its confirmation stay as they are.
+		if display.custom != nil && (display.alongside || d.activeCustomFields.contains(*display.custom)) {
+			d.activeCustomFields.insert(*display.custom)
+			return nil
+		}
 		d.pickOption(display, row)
 		return nil
 	}
 	d.pickOption(display, row)
-	d.view.lastOptionClick = &optionClick{field: index, option: row, column: mouse.X, row: mouse.Y, at: now}
+	d.view.lastOptionClick = &optionClick{field: index, option: row, at: now}
 	return nil
 }
 
