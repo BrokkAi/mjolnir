@@ -292,10 +292,12 @@ func TestWorkspaceCloseStopsIndependentSessionsConcurrentlyAndRetriesAfterANewCr
 	state := testRuntimeStateLoadingTheStore(t)
 	barrier := newTestBarrier(3)
 	finish := make(chan struct{}, 2)
+	started := make(chan struct{}, 2)
 	for _, id := range []string{"close-first", "close-second"} {
 		// A close supersedes automatic work; it waits for a person's own.
 		result, err := state.startAutomaticLifecycle(ctx, id, lifecycleKindCreate,
 			func(ctx context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				started <- struct{}{}
 				for !control.Cancelled.Load() {
 					select {
 					case <-time.After(5 * time.Millisecond):
@@ -317,6 +319,16 @@ func TestWorkspaceCloseStopsIndependentSessionsConcurrentlyAndRetriesAfterANewCr
 			t.Fatal(err)
 		}
 		result.Close()
+	}
+	// A close that comes before an automatic create is admitted cancels it
+	// without running it, and then it never reaches the barrier: both must be
+	// running first.
+	for range 2 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatalf("both automatic creates must start before the close: %v", ctx.Err())
+		}
 	}
 	closing := core.Spawn(func() error { return state.CloseWorkspace(ctx, workspace.ID) })
 	barrierCtx, cancelBarrier := context.WithTimeout(ctx, 5*time.Second)
