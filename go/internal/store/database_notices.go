@@ -4,8 +4,11 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
+	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SessionNotice is a public failure sentence waiting to be recorded in a
@@ -15,24 +18,52 @@ import (
 type SessionNotice struct {
 	CommandID string
 	SessionID string
-	Text      string
+	// Text is the sentence in English: what a row written without words
+	// holds, and what an older daemon reads from every row.
+	Text string
+	// Words is Text in pieces, for each reader to word in its own language;
+	// nil for a row written without them (before revision 194, or by
+	// EnqueueSessionNotice).
+	Words *l10n.Message
 }
 
+// EnqueueSessionNotice queues a sentence that is recorded in English only.
 func EnqueueSessionNotice(sessionID, text string) (SessionNotice, error) {
 	return submitDatabaseWrite("enqueue session notice", func(connection *Connection) (SessionNotice, error) {
 		return enqueueSessionNoticeWith(connection, sessionID, text)
 	})
 }
 
+// EnqueueSessionNoticeOf queues words. The row keeps their English sentence in
+// text, so a daemon that does not know the words column delivers it as it
+// delivers any other row.
+func EnqueueSessionNoticeOf(sessionID string, words l10n.Message) (SessionNotice, error) {
+	return submitDatabaseWrite("enqueue session notice", func(connection *Connection) (SessionNotice, error) {
+		return insertSessionNotice(connection, sessionID, words.English(), &words)
+	})
+}
+
 func enqueueSessionNoticeWith(connection Queryer, sessionID, text string) (SessionNotice, error) {
+	return insertSessionNotice(connection, sessionID, text, nil)
+}
+
+func insertSessionNotice(connection Queryer, sessionID, text string, words *l10n.Message) (SessionNotice, error) {
+	var stored any
+	if words != nil {
+		encoded, err := json.Marshal(words)
+		if err != nil {
+			return SessionNotice{}, fmt.Errorf("encode session notice words: %w", err)
+		}
+		stored = string(encoded)
+	}
 	var commandID string
-	err := connection.QueryRow(`INSERT INTO session_notices(command_id, session_id, text, created_at_ms)
-         VALUES ('action-notice-' || lower(hex(randomblob(16))), ?1, ?2, ?3)
-         RETURNING command_id`, sessionID, text, uint64(max(core.EpochMillis(), 0))).Scan(&commandID)
+	err := connection.QueryRow(`INSERT INTO session_notices(command_id, session_id, text, created_at_ms, words)
+         VALUES ('action-notice-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4)
+         RETURNING command_id`, sessionID, text, uint64(max(core.EpochMillis(), 0)), stored).Scan(&commandID)
 	if err != nil {
 		return SessionNotice{}, err
 	}
-	return SessionNotice{CommandID: commandID, SessionID: sessionID, Text: text}, nil
+	return SessionNotice{CommandID: commandID, SessionID: sessionID, Text: text, Words: words}, nil
 }
 
 func LoadSessionNotices(sessionID string) ([]SessionNotice, error) {
@@ -55,17 +86,28 @@ func LoadAllSessionNotices() ([]SessionNotice, error) {
 
 func scanSessionNotices(rows *sql.Rows) (SessionNotice, error) {
 	var notice SessionNotice
-	err := rows.Scan(&notice.CommandID, &notice.SessionID, &notice.Text)
-	return notice, err
+	var words sql.NullString
+	if err := rows.Scan(&notice.CommandID, &notice.SessionID, &notice.Text, &words); err != nil {
+		return notice, err
+	}
+	if words.Valid {
+		// Words that do not decode leave the English text to be delivered,
+		// which the row always holds.
+		var decoded l10n.Message
+		if err := json.Unmarshal([]byte(words.String), &decoded); err == nil && !decoded.IsZero() {
+			notice.Words = &decoded
+		}
+	}
+	return notice, nil
 }
 
 func loadAllSessionNoticesFrom(connection Queryer) ([]SessionNotice, error) {
-	return valuesQueryMap(connection, `SELECT command_id, session_id, text
+	return valuesQueryMap(connection, `SELECT command_id, session_id, text, words
          FROM session_notices ORDER BY session_id, created_at_ms, rowid`, nil, scanSessionNotices)
 }
 
 func loadSessionNoticesFrom(connection Queryer, sessionID string) ([]SessionNotice, error) {
-	return valuesQueryMap(connection, `SELECT command_id, session_id, text
+	return valuesQueryMap(connection, `SELECT command_id, session_id, text, words
          FROM session_notices WHERE session_id = ?1
          ORDER BY created_at_ms, rowid`, []any{sessionID}, scanSessionNotices)
 }

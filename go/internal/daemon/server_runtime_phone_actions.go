@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
@@ -56,14 +57,53 @@ func phoneActionFailureInternal(detail string) phoneActionFailure {
 	return phoneActionFailure{detail: detail}
 }
 
-func (p *phoneActionFailure) conversationNotice(action string, actionID uint64) string {
-	var detail string
+// phoneNoticeAction is an action whose failure the conversation records.
+type phoneNoticeAction int
+
+const (
+	phoneNoticeNone phoneNoticeAction = iota
+	phoneNoticeConfigurationChange
+	phoneNoticeCancellation
+	phoneNoticeShellCancellation
+	phoneNoticeQueuedPromptRemoval
+	phoneNoticeAnswer
+)
+
+// conversationNotice is the line a failed action leaves in its session's
+// conversation. Each action and each way of failing is a whole sentence, so a
+// translation can reorder it; the refusal's own sentence is an argument, as it
+// is English wherever it was made.
+func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, actionID uint64) l10n.Message {
 	if p.refusal != nil {
-		detail = p.refusal.Message()
-	} else {
-		detail = fmt.Sprintf("see daemon log reference %s", actionReference(actionID))
+		detail := p.refusal.Message()
+		switch action {
+		case phoneNoticeConfigurationChange:
+			return l10n.Msg("Configuration change failed: %s", detail)
+		case phoneNoticeCancellation:
+			return l10n.Msg("Cancellation failed: %s", detail)
+		case phoneNoticeShellCancellation:
+			return l10n.Msg("Shell cancellation failed: %s", detail)
+		case phoneNoticeQueuedPromptRemoval:
+			return l10n.Msg("Queued prompt removal failed: %s", detail)
+		case phoneNoticeAnswer:
+			return l10n.Msg("Answer failed: %s", detail)
+		}
+		return l10n.Message{}
 	}
-	return fmt.Sprintf("%s failed: %s", action, detail)
+	reference := actionReference(actionID)
+	switch action {
+	case phoneNoticeConfigurationChange:
+		return l10n.Msg("Configuration change failed: see daemon log reference %s", reference)
+	case phoneNoticeCancellation:
+		return l10n.Msg("Cancellation failed: see daemon log reference %s", reference)
+	case phoneNoticeShellCancellation:
+		return l10n.Msg("Shell cancellation failed: see daemon log reference %s", reference)
+	case phoneNoticeQueuedPromptRemoval:
+		return l10n.Msg("Queued prompt removal failed: see daemon log reference %s", reference)
+	case phoneNoticeAnswer:
+		return l10n.Msg("Answer failed: see daemon log reference %s", reference)
+	}
+	return l10n.Message{}
 }
 
 // The answer this failure owes the caller. `reference` identifies the log
