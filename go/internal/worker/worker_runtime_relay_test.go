@@ -621,6 +621,7 @@ func fatalReports() (chan<- error, <-chan error) {
 // it records a launch failure or returns the error itself.
 func expectDaemonLaunchFailure(t *testing.T, root string, config core.WorkerLaunchConfig) {
 	t.Helper()
+	prepareRuntimeStoreFixture(t, root, &config)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, config) })
@@ -8540,6 +8541,7 @@ func TestAHarnessThatCannotBePreparedEndsTheWorkerWithATypedFailure(t *testing.T
 	root := filepath.Join(temp, "worker")
 	runtimeRelayMkdirAll(t, root)
 	config := launchConfig("profile-home")
+	prepareRuntimeStoreFixture(t, root, &config)
 	// Resolving a bridge that does not exist fails harness preparation.
 	config.BridgeCommand = filepath.Join(temp, "missing-bridge")
 	config.Cwd = temp

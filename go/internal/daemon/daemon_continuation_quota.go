@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -564,7 +565,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 					moveError = *operation.Error
 				}
 				failure := fmt.Sprintf(" The automatic switch to profile %s after the quota stop failed: %s.",
-					destination, publicQuotaFailure(errors.New(moveError), operation.OperationID))
+					destination, publicQuotaFailure(errors.New(moveError), operation.OperationID).English())
 				appendBounded(&fallback.Notice, failure)
 				return planWait{value: fallback}, nil
 			}
@@ -608,7 +609,7 @@ func localResetOptional(resetMs *int64) (string, bool) {
 
 func preparationRefused(notice *string, session string, profile string, errorArg error, reference string) {
 	slog.Info("quota Move preparation refused", "session_id", session, "profile_id", profile, "reference", reference, "error", errorArg.Error())
-	appendBounded(notice, fmt.Sprintf(" Automatic Move to profile %s was refused: %s.", profile, publicQuotaFailure(errorArg, reference)))
+	appendBounded(notice, fmt.Sprintf(" Automatic Move to profile %s was refused: %s.", profile, publicQuotaFailure(errorArg, reference).English()))
 }
 
 // The longest notice the worker accepts in a `SetQuotaRecovery` (checked in
@@ -895,12 +896,15 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 		}
 		reservation.Release()
 		slog.Warn("quota Move did not complete", "session_id", id, "profile_id", destination, "reference", reference, "error", failure.Error())
-		text := fmt.Sprintf("The automatic switch to profile %s after the quota stop failed: %s.", destination, publicQuotaFailure(failure, reference))
+		words := l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s.", destination, publicQuotaFailure(failure, reference))
 		if recovery != nil {
-			text += " " + *recovery
+			// The Move's own recovery advice is an English sentence.
+			words = l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s. %s", destination, publicQuotaFailure(failure, reference), *recovery)
 		}
+		// text is the English the stored fallback notice keeps.
+		text := words.English()
 		if env.childSwitchRuntime != nil {
-			env.childSwitchRuntime.pushNotice(id, text)
+			env.childSwitchRuntime.pushNoticeMsg(id, words)
 		}
 		appendBounded(&fallback.Notice, " "+text)
 		waited, waitErr := func() (*client.ManagedSessionView, error) {

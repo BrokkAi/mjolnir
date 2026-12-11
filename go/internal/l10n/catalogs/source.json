@@ -800,6 +800,11 @@
       }
     },
     "shell command": {
+      "%s · %d ms": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
       "Ran": {
         "in": [
           "internal/chat/chat_transcript_render.go"
@@ -808,6 +813,61 @@
       "Running": {
         "in": [
           "internal/chat/chat_transcript_render.go"
+        ]
+      },
+      "cancelled": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "done": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "failed": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "failed (exit %d)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "finished": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "interrupted": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "queued": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "signaled (%s)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "signaled (unknown signal)": {
+        "in": [
+          "internal/transcript/projection_observation.go"
+        ]
+      },
+      "timed out": {
+        "in": [
+          "internal/transcript/projection_observation.go"
         ]
       }
     },
@@ -1096,6 +1156,26 @@
     "\n\nLeft out:\n%s": {
       "in": [
         "internal/server/server_settings.go"
+      ]
+    },
+    "\n\nerror: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "\nerror: %s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "      (empty)": {
@@ -2053,6 +2133,8 @@
     "%s": {
       "in": [
         "internal/controller/controller_resume_restore.go",
+        "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_session_move.go",
         "internal/reviewhost/review_host_persist.go"
       ]
     },
@@ -2064,6 +2146,11 @@
     "%s  %s  (choices: %s)": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "%s %s": {
+      "in": [
+        "internal/daemon/daemon_views.go"
       ]
     },
     "%s %s free of %s%s": {
@@ -14487,6 +14574,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Shell · %s\n$ %s%s%s%s": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "Show Priority": {
       "in": [
         "internal/tui/actions.go"
@@ -15684,6 +15776,16 @@
     "The agent's account directory, such as ~/.codex. Save, then choose Sign in.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "The automatic switch to profile %s after the quota stop failed: %s.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
+    "The automatic switch to profile %s after the quota stop failed: %s. %s": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
       ]
     },
     "The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.": {
@@ -18142,6 +18244,11 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "bare targets have fixed host resources": {
+      "in": [
+        "internal/targets/targets_resources.go"
+      ]
+    },
     "billing: %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18931,6 +19038,11 @@
     "detach": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "details are in the daemon log under reference %s": {
+      "in": [
+        "internal/daemon/daemon_session_move.go"
       ]
     },
     "detecting agent profiles": {

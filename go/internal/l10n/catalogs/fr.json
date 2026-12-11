@@ -239,8 +239,20 @@
       "Setup": "Configuration"
     },
     "shell command": {
+      "%s · %d ms": "%s · %d ms",
       "Ran": "Exécuté",
-      "Running": "Exécution"
+      "Running": "Exécution",
+      "cancelled": "annulée",
+      "done": "terminée",
+      "failed": "échec",
+      "failed (exit %d)": "échec (code de sortie %d)",
+      "finished": "terminée",
+      "interrupted": "interrompue",
+      "queued": "en file d'attente",
+      "running": "en cours",
+      "signaled (%s)": "arrêtée par un signal (%s)",
+      "signaled (unknown signal)": "arrêtée par un signal (signal inconnu)",
+      "timed out": "délai dépassé"
     },
     "short age": {
       "now": "maintenant"
@@ -327,6 +339,10 @@
   "language": "fr",
   "messages": {
     "\n\nLeft out:\n%s": "\n\nLaissés de côté :\n%s",
+    "\n\nerror: %s": "\n\nerreur : %s",
+    "\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstderr:\n%s\n[la sortie continue ; la fin sera affichée une fois la commande terminée]",
+    "\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstdout:\n%s\n[la sortie continue ; la fin sera affichée une fois la commande terminée]",
+    "\nerror: %s": "\nerreur : %s",
     "      (empty)": "      (vide)",
     "    fix: %s": "    correction : %s",
     "    handback:": "    compte rendu :",
@@ -672,6 +688,7 @@
     "%s": "%s",
     "%s\nRunning · %s": "%s\nEn cours · %s",
     "%s  %s  (choices: %s)": "%s  %s  (choix : %s)",
+    "%s %s": "%s %s",
     "%s %s free of %s%s": "%s %s libres sur %s%s",
     "%s %s is not bound": "%s %s n'est associé à aucune commande",
     "%s %s is not bound; %s opens the command palette": "%s %s n'est associé à aucune commande ; %s ouvre la palette de commandes",
@@ -3203,6 +3220,7 @@
     "Shell cancellation failed: see daemon log reference %s": "L'annulation du shell a échoué : voir la référence %s du journal du démon",
     "Shell command was not sent: %s": "La commande shell n'a pas été envoyée : %s",
     "Shell command was not sent: %s\n%s": "La commande shell n'a pas été envoyée : %s\n%s",
+    "Shell · %s\n$ %s%s%s%s": "Shell · %s\n$ %s%s%s%s",
     "Show Priority": "Afficher Priorité",
     "Show a finished review's per-reviewer output: each reviewer's model, effort and profile, its full handback, its verdict, and its usage. Works after the reviewer sessions have been destroyed": "Afficher la sortie par relecteur d'une relecture terminée : le modèle, l'effort et le profil de chaque relecteur, son compte rendu complet, son verdict et son utilisation. Fonctionne même après la destruction des sessions de relecteur",
     "Show a session in the conversation area, or in a new pane beside it": "Afficher une session dans la zone de conversation, ou dans un nouveau volet à côté",
@@ -3461,6 +3479,8 @@
     "The agent no longer advertises values for %s; this configuration change was not sent": "L'agent n'annonce plus de valeurs pour %s ; ce changement de configuration n'a pas été envoyé",
     "The agent offers no configurable session settings": "L'agent ne propose aucun paramètre de session configurable",
     "The agent's account directory, such as ~/.codex. Save, then choose Sign in.": "Le répertoire du compte de l'agent, par exemple ~/.codex. Enregistrez, puis choisissez Se connecter.",
+    "The automatic switch to profile %s after the quota stop failed: %s.": "Le passage automatique au profil %s après l'arrêt pour quota a échoué : %s.",
+    "The automatic switch to profile %s after the quota stop failed: %s. %s": "Le passage automatique au profil %s après l'arrêt pour quota a échoué : %s. %s",
     "The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.": "La source du montage lié pour %s est introuvable. Recréez la source pour relancer ce remplacement, ou retirez le montage avant la prochaine création du conteneur.",
     "The cache directory reported by the machine's native mbx installation. Configure its location on that machine.": "Le répertoire du cache indiqué par l'installation mbx native de la machine. Configurez son emplacement sur cette machine.",
     "The cancel key to cancel %s": "Touche d'annulation pour annuler : %s",
@@ -3961,6 +3981,7 @@
     "background task %s: %s": "tâche en arrière-plan %s : %s",
     "background task cannot be stopped": "la tâche en arrière-plan ne peut pas être arrêtée",
     "background task is no longer running": "la tâche en arrière-plan n'est plus en cours d'exécution",
+    "bare targets have fixed host resources": "les cibles bare ont les ressources fixes de leur hôte",
     "billing: %s": "facturation : %s",
     "blocked by other limit": "bloqué par une autre limite",
     "blockers:": "blocages :",
@@ -4117,6 +4138,7 @@
     "destroyed orphan worker resource %s": "ressource de worker orpheline %s détruite",
     "destruction accepted for %s": "destruction acceptée pour %s",
     "detach": "détacher",
+    "details are in the daemon log under reference %s": "les détails se trouvent dans le journal du daemon sous la référence %s",
     "detecting agent profiles": "détection des profils d'agent",
     "detecting runtimes": "détection des environnements d'exécution",
     "diagnosing session %s": "diagnostic de la session %s",

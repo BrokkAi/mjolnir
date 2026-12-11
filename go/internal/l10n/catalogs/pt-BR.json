@@ -239,8 +239,20 @@
       "Setup": "Configurações"
     },
     "shell command": {
+      "%s · %d ms": "%s · %d ms",
       "Ran": "Executado",
-      "Running": "Executando"
+      "Running": "Executando",
+      "cancelled": "cancelado",
+      "done": "concluído",
+      "failed": "falhou",
+      "failed (exit %d)": "falhou (código de saída %d)",
+      "finished": "finalizado",
+      "interrupted": "interrompido",
+      "queued": "na fila",
+      "running": "em execução",
+      "signaled (%s)": "encerrado por sinal (%s)",
+      "signaled (unknown signal)": "encerrado por sinal (sinal desconhecido)",
+      "timed out": "tempo esgotado"
     },
     "short age": {
       "now": "agora"
@@ -327,6 +339,10 @@
   "language": "pt-BR",
   "messages": {
     "\n\nLeft out:\n%s": "\n\nDeixados de fora:\n%s",
+    "\n\nerror: %s": "\n\nerro: %s",
+    "\n\nstderr:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstderr:\n%s\n[a saída continua; o final será mostrado na conclusão]",
+    "\n\nstdout:\n%s\n[output continues; final tail will be shown on completion]": "\n\nstdout:\n%s\n[a saída continua; o final será mostrado na conclusão]",
+    "\nerror: %s": "\nerro: %s",
     "      (empty)": "      (vazio)",
     "    fix: %s": "    correção: %s",
     "    handback:": "    relatório de devolução:",
@@ -672,6 +688,7 @@
     "%s": "%s",
     "%s\nRunning · %s": "%s\nEm execução · %s",
     "%s  %s  (choices: %s)": "%s  %s  (opções: %s)",
+    "%s %s": "%s %s",
     "%s %s free of %s%s": "%s %s livres de %s%s",
     "%s %s is not bound": "%s %s não está atribuído",
     "%s %s is not bound; %s opens the command palette": "%s %s não está atribuído; %s abre a paleta de comandos",
@@ -3203,6 +3220,7 @@
     "Shell cancellation failed: see daemon log reference %s": "O cancelamento do shell falhou: consulte a referência %s do log do daemon",
     "Shell command was not sent: %s": "O comando de shell não foi enviado: %s",
     "Shell command was not sent: %s\n%s": "O comando de shell não foi enviado: %s\n%s",
+    "Shell · %s\n$ %s%s%s%s": "Shell · %s\n$ %s%s%s%s",
     "Show Priority": "Mostrar Prioridade",
     "Show a finished review's per-reviewer output: each reviewer's model, effort and profile, its full handback, its verdict, and its usage. Works after the reviewer sessions have been destroyed": "Mostrar a saída por revisor de uma revisão concluída: o modelo, o esforço e o perfil de cada revisor, o relatório de devolução completo, o veredito e o uso. Funciona depois que as sessões dos revisores foram destruídas",
     "Show a session in the conversation area, or in a new pane beside it": "Mostrar uma sessão na área de conversa, ou em um novo painel ao lado dela",
@@ -3461,6 +3479,8 @@
     "The agent no longer advertises values for %s; this configuration change was not sent": "O agente não anuncia mais valores para %s; esta alteração de configuração não foi enviada",
     "The agent offers no configurable session settings": "O agente não oferece nenhuma configuração de sessão ajustável",
     "The agent's account directory, such as ~/.codex. Save, then choose Sign in.": "O diretório da conta do agente, como ~/.codex. Salve e depois escolha Entrar.",
+    "The automatic switch to profile %s after the quota stop failed: %s.": "A troca automática para o perfil %s após a parada por cota falhou: %s.",
+    "The automatic switch to profile %s after the quota stop failed: %s. %s": "A troca automática para o perfil %s após a parada por cota falhou: %s. %s",
     "The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.": "A origem da montagem bind de %s está ausente. Recrie a origem para tentar esta substituição de novo, ou remova a montagem antes da próxima criação do contêiner.",
     "The cache directory reported by the machine's native mbx installation. Configure its location on that machine.": "O diretório de cache informado pela instalação nativa do mbx da máquina. Configure o local dele nessa máquina.",
     "The cancel key to cancel %s": "Tecla de cancelamento para cancelar: %s",
@@ -3961,6 +3981,7 @@
     "background task %s: %s": "tarefa em segundo plano %s: %s",
     "background task cannot be stopped": "a tarefa em segundo plano não pode ser parada",
     "background task is no longer running": "a tarefa em segundo plano não está mais em execução",
+    "bare targets have fixed host resources": "os destinos bare têm os recursos fixos do host",
     "billing: %s": "cobrança: %s",
     "blocked by other limit": "bloqueado por outro limite",
     "blockers:": "bloqueios:",
@@ -4117,6 +4138,7 @@
     "destroyed orphan worker resource %s": "recurso de worker órfão %s destruído",
     "destruction accepted for %s": "destruição aceita para %s",
     "detach": "desconectar",
+    "details are in the daemon log under reference %s": "os detalhes estão no log do daemon sob a referência %s",
     "detecting agent profiles": "detecção de perfis de agente",
     "detecting runtimes": "detecção de ambientes de execução",
     "diagnosing session %s": "diagnóstico da sessão %s",

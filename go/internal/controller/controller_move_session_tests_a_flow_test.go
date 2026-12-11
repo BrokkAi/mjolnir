@@ -69,7 +69,8 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 	if err == nil {
 		t.Fatal("an explicit size for a bare target must be refused")
 	}
-	if !strings.Contains(alternateErrorText(err), core.BareTargetFixedResources) {
+	refusal, refused := core.RefusalOf(err)
+	if code, _ := refusal.Code(); !refused || code != core.BareTargetFixedResourcesCode {
 		t.Fatalf("%s", alternateErrorText(err))
 	}
 }

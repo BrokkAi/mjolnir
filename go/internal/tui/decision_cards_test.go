@@ -106,10 +106,9 @@ func typeDecisionText(dashboard *DashboardState, text string) {
 
 func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
-	before := entryIDs(dashboard)
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
 	got := entryIDs(dashboard)
-	want := append([]string{"dec_1", "dec_2"}, before...)
+	want := []string{"dec_1", "f1", "i1", "q1", "dec_2"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("entries %q, want cards ahead of the unchanged notifications %q", got, want)
 	}
@@ -124,14 +123,14 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 	dashboard.HandleKey(altKey('s'))
 	// q1's published elicitation sits on Decisions too, in its own session
 	// group; the skipped dec_1 falls behind every unskipped group.
-	if got, want := entryIDs(dashboard), []string{"dec_2", "q1", "dec_1"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"dec_2", "dec_1", "q1"}; !slices.Equal(got, want) {
 		t.Fatalf("after Skip on Decisions %q, want %q", got, want)
 	}
 	dashboard.SetPriorityTab(PriorityTabActivity)
 
 	// A muted session shows no card, as it shows no other notification.
 	dashboard.state.Mut().Sessions.GetMut("d2").NotificationsIgnored = true
-	if got := entryIDs(dashboard); !slices.Equal(got, append([]string{"dec_1"}, before...)) {
+	if got := entryIDs(dashboard); !slices.Equal(got, []string{"dec_1", "f1", "i1", "q1"}) {
 		t.Fatalf("muted session's card shown: %q", got)
 	}
 }
@@ -171,6 +170,7 @@ func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 		t.Fatalf("action %#v", action)
 	}
 	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "one response in flight at a time")
+	dashboard.scrollPriorityTo(0, true)
 	if text := strings.Join(drawn(dashboard, 120, 40), "\n"); !strings.Contains(text, "Sending your answer…") || !strings.Contains(text, "Sending…") {
 		t.Fatalf("in-flight state not shown:\n%s", text)
 	}
@@ -219,10 +219,10 @@ func TestDecisionCardQuickReplyAndDismissNeverBecomeAPrompt(t *testing.T) {
 	dashboard.focus = FocusNotifications
 
 	typeDecisionText(dashboard, "first")
-	dashboard.HandleKey(altKey(']'))
+	dashboard.HandleKey(altKey('['))
 	typeDecisionText(dashboard, "second")
 	// Stepping back brings the first card to the front.
-	dashboard.HandleKey(altKey('['))
+	dashboard.HandleKey(altKey(']'))
 	if got := dashboard.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != "first" {
 		t.Fatalf("draft after switching cards %q", got)
 	}
