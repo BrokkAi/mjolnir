@@ -37,13 +37,13 @@ func StreamResource(source string, consume func(io.Reader) error) error {
 			}
 			// The reader sees the end of the stream however the producer
 			// ended, as when Rust drops the writing socket.
-			writer.Close()
+			writer.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 			produced <- err
 		}()
 		err = writeResourceStream(source, writer)
 	}()
 	consumed := consume(reader)
-	reader.Close()
+	reader.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	producerErr := <-produced
 	if consumed != nil {
 		return consumed
@@ -158,7 +158,7 @@ func copyResourceFile(archive io.Writer, path string) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	_, err = io.Copy(archive, file)
 	return err
 }

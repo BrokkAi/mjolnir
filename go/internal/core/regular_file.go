@@ -28,7 +28,7 @@ func ReadRegularFile(path string) (RegularFileKind, []byte, error) {
 		}
 		return RegularFileAbsent, nil, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	info, err := file.Stat()
 	if err != nil {
 		return RegularFileAbsent, nil, err

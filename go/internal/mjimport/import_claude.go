@@ -310,7 +310,7 @@ func claudeNativeSummaryFor(path string) (claudeNativeSummary, error) {
 	if err != nil {
 		return claudeNativeSummary{}, importIOError(err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	lines := newImportLineReader(file)
 	for {
 		line, ok, err := lines.next()

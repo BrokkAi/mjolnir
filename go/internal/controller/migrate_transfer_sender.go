@@ -673,7 +673,7 @@ func (s *Sender[R, W]) patchPass(ctx context.Context, target DbTarget, staged *[
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	metadata, err := file.Stat()
 	if err != nil {
 		return err
@@ -859,7 +859,7 @@ func (s *Sender[R, W]) putRegular(ctx context.Context, scope TransferScope, relP
 	if err != nil {
 		return 0, fmt.Errorf("open %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	if err := s.link.send(ctx, RequestPutFileStart{Scope: scope, RelPath: relPath, Kind: kind}, nil); err != nil {
 		return 0, err
 	}
@@ -1016,7 +1016,7 @@ func isSqliteFile(path string) bool {
 	if err != nil {
 		return false
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	magic := make([]byte, len(sqliteMagic))
 	if _, err := io.ReadFull(file, magic); err != nil {
 		return false
@@ -1291,7 +1291,7 @@ func readDirectory(path string) ([]os.DirEntry, error) {
 	if err != nil {
 		return nil, directoryError(path, err)
 	}
-	defer directory.Close()
+	defer directory.Close() //nolint:errcheck // read-only handle
 	entries, err := directory.ReadDir(-1)
 	// An entry that vanished while the directory was read is skipped.
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -1327,7 +1327,7 @@ func scanLayout(root string, scope TransferScope, include func(string) bool, exc
 		return fmt.Errorf("read %s: %w", root, err)
 	}
 	entries, err := directory.ReadDir(-1)
-	directory.Close()
+	directory.Close() //nolint:errcheck // read-only handle
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return directoryError(root, err)
 	}

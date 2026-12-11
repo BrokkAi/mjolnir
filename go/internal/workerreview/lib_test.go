@@ -1,7 +1,5 @@
 // Port of the tests module in mj-worker-review/src/lib.rs.
 
-//go:build unix
-
 package workerreview
 
 import (

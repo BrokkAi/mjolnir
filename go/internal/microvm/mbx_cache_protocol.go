@@ -74,7 +74,7 @@ func (d microvmMbxDigest) matchesFile(path string) (bool, error) {
 	if err != nil {
 		return false, microvmIOError(err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	var hasher hash.Hash = sha256.New()
 	if d.Algorithm == "blake3" {
 		hasher = blake3.New(32, nil)

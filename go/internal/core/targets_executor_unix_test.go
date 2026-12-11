@@ -379,13 +379,8 @@ func (e *masterKilledOnce) Execute(command *CommandSpec) (CommandOutput, error) 
 func TestASessionWhoseMasterDiedIsRetriedOnAReopenedMaster(t *testing.T) {
 	fast := newFastRetries()
 	defer fast.close()
-	// A Unix socket path is short: /tmp keeps it so. The mock executor opens no
-	// socket, and Windows has no /tmp.
-	socketBase := "/tmp"
-	if runtime.GOOS == "windows" {
-		socketBase = ""
-	}
-	socketDir, err := os.MkdirTemp(socketBase, "mj-sockets")
+	// A Unix socket path is short: /tmp keeps it so.
+	socketDir, err := os.MkdirTemp("/tmp", "mj-sockets")
 	if err != nil {
 		t.Fatalf("short socket directory: %v", err)
 	}

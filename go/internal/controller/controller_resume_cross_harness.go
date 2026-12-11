@@ -344,7 +344,7 @@ func nativePriorFromTargetWhileCancellable(ctx context.Context, sessionID string
 	if err != nil {
 		return none, false, err
 	}
-	defer spool.Close()
+	defer spool.Close() //nolint:errcheck // anonymous spool, read back before close: closing it cannot lose data
 	command := core.LocatorCommand(
 		core.SshTrafficClassBulk,
 		sourceBackend,

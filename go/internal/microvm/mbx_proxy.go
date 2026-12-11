@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -247,7 +248,7 @@ func microvmMbxStageEngine(bootDir string, engine string) error {
 	if err != nil {
 		return fmt.Errorf("open the running mbx proxy engine: %w", microvmIOError(err))
 	}
-	defer source.Close()
+	defer source.Close() //nolint:errcheck // read-only handle
 	staged, err := os.CreateTemp(bootDir, ".tmp")
 	if err != nil {
 		return microvmIOError(err)
@@ -255,7 +256,7 @@ func microvmMbxStageEngine(bootDir string, engine string) error {
 	published := false
 	defer func() {
 		if !published {
-			staged.Close()
+			staged.Close() //nolint:errcheck // already failing; the earlier error is reported
 			core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		}
 	}()
@@ -353,7 +354,7 @@ func microvmMbxBind(device string, listen netip.AddrPort) (net.Listener, error) 
 		return nil, microvmIOError(err)
 	}
 	socket := os.NewFile(uintptr(fd), "mbx-proxy")
-	defer socket.Close()
+	defer socket.Close() //nolint:errcheck // socket fd: the listener holds its own duplicate
 	if err := unix.SetsockoptString(fd, unix.SOL_SOCKET, unix.SO_BINDTODEVICE, device); err != nil {
 		return nil, fmt.Errorf("bind mbx proxy to %s: %w", device, microvmIOError(err))
 	}
@@ -385,7 +386,7 @@ func microvmMbxNotifyReady() error {
 	if err != nil {
 		return fmt.Errorf("notify systemd that the mbx proxy is listening: %w", microvmIOError(err))
 	}
-	defer conn.Close()
+	defer conn.Close() //nolint:errcheck // datagram socket: the write above already sent the message
 	if _, err := conn.Write([]byte("READY=1")); err != nil {
 		return fmt.Errorf("notify systemd that the mbx proxy is listening: %w", microvmIOError(err))
 	}
@@ -562,7 +563,13 @@ func (r *microvmMbxResponse) write(w http.ResponseWriter) {
 		w.Header().Set("ETag", r.etag)
 	}
 	if r.file != nil {
-		defer r.file.Close()
+		// The file may be a blob this proxy has just written into the cache.
+		defer func() {
+			if err := r.file.Close(); err != nil {
+				slog.Warn("could not close a served mbx cache file; a blob this proxy wrote may be incomplete and stays cached",
+					"path", r.file.Name(), "error", err.Error())
+			}
+		}()
 		w.Header().Set("Content-Length", strconv.FormatUint(r.size, 10))
 		w.WriteHeader(http.StatusOK)
 		// A failed copy leaves a short body, which the client sees against
@@ -638,7 +645,7 @@ func microvmMbxStagingFile(directory string) (*microvmMbxStaged, error) {
 
 // discard closes and removes the staging file.
 func (s *microvmMbxStaged) discard() {
-	s.file.Close()
+	s.file.Close() //nolint:errcheck // already failing; the earlier error is reported
 	core.RemoveLeftover(s.path, core.LeftoverScratch)
 }
 
@@ -729,7 +736,7 @@ func (p *microvmMbxProxy) read(namespace string, kind microvmMbxKind, digest mic
 		case err == nil:
 			info, err := file.Stat()
 			if err != nil {
-				file.Close()
+				file.Close() //nolint:errcheck // read-only handle
 				return nil, microvmIOError(err)
 			}
 			now := unix.NsecToTimespec(time.Now().UnixNano())

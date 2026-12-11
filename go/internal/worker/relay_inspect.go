@@ -80,7 +80,7 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 	lock, err := os.Open(filepath.Join(root, "worker.lock"))
 	switch {
 	case err == nil:
-		defer lock.Close()
+		defer lock.Close() //nolint:errcheck // lock file opened read-only; nothing is written
 		locked, err := rootOwnerTryLock(lock, true)
 		if err != nil {
 			return nil, err

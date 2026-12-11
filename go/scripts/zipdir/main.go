@@ -86,7 +86,7 @@ func run(archive, parent, name string) (err error) {
 		if err != nil {
 			return err
 		}
-		defer source.Close()
+		defer source.Close() //nolint:errcheck // read-only handle
 		_, err = io.Copy(target, source)
 		return err
 	})

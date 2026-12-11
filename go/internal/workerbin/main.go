@@ -153,6 +153,9 @@ type workerCommandLiveness struct {
 type workerCommandWindowsProbe struct{ root, mode string }
 type workerCommandWindowsGit struct{ request string }
 
+// workerCommandWindowsMemorySeed installs one ordered project memory seed.
+type workerCommandWindowsMemorySeed struct{ operation, destination, boot, sequence string }
+
 type workerCommandHolder struct {
 	root string
 }
@@ -469,6 +472,7 @@ func (workerCommandExportMoveStream) isWorkerCommand()       {}
 func (workerCommandReceiveMoveStream) isWorkerCommand()      {}
 func (workerCommandLiveness) isWorkerCommand()               {}
 func (workerCommandWindowsGit) isWorkerCommand()             {}
+func (workerCommandWindowsMemorySeed) isWorkerCommand()      {}
 func (workerCommandWindowsProbe) isWorkerCommand()           {}
 func (workerCommandHolder) isWorkerCommand()                 {}
 func (workerCommandStop) isWorkerCommand()                   {}
@@ -630,6 +634,9 @@ func Main() int {
 	// A Windows session's `gh`, `git`, `git-ssh` and `slopcop` are links of
 	// this executable (worker.LauncherName); started under one of those names
 	// it is that launcher and nothing else.
+	if status, handled := windowsSessionLauncherEntry(os.Args); handled {
+		return status
+	}
 	if name, ok := worker.LauncherName(os.Args[0]); ok {
 		return worker.RunLauncher(name, os.Args[1:])
 	}
@@ -905,6 +912,12 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return writePrivateFile(command.path, command.size, os.Stdin)
 	case workerCommandWindowsStore:
 		return windowsWorkerStore(command)
+	case workerCommandWindowsMemorySeed:
+		sequence, err := strconv.ParseUint(command.sequence, 10, 64)
+		if err != nil {
+			return fmt.Errorf("parse project memory seed sequence: %w", err)
+		}
+		return core.WindowsMemorySeed(command.operation, command.destination, command.boot, sequence, os.Stdin)
 	case workerCommandLaunch:
 		return launchDetachedWorker(command)
 	case workerCommandProxy:
@@ -1117,7 +1130,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return exportError(err)
 		}
-		defer fetched.Close()
+		defer fetched.Close() //nolint:errcheck // anonymous spool already read back; closing discards it
 		if err := core.ReachTestHook("fetch_source_ready"); err != nil {
 			return err
 		}

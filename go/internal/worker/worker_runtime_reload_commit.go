@@ -141,11 +141,11 @@ func atomicPrivateWriteNoSyncDir(path string, data []byte) error {
 	}
 	err = func() error {
 		if _, err := file.Write(data); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		if err := file.Sync(); err != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		if err := file.Close(); err != nil {
@@ -191,7 +191,7 @@ func syncReloadFile(path string) error {
 		return err
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		return err
 	}
 	return file.Close()
@@ -324,13 +324,13 @@ func copyReloadFile(source, target string, mode fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(output, input); err != nil {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	return output.Close()
@@ -571,7 +571,7 @@ func sweepRetiredCandidate(root, candidateID string) {
 		slog.Warn("could not open the reload candidates directory for retired cleanup", "path", candidates, "error", err.Error())
 		return
 	}
-	defer directory.Close()
+	defer directory.Close() //nolint:errcheck // directory handle: nothing is written through it
 	sweepRetiredCandidateIn(directory, candidateID)
 }
 

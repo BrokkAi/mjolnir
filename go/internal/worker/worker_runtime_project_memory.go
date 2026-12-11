@@ -449,15 +449,15 @@ func retireSeed(seed string) error {
 		err = renameIntoDir(seed, retiredDir, retired)
 		switch {
 		case err == nil:
-			retiredDir.Close()
+			retiredDir.Close() //nolint:errcheck // directory handle: nothing is written through it
 			sharedRetiredSeedSweeper.request(retiredRoot)
 			return nil
 		case errors.Is(err, fs.ErrNotExist):
 			// Another owner consumed it first.
-			retiredDir.Close()
+			retiredDir.Close() //nolint:errcheck // directory handle: nothing is written through it
 			return nil
 		case errors.Is(err, fs.ErrExist), errors.Is(err, syscall.ENOTEMPTY):
-			retiredDir.Close()
+			retiredDir.Close() //nolint:errcheck // directory handle: nothing is written through it
 			// Retry only when the destination really exists; any other
 			// error with this shape is a failure for this seed.
 			if projectMemoryPathExists(destination) {
@@ -465,7 +465,7 @@ func retireSeed(seed string) error {
 			}
 			return fmt.Errorf("retire project memory seed %s: %w", seed, err)
 		default:
-			retiredDir.Close()
+			retiredDir.Close() //nolint:errcheck // directory handle: nothing is written through it
 			return fmt.Errorf("retire project memory seed %s: %w", seed, err)
 		}
 	}
@@ -484,7 +484,7 @@ func sweepRetiredMemorySeeds(root string) {
 		slog.Warn("could not open retired project memory seeds", "path", root, "error", err.Error())
 		return
 	}
-	defer directory.Close()
+	defer directory.Close() //nolint:errcheck // directory handle: nothing is written through it
 	// Collect before deleting for the same readdir-offset reason as the
 	// candidate sweep.
 	entries, err := directory.ReadDir(-1)

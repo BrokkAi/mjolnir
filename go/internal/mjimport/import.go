@@ -194,7 +194,7 @@ func NativeProjectDirectory(
 	if err != nil {
 		return "", importIOError(err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	lines := newImportLineReader(io.LimitReader(file, nativeProjectHeaderBytes))
 	for {
 		line, ok, err := lines.next()

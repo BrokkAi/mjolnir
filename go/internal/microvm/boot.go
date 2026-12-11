@@ -57,7 +57,7 @@ func microvmReadDirNames(directory string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	return file.Readdirnames(-1)
 }
 
@@ -134,7 +134,7 @@ func microvmStaticallyLinked() bool {
 	if err != nil {
 		return false
 	}
-	defer binary.Close()
+	defer binary.Close() //nolint:errcheck // read-only handle
 	for _, program := range binary.Progs {
 		if program.Type == elf.PT_INTERP {
 			return false
@@ -339,7 +339,7 @@ func microvmCopyFile(source string, destination string) error {
 	if err != nil {
 		return microvmIOError(err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	info, err := input.Stat()
 	if err != nil {
 		return microvmIOError(err)

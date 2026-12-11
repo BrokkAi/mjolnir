@@ -436,7 +436,7 @@ func (f *KimiWireFollower) Refresh() (KimiWireRefresh, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	metadata, err := file.Stat()
 	if err != nil {
 		return nil, err
@@ -1043,7 +1043,7 @@ func fileStampFromMetadata(path string, metadata os.FileInfo) (FileStamp, error)
 	if err != nil {
 		return FileStamp{}, fmt.Errorf("open Kimi wire stream for fingerprint %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	prefix := make([]byte, min(fileIDSampleBytes, int(max(metadata.Size(), 0))))
 	read := 0
 	for read < len(prefix) {

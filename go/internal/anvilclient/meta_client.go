@@ -367,7 +367,7 @@ func readMetaAuthFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading Meta auth file %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	data, err := io.ReadAll(io.LimitReader(file, metaAuthReadLimit+1))
 	if err != nil {
 		return nil, withContext(err, "reading Meta auth file")

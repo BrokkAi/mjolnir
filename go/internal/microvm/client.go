@@ -157,7 +157,7 @@ func (c *MicrovmClient) accepted() (uint32, error) {
 
 // Start starts the container's main process.
 func (c *MicrovmClient) Start(start MicrovmStartRequest) (uint32, error) {
-	defer c.transport.Close()
+	defer c.transport.Close() //nolint:errcheck // socket transport: writes are unbuffered; closing cannot lose data
 	if err := c.request(MicrovmRequestStart{Request: start}); err != nil {
 		return 0, err
 	}
@@ -166,7 +166,7 @@ func (c *MicrovmClient) Start(start MicrovmStartRequest) (uint32, error) {
 
 // ExecDetached starts a detached process and returns its pid in the guest.
 func (c *MicrovmClient) ExecDetached(request MicrovmExecRequest) (uint32, error) {
-	defer c.transport.Close()
+	defer c.transport.Close() //nolint:errcheck // socket transport: writes are unbuffered; closing cannot lose data
 	request.Detach = true
 	request.Stdin = false
 	if err := c.request(MicrovmRequestExec{Request: request}); err != nil {
@@ -181,7 +181,7 @@ func (c *MicrovmClient) ExecDetached(request MicrovmExecRequest) (uint32, error)
 // Input is sent from its own goroutine while this one reads output, so a
 // command that writes before it reads cannot deadlock the pair.
 func (c *MicrovmClient) Exec(request MicrovmExecRequest, stdin io.Reader, stdout, stderr io.Writer) (MicrovmExitInfo, error) {
-	defer c.transport.Close()
+	defer c.transport.Close() //nolint:errcheck // socket transport: writes are unbuffered; closing cannot lose data
 	request.Detach = false
 	request.Stdin = stdin != nil
 	if err := c.request(MicrovmRequestExec{Request: request}); err != nil {
@@ -269,7 +269,7 @@ func (c *MicrovmClient) expectExit() error {
 
 // CopyIn copies a host file or directory into the guest at destination.
 func (c *MicrovmClient) CopyIn(source string, destination string, mode MicrovmCopyMode) error {
-	defer c.transport.Close()
+	defer c.transport.Close() //nolint:errcheck // socket transport: writes are unbuffered; closing cannot lose data
 	if err := c.request(MicrovmRequestCopyIn{Destination: destination, Contents: mode == MicrovmCopyModeContents}); err != nil {
 		return err
 	}
@@ -303,7 +303,7 @@ func (c *MicrovmClient) CopyIn(source string, destination string, mode MicrovmCo
 
 // CopyOut copies source out of the guest to destination on the host.
 func (c *MicrovmClient) CopyOut(source string, destination string, owner *MicrovmOwner, mode MicrovmCopyMode) error {
-	defer c.transport.Close()
+	defer c.transport.Close() //nolint:errcheck // socket transport: writes are unbuffered; closing cannot lose data
 	if err := c.request(MicrovmRequestCopyOut{Source: source, Contents: mode == MicrovmCopyModeContents}); err != nil {
 		return err
 	}
@@ -320,7 +320,7 @@ func (c *MicrovmClient) CopyOut(source string, destination string, owner *Microv
 // Stop asks the guest to flush its filesystems and power off. Returns once
 // the flush has finished.
 func (c *MicrovmClient) Stop() error {
-	defer c.transport.Close()
+	defer c.transport.Close() //nolint:errcheck // socket transport: writes are unbuffered; closing cannot lose data
 	if err := c.request(MicrovmRequestStop{}); err != nil {
 		return err
 	}

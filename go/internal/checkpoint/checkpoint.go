@@ -460,11 +460,11 @@ func (s *CheckpointExportSpec) Write(path string) error {
 		return err
 	}
 	if _, err := file.Write(body); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := file.Close(); err != nil {
@@ -785,7 +785,7 @@ func CheckpointSha256(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	digest := sha256.New()
 	if _, err := io.CopyBuffer(digest, file, make([]byte, 1024*1024)); err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)

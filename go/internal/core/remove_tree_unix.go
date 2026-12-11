@@ -46,7 +46,7 @@ func collectTreeEntries(directory *os.File) ([]treeSnapshotEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer listing.Close()
+	defer listing.Close() //nolint:errcheck // read-only handle
 	entries, err := listing.ReadDir(-1)
 	if err != nil {
 		return nil, err
@@ -83,7 +83,7 @@ func removeDirAllWith(path string, list treeLister) (RemoveOutcome, error) {
 	outcome, err := removeOpenDirContents(directory, path, list)
 	// Removing by path, not through the handle, needs only write and search
 	// permission on the parent.
-	directory.Close()
+	directory.Close() //nolint:errcheck // read-only handle
 	switch {
 	case err == nil && outcome.IsRemoved():
 		return removeTreeRootPath(path)
@@ -165,7 +165,7 @@ func removeDirAllInWith(parent *os.File, name string, list treeLister) (RemoveOu
 		return RemoveOutcome{}, err
 	}
 	outcome, err := removeOpenDirContents(directory, name, list)
-	directory.Close()
+	directory.Close() //nolint:errcheck // read-only handle
 	switch {
 	case err == nil && outcome.IsRemoved():
 		return removeTreeChildDir(parent, name, name)
@@ -266,11 +266,11 @@ func OpenDirNoFollow(path string) (*os.File, error) {
 	}
 	info, err := file.Stat()
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		return nil, err
 	}
 	if !info.IsDir() {
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		return nil, removeTreeNotADirectory(path)
 	}
 	return file, nil
@@ -400,7 +400,7 @@ func removeTreeDirectoryEntry(directory *os.File, root, name string, list treeLi
 		return RemoveOutcome{}, err
 	}
 	outcome, err := removeOpenDirContents(child, root, list)
-	child.Close()
+	child.Close() //nolint:errcheck // read-only handle
 	switch {
 	case err == nil && outcome.IsLeftovers():
 		return outcome, nil

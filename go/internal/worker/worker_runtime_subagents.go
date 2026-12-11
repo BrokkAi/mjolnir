@@ -4251,7 +4251,7 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 		var tasks sync.WaitGroup
 		defer tasks.Wait()
 		slots := make(chan struct{}, maxSocketTasks)
-		stop := context.AfterFunc(ctx, func() { listener.Close() })
+		stop := context.AfterFunc(ctx, func() { listener.Close() }) //nolint:errcheck // listener: closing it cannot lose data
 		defer stop()
 		for {
 			select {

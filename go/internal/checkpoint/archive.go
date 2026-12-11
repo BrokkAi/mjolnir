@@ -428,7 +428,7 @@ func writeArchiveHashedViewWithManifest[T repositoryPayloadBody](path string, in
 	if err != nil {
 		return "", core.ArchiveManifest{}, fmt.Errorf("open %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	digest, err := digestReader(file)
 	if err != nil {
 		return "", core.ArchiveManifest{}, fmt.Errorf("hash newly written archive %s: %w", path, err)
@@ -464,7 +464,7 @@ func installArchive(path string, manifest *core.ArchiveManifest, payloads []pend
 	installed := false
 	defer func() {
 		if !installed {
-			temporary.Close()
+			temporary.Close() //nolint:errcheck // closed and checked on the success path
 			core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		}
 	}()
@@ -509,7 +509,7 @@ func ReadArchiveVerified(path string) (VerifiedArchive, error) {
 	if err != nil {
 		return VerifiedArchive{}, fmt.Errorf("open %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	digest, err := digestReader(file)
 	if err != nil {
 		return VerifiedArchive{}, err
@@ -538,7 +538,7 @@ func readArchiveRepositoriesUnless(path string, probe ArchivePurgeCancel) (Verif
 	if err != nil {
 		return VerifiedArchive{}, fmt.Errorf("open %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	info, err := file.Stat()
 	if err != nil {
 		return VerifiedArchive{}, err
@@ -562,7 +562,7 @@ func readArchiveRetaining(path string, retention payloadRetention) (VerifiedArch
 	if err != nil {
 		return VerifiedArchive{}, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	digest, err := digestReader(file)
 	if err != nil {
 		return VerifiedArchive{}, err
@@ -711,7 +711,7 @@ func verifyArchiveStreamingProbed(path string, cancelled *atomic.Bool, probe Arc
 	if err != nil {
 		return VerifiedArchiveMetadata{}, fmt.Errorf("open %s: %w", path, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	info, err := file.Stat()
 	if err != nil {
 		return VerifiedArchiveMetadata{}, err
@@ -1387,7 +1387,7 @@ func repositoryPayloadSize[T repositoryPayloadBody](payload T) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	info, err := file.Stat()
 	if err != nil {
 		return 0, err
@@ -1700,7 +1700,7 @@ func writeZip(output *os.File, spoolParent string, manifest *core.ArchiveManifes
 func discardCompressed(compressed []*os.File) {
 	for index, file := range compressed {
 		if file != nil {
-			file.Close()
+			file.Close() //nolint:errcheck // scratch file removed right after; its contents are not kept
 			core.RemoveLeftover(file.Name(), core.LeftoverScratch)
 			compressed[index] = nil
 		}
@@ -1789,7 +1789,7 @@ func compressStreamEntry(entry *streamEntry, directory string) (*os.File, error)
 		return nil, err
 	}
 	discard := func() {
-		temporary.Close()
+		temporary.Close() //nolint:errcheck // already failing; the earlier error is reported
 		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 	}
 	writer := newArchiveZipWriter(temporary)
@@ -1813,7 +1813,7 @@ func (p *pendingPayload) readerAt(offset uint64) (io.ReadCloser, error) {
 		return nil, err
 	}
 	if _, err := file.Seek(int64(offset), io.SeekStart); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		return nil, err
 	}
 	return file, nil
@@ -1911,7 +1911,7 @@ func openArchiveCancellable(path string, cancelled *atomic.Bool, probe ArchivePu
 	}
 	info, err := file.Stat()
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		return nil, fmt.Errorf("read the size of %s: %w", path, err)
 	}
 	archive := &archiveFile{cancelled: cancelled, probe: probe, file: file, len: uint64(info.Size())}
@@ -1919,7 +1919,7 @@ func openArchiveCancellable(path string, cancelled *atomic.Bool, probe ArchivePu
 	// Entry names are checked by the archive's own path rules, so an
 	// insecure name is reported there rather than refused here.
 	if err != nil && !errors.Is(err, zip.ErrInsecurePath) {
-		file.Close()
+		file.Close() //nolint:errcheck // read-only handle
 		return nil, fmt.Errorf("open Mjolnir archive ZIP: %w", err)
 	}
 	reader.RegisterDecompressor(zipMethodZstd, zstdDecompressor)

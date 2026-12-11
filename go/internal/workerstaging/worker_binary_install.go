@@ -198,12 +198,16 @@ func AppendStagedInstructions(harness core.HarnessKind, destination string, text
 	if err != nil {
 		return fmt.Errorf("open staged harness instructions %s: %w", path, rustIOError(err))
 	}
-	defer file.Close()
 	if _, err := file.WriteString(separator); err != nil {
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return rustIOError(err)
 	}
 	if _, err := file.WriteString(text); err != nil {
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return rustIOError(err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("write staged harness instructions %s: %w", path, rustIOError(err))
 	}
 	return nil
 }
@@ -317,7 +321,7 @@ func installCopyFile(source string, destination string) error {
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	info, err := input.Stat()
 	if err != nil {
 		return err
@@ -331,11 +335,11 @@ func installCopyFile(source string, destination string) error {
 		return err
 	}
 	if _, err := io.Copy(output, input); err != nil {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := output.Chmod(mode); err != nil {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	return output.Close()
@@ -412,7 +416,7 @@ func CopyProfileEntryWithin(source string, destination string, entered map[strin
 		return fmt.Errorf("list staged profile directory %s: %w", source, rustIOError(err))
 	}
 	entries, err := directory.ReadDir(-1)
-	directory.Close()
+	directory.Close() //nolint:errcheck // read-only handle
 	if err != nil {
 		return fmt.Errorf("read staged profile directory entries in %s: %w", source, rustIOError(err))
 	}
@@ -1420,7 +1424,7 @@ func InstallReloadCandidate(executor core.CommandExecutor, locator *core.Targets
 	if err != nil {
 		return rustIOError(err)
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	output, err := executor.ExecuteWithStdin(&command, input)
 	if err != nil {
 		return err
@@ -1452,7 +1456,7 @@ func UploadWorkerFile(executor core.CommandExecutor, ssh *core.SshTarget, source
 	if err != nil {
 		return fmt.Errorf("open worker upload %s: %w", source, rustIOError(err))
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	output, err := executor.ExecuteWithStdin(&command, input)
 	if err != nil {
 		return err
@@ -1938,7 +1942,7 @@ func buildProfileArchive(source string, entries []profileArchiveEntry, missing m
 	finished := false
 	defer func() {
 		if !finished {
-			file.Close()
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		}
 	}()
 	// flate2's Compression::fast is level 1.
@@ -2061,7 +2065,7 @@ func appendProfileArchivePath(archive *tar.Writer, absolute, name string) error 
 	if err != nil {
 		return rustIOError(err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	if err := archive.WriteHeader(header); err != nil {
 		return rustIOError(err)
 	}
@@ -2173,7 +2177,7 @@ func uploadLegacyProfileArchive(executor core.CommandExecutor, ssh *core.SshTarg
 		if err != nil {
 			return core.CommandOutput{}, err
 		}
-		defer file.Close()
+		defer file.Close() //nolint:errcheck // unnamed scratch file, already read back
 		info, err := file.Stat()
 		if err != nil {
 			return core.CommandOutput{}, rustIOError(err)

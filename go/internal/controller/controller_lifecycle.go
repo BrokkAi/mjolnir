@@ -3482,6 +3482,34 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 	})
 }
 
+// checkoutKeptFailure opens the failure of a deferred cleanup that kept the
+// checkout because no verified recovery copy covers it.
+const checkoutKeptFailure = "deferred target cleanup kept the checkout: "
+
+// deferredCleanupRecoveryCopy decides whether a deferred cleanup may retire the
+// session's checkout. It returns the prerequisite of the verified recovery copy
+// that covers the checkout, or in kept the reason the checkout must stay. The
+// cleanup and DeferredCleanupFailureUnchanged both ask it, so a retry is
+// skipped exactly while the cleanup would refuse again.
+func deferredCleanupRecoveryCopy(session *core.SessionRecord, config *core.Config) (prerequisite cloneRetirementPrerequisite, kept string, err error) {
+	selection, err := selectRestoreSource(session, config, restoreScopeFullRestore, nil)
+	if err != nil {
+		return cloneRetirementPrerequisiteNone, "", err
+	}
+	if len(selection.MissingRepositories) != 0 {
+		return cloneRetirementPrerequisiteNone, "recovery copy is missing repositories: " + strings.Join(selection.MissingRepositories, ", "), nil
+	}
+	switch source := selection.Source.(type) {
+	case restoreSourceLegacyArchive:
+		checkpointCopy := source.value
+		return cloneRetirementPrerequisiteForCheckpoint(&checkpointCopy), "", nil
+	case restoreSourceMirror:
+		return cloneRetirementPrerequisiteNone, "", nil
+	default:
+		return cloneRetirementPrerequisiteNone, "no verified recovery copy exists", nil
+	}
+}
+
 // Finish storage cleanup for a stopped Podman target retained by the
 // quiescence transition. The locator stays durable until every command
 // succeeds, making daemon restart and explicit retry idempotent.
@@ -3504,6 +3532,12 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	if strings.Contains(failure, "retained a non-Podman target after stopping") {
 		plan, err := targets.QuiescePlan(&backend, sessionID)
 		return err == nil && plan == nil
+	}
+	if strings.Contains(failure, checkoutKeptFailure) {
+		// The cleanup asks the same question again, so the answer here is
+		// the answer a retry would get.
+		_, kept, err := deferredCleanupRecoveryCopy(session, &c.Config)
+		return err == nil && kept != ""
 	}
 	if !strings.Contains(failure, "Identity file") {
 		return false
@@ -3576,23 +3610,12 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			if owns, known := c.State.OwnsEnvironment(sessionID); !known || !owns {
 				return errors.New("only an environment owner can retire a deferred target")
 			}
-			selection, err := selectRestoreSource(&previous, &c.Config, restoreScopeFullRestore, nil)
+			clonePrerequisite, kept, err := deferredCleanupRecoveryCopy(&previous, &c.Config)
 			if err != nil {
 				return err
 			}
-			if len(selection.MissingRepositories) != 0 {
-				return fmt.Errorf("deferred target cleanup kept the checkout: recovery copy is missing repositories: %s",
-					strings.Join(selection.MissingRepositories, ", "))
-			}
-			var clonePrerequisite cloneRetirementPrerequisite
-			switch source := selection.Source.(type) {
-			case restoreSourceLegacyArchive:
-				checkpointCopy := source.value
-				clonePrerequisite = cloneRetirementPrerequisiteForCheckpoint(&checkpointCopy)
-			case restoreSourceMirror:
-				clonePrerequisite = cloneRetirementPrerequisiteNone
-			default:
-				return errors.New("deferred target cleanup kept the checkout: no verified recovery copy exists")
+			if kept != "" {
+				return errors.New(checkoutKeptFailure + kept)
 			}
 			return retireSessionEnvironmentWithClonePrerequisite(
 				ctx,

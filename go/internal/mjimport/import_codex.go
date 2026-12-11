@@ -594,7 +594,7 @@ func codexSessionSummaryFor(path string) (codexSessionSummary, error) {
 	if err != nil {
 		return codexSessionSummary{}, fmt.Errorf("open Codex session %s: %w", path, importIOError(err))
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	var source io.Reader = file
 	if extension, ok := importPathExtension(path); ok && extension == "zst" {
 		decoder, err := zstd.NewReader(bufio.NewReader(file))
@@ -751,7 +751,7 @@ func codexEachRecord(path string, visit func(record any)) error {
 	if err != nil {
 		return importIOError(err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	lines := newImportLineReader(file)
 	for {
 		line, ok, err := lines.next()

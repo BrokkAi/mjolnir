@@ -295,19 +295,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		return fail(fmt.Errorf("%s ACP does not support multiple workspace roots; use a single-repository bundle",
 			profile.Kind.DisplayName()))
 	}
-	// A Windows host has no `sh` for the generated launcher: it runs the
-	// harness's own executable from `PATH` (`Ambient`).
-	var bridgeCommand string
-	var bridgeArgs []string
-	if backend.HostOS().IsWindows() {
-		var err error
-		bridgeCommand, bridgeArgs, err = core.WindowsAmbientLaunch(profile.Kind, executionPolicy)
-		if err != nil {
-			return fail(err)
-		}
-	} else {
-		bridgeCommand, bridgeArgs = BridgeLaunch(profile.Kind, executionPolicy)
-	}
+	bridgeCommand, bridgeArgs := BridgeLaunch(profile.Kind, executionPolicy)
 	if targetEnvironment == nil {
 		targetEnvironment = map[string]string{}
 	}
@@ -408,7 +396,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 			delete(environment, "MJ_INSTANCE")
 		}
 	}
-	profile.Kind.ConfigureStagedHomeEnvironment(targetProfileHome, environment)
+	profile.Kind.ConfigureStagedHomeEnvironmentForTarget(targetProfileHome, backend.HostOS(), environment)
 	if err := profile.ConfigureExecutionEnvironment(executionPolicy, environment); err != nil {
 		return fail(err)
 	}
@@ -514,7 +502,15 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		copied.RepositoryRoots = maps.Clone(memory.RepositoryRoots)
 		launchMemory = &copied
 	}
+	var windowsWorkerStore string
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		windowsWorkerStore, err = StoreRoot(backend, sessionID)
+		if err != nil {
+			return fail(err)
+		}
+	}
 	launch := core.WorkerLaunchConfig{
+		WindowsWorkerStore:    windowsWorkerStore,
 		CPUAccounting:         backend.CPUAccounting(),
 		NoGithubCredentials:   session.NoGithubCredentials,
 		Oracle:                false,
@@ -613,6 +609,9 @@ func excludeHarnessEnvironmentWithResolver(profileID string, profile *core.Harne
 // HarnessRuntimePolicy is where a worker on backend gets its harness. Local
 // work follows core.LocalHarnessRuntime.
 func HarnessRuntimePolicy(backend *core.TargetsTargetLocator) core.HarnessRuntimePolicy {
+	if _, ok := targets.WindowsTargetOf(backend); ok {
+		return core.HarnessRuntimePolicyManaged
+	}
 	host := harnessHostImage
 	switch backend.Kind {
 	case core.TargetsTargetLocatorLocalBare:
@@ -658,10 +657,9 @@ const (
 // harnessRuntimeOn is the one answer HarnessRuntimePolicy and
 // TemplateHarnessRuntimePolicy give.
 func harnessRuntimeOn(os core.SshHostOs, host harnessHost) core.HarnessRuntimePolicy {
-	// A Windows host, over SSH or this machine, has no managed Node.js
-	// install; the harness runs as the host provides it.
-	if os.IsWindows() {
-		return core.HarnessRuntimePolicyAmbient
+	// Windows bare hosts prepare the same managed harness as other bare hosts.
+	if os.IsWindows() && host != harnessHostImage {
+		return core.HarnessRuntimePolicyManaged
 	}
 	switch host {
 	case harnessHostThisMachine:

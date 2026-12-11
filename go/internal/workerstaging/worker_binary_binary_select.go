@@ -392,7 +392,7 @@ func DownloadWorker(url, expectedSHA256, triple string) (string, error) {
 		return nil
 	}
 	if err := prepare(); err != nil {
-		temporary.Close()
+		temporary.Close() //nolint:errcheck // already failing; the earlier error is reported
 		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		return "", rustIOError(err)
 	}
