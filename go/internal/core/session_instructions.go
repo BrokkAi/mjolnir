@@ -103,6 +103,17 @@ func Compose(facts *InstructionContext, index string, indexFailed bool) string {
 		sections = append(sections, ComposeStartupPromptContext(facts.Memory.Root, facts.Memory.RepositoryRoots, index, unavailable))
 	}
 	agentSocket := facts.Agents
+	topLevel := facts.InstructionRole == nil
+	if agentSocket != nil {
+		switch agentSocket.Role {
+		case SubagentMcpRoleChild, SubagentMcpRoleOrchestrator, SubagentMcpRoleFetchOnly:
+			topLevel = false
+		default:
+		}
+	}
+	if topLevel {
+		sections = append(sections, userAttentionGuidance)
+	}
 	if agentSocket != nil {
 		var reviewRole *ReviewChildRole
 		if facts.InstructionRole != nil {
@@ -158,6 +169,10 @@ func Compose(facts *InstructionContext, index string, indexFailed bool) string {
 	return strings.Join(sections, "\n\n")
 }
 
+// userAttentionGuidance is for every top-level session, with or without
+// the mj-agents tools: the user is rarely watching any one session.
+const userAttentionGuidance = "You are one of dozens of sessions the user runs at once, and they are rarely watching this one, so a question left in your reply goes unseen. When you need something from the user, ask with an elicitation (your question tool)."
+
 // DelegationRouting: delegation policy is composed into standing session
 // instructions, never a tool description.
 const DelegationRouting = "Follow the Delegation policy for what to delegate, how to brief children, and how to collect their reports."
@@ -168,7 +183,7 @@ const inputRouting = " Otherwise send_message queues a turn. Before spawning, gi
 
 // serverInstructions: Mjolnir delivers reports through the always-present
 // mailbox.
-const decisionInstructions = " You are one of dozens of sessions the user runs at once, and they are rarely watching this one, so a question left in your reply goes unseen. When you need something from the user, ask with an elicitation (your question tool) when you cannot continue without the answer, or with propose_decision when other work can continue meanwhile. Use propose_decision for genuine decisions requiring the user, not optional offers with workable defaults. Write concrete situation-specific options with trade-offs in consequence. For review check-ins set review_checkin: true. Use append_decision_context for late evidence or Q&A. If the question or options change, withdraw_decision and propose a fresh card. Avoid repeating the card question as closing prose; continue disjoint work while waiting for the mailbox reply."
+const decisionInstructions = " When other work can continue while you wait for the user, ask with propose_decision instead of an elicitation. Use propose_decision for genuine decisions requiring the user, not optional offers with workable defaults. Write concrete situation-specific options with trade-offs in consequence. For review check-ins set review_checkin: true. Use append_decision_context for late evidence or Q&A. If the question or options change, withdraw_decision and propose a fresh card. Avoid repeating the card question as closing prose; continue disjoint work while waiting for the mailbox reply."
 
 const serverInstructions = DelegationRouting + mailboxRouting + inputRouting + " Finished children are parked; send_message resumes one. Close unneeded children after reading errors." + decisionInstructions
 
