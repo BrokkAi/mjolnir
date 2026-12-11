@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 func TestDshNodeEntrypointIsFrozenOutsideProjectCwd(t *testing.T) {
@@ -25,8 +26,8 @@ func TestDshNodeEntrypointIsFrozenOutsideProjectCwd(t *testing.T) {
 	if err := os.WriteFile(entry, []byte("#!/usr/bin/env node\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	core.InstallFakeCommand(bin, "node", "#!/bin/sh\n[ \"$PWD\" = / ] || exit 1\necho /opt/node/bin/node\n")
 	launch := PreparedHarnessLaunch{
+		managedNode: &harnessinstall.ManagedNodeRuntime{Node: filepath.Join(bin, "node")},
 		Spec: AcpSupervisorSpec{
 			Command:             entry,
 			Args:                []string{},
@@ -40,7 +41,7 @@ func TestDshNodeEntrypointIsFrozenOutsideProjectCwd(t *testing.T) {
 	if err := freezeNodeEntrypoints(context.Background(), setup, &launch); err != nil {
 		t.Fatal(err)
 	}
-	if launch.Spec.Command != "/opt/node/bin/node" {
+	if launch.Spec.Command != filepath.Join(bin, "node") {
 		t.Fatal(launch.Spec.Command)
 	}
 	if !slices.Equal(launch.Spec.Args, []string{entry}) {
@@ -161,10 +162,14 @@ func TestHarnessLaunchResolvesEmptyPathEntryInBridgeCwd(t *testing.T) {
 	if err := os.WriteFile(expected, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	tools := t.TempDir()
+	core.InstallFakeCommand(tools, "node", "#!/bin/sh\necho v"+core.NodeVersion+"\n")
+	core.InstallFakeCommand(tools, "npm", "#!/bin/sh\nexit 0\n")
+	core.InstallFakeCommand(tools, "npx", "#!/bin/sh\nexit 0\n")
 	spec := AcpSupervisorSpec{
 		Command:             name,
 		Args:                []string{},
-		Environment:         map[string]string{"PATH": ":/nonexistent"},
+		Environment:         map[string]string{"PATH": ":" + tools},
 		ExcludedEnvironment: []string{},
 		Cwd:                 root,
 	}

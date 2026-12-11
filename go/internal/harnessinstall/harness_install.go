@@ -8,6 +8,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -160,13 +161,33 @@ func (m *ManagedHarness) Release() {
 	}
 }
 
-// ManagedNodeRuntime is a shared managed Node.js installation leased for the
-// lifetime of an ACP process. The lease prevents a corrupt-cache repair from
-// replacing files beneath a live session.
+// NodeRuntimeSource describes the selected toolchain's owner.
+type NodeRuntimeSource string
+
+const (
+	NodeRuntimeManaged NodeRuntimeSource = "managed"
+	NodeRuntimeBaked   NodeRuntimeSource = "baked"
+	NodeRuntimeAmbient NodeRuntimeSource = "ambient"
+	NodeRuntimeImage   NodeRuntimeSource = "image"
+)
+
+// ManagedNodeRuntime holds the selected toolchain and any managed cache lease.
 type ManagedNodeRuntime struct {
+	Source    NodeRuntimeSource
+	Node      string
+	Npm       string
+	Npx       string
 	path      string
 	leasePath *string
 	lease     *core.FileLock
+}
+
+func newNodeRuntime(source NodeRuntimeSource, root string) *ManagedNodeRuntime {
+	bin := nodeBinDir(root)
+	if runtime.GOOS == "windows" {
+		return &ManagedNodeRuntime{Source: source, Node: filepath.Join(bin, "node.exe"), Npm: filepath.Join(bin, "node_modules", "npm", "bin", "npm-cli.js"), Npx: filepath.Join(bin, "node_modules", "npm", "bin", "npx-cli.js"), path: root}
+	}
+	return &ManagedNodeRuntime{Source: source, Node: filepath.Join(bin, "node"), Npm: filepath.Join(bin, "npm"), Npx: filepath.Join(bin, "npx"), path: root}
 }
 
 // Release is Rust's Drop: it releases the installation's lease.
@@ -252,6 +273,20 @@ type Located struct {
 	// Managed is the managed installation the launch runs, which holds its
 	// lease. Always nil under HarnessRuntimePolicyImage.
 	Managed *ManagedHarness
+	// Node owns a toolchain lease when the chosen bridge is ambient.
+	Node *ManagedNodeRuntime
+}
+
+// Release drops all resources owned by a standalone location.
+func (l *Located) Release() {
+	if l.Managed != nil {
+		l.Managed.Release()
+		l.Managed = nil
+	}
+	if l.Node != nil {
+		l.Node.Release()
+		l.Node = nil
+	}
 }
 
 func locatedManaged(managed *ManagedHarness) Located {
@@ -295,12 +330,55 @@ func locatedUnchosen(command string, args []string) Located {
 //   - HarnessRuntimePolicyImage runs the image's pinned programs. A missing or
 //     incompatible one is an error; nothing is installed and no managed cache
 //     is consulted.
-func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string, environment map[string]string) (Located, error) {
+func isBuiltInHarnessLaunch(harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string) bool {
 	bridge, hasBridge := core.NpmBridgeFor(harness)
-	if hasBridge && !bridge.MatchesLauncher(command, args) {
+	return (hasBridge && bridge.MatchesLauncher(command, args)) || core.IsFallbackLaunch(harness, executionPolicy, command, args)
+}
+
+func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string, environment map[string]string) (Located, error) {
+	builtIn := isBuiltInHarnessLaunch(harness, executionPolicy, command, args)
+	if !builtIn && (policy != core.HarnessRuntimePolicyManaged || harness == core.HarnessKindDsh) {
+		return locatedUnchosen(command, args), nil
+	}
+	var node *ManagedNodeRuntime
+	if core.HarnessUsesNodeRuntime(harness) {
+		var err error
+		node, err = SelectNodeRuntimeFor(ctx, harness, environment, policy)
+		if err != nil {
+			return Located{}, err
+		}
+	}
+	located, err := locateWithNode(ctx, policy, harness, executionPolicy, command, args, environment, node)
+	if err != nil {
+		if node != nil {
+			node.Release()
+		}
+		return Located{}, err
+	}
+	if located.Managed != nil {
+		located.Managed.managedNode = node
+	} else {
+		located.Node = node
+	}
+	if node != nil {
+		if key, path, ok := core.LookupEnvironmentKey(environment, "PATH"); ok {
+			located.Environment[key] = path
+		}
+	}
+	return located, nil
+}
+
+// LocateWithNode reuses the caller-owned toolchain for this launch.
+func LocateWithNode(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string, environment map[string]string, node *ManagedNodeRuntime) (Located, error) {
+	return locateWithNode(ctx, policy, harness, executionPolicy, command, args, environment, node)
+}
+
+func locateWithNode(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string, environment map[string]string, node *ManagedNodeRuntime) (Located, error) {
+	bridge, hasBridge := core.NpmBridgeFor(harness)
+	builtIn := isBuiltInHarnessLaunch(harness, executionPolicy, command, args)
+	if !builtIn {
 		hasBridge = false
 	}
-	builtIn := hasBridge || core.IsFallbackLaunch(harness, executionPolicy, command, args)
 	if (harness == core.HarnessKindAntigravity || harness == core.HarnessKindDsh) && !builtIn {
 		return locatedUnchosen(command, args), nil
 	}
@@ -308,7 +386,7 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 		bridge, hasBridge = core.NpmBridgeFor(harness)
 	}
 	managed := func() (Located, error) {
-		resolved, err := resolveWithEnvironment(ctx, harness, executionPolicy, environment)
+		resolved, err := resolveWithEnvironmentUsingNode(ctx, harness, executionPolicy, environment, node)
 		if err != nil {
 			return Located{}, err
 		}
@@ -316,7 +394,7 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 	}
 	switch {
 	case policy == core.HarnessRuntimePolicyImage && builtIn:
-		return locateInImage(ctx, harness, executionPolicy, environment)
+		return locateInImage(ctx, harness, executionPolicy, environment, node)
 	case policy == core.HarnessRuntimePolicyImage:
 		return locatedUnchosen(command, args), nil
 	case policy == core.HarnessRuntimePolicyManaged:
@@ -372,7 +450,7 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 			found.ok = false
 		}
 		if found.ok {
-			compatible, err := compatibleBridge(ctx, harness, bridge, found.path, environment, policy)
+			compatible, err := compatibleBridge(ctx, harness, bridge, found.path, environment, policy, node)
 			if err != nil {
 				return Located{}, err
 			}
@@ -476,7 +554,7 @@ func imagePrograms(harness core.HarnessKind) (string, string, string) {
 	panic(fmt.Sprintf("unknown harness kind %v", harness))
 }
 
-func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string) (Located, error) {
+func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string, node *ManagedNodeRuntime) (Located, error) {
 	bridgeName, entryName, cliName := imagePrograms(harness)
 	missing := func(name string) error {
 		return fmt.Errorf("the daemon's image does not provide %s for %s; this launch spec requires the harness bundled in the daemon image", name, harness.DisplayName())
@@ -513,7 +591,7 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 	}
 	bridge, entrypoint, cli := result.paths[0], result.paths[1], result.paths[2]
 	if npm, ok := core.NpmBridgeFor(harness); ok {
-		compatible, err := compatibleBridge(ctx, harness, npm, bridge, environment, core.HarnessRuntimePolicyImage)
+		compatible, err := compatibleBridge(ctx, harness, npm, bridge, environment, core.HarnessRuntimePolicyImage, node)
 		if err != nil {
 			return Located{}, err
 		}
@@ -569,7 +647,23 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 
 // compatibleBridge checks the selected bridge version where worker-side
 // protocol handling requires the exact pin.
-func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core.NpmBridge, selected string, environment map[string]string, policy core.HarnessRuntimePolicy) (bool, error) {
+func UsesEnvNode(path string) (bool, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read runtime entrypoint %s: %w", path, err)
+	}
+	defer file.Close()
+	prefix, err := io.ReadAll(io.LimitReader(file, int64(len("#!/usr/bin/env node\r\n"))))
+	if err != nil {
+		return false, err
+	}
+	return bytes.HasPrefix(prefix, []byte("#!/usr/bin/env node\n")) || bytes.HasPrefix(prefix, []byte("#!/usr/bin/env node\r\n")), nil
+}
+
+func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core.NpmBridge, selected string, environment map[string]string, policy core.HarnessRuntimePolicy, node *ManagedNodeRuntime) (bool, error) {
 	if harness != core.HarnessKindCodex && harness != core.HarnessKindClaude && harness != core.HarnessKindDsh {
 		return true, nil
 	}
@@ -577,6 +671,15 @@ func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core
 	// a missing HOME cannot look like a missing executable or interpreter.
 	cwd := "/"
 	probe := exec.Command(selected, "--version")
+	if node != nil {
+		uses, err := UsesEnvNode(selected)
+		if err != nil {
+			return false, err
+		}
+		if uses {
+			probe = exec.Command(node.Node, selected, "--version")
+		}
+	}
 	probe.Dir = cwd
 	probe.Env = harnessEnvironmentList(environment)
 	spawned := false
@@ -732,22 +835,29 @@ func resolveAt(root string, harness core.HarnessKind, executionPolicy core.Execu
 // login shell; the caller already merged the login environment into
 // environment.
 func resolveWithEnvironment(ctx context.Context, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string) (*ManagedHarness, error) {
+	return resolveWithEnvironmentUsingNode(ctx, harness, executionPolicy, environment, nil)
+}
+
+func resolveWithEnvironmentUsingNode(ctx context.Context, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string, borrowed *ManagedNodeRuntime) (*ManagedHarness, error) {
 	root, cacheErr := core.ManagedHarnessCacheRoot(environment)
 	if cacheErr == nil {
-		return resolveAtAsync(ctx, root, harness, executionPolicy, environment)
+		return resolveAtAsyncUsingNode(ctx, root, harness, executionPolicy, environment, borrowed)
 	}
 	// Without a cache, a baked install is the only managed one.
 	environment = maps2Clone(environment)
-	var managedNode *ManagedNodeRuntime
-	if core.HarnessUsesNodeRuntime(harness) {
+	managedNode := borrowed
+	if managedNode == nil && core.HarnessUsesNodeRuntime(harness) {
 		var err error
 		if managedNode, err = EnsureNodeRuntimeFor(ctx, harness, environment); err != nil {
 			return nil, err
 		}
 	}
 	baked, err := tryBakedHarness(harness, executionPolicy, environment, &managedNode)
-	if managedNode != nil {
+	if managedNode != nil && borrowed == nil {
 		managedNode.Release()
+	}
+	if baked != nil && borrowed != nil {
+		baked.managedNode = nil
 	}
 	if err != nil {
 		return nil, err
@@ -759,9 +869,13 @@ func resolveWithEnvironment(ctx context.Context, harness core.HarnessKind, execu
 }
 
 func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string) (*ManagedHarness, error) {
+	return resolveAtAsyncUsingNode(ctx, root, harness, executionPolicy, environment, nil)
+}
+
+func resolveAtAsyncUsingNode(ctx context.Context, root string, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string, borrowed *ManagedNodeRuntime) (*ManagedHarness, error) {
 	environment = maps2Clone(environment)
-	var managedNode *ManagedNodeRuntime
-	if core.HarnessUsesNodeRuntime(harness) {
+	managedNode := borrowed
+	if managedNode == nil && core.HarnessUsesNodeRuntime(harness) {
 		var err error
 		if managedNode, err = EnsureNodeRuntimeFor(ctx, harness, environment); err != nil {
 			return nil, err
@@ -769,7 +883,7 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 	}
 	keepNode := false
 	defer func() {
-		if !keepNode && managedNode != nil {
+		if !keepNode && managedNode != nil && borrowed == nil {
 			managedNode.Release()
 		}
 	}()
@@ -785,6 +899,9 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 			return nil, err
 		}
 		if baked != nil {
+			if borrowed != nil {
+				baked.managedNode = nil
+			}
 			return baked, nil
 		}
 	}
@@ -815,6 +932,9 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 			return nil, err
 		}
 		if baked != nil {
+			if borrowed != nil {
+				baked.managedNode = nil
+			}
 			installLock.Drop()
 			return baked, nil
 		}
@@ -854,6 +974,9 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 		return nil, err
 	}
 	keepNode = true
+	if borrowed != nil {
+		managed.managedNode = nil
+	}
 	return managed, nil
 }
 
@@ -1147,7 +1270,10 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	}
 	if harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindDsh {
 		cli := filepath.Join(staging, selected.CLIEntrypoint)
-		probe := exec.Command(cli, "--version")
+		probe, err := nodeEntrypointCommand(cli, []string{"--version"}, environment, managedNode)
+		if err != nil {
+			return err
+		}
 		probe.Dir = staging
 		probe.Env = harnessEnvironmentList(environment)
 		if err := runBoundedCommandChecked(ctx, probe,
@@ -1269,15 +1395,8 @@ func harnessStripPrefix(path, prefix string) (string, bool) {
 }
 
 func installNpm(ctx context.Context, staging string, packageJSON, packageLock []byte, harness core.HarnessKind, environment map[string]string, managedNode *ManagedNodeRuntime) error {
-	npm := "npm"
-	if managedNode != nil {
-		if runtime.GOOS == "windows" {
-			npm = filepath.Join(nodeBinDir(managedNode.Path()), nodeExecutableName())
-		} else {
-			npm = filepath.Join(nodeBinDir(managedNode.Path()), "npm")
-		}
-	} else if runtime.GOOS == "windows" {
-		return errors.New("managed Node.js is required to install an npm harness on Windows")
+	if managedNode == nil {
+		return errors.New("a selected Node.js toolchain is required to install an npm harness")
 	}
 	if err := os.WriteFile(filepath.Join(staging, "package.json"), packageJSON, 0o666); err != nil {
 		return fmt.Errorf("write managed harness package.json: %w", err)
@@ -1296,20 +1415,26 @@ func installNpm(ctx context.Context, staging string, packageJSON, packageLock []
 	defer os.RemoveAll(npmCache)
 	npmEnvironment := maps2Clone(environment)
 	npmEnvironment["npm_config_cache"] = npmCache
-	command := npmCommand([]string{"ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", npmCache}, npmEnvironment, npm)
+	command, err := npmCommand([]string{"ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", npmCache}, npmEnvironment, managedNode)
+	if err != nil {
+		return err
+	}
 	command.Dir = staging
 	if err := runBoundedCommandChecked(ctx, command, "install exact managed npm harness", managedInstallTimeout); err != nil {
 		return err
 	}
-	return verifyInstallScriptsRan(ctx, staging, harness, npmEnvironment, npm)
+	return verifyInstallScriptsRan(ctx, staging, harness, npmEnvironment, managedNode)
 }
 
 // verifyInstallScriptsRan: npm 12 and later refuse dependency install scripts
 // unless the package is listed in the root `allowScripts` field. A refused
 // script is only a warning, so report it before probing the CLI, which may
 // still be the package's "not installed" stub.
-func verifyInstallScriptsRan(ctx context.Context, staging string, harness core.HarnessKind, environment map[string]string, npm string) error {
-	command := npmCommand([]string{"install-scripts", "ls", "--json"}, environment, npm)
+func verifyInstallScriptsRan(ctx context.Context, staging string, harness core.HarnessKind, environment map[string]string, node *ManagedNodeRuntime) error {
+	command, err := npmCommand([]string{"install-scripts", "ls", "--json"}, environment, node)
+	if err != nil {
+		return err
+	}
 	command.Dir = staging
 	output, err := core.RunBounded(ctx, command, 1024*1024, harnessCommandTimeout)
 	if err != nil {
@@ -1915,11 +2040,9 @@ func harnessOSName() string {
 
 // EnsureNodeRuntime selects a Node.js runtime for an ACP launch.
 //
-// A compatible `node`, `npm`, and `npx` already on PATH are retained
-// unchanged. Otherwise the exact pinned Node.js distribution is installed in
-// Mjolnir's shared cache and prepended to PATH (in environment) for this
-// launch. A nil runtime means the system runtime was retained; otherwise it
-// names the managed installation.
+// It returns the chosen executable paths and any managed-cache lease. Cached
+// and baked distributions precede an ambient toolchain; installation is the
+// final option.
 func EnsureNodeRuntime(ctx context.Context, environment map[string]string) (*ManagedNodeRuntime, error) {
 	return ensureNodeRuntimeWithMinimum(ctx, environment, core.NodeMinimumVersion)
 }
@@ -1927,12 +2050,17 @@ func EnsureNodeRuntime(ctx context.Context, environment map[string]string) (*Man
 // EnsureNodeRuntimeFor is EnsureNodeRuntime for a harness whose Node.js floor
 // may be higher than the default.
 func EnsureNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string) (*ManagedNodeRuntime, error) {
+	return SelectNodeRuntimeFor(ctx, harness, environment, core.HarnessRuntimePolicyManaged)
+}
+
+// SelectNodeRuntimeFor chooses one toolchain, respecting image-only launches.
+func SelectNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string, policy core.HarnessRuntimePolicy) (*ManagedNodeRuntime, error) {
 	var maximumMajorExclusive, excludedMajor *uint64
 	if harness == core.HarnessKindMcode {
 		maximum, excluded := uint64(27), uint64(23)
 		maximumMajorExclusive, excludedMajor = &maximum, &excluded
 	}
-	return ensureNodeRuntimeWithRange(ctx, environment, core.HarnessNodeMinimumVersion(harness), maximumMajorExclusive, excludedMajor)
+	return selectNodeRuntime(ctx, environment, core.HarnessNodeMinimumVersion(harness), maximumMajorExclusive, excludedMajor, policy == core.HarnessRuntimePolicyImage)
 }
 
 // bakedHarnessRootForTests is set by this package's own tests, as Rust's
@@ -1999,80 +2127,126 @@ func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]st
 }
 
 func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]string, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) (*ManagedNodeRuntime, error) {
+	return selectNodeRuntime(ctx, environment, minimumVersion, maximumMajorExclusive, excludedMajor, false)
+}
+
+func selectNodeRuntime(ctx context.Context, environment map[string]string, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64, image bool) (*ManagedNodeRuntime, error) {
 	metadata, err := runtimeManifest("node")
 	if err != nil {
 		return nil, err
 	}
-	baked, hasBaked, err := bakedNodeDir(environment, metadata)
-	if err != nil {
-		return nil, err
+	root, cacheErr := "", errors.New("image policy does not use the managed cache")
+	if !image {
+		root, cacheErr = core.ManagedNodeCacheRoot(environment)
 	}
-	if hasBaked {
-		first := ""
-		if path, ok := core.LookupEnvironment(environment, "PATH"); ok {
-			if entries := filepath.SplitList(path); len(entries) > 0 {
-				first = entries[0]
-			}
+	if !image && cacheErr == nil {
+		cached, err := tryCachedNode(ctx, root, environment, metadata, minimumVersion)
+		if err != nil {
+			return nil, err
 		}
-		if first == filepath.Join(baked, "bin") {
-			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
-			if err != nil {
+		if cached != nil {
+			if err := prependPath(environment, nodeBinDir(cached.path)); err != nil {
+				cached.Release()
 				return nil, err
 			}
-			if usable {
-				return nil, nil
-			}
+			return cached, nil
 		}
 	}
-	root, cacheErr := core.ManagedNodeCacheRoot(environment)
-	if runtime.GOOS != "windows" {
+	if image || runtime.GOOS != "windows" {
+		if !image {
+			if baked, ok, err := bakedNodeDir(environment, metadata); err == nil && ok {
+				if usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata); err == nil && usable {
+					if err := prependPath(environment, nodeBinDir(baked)); err != nil {
+						return nil, err
+					}
+					return newNodeRuntime(NodeRuntimeBaked, baked), nil
+				}
+			}
+		}
 		path, ok := core.LookupEnvironment(environment, "PATH")
-		node, found := FindExecutableOnPath("node", path, ok)
-		if found {
-			node, err = filepath.Abs(node)
-			if err != nil {
-				return nil, err
+		var selected [3]string
+		found := true
+		for i, name := range []string{"node", "npm", "npx"} {
+			value, present := FindExecutableOnPath(name, path, ok)
+			if !present {
+				found = false
+				break
 			}
-			if (cacheErr != nil || !nodePathIsInCache(node, root)) && systemNodeIsCompatibleWithMaximum(ctx, environment, node, root, minimumVersion, maximumMajorExclusive, excludedMajor) {
-				return nil, nil
+			selected[i], err = filepath.Abs(value)
+			if err != nil || (cacheErr == nil && nodePathIsInCache(selected[i], root)) {
+				found = false
+				break
 			}
 		}
+		if found && systemNodeIsCompatibleWithMaximum(ctx, environment, selected[0], selected[1], selected[2], minimumVersion, maximumMajorExclusive, excludedMajor) {
+			source := NodeRuntimeAmbient
+			if image {
+				source = NodeRuntimeImage
+			}
+			if !image {
+				if err := prependPath(environment, filepath.Dir(selected[0])); err != nil {
+					return nil, err
+				}
+			}
+			return &ManagedNodeRuntime{Source: source, Node: selected[0], Npm: selected[1], Npx: selected[2]}, nil
+		}
+	}
+	if image {
+		return nil, errors.New("the image does not provide a compatible Node.js, npm and npx toolchain")
 	}
 	if cacheErr != nil {
-		if hasBaked {
-			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
-			if err != nil {
-				return nil, err
-			}
-			if usable {
-				if err := prependPath(environment, filepath.Join(baked, "bin")); err != nil {
-					return nil, err
-				}
-				return &ManagedNodeRuntime{path: baked}, nil
-			}
-		}
-		return nil, cacheErr
+		return nil, fmt.Errorf("Node.js cache, baked runtime and ambient toolchain unavailable: %w", cacheErr)
 	}
-	// A missing pinned install needs no cache lock or write before using an
-	// immutable baked runtime. Existing installs are probed under the lock.
-	if hasBaked {
-		if _, statErr := os.Stat(filepath.Join(root, filepath.Base(baked))); statErr != nil {
-			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
-			if err != nil {
-				return nil, err
-			}
-			if usable {
-				if err := prependPath(environment, filepath.Join(baked, "bin")); err != nil {
-					return nil, err
-				}
-				return &ManagedNodeRuntime{path: baked}, nil
-			}
-			if !errors.Is(statErr, fs.ErrNotExist) {
-				return nil, statErr
-			}
-		}
+	node, err := installManagedNode(ctx, root, environment, metadata, minimumVersion)
+	if err != nil {
+		return nil, fmt.Errorf("Node.js cache, baked runtime and ambient toolchain unavailable; managed install failed: %w", err)
 	}
-	return installManagedNode(ctx, root, environment, metadata, minimumVersion)
+	return node, nil
+}
+
+func tryCachedNode(ctx context.Context, root string, environment map[string]string, metadata any, minimumVersion string) (*ManagedNodeRuntime, error) {
+	artifact, err := runtimeArtifactFromMetadata("node", metadata, harnessPlatformKey())
+	if err != nil {
+		return nil, nil
+	}
+	install := filepath.Join(root, fmt.Sprintf("node-v%s-%s", core.NodeVersion, artifact.Target))
+	if _, err := os.Stat(install); err != nil {
+		return nil, nil
+	}
+	file, err := harnessOpenExistingLock(filepath.Join(root, installLockFile))
+	if err != nil {
+		return nil, nil
+	}
+	lock, err := lockFile(ctx, file, false, "managed Node.js installer")
+	if err != nil {
+		if core.IsPreparationCancelled(err) {
+			return nil, err
+		}
+		return nil, nil
+	}
+	defer lock.Drop()
+	health, err := managedNodePublishedHealth(ctx, install, environment, minimumVersion)
+	if err != nil || health.Kind != ManagedNodeHealthUsable {
+		if core.IsPreparationCancelled(err) {
+			return nil, err
+		}
+		return nil, nil
+	}
+	leasePath := filepath.Join(install, core.LeaseFile)
+	leaseFile, err := openPublishedLease(leasePath)
+	if err != nil {
+		return nil, nil
+	}
+	lease, err := lockFile(ctx, leaseFile, true, "managed Node.js lease")
+	if err != nil {
+		if core.IsPreparationCancelled(err) {
+			return nil, err
+		}
+		return nil, nil
+	}
+	node := newNodeRuntime(NodeRuntimeManaged, install)
+	node.leasePath, node.lease = &leasePath, lease
+	return node, nil
 }
 
 // A node selected from the managed cache must be probed under its install lock.
@@ -2108,16 +2282,10 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 	}
 
 	if err := os.MkdirAll(root, 0o777); err != nil {
-		if baked, fallbackErr := fallbackBakedNode(environment, metadata, minimumVersion); baked != nil || fallbackErr != nil {
-			return baked, fallbackErr
-		}
 		return nil, fmt.Errorf("create managed Node.js cache %s: %w", root, err)
 	}
 	lockHandle, err := openLock(filepath.Join(root, installLockFile))
 	if err != nil {
-		if baked, fallbackErr := fallbackBakedNode(environment, metadata, minimumVersion); baked != nil || fallbackErr != nil {
-			return baked, fallbackErr
-		}
 		return nil, err
 	}
 	installLock, err := lockFile(ctx, lockHandle, false, "managed Node.js installer")
@@ -2134,23 +2302,6 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 		return nil, err
 	}
 	if cached.Kind != ManagedNodeHealthUsable {
-		baked, ok, err := bakedNodeDir(environment, metadata)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
-			if err != nil {
-				return nil, err
-			}
-			if usable {
-				installLock.Drop()
-				if err := prependPath(environment, filepath.Join(baked, "bin")); err != nil {
-					return nil, err
-				}
-				return &ManagedNodeRuntime{path: baked}, nil
-			}
-		}
 		if _, err := os.Lstat(install); err == nil {
 			reason, unusable := cached.unusableReason()
 			if !unusable {
@@ -2189,24 +2340,9 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 		lease.Drop()
 		return nil, err
 	}
-	return &ManagedNodeRuntime{path: install, leasePath: &leasePath, lease: lease}, nil
-}
-
-// fallbackBakedNode uses immutable image content when the writable cache cannot
-// be opened. No cache executable is inspected without the install lock.
-func fallbackBakedNode(environment map[string]string, metadata any, minimumVersion string) (*ManagedNodeRuntime, error) {
-	baked, exists, err := bakedNodeDir(environment, metadata)
-	if err != nil || !exists {
-		return nil, err
-	}
-	usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
-	if err != nil || !usable {
-		return nil, err
-	}
-	if err := prependPath(environment, filepath.Join(baked, "bin")); err != nil {
-		return nil, err
-	}
-	return &ManagedNodeRuntime{path: baked}, nil
+	node := newNodeRuntime(NodeRuntimeManaged, install)
+	node.leasePath, node.lease = &leasePath, lease
+	return node, nil
 }
 
 // publishManagedNode downloads, verifies and extracts the pinned Node.js
@@ -2391,8 +2527,7 @@ func nodeMajorVersion(version string) (uint64, bool) {
 	return major, err == nil
 }
 
-func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[string]string, node, cacheRoot, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) bool {
-	path, hasPath := core.LookupEnvironment(environment, "PATH")
+func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[string]string, node, npm, npx, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) bool {
 	probe := harnessCommand(node, []string{"--version"}, environment)
 	probe.Dir = "/"
 	output, err := boundedCommandOutput(ctx, probe)
@@ -2412,19 +2547,12 @@ func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[stri
 		}
 		return false
 	}
-	for _, command := range []string{"npm", "npx"} {
-		selected, ok := FindExecutableOnPath(command, path, hasPath)
-		if !ok {
-			return false
-		}
-		selected, err := filepath.Abs(selected)
+	for _, selected := range []string{npm, npx} {
+		command := filepath.Base(selected)
+		probe, err := nodeEntrypointCommand(selected, []string{"--version"}, environment, &ManagedNodeRuntime{Node: node})
 		if err != nil {
 			return false
 		}
-		if cacheRoot != "" && nodePathIsInCache(selected, cacheRoot) {
-			return false
-		}
-		probe := harnessCommand(selected, []string{"--version"}, environment)
 		probe.Dir = "/"
 		output, err := boundedCommandOutput(ctx, probe)
 		if err != nil {
@@ -2497,7 +2625,11 @@ func managedNodeHealth(ctx context.Context, install string, environment map[stri
 			program = filepath.Join(bin, "node.exe")
 			args = append([]string{filepath.Join(bin, "node_modules", "npm", "bin", name+"-cli.js")}, args...)
 		}
-		output, err := boundedEnvOutput(ctx, program, args, probeEnvironment)
+		probe, err := nodeEntrypointCommand(program, args, probeEnvironment, newNodeRuntime(NodeRuntimeManaged, install))
+		if err != nil {
+			return ManagedNodeHealth{}, err
+		}
+		output, err := boundedCommandOutput(ctx, probe)
 		if err != nil {
 			if core.IsPreparationCancelled(err) {
 				return ManagedNodeHealth{}, err
@@ -2589,11 +2721,24 @@ func nodeRuntimeFileExists(path string) bool {
 	}
 	return EntrypointIsExecutable(path)
 }
-func npmCommand(args []string, environment map[string]string, npm string) *exec.Cmd {
-	if runtime.GOOS == "windows" {
-		return harnessCommand(npm, append([]string{filepath.Join(filepath.Dir(npm), "node_modules", "npm", "bin", "npm-cli.js")}, args...), environment)
+func nodeEntrypointCommand(program string, args []string, environment map[string]string, node *ManagedNodeRuntime) (*exec.Cmd, error) {
+	if node != nil {
+		uses, err := UsesEnvNode(program)
+		if err != nil {
+			return nil, err
+		}
+		if uses {
+			return harnessCommand(node.Node, append([]string{program}, args...), environment), nil
+		}
 	}
-	return harnessCommand(npm, args, environment)
+	return harnessCommand(program, args, environment), nil
+}
+
+func npmCommand(args []string, environment map[string]string, node *ManagedNodeRuntime) (*exec.Cmd, error) {
+	if runtime.GOOS == "windows" {
+		return harnessCommand(node.Node, append([]string{node.Npm}, args...), environment), nil
+	}
+	return nodeEntrypointCommand(node.Npm, args, environment, node)
 }
 func environmentPath(environment map[string]string) (string, bool) {
 	return core.LookupEnvironment(environment, "PATH")

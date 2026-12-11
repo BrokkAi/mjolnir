@@ -36,13 +36,13 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 		return core.ProfileConfig{}, err
 	}
 	var managedNode *harnessinstall.ManagedNodeRuntime
-	if spec.HarnessRuntime.MayInstall() {
+	if spec.HarnessRuntime.MayInstall() || spec.HarnessRuntime == core.HarnessRuntimePolicyImage {
 		needed, err := needsNodeRuntime(ctx, spec.Harness, environment)
 		if err != nil {
 			return core.ProfileConfig{}, err
 		}
 		if needed {
-			managedNode, err = harnessinstall.EnsureNodeRuntimeFor(ctx, spec.Harness, environment)
+			managedNode, err = harnessinstall.SelectNodeRuntimeFor(ctx, spec.Harness, environment, spec.HarnessRuntime)
 			if err != nil {
 				return core.ProfileConfig{}, fmt.Errorf("prepare Node.js for %s discovery: %w", spec.Harness.DisplayName(), err)
 			}
@@ -56,7 +56,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	// starts the harness a local session would.
 	spec.Harness.ConfigureHomeEnvironment(spec.ProfileHome, environment)
 	builtInCommand, builtInArgs := core.FallbackLaunch(spec.Harness, policy)
-	located, err := harnessinstall.Locate(ctx, spec.HarnessRuntime, spec.Harness, policy, builtInCommand, builtInArgs, environment)
+	located, err := harnessinstall.LocateWithNode(ctx, spec.HarnessRuntime, spec.Harness, policy, builtInCommand, builtInArgs, environment, managedNode)
 	if err != nil {
 		return core.ProfileConfig{}, err
 	}
@@ -75,6 +75,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	// The installation leases stay with their defers above, which the probe
 	// outlives as Rust's `prepared` does.
 	prepared := PreparedHarnessLaunch{
+		managedNode: managedNode,
 		Spec: AcpSupervisorSpec{
 			Command:             located.Command,
 			Args:                located.Args,

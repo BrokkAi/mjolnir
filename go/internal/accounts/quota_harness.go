@@ -65,9 +65,7 @@ func (p *quotaProgram) release() {
 	if p.installation == nil {
 		return
 	}
-	if p.installation.Managed != nil {
-		p.installation.Managed.Release()
-	}
+	p.installation.Release()
 	p.installation = nil
 }
 
@@ -259,8 +257,8 @@ func prepareManagedGroup(ctx context.Context, cancellation context.Context, harn
 		var prepared error
 		if candidate.antigravity {
 			located, err := antigravityManagedRuntime(ctx, candidate.environment)
-			if err == nil && located.Managed != nil {
-				located.Managed.Release()
+			if err == nil {
+				located.Release()
 			}
 			prepared = err
 		} else {
@@ -292,8 +290,8 @@ func prepareManagedGroup(ctx context.Context, cancellation context.Context, harn
 				continue
 			default:
 				located, err := managedInstallation(ctx, harness, candidate.environment)
-				if err == nil && located.Managed != nil {
-					located.Managed.Release()
+				if err == nil {
+					located.Release()
 				}
 				prepared = err
 			}
