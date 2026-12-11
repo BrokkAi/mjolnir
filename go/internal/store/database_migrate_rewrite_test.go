@@ -49,8 +49,11 @@ func assertRecordedTarget(t *testing.T, connection Queryer, id, expectedKind str
 
 func rewriteFixture(t *testing.T) (string, string, MigrationRewriteSpec) {
 	t.Helper()
+	if !core.LocalSessionsAvailable {
+		t.Skip("#1291: records a POSIX source machine's local bare sessions, which a Windows controller's store refuses as its own")
+	}
 	root := t.TempDir()
-	old := core.LocalPathFixture("/old-data")
+	old := "/old-data"
 	oldConfig := filepath.Join(root, "old-home/config")
 	newConfig := filepath.Join(root, "new-home/config")
 	staged := filepath.Join(root, "staged")
@@ -113,7 +116,7 @@ func TestMigrationRewriteIsFencedAndRollsBackMissingManagedCheckpoint(t *testing
 	record.Target = rewriteTestLocalBare(&spec, "one")
 	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	record.TargetRuntime = &runtime
-	projectDirectory := core.LocalPathFixture("/work/project")
+	projectDirectory := "/work/project"
 	record.ProjectDirectory = &projectDirectory
 	schemaTestSaveSession(t, path, record)
 	connection := schemaTestOpen(t, path)
@@ -189,7 +192,7 @@ func TestMigrationRewriteIsIdempotentWhenRetriedAfterCommit(t *testing.T) {
 	record.Target = rewriteTestLocalBare(&spec, "one")
 	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	record.TargetRuntime = &runtime
-	projectDirectory := core.LocalPathFixture("/work/project")
+	projectDirectory := "/work/project"
 	record.ProjectDirectory = &projectDirectory
 	schemaTestSaveSession(t, path, record)
 	connection := schemaTestOpen(t, path)

@@ -197,8 +197,11 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 			t.Fatalf("%s: %s", lacking, notice)
 		}
 	}
-	if _, ok := directCheckoutNotice(core.TargetTemplateLocalBare{}); ok {
-		t.Fatal("a local target has a direct checkout notice")
+	// A local target is a Windows session exactly when this controller runs
+	// Windows.
+	local := core.TargetTemplateLocalBare{}
+	if _, ok := directCheckoutNotice(local); ok != local.HostOS().IsWindows() {
+		t.Fatalf("a local target on %s has a direct checkout notice: %v", runtime.GOOS, ok)
 	}
 	// The project is checked on the host, with Git run
 	// through PowerShell because its environment is set.

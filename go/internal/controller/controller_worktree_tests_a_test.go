@@ -621,6 +621,7 @@ func TestWorktreeChoiceSurvivesReloadAndControlsCreation(t *testing.T) {
 }
 
 func TestExplicitWorktreeCreationRejectsPlainDirectories(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	record := RawSessionOn("localhost", directory)
 	explicit := true
@@ -878,6 +879,7 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 }
 
 func TestALaunchBaseOnAPlainDirectoryFailsInsteadOfBeingIgnored(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	record := RawSessionOn("localhost", directory)
 	record.LaunchBase = ctlStr("HEAD")

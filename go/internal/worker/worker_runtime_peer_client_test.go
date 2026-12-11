@@ -9,7 +9,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -208,14 +207,6 @@ func (p *testPeer) handle(envelope core.RelayRequestEnvelope) core.RelayResponse
 }
 
 func (p *testPeer) serveConnection(ctx context.Context, stream net.Conn, stallAfterHello bool) {
-	if tcp, ok := stream.(*net.TCPConn); ok && stallAfterHello {
-		// A Windows worker's socket is loopback TCP, whose receive window
-		// grows to megabytes; a small one fills as a Unix socket's buffer
-		// does, so a stalled peer still holds a large frame's writer.
-		if err := tcp.SetReadBuffer(4096); err != nil {
-			panic(fmt.Sprintf("shrink the stalled peer's receive buffer: %v", err))
-		}
-	}
 	reader := bufio.NewReader(stream)
 	for {
 		line, ok, err := readBoundedLine(reader, core.MaxFrameBytes)
@@ -634,6 +625,9 @@ func TestSubmitPeerMailboxDeliversOnceAcrossIdempotentResubmits(t *testing.T) {
 // bounded write expires, and the ambiguous frame is reported as a lost ACK
 // so the idempotent resubmit decides.
 func TestStalledPeerBoundsTheSubmitWriteAndReportsALostAck(t *testing.T) {
+	// Windows run 48712160565: loopback TCP took a whole 8 MiB frame, the
+	// largest the protocol carries, from a peer that read nothing.
+	skipOnWindows(t, "Windows loopback TCP buffers a whole frame for a peer that stops reading, so the frame's write never stalls there; the submit ends at its reply deadline instead")
 	pair := newWorkerPair(t, peerTestInstance)
 	spawnStalledTestPeer(t, pair.childRoot, peerTestChildID)
 	text := strings.Repeat("x", 2*1024*1024)

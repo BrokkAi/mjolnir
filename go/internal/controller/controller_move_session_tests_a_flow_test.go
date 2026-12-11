@@ -26,6 +26,7 @@ import (
 )
 
 func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !taInChild(t, "MJ_BARE_EXPLICIT_SIZE_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
@@ -350,6 +351,7 @@ func taUpdateSubagentRecord(t *testing.T, childID string, record *core.SubagentR
 
 // Hard-won: #1631: retrying a partially started Move without --queue defaulted to Discard and was refused.
 func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !taInChild(t, "MJ_RETRY_LOCKED_QUEUE_CHILD", FakeWorkerDispatcher()) {
 		return
 	}

@@ -689,9 +689,15 @@ func TestHarnessLaunchRecordsTheProfileTempDirRelativeToItsWorkspace(t *testing.
 	relative := fmt.Sprintf("harness-temp-%s ", filepath.Base(temp))
 	expected := core.Join(workspace, relative)
 	runtimeRelayMust(t, os.MkdirAll(expected, 0o755))
+	// The variable that names a process's temporary directory: TMPDIR, or
+	// TMP on Windows, which a program reads before TEMP.
+	variable := "TMPDIR"
+	if runtime.GOOS == "windows" {
+		variable = "TMP"
+	}
 	login, err := resolveLoginEnvironment(context.Background())
 	runtimeRelayMust(t, err)
-	if value, ok := login["TMPDIR"]; ok && value == relative {
+	if value, ok := login[variable]; ok && value == relative {
 		t.Fatalf("the login environment already names %q", relative)
 	}
 
@@ -699,7 +705,7 @@ func TestHarnessLaunchRecordsTheProfileTempDirRelativeToItsWorkspace(t *testing.
 	config.Cwd = workspace
 	config.BridgeCommand = stubRuntimeBridge(t, temp)
 	config.HarnessRuntime = core.HarnessRuntimePolicyImage
-	config.Environment["TMPDIR"] = relative
+	config.Environment[variable] = relative
 	expectDaemonLaunchFailure(t, root, config)
 
 	if !filepath.IsAbs(expected) {
@@ -5881,6 +5887,7 @@ func TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel(t *testing.T) {
 
 // Hard-won: ac93f8ce9: the managed-child marker was re-read after the environment filter removed it, so no override applied
 func TestAWorkerLaunchAppliesProfileOverridesOnlyToManagedSubagents(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	codexFeatures := []string{
 		"apps",
 		"plugins",
