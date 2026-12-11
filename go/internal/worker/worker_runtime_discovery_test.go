@@ -1,4 +1,9 @@
 // Port of the tests in mj-worker/src/worker_runtime/discovery.rs.
+//
+// Unix only: a Windows worker does not discover profiles. Its
+// DiscoverProfileConfig refuses (worker_runtime_windows.go), and the
+// controller probes a profile through a Unix worker (#1232); discovery also
+// runs the managed Node.js and harness installs, which Windows lacks (#1792).
 
 //go:build unix
 
@@ -17,6 +22,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 func TestDiscoveryFreezesNodeAndProviderInNeutralCwd(t *testing.T) {
@@ -36,6 +42,9 @@ func TestDiscoveryFreezesNodeAndProviderInNeutralCwd(t *testing.T) {
 	environment := map[string]string{"PATH": bin, "CODEX_PATH": provider}
 	sessionEnvironment := maps.Clone(environment)
 	prepared := PreparedHarnessLaunch{
+		harness:             core.HarnessKindCodex,
+		usesBridgeProviders: true,
+		managedNode:         &harnessinstall.ManagedNodeRuntime{Node: "/opt/node/bin/node"},
 		Spec: AcpSupervisorSpec{
 			Command:             entry,
 			Args:                []string{},

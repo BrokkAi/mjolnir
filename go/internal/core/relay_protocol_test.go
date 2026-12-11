@@ -137,6 +137,7 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 		"deliver_delta":             `{"id":"","version":""}`,
 		"delivered":                 `{"outcome":"delivered"}`,
 		"peer_mailbox_accepted":     `{"command_id":"","ordinal":0}`,
+		"pinned_finished_keys":      `{"pins":[],"next_after":""}`,
 		"subagent_requests_claimed": `{"claimed":[]}`,
 		"set_review_open":           `{"open":false}`,
 		"sync_prepared":             `{"prepare_id":"","files":[],"worker_fields_ordinal":0,"git":[]}`,
@@ -1264,8 +1265,8 @@ func TestDesynchronizedDetailUnreadableHistoryFlag(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != 117 || RelayRetireFinishedKeysProtocol != 117 {
-		t.Fatalf("protocol version = %d, retirement gate = %d; want 117", RelayProtocolVersion, RelayRetireFinishedKeysProtocol)
+	if RelayProtocolVersion != 118 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, retirement gate = %d, notice words = %d; want 118, 117, 118", RelayProtocolVersion, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {

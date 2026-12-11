@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"runtime"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -148,7 +147,7 @@ func (r *RuntimeState) MachineDiscoverSetup(ctx context.Context, request client.
 					})
 				}
 			}
-			if runtime.GOOS != "windows" {
+			if core.LocalSessionsAvailable {
 				config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 			}
 		default:

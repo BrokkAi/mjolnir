@@ -36,7 +36,7 @@ func TestOwningSettlementRecordsKindAfterClosing(t *testing.T) {
 	} {
 		session := store.CheckpointTestSession(entry.id)
 		session.State = core.SessionStateError
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/" + entry.id}
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/" + entry.id)}
 		requireNoError(t, store.SaveSession(&session))
 		session.State = core.SessionStateClosing
 		requireNoError(t, store.SaveLifecycleSession(&session))
@@ -113,7 +113,7 @@ func TestRetainedNonPodmanCleanupRecordsABlockUntilPlacementChanges(t *testing.T
 	id := "0123456789abcdef0123456789abcdef"
 	controller := StoppedPodmanCleanupController(id)
 	podman := core.DeepClone(controller.State.Sessions.Index(id).Target)
-	controller.State.Sessions.IndexMut(id).Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/tmp/retained", id)}
+	controller.State.Sessions.IndexMut(id).Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/tmp/retained", id))}
 	PersistControllerFixture(&controller)
 	_, err := lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil })

@@ -144,5 +144,5 @@ func smRecoveryPlan() *sessiontypes.WorkerRecoveryPlan {
 
 // smRecoverySourceTarget is Rust's `recovery_source_target`.
 func smRecoverySourceTarget() core.TargetLocator {
-	return core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/test-worker", core.LeasedRelaySession)}
+	return core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/test-worker", core.LeasedRelaySession))}
 }

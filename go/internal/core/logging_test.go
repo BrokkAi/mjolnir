@@ -177,3 +177,25 @@ func TestArchivedDaemonLogNamesKeepTheLaunchIdentityInPlaceOfThePid(t *testing.T
 		t.Fatal("not crashed")
 	}
 }
+
+func TestLogSegmentsPreserveLaunchIdentity(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name    string
+		segment uint64
+		crashed bool
+	}{
+		{"mj-daemon-20261106T163501.626Z-42.log", 0, false},
+		{"mj-daemon-20261106T163501.626Z-42.10.log", 10, false},
+		{"mj-daemon-20261106T163501.626Z-" + id + ".10.crashed.log", 10, true},
+	} {
+		parsed := ParseDaemonLogName(tc.name)
+		if parsed == nil || parsed.Started != "20261106T163501.626Z" || parsed.Segment != tc.segment || parsed.Crashed != tc.crashed {
+			t.Fatalf("parse %s = %+v", tc.name, parsed)
+		}
+	}
+	archived, ok := CrashedDaemonLogName("mj-daemon-20261106T163501.626Z-42.10.log", &id)
+	if !ok || archived != "mj-daemon-20261106T163501.626Z-"+id+".10.crashed.log" {
+		t.Fatalf("archive = %s, %t", archived, ok)
+	}
+}

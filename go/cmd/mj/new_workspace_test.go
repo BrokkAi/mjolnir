@@ -46,7 +46,7 @@ func TestNewChoosesTheWorkspaceTheCurrentFolderIsBoundTo(t *testing.T) {
 	}
 	// Without --profile the command refuses and names what it lacks, so no
 	// session is started. The target is a local one every host offers:
-	// a Windows host has no localhost target (core.HostRunsWorkers), and the
+	// a Windows host has no localhost target (core.LocalSessionsAvailable), and the
 	// folder names a workspace only for a target on this machine.
 	refusalOn := func(target string) string {
 		t.Helper()
@@ -65,9 +65,9 @@ func TestNewChoosesTheWorkspaceTheCurrentFolderIsBoundTo(t *testing.T) {
 
 	// A target this instance does not have is its own refusal, naming the
 	// ones it has, not a request for more arguments; `localhost` is one on a
-	// Windows host, which runs no sessions itself.
+	// Windows host, which runs no sessions itself yet.
 	for _, target := range []string{"nowhere", "localhost"} {
-		if target == "localhost" && core.HostRunsWorkers {
+		if target == "localhost" && core.LocalSessionsAvailable {
 			continue
 		}
 		unknown := refusalOn(target)

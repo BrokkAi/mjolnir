@@ -5,10 +5,13 @@
 package daemon
 
 import (
+	"context"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -19,6 +22,7 @@ import (
 
 type conversationPreview struct {
 	key             conversationProjectionKey
+	resetThroughSeq uint64
 	lastMessageAtMs *int64
 	lines           []string
 }
@@ -121,8 +125,35 @@ func (b *browserInputs) sameAs(other *browserInputs) bool {
 		b.notices.Equal(other.notices, func(x, y *[]wiretypes.RuntimeNotice) bool { return slices.Equal(*x, *y) })
 }
 
+type browserConversationDemand struct {
+	active     bool
+	generation uint64
+}
+
+type browserOneShotKey struct {
+	sessionID string
+	key       conversationProjectionKey
+}
+
+type browserOneShotFlight struct {
+	done       chan struct{}
+	cancel     context.CancelFunc
+	waiters    int
+	started    bool
+	resolved   bool
+	transcript client.WebBrowserTranscript
+	err        error
+}
+
 type browserState struct {
-	inputs browserInputs
+	incarnation       string
+	viewers           int
+	demandGeneration  uint64
+	demandTx          *async.WatchSender[browserConversationDemand]
+	projectionPermits *conversationProjectionGate
+	oneShots          map[browserOneShotKey]*browserOneShotFlight
+	oneShotFloor      map[string]conversationProjectionKey
+	inputs            browserInputs
 	// The conversation endpoint reads the latest transcript. History needs
 	// only the summary that the session row reads.
 	transcripts *async.WatchSender[core.SnapshotMap[string, client.WebBrowserTranscript]]
@@ -133,7 +164,61 @@ func defaultBrowserState() browserState {
 	transcripts, initial := async.NewWatch(core.NewSnapshotMap[string, client.WebBrowserTranscript]())
 	// Rust keeps only the sender; receivers come from `subscribe`.
 	initial.Close()
-	return browserState{transcripts: transcripts}
+	demand, rx := async.NewWatch(browserConversationDemand{})
+	rx.Close()
+	incarnation, err := core.NewCommandID("browser-conv")
+	if err != nil {
+		panic(fmt.Sprintf("browser conversation incarnation: %v", err))
+	}
+	return browserState{
+		incarnation:       incarnation,
+		projectionPermits: newConversationProjectionGate(maxConcurrentConversationProjections),
+		oneShots:          map[browserOneShotKey]*browserOneShotFlight{},
+		transcripts:       transcripts,
+		demandTx:          demand,
+	}
+}
+
+func (b *browserState) recordOneShotFloor(id string, key conversationProjectionKey) {
+	if prev, ok := b.oneShotFloor[id]; !ok || key.isNewerThan(&prev) {
+		if b.oneShotFloor == nil {
+			b.oneShotFloor = map[string]conversationProjectionKey{}
+		}
+		b.oneShotFloor[id] = key
+	}
+}
+
+func (b *browserState) clearOneShotFloor(id string) {
+	delete(b.oneShotFloor, id)
+	if len(b.oneShotFloor) == 0 {
+		b.oneShotFloor = nil
+	}
+}
+
+func (b *browserState) satisfiesOneShot(id string, published conversationProjectionKey) bool {
+	floor, ok := b.oneShotFloor[id]
+	return !ok || floor.satisfiedBy(published)
+}
+
+func (b *browserState) finishOneShot(flightKey browserOneShotKey, flight *browserOneShotFlight, transcript client.WebBrowserTranscript, err error) bool {
+	if flight.resolved {
+		return false
+	}
+	flight.resolved = true
+	flight.transcript = transcript
+	flight.err = err
+	flight.cancel()
+	if b.oneShots[flightKey] == flight {
+		delete(b.oneShots, flightKey)
+	}
+	close(flight.done)
+	return true
+}
+
+func (r *RuntimeState) browserProjectionPermits() *conversationProjectionGate {
+	var permits *conversationProjectionGate
+	r.browser.With(func(b *browserState) { permits = b.projectionPermits })
+	return permits
 }
 
 func (b *browserState) capture(owner *runtimeStateOwner, before *wiretypes.RuntimeProjection, records *core.SnapshotMap[string, core.SessionRecord]) browserInputs {
@@ -154,10 +239,13 @@ func (b *browserState) capture(owner *runtimeStateOwner, before *wiretypes.Runti
 	for id := range changedIDs {
 		record := records.GetShared(id)
 		conversationEnded := record == nil || !record.State.IsActive() || !tails.ContainsKey(id)
-		if conversationEnded && b.inputs.conversations.RemoveShared(id) != nil {
-			b.transcripts.SendModify(func(transcripts *core.SnapshotMap[string, client.WebBrowserTranscript]) {
-				transcripts.RemoveShared(id)
-			})
+		if conversationEnded {
+			b.clearOneShotFloor(id)
+			if b.inputs.conversations.RemoveShared(id) != nil {
+				b.transcripts.SendModify(func(transcripts *core.SnapshotMap[string, client.WebBrowserTranscript]) {
+					transcripts.RemoveShared(id)
+				})
+			}
 		}
 		if !records.ContainsKey(id) {
 			b.inputs.actionErrors.RemoveShared(id)
@@ -219,33 +307,103 @@ func (r *RuntimeState) browserConversations() *async.WatchReceiver[core.Snapshot
 	return receiver
 }
 
-func (r *RuntimeState) installBrowserConversation(id string, key conversationProjectionKey, transcriptArg client.WebBrowserTranscript) {
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+func (r *RuntimeState) browserConversationDemandWatch() *async.WatchReceiver[browserConversationDemand] {
+	var rx *async.WatchReceiver[browserConversationDemand]
+	r.browser.With(func(b *browserState) { rx = b.demandTx.Subscribe() })
+	return rx
+}
+
+func (r *RuntimeState) acquireBrowserConversations() (uint64, func()) {
+	var gen uint64
+	r.browser.With(func(b *browserState) {
+		b.viewers++
+		if b.viewers == 1 {
+			b.demandGeneration++
+			if b.demandGeneration == 0 {
+				b.demandGeneration++
+			}
+			b.demandTx.SendReplace(browserConversationDemand{true, b.demandGeneration})
+		}
+		gen = b.demandGeneration
+	})
+	return gen, sync.OnceFunc(func() {
+		r.browser.With(func(b *browserState) {
+			b.viewers--
+			if b.viewers != 0 {
+				return
+			}
+			b.demandTx.SendReplace(browserConversationDemand{false, b.demandGeneration})
+			changed := b.inputs.conversations.Len() != 0 || b.transcripts.Borrow().Len() != 0
+			if changed {
+				b.inputs.conversations = core.NewSnapshotMap[string, conversationPreview]()
+				b.transcripts.SendReplace(core.NewSnapshotMap[string, client.WebBrowserTranscript]())
+				r.publishRevision()
+			}
+		})
+	})
+}
+
+func (r *RuntimeState) installBrowserConversation(id string, key conversationProjectionKey, transcriptArg client.WebBrowserTranscript, demandGen uint64) *wiretypes.SessionTail {
+	return withOwner(r, func(owner *runtimeStateOwner) *wiretypes.SessionTail {
 		record := owner.controller().State.Sessions.GetShared(id)
 		if record == nil || !record.State.IsActive() {
-			return struct{}{}
+			return nil
 		}
 		tail := owner.transcripts.GetShared(id)
 		if tail == nil {
-			return struct{}{}
+			return nil
 		}
 		latest := conversationProjectionKeyOf(&tail.Header)
-		if latest.ordinal < key.ordinal {
-			return struct{}{}
-		}
+		var retryTail *wiretypes.SessionTail
 		r.browser.With(func(browser *browserState) {
-			if previous := browser.inputs.conversations.GetShared(id); previous != nil &&
+			if demandGen == 0 || browser.viewers == 0 || browser.demandGeneration != demandGen {
+				return
+			}
+			previous := browser.inputs.conversations.GetShared(id)
+			if latest.ordinal < key.ordinal {
+				if previous == nil {
+					retryTail = tail
+				}
+				return
+			}
+			if previous != nil &&
 				(key.ordinal < previous.key.ordinal ||
 					(key.ordinal == previous.key.ordinal && (key == previous.key || key != latest))) {
 				return
 			}
-			browser.inputs.conversations.Insert(id, conversationPreviewOf(key, &transcriptArg))
+			// Do not install a superseded warmup snapshot ahead of a newer
+			// one-shot floor or stale same-ordinal digest on an empty cache;
+			// return the current owner tail so the dispatcher retries even if
+			// intermediate watch publications coalesced.
+			if key != latest && (!browser.satisfiesOneShot(id, key) || (previous == nil && key.ordinal == latest.ordinal)) {
+				retryTail = tail
+				return
+			}
+			browser.clearOneShotFloor(id)
+			preview := conversationPreviewOf(key, &transcriptArg)
+			if previous != nil {
+				preview.resetThroughSeq = previous.resetThroughSeq
+			} else {
+				preview.resetThroughSeq = transcriptArg.LatestSeq
+			}
+			// Scope the opaque presentation key to this daemon incarnation and
+			// demand generation so clients carrying cursors across a restart or
+			// projector clear reset instead of filtering against discarded
+			// per-entry UpdatedSeq state.
+			transcriptArg.PresentationKey = fmt.Sprintf("%s:g%d:%s", browser.incarnation, demandGen, transcriptArg.PresentationKey)
+			transcriptArg.ResetThroughSeq = preview.resetThroughSeq
+			browser.inputs.conversations.Insert(id, preview)
 			browser.transcripts.SendModify(func(transcripts *core.SnapshotMap[string, client.WebBrowserTranscript]) {
 				transcripts.InsertShared(id, transcriptArg)
 			})
+			for flightKey, flight := range browser.oneShots {
+				if flightKey.sessionID == id {
+					browser.finishOneShot(flightKey, flight, transcriptArg, nil)
+				}
+			}
 			r.publishRevision()
 		})
-		return struct{}{}
+		return retryTail
 	})
 }
 
@@ -273,4 +431,152 @@ func (r *RuntimeState) recordBrowserAction(id *string, errorArg *string, launchF
 		})
 		return struct{}{}
 	})
+}
+
+type browserProjectionCapture struct {
+	tail  *wiretypes.SessionTail
+	key   conversationProjectionKey
+	found bool
+}
+
+func captureBrowserProjectionLocked(owner *runtimeStateOwner, id string) browserProjectionCapture {
+	record := owner.controller().State.Sessions.GetShared(id)
+	tail := owner.transcripts.GetShared(id)
+	if record == nil || !record.State.IsActive() || tail == nil {
+		return browserProjectionCapture{}
+	}
+	return browserProjectionCapture{tail: tail, key: conversationProjectionKeyOf(&tail.Header), found: true}
+}
+
+func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown context.Context, id string) (*client.WebBrowserTranscript, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var (
+		capture   browserProjectionCapture
+		flightKey browserOneShotKey
+		flight    *browserOneShotFlight
+		flightCtx context.Context
+		permits   *conversationProjectionGate
+		immediate client.WebBrowserTranscript
+		hit       bool
+		leader    bool
+	)
+	// Capture the immutable tail and register the flight under the shared
+	// owner-before-browser lock order so session teardown or cache install
+	// cannot interleave between reading liveness and joining b.oneShots.
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		capture = captureBrowserProjectionLocked(owner, id)
+		if !capture.found {
+			return struct{}{}
+		}
+		flightKey = browserOneShotKey{sessionID: id, key: capture.key}
+		r.browser.With(func(b *browserState) {
+			if cached := b.transcripts.Borrow().GetShared(id); cached != nil {
+				immediate, hit = *cached, true
+				return
+			}
+			// Record the floor in serialized owner capture order (even when
+			// joining an existing flight) so out-of-order render completions
+			// across equal-ordinal digest repairs cannot regress it.
+			b.recordOneShotFloor(id, capture.key)
+			permits = b.projectionPermits
+			if existing, ok := b.oneShots[flightKey]; ok {
+				existing.waiters++
+				flight = existing
+				return
+			}
+			var cancel context.CancelFunc
+			flightCtx, cancel = context.WithCancel(shutdown)
+			flight = &browserOneShotFlight{done: make(chan struct{}), cancel: cancel, waiters: 1}
+			b.oneShots[flightKey] = flight
+			leader = true
+		})
+		return struct{}{}
+	})
+	if !capture.found {
+		return nil, nil
+	}
+	if hit {
+		return &immediate, nil
+	}
+	if leader {
+		goLogged("on-demand conversation projection", func() {
+			var (
+				transcript client.WebBrowserTranscript
+				resultErr  error
+				haveResult bool
+			)
+			defer func() {
+				if !haveResult && resultErr == nil {
+					resultErr = context.Canceled
+				}
+				r.browser.With(func(b *browserState) {
+					b.finishOneShot(flightKey, flight, transcript, resultErr)
+				})
+			}()
+			releasePermit, err := permits.acquire(flightCtx, true)
+			if err != nil {
+				resultErr = err
+				return
+			}
+			defer releasePermit()
+			admitted := false
+			r.browser.With(func(b *browserState) {
+				if flight.resolved {
+					return
+				}
+				if cached := b.transcripts.Borrow().GetShared(id); cached != nil {
+					transcript = *cached
+					haveResult = true
+					return
+				}
+				if flightCtx.Err() == nil && flight.waiters > 0 {
+					flight.started = true
+					admitted = true
+				}
+			})
+			if !admitted {
+				if !haveResult {
+					if resultErr = flightCtx.Err(); resultErr == nil {
+						resultErr = context.Canceled
+					}
+				}
+				return
+			}
+			job := core.SpawnBlockingIn(flightCtx, func() client.WebBrowserTranscript {
+				materialized := capture.tail.Materialized()
+				var p client.BrowserTranscriptProjector
+				return p.Project(&materialized)
+			})
+			// Hold the shared permit until the blocking projection exits so
+			// canceled callers cannot stack renders past the concurrency bound.
+			projected, joinErr := job.Join(context.Background())
+			if joinErr != nil {
+				resultErr = fmt.Errorf("transcript projection task failed: %w", joinErr)
+				return
+			}
+			// Distinct from cached "<incarnation>:g<demandGen>:" keys so the
+			// client resets once the dispatcher publishes an incremental view.
+			projected.PresentationKey = "oneshot:" + projected.PresentationKey
+			transcript = projected
+			haveResult = true
+		})
+	}
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			return nil, flight.err
+		}
+		copied := flight.transcript
+		return &copied, nil
+	case <-ctx.Done():
+		r.browser.With(func(b *browserState) {
+			flight.waiters--
+			if flight.waiters == 0 && !flight.started {
+				b.finishOneShot(flightKey, flight, client.WebBrowserTranscript{}, ctx.Err())
+			}
+		})
+		return nil, ctx.Err()
+	}
 }

@@ -63,7 +63,6 @@ var drawing = map[string][]string{
 
 	// Notices and errors shown in the footer or a dialog.
 	"chat.ChatState.SetNotice":                {"notice"},
-	"chat.ChatState.conversationNotice":       {"text"},
 	"chat.ChatState.setConnectionNotice":      {"text"},
 	"chat.Notices.Set":                        {"notice"},
 	"chat.Notices.SetFailure":                 {"notice"},
@@ -182,17 +181,7 @@ const libraryScope = "/internal/cli"
 
 // unconverted is the packages of the drawing scope whose text is not all
 // translated yet, which a run reports only with -strict.
-var unconverted = map[string]bool{
-	modulePath + "/internal/server":         true,
-	modulePath + "/internal/daemon":         true,
-	modulePath + "/internal/controller":     true,
-	modulePath + "/internal/core":           true,
-	modulePath + "/internal/sessionruntime": true,
-	modulePath + "/internal/targets":        true,
-	modulePath + "/internal/store":          true,
-	modulePath + "/internal/buildcache":     true,
-	modulePath + "/internal/profilecatalog": true,
-}
+var unconverted = map[string]bool{}
 
 // optOut is the comment that excuses a literal on its line from the check.
 const optOut = "//l10n:ignore"

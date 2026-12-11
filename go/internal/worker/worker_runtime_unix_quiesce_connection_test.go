@@ -2,7 +2,7 @@
 // preparation_tests that serve one relay connection: a request_quiesce
 // races project memory writes, pipelined input, and a closed admission.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

@@ -205,7 +205,7 @@ func TestSuspendWithoutCheckpointRefusalDoesNotInvokeBeforeClose(t *testing.T) {
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateRunning
 	session.TargetTemplateID = "local"
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + sessionID}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + sessionID)}
 	session.Checkpoint = &core.CheckpointMetadata{
 		ArchivePath:   archivePath,
 		Sha256:        "0000000000000000000000000000000000000000000000000000000000000000",

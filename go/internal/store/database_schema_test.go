@@ -24,6 +24,7 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -205,10 +206,29 @@ func restorePre145ReviewColumns(t testing.TB, connection *Connection) {
              ALTER TABLE turn_review_state DROP COLUMN open_reviews;`)
 }
 
+// restorePre194SessionNoticeWords rewinds revision 194: the words column of
+// the queued session notices. Does nothing to a store that already has that
+// shape.
+func restorePre194SessionNoticeWords(t testing.TB, connection *Connection) {
+	t.Helper()
+	schemaTestExecWhenColumn(t, connection, "session_notices", "words", "ALTER TABLE session_notices DROP COLUMN words")
+}
+
+// restoreBeforeFinishedPin rewinds the finished-pin revision: the pin
+// identity column of the mailbox restore. Does nothing to a store that
+// already has that shape.
+func restoreBeforeFinishedPin(t testing.TB, connection *Connection) {
+	t.Helper()
+	restorePre194SessionNoticeWords(t, connection)
+	schemaTestExecWhenColumn(t, connection, "mailbox_delivery_state", "pin_id", "ALTER TABLE mailbox_delivery_state DROP COLUMN pin_id")
+}
+
 // restorePre192AgentTextWatermark rewinds revision 192: the agent text
 // watermark column. Does nothing to a store that already has that shape.
 func restorePre192AgentTextWatermark(t testing.TB, connection *Connection) {
 	t.Helper()
+	restorePre194SessionNoticeWords(t, connection)
+	restoreBeforeFinishedPin(t, connection)
 	if schemaTestExists(t, connection, "SELECT 1 FROM pragma_table_info('materialized_sessions') WHERE name='last_agent_text_at_ms'") {
 		schemaTestExec(t, connection, "ALTER TABLE materialized_sessions DROP COLUMN last_agent_text_at_ms;")
 	}
@@ -2815,8 +2835,11 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < sessionNoticeWordsRevision {
+		restorePre194SessionNoticeWords(t, connection)
+	}
 	if version < finishedPinRevision {
-		schemaTestExecWhenColumn(t, connection, "mailbox_delivery_state", "pin_id", "ALTER TABLE mailbox_delivery_state DROP COLUMN pin_id")
+		restoreBeforeFinishedPin(t, connection)
 	}
 	if version < agentTextWatermarkRevision {
 		restorePre192AgentTextWatermark(t, connection)
@@ -5409,5 +5432,50 @@ func TestFinishedPinForwardMigration(t *testing.T) {
 	}
 	if got := schemaTestInt(t, migrated, "SELECT last_agent_text_at_ms FROM materialized_sessions WHERE session_id='legacy-finish-pin'"); got != 42 {
 		t.Fatalf("watermark = %d", got)
+	}
+}
+
+// A revision-193 store gains the nullable words column without touching a
+// queued row, and the older daemon's four-column INSERT keeps working on the
+// migrated store: the compatibility floor stays where it was.
+func TestSessionNoticeWordsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	record := session("legacy-notice-words", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	stampSchemaVersion(t, path, sessionNoticeWordsRevision-1)
+	schemaTestExec(t, connection, `INSERT INTO session_notices(command_id, session_id, text, created_at_ms)
+         VALUES ('action-notice-legacy', 'legacy-notice-words', 'Restart failed: nope', 1)`)
+	connection.Close()
+
+	migrated := schemaTestWriter(t, path)
+	schemaTestExpectState(t, schemaTestState(t, migrated), schemaVersion, minimumCompatibleVersion)
+	if got := schemaTestInt(t, migrated, "SELECT count(*) FROM pragma_table_info('session_notices') WHERE name='words'"); got != 1 {
+		t.Fatalf("words columns = %d", got)
+	}
+	// A revision-193 build names the columns it knows, so its row has no words.
+	schemaTestExec(t, migrated, `INSERT INTO session_notices(command_id, session_id, text, created_at_ms)
+         VALUES ('action-notice-older', 'legacy-notice-words', 'Suspend failed: nope', 2)`)
+	words := l10n.Msg("Review failed: %s", "the reviewer stopped")
+	if _, err := insertSessionNotice(migrated, "legacy-notice-words", words.English(), &words); err != nil {
+		t.Fatal(err)
+	}
+
+	notices, err := loadSessionNoticesFrom(migrated, "legacy-notice-words")
+	schemaTestMust(t, err)
+	if len(notices) != 3 {
+		t.Fatalf("notices = %+v", notices)
+	}
+	for _, plain := range notices[:2] {
+		if plain.Words != nil {
+			t.Fatalf("a row written without words has them: %+v", plain)
+		}
+	}
+	recorded := notices[2]
+	if recorded.Text != "Review failed: the reviewer stopped" || recorded.Words == nil {
+		t.Fatalf("the row with words = %+v", recorded)
+	}
+	if got := recorded.Words.In(l10n.For("fr")); got != "Échec de la relecture : the reviewer stopped" {
+		t.Fatalf("the words in French = %q", got)
 	}
 }

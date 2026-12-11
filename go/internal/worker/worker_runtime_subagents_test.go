@@ -1,7 +1,7 @@
 // Port of the tests in mj-worker/src/worker_runtime/subagents.rs (its
 // `tests` and `review_gate_tests` modules) and their test-only helpers.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -17,7 +17,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -184,16 +183,8 @@ func subagentsExecutable(t *testing.T) string {
 // subagentsSocketPair is Rust's UnixStream::pair.
 func subagentsSocketPair(t *testing.T) (net.Conn, net.Conn) {
 	t.Helper()
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	subagentsMust(t, err)
-	conn := func(fd int, name string) net.Conn {
-		file := os.NewFile(uintptr(fd), name)
-		defer file.Close()
-		connection, err := net.FileConn(file)
-		subagentsMust(t, err)
-		return connection
-	}
-	return conn(fds[0], "client"), conn(fds[1], "server")
+	client, server := testUnixStreamPair(t)
+	return client, server
 }
 
 // subagentsServeOnce runs subagentsServeOne on its own goroutine; the
@@ -342,6 +333,7 @@ func TestSubscribeProfilesRemoveLegacyRegistrationAndPassGate(t *testing.T) {
 
 // Hard-won: #1473: OpenCode must retain each message before acknowledging the relay lease.
 func TestOpencodeMailboxPluginRetainsBeforeAckAndDeduplicatesRetries(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	root := t.TempDir()
 	environment := map[string]string{
 		"OPENCODE_CONFIG_CONTENT": "{ // keep user plugins\n\"plugins\": [\"user-plugin\"], \"permissions\": [] }",
@@ -905,6 +897,7 @@ func TestMailboxHooksReplaceOldHandlersAndPreserveUserHandlers(t *testing.T) {
 }
 
 func TestClaudeDelegationLaunchesFromACheckoutAfterRemoteProfileRepair(t *testing.T) {
+	skipOnWindows(t, windowsLacksWorkerIntegrations)
 	for _, check := range []struct {
 		role    core.SubagentMcpRole
 		oldRoot string
@@ -916,7 +909,7 @@ func TestClaudeDelegationLaunchesFromACheckoutAfterRemoteProfileRepair(t *testin
 	} {
 		// The fake server connects to the socket by its full path, so the
 		// directory is short as Rust's tempdir is (sun_path holds 108 bytes).
-		temp, err := os.MkdirTemp("/tmp", "mj-delegation")
+		temp, err := os.MkdirTemp(testShortTempRoot(), "mj-delegation")
 		subagentsMust(t, err)
 		t.Cleanup(func() { os.RemoveAll(temp) })
 		root := filepath.Join(temp, "worker with spaces")
@@ -1951,14 +1944,13 @@ func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *test
 	subagentsReplyBudget = 300 * time.Millisecond
 	defer func() { subagentsReplyBudget = budget }()
 	for _, daemonReadsIt := range []bool{false, true} {
-		directory, err := os.MkdirTemp("/tmp", "")
+		directory, err := os.MkdirTemp(testShortTempRoot(), "")
 		subagentsMust(t, err)
 		t.Cleanup(func() { os.RemoveAll(directory) })
 		endpoint, err := SubagentEndpointOpen(directory)
 		subagentsMust(t, err)
 		endpoint.recordCollection()
-		listener, err := core.BindUnixListener(filepath.Join(directory, "test.sock"))
-		subagentsMust(t, err)
+		listener := testListenLocal(t, filepath.Join(directory, "test.sock"))
 		served := make(chan error, 1)
 		go func() {
 			stream, err := listener.Accept()
@@ -1968,7 +1960,7 @@ func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *test
 			}
 			served <- subagentsServeOne(context.Background(), stream, endpoint.clone())
 		}()
-		client, err := core.ConnectUnixStream(filepath.Join(directory, "test.sock"))
+		client, err := core.ConnectLocalStream(filepath.Join(directory, "test.sock"))
 		subagentsMust(t, err)
 		body, err := json.Marshal(subagentsTestRequest("r-list"))
 		subagentsMust(t, err)
@@ -2725,7 +2717,7 @@ func TestAProfileStagedWithReviewToolsUnderMjAgentsIsUpgradedOnStart(t *testing.
 	subagentsWrite(t, filepath.Join(home, ".claude.json"), string(staged))
 	subagentsWrite(t, filepath.Join(home, "settings.json"), `{"permissions":{"allow":["mcp__mj-agents__request_review","mcp__mj-agents__override_review"]}}`)
 	subagentsWrite(t, filepath.Join(home, "config.toml"), fmt.Sprintf(
-		"[mcp_servers.mj-agents]\ncommand = \"/old/hel\"\nargs = [\"worker\", \"subagent-mcp\", \"--socket\", \"%s\", \"--role\", \"parent\", \"--review-gate\"]\n",
+		"[mcp_servers.mj-agents]\ncommand = \"/old/hel\"\nargs = [\"worker\", \"subagent-mcp\", \"--socket\", %q, \"--role\", \"parent\", \"--review-gate\"]\n",
 		socket))
 	parent := subagentsRole(core.SubagentMcpRoleParent)
 

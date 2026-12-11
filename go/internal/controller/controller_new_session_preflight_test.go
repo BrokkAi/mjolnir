@@ -164,7 +164,11 @@ func TestPreflightProposesTrackingRepairsWithoutWritingOrContactingRemotes(t *te
 func TestBarePreflightResolvesDirectoryAndWorktreeDefaultsWithoutMutation(t *testing.T) {
 	skipWhenUnported(t, func() {
 		repository := CommittedRepository(t)
-		controller := ConfigOnlyController(ResumeCompatibilityConfig())
+		config := ResumeCompatibilityConfig()
+		controller := ConfigOnlyController(config)
+		// A Windows target runs in the selected checkout only (#1791), so it
+		// offers no managed worktree and creates none by default.
+		offered := !config.Targets["local-bare"].HostOS().IsWindows()
 		root, err := filepath.EvalSymlinks(repository)
 		requireNoError(t, err)
 		result, err := controller.PreflightNewSession("", "local-bare", &root, core.ProcessExecutor{})
@@ -172,11 +176,11 @@ func TestBarePreflightResolvesDirectoryAndWorktreeDefaultsWithoutMutation(t *tes
 		if result.ProjectDirectory == nil || *result.ProjectDirectory != root {
 			t.Fatalf("project directory = %v, want %q", result.ProjectDirectory, root)
 		}
-		if !result.ManagedWorktree.Available {
-			t.Fatal("a managed worktree is not available")
+		if result.ManagedWorktree.Available != offered {
+			t.Fatalf("a managed worktree is available = %v, want %v", result.ManagedWorktree.Available, offered)
 		}
-		if !result.ManagedWorktree.DefaultCreate {
-			t.Fatal("a managed worktree is not created by default")
+		if result.ManagedWorktree.DefaultCreate != offered {
+			t.Fatalf("a managed worktree is created by default = %v, want %v", result.ManagedWorktree.DefaultCreate, offered)
 		}
 		if result.LocalChangesExcluded {
 			t.Fatal("local changes are excluded")
@@ -190,8 +194,8 @@ func TestBarePreflightResolvesDirectoryAndWorktreeDefaultsWithoutMutation(t *tes
 		store.TestGit(root, []string{"worktree", "add", "-b", "side", linked})
 		result, err = controller.PreflightNewSession("", "local-bare", &linked, core.ProcessExecutor{})
 		requireNoError(t, err)
-		if !result.ManagedWorktree.Available {
-			t.Fatal("a managed worktree is not available for a linked worktree")
+		if result.ManagedWorktree.Available != offered {
+			t.Fatalf("a managed worktree is available for a linked worktree = %v, want %v", result.ManagedWorktree.Available, offered)
 		}
 		if result.ManagedWorktree.DefaultCreate {
 			t.Fatal("a managed worktree is created by default for a linked worktree")

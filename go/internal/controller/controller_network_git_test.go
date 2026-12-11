@@ -1311,9 +1311,9 @@ func TestACheckpointOfACheckoutWithoutLaterHistoryRecordsTheSessionSourceAsOrigi
 // Go-only: Rust joins one thread per repository; the goroutines report the
 // first failure in bundle order, and a panic in one becomes its error.
 func TestRepositoryInitializationReportsTheFirstFailureInBundleOrderAndPanicsAsErrors(t *testing.T) {
-	// The executor is a stand-in and nothing is written, so the root is a
-	// path every controller accepts for a local bare session: a POSIX one.
-	workspace := "/workers/" + exactSession
+	// The executor is a stand-in and nothing is written, so the root need
+	// not exist; it must still be absolute on this machine.
+	workspace := core.LocalPathFixture("/workers/" + exactSession)
 	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
 		bundle := core.ProjectBundle{PrimaryRepo: order[0]}
 		for _, id := range order {

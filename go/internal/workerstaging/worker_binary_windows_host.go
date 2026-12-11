@@ -25,9 +25,10 @@ import (
 )
 
 // WindowsHost is the SSH target of a locator that is a Windows host, or nil.
+
 func WindowsHost(locator *core.TargetsTargetLocator) *core.SshTarget {
-	if locator.Kind == core.TargetsTargetLocatorSshBare && locator.SSH != nil && locator.SSH.Os.IsWindows() {
-		return locator.SSH
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		return windows.SSH
 	}
 	return nil
 }

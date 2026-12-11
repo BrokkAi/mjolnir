@@ -2193,7 +2193,7 @@ func TestAWindowsSshMachineAcceptsOnlyABareRuntime(t *testing.T) {
 	}
 	configTestWrite(t, path, file(`kind = "bare"`))
 	config := configTestLoad(t, path)
-	if !config.Targets["t"].SSHHostOS().IsWindows() {
+	if !config.Targets["t"].HostOS().IsWindows() {
 		t.Fatal("the target is not a Windows host")
 	}
 	for _, kind := range []string{"podman", "docker", "apple-container", "nitro"} {

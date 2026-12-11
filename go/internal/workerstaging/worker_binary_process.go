@@ -44,12 +44,13 @@ func runOwnedWorkerStop(owner *store.WorkerPermit, executor core.CommandExecutor
 	if root != workerRoot {
 		return errors.New("worker owner does not cover the selected root")
 	}
+
 	spec := command(locator, workerRoot).UnstagedCommand()
 	var output core.CommandOutput
 	if WindowsHost(locator) != nil {
 		output, err = executor.Execute(&spec)
 	} else {
-		output, err = RunControlCommand(executor, locator, owner.SessionID(), &spec)
+		output, err = targets.RunControl(executor, ControlWorker{}, locator, owner.SessionID(), command(locator, workerRoot))
 	}
 	if err != nil || output.Status != 0 {
 		if WindowsHost(locator) != nil {
@@ -62,6 +63,7 @@ func runOwnedWorkerStop(owner *store.WorkerPermit, executor core.CommandExecutor
 		if err != nil {
 			return err
 		}
+
 	}
 	_, err = core.CheckedCommandOutput(&spec, output)
 	return err
@@ -128,6 +130,7 @@ func stageControlWorker(caller core.CommandExecutor, locator *core.TargetsTarget
 // ProbeWorkerLiveness asks the installed control on Windows. POSIX may stage
 // a control worker if the root cannot serve the command.
 func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
+
 	return probeWorkerLiveness(executor, locator, sessionID, workerRoot, false)
 }
 
@@ -160,7 +163,7 @@ func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 			return output, fmt.Errorf("invalid worker liveness %q", output.Stdout)
 		}
 	}
-	return RunControlCommand(executor, locator, sessionID, &command)
+	return targets.RunControl(executor, ControlWorker{}, locator, sessionID, WorkerLivenessCommand(locator, workerRoot))
 }
 
 // InspectWorkerReceipts reads command receipts with the root's own current
@@ -398,10 +401,23 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 	}
 }
 
-// WorkerExitRecordCommand prints the POSIX worker's exit record, or JSON null
-// when it left none. Reads only, so it works on a target whose disk is
-// full.
-func WorkerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+// WorkerExitRecordReadOf reads the worker's exit record, or JSON null when
+// it left none. Reads only, so it works on a target whose disk is full.
+func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot string) targets.WorkerExitRecordRead {
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		if windows.Local() {
+			return targets.WorkerExitRecordRead{LocalRoot: workerRoot}
+		}
+		// Remote Windows uses its coherent store probe instead.
+		return targets.WorkerExitRecordRead{}
+	}
+	command := workerExitRecordCommand(locator, workerRoot)
+	return targets.WorkerExitRecordRead{Command: &command}
+}
+
+// workerExitRecordCommand prints the exit record of a POSIX root.
+func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+
 	path := workerRoot + "/" + core.WorkerExitFile
 	missing := provePathAbsent(path, "null")
 	script := "path=" + core.PosixQuote(path) + "; " + findListedEntry + " " +
@@ -412,9 +428,9 @@ func WorkerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot stri
 }
 
 // RecordedExitReason is the reason a worker recorded for its exit, and when
-// (epoch seconds, nil when unknown), from the output of
-// WorkerExitRecordCommand. False when there is no readable record: a
-// reserved record that says `null` means the worker left no reason.
+// (epoch seconds, nil when unknown), from what WorkerExitRecordReadOf read.
+// False when there is no readable record: a reserved record that says `null`
+// means the worker left no reason.
 func RecordedExitReason(output []byte) (reason string, at *uint64, ok bool) {
 	record, err := ReadWorkerExitRecord(output)
 	if err != nil || record == nil {
@@ -469,7 +485,7 @@ func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locat
 		return err
 	}
 	// A Windows session has no `gh` rules and no git credential helper.
-	if github.SessionTokenPath != nil && WindowsHost(locator) == nil {
+	if github.SessionTokenPath != nil && !locator.HostOS().IsWindows() {
 		session, err := store.ReadDurableSessionRecord(owner.SessionID())
 		if err != nil {
 			return err
@@ -595,8 +611,8 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 }
 
 func StartWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
-	if ssh := WindowsHost(locator); ssh != nil {
-		return targets.WindowsWorkerLaunchCommand(ssh, workerRoot)
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		return windows.LaunchCommand(workerRoot)
 	}
 	binary := workerRoot + "/hel"
 	config := workerRoot + "/launch.json"
@@ -679,9 +695,13 @@ func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTa
 func WorkerBinaryProbeFailure(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (string, bool) {
 	var binary string
 	var command core.CommandSpec
-	if ssh := WindowsHost(locator); ssh != nil {
-		binary = targets.WindowsWorkerBinary(workerRoot)
-		command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, ssh, []string{binary, "--version"})
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		binary = windows.WorkerBinary(workerRoot)
+		if windows.Local() {
+			command = core.NewCommandSpec(binary, []string{"--version"})
+		} else {
+			command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, []string{binary, "--version"})
+		}
 	} else {
 		binary = workerRoot + "/hel"
 		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{binary, "--version"})
@@ -920,6 +940,10 @@ func (p *WorkerProbe) String() string {
 // Windows decisions come from the installed worker control; store records are
 // independent evidence. POSIX probes may stage a control worker.
 func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
+
+	if localWindows(locator) {
+		return localWindowsWorkerProbe(executor, workerRoot)
+	}
 	if WindowsHost(locator) != nil {
 		return windowsProbeEvidence(executor, locator, workerRoot)
 	}
@@ -942,6 +966,10 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 // it never installs and never waits on the worker store. When nothing in
 // the root serves the probe, the diagnosis says so as its finding.
 func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (*WorkerProbe, error) {
+
+	if localWindows(locator) {
+		return localWindowsWorkerProbe(executor, workerRoot)
+	}
 	if WindowsHost(locator) != nil {
 		return windowsProbeEvidence(executor, locator, workerRoot)
 	}

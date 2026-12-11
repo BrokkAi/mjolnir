@@ -366,7 +366,7 @@ func Resolve(target *core.TargetsTargetTemplate, executor core.CommandExecutor) 
 func resolveShared(host CacheHost, settings *core.TargetBuildCache, executor core.CommandExecutor) *ResolvedBuildCache {
 	inspected, err := inspect(host, settings, freshnessMemoized, executor)
 	if err != nil {
-		slog.Warn(fmt.Sprintf("build cache unavailable: %s", alternate(err)), "host", host.Key())
+		slog.Warn("build cache unavailable", "error", alternate(err), "host", host.Key())
 		return nil
 	}
 	if inspected.cache == nil {
@@ -375,7 +375,7 @@ func resolveShared(host CacheHost, settings *core.TargetBuildCache, executor cor
 			if inspected.preview.Directory != nil {
 				directory = *inspected.preview.Directory
 			}
-			slog.Warn(fmt.Sprintf("sessions on this target run without the build cache: %s", reason), "directory", directory)
+			slog.Warn("sessions on this target run without the build cache", "reason", reason, "directory", directory)
 		}
 		return nil
 	}
@@ -385,7 +385,7 @@ func resolveShared(host CacheHost, settings *core.TargetBuildCache, executor cor
 	// inspection. It runs per session because a memoized inspection says what
 	// the host looked like, not that the directory still exists.
 	if err := createDirectory(host, cache.Directory, executor); err != nil {
-		slog.Warn(fmt.Sprintf("the build cache directory could not be created: %s", alternate(err)), "directory", cache.Directory)
+		slog.Warn("the build cache directory could not be created", "error", alternate(err), "directory", cache.Directory)
 		return nil
 	}
 	return &cache
@@ -801,7 +801,7 @@ func readStats(host CacheHost, directory string, executor core.CommandExecutor) 
 	}
 	var totals tally
 	if err := decodeTally(output.Stdout, &totals); err != nil {
-		slog.Debug(fmt.Sprintf("the build cache totals could not be read: %s", err), "path", path)
+		slog.Debug("the build cache totals could not be read", "error", err, "path", path)
 		return nil
 	}
 	return &core.BuildCacheStats{
@@ -1165,12 +1165,8 @@ func LocalStoragePaths() ([]string, error) {
 // and managed targets from environment, using the same precedence as
 // LocalStoragePaths without consulting the current process environment. When
 // includeDefault is false, it returns nil unless MBX_CACHE_DIR or
-// MBX_TARGET_ROOT is non-empty or the user's mbx/config.toml exists. Returns
-// nil on Windows.
+// MBX_TARGET_ROOT is non-empty or the user's mbx/config.toml exists.
 func LocalStoragePathsForEnv(environment map[string]string, includeDefault bool) ([]string, error) {
-	if runtime.GOOS == "windows" {
-		return nil, nil
-	}
 	configDir, hasConfigDir := userConfigDirFromEnv(environment)
 	cacheDir, hasCacheDir := userCacheDirFromEnv(environment)
 	return localStoragePaths(configDir, hasConfigDir, cacheDir, hasCacheDir, func(name string) string {
@@ -1179,12 +1175,9 @@ func LocalStoragePathsForEnv(environment map[string]string, includeDefault bool)
 }
 
 // LocalStorageConfigPathForEnv returns the mbx configuration file path derived
-// from environment using the same Unix lookup rules as LocalStoragePathsForEnv.
-// Returns false on Windows or when environment supplies no absolute config base.
+// from environment using the same lookup rules as LocalStoragePathsForEnv.
+// Returns false when environment supplies no absolute config base.
 func LocalStorageConfigPathForEnv(environment map[string]string) (string, bool) {
-	if runtime.GOOS == "windows" {
-		return "", false
-	}
 	configDir, hasConfigDir := userConfigDirFromEnv(environment)
 	if !hasConfigDir {
 		return "", false
@@ -1192,7 +1185,16 @@ func LocalStorageConfigPathForEnv(environment map[string]string) (string, bool) 
 	return pathJoin(configDir, "mbx/config.toml"), true
 }
 
+// userConfigDirFromEnv is os.UserConfigDir read from environment. On Windows
+// that is the roaming AppData directory, where mbx (dirs::config_dir) keeps
+// its configuration.
 func userConfigDirFromEnv(environment map[string]string) (string, bool) {
+	if runtime.GOOS == "windows" {
+		if appData := environment["APPDATA"]; filepath.IsAbs(appData) {
+			return appData, true
+		}
+		return "", false
+	}
 	if runtime.GOOS == "darwin" {
 		if home := environment["HOME"]; filepath.IsAbs(home) {
 			return pathJoin(home, "Library/Application Support"), true
@@ -1208,7 +1210,16 @@ func userConfigDirFromEnv(environment map[string]string) (string, bool) {
 	return "", false
 }
 
+// userCacheDirFromEnv is os.UserCacheDir read from environment. On Windows
+// that is the local AppData directory, where mbx (dirs::cache_dir) keeps its
+// cache.
 func userCacheDirFromEnv(environment map[string]string) (string, bool) {
+	if runtime.GOOS == "windows" {
+		if localAppData := environment["LOCALAPPDATA"]; filepath.IsAbs(localAppData) {
+			return localAppData, true
+		}
+		return "", false
+	}
 	if runtime.GOOS == "darwin" {
 		if home := environment["HOME"]; filepath.IsAbs(home) {
 			return pathJoin(home, "Library/Caches"), true
@@ -1301,7 +1312,7 @@ func firstPresent(values ...*string) *string {
 func EffectiveTargetRoot(configFile string, directory string) string {
 	var configured *string
 	if config, err := parseStorageConfig(configFile); err != nil {
-		slog.Warn(fmt.Sprintf("the host mbx configuration is unreadable: %s", alternate(err)))
+		slog.Warn("the host mbx configuration is unreadable", "error", alternate(err))
 	} else {
 		configured = config.targetRoot
 	}

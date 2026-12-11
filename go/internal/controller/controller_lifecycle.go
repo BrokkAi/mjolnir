@@ -128,7 +128,7 @@ func (c *checkpointWorkerUpgradeContext) Unwrap() []error {
 
 func checkpointWorkerUpgradeError(errorArg error, checkpointing bool) error {
 	if checkpointing {
-		return core.RefusalPrecondition(
+		return core.RefusalPreconditionf(
 			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
 		).Wrap(&checkpointWorkerUpgradeContext{source: errorArg})
 	}
@@ -1676,7 +1676,7 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 	for index := range preflight.Operations {
 		operation := &preflight.Operations[index]
 		if !consent.AbortOperations.Covers(operation) {
-			return nil, core.RefusalPrecondition(fmt.Sprintf("in-progress %s requires `--abort-operation` consent before suspending", operation.Kind))
+			return nil, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", operation.Kind)
 		}
 	}
 	var uncoveredPaths []string
@@ -1854,7 +1854,7 @@ func (c *Controller) ensureSuspendTargetRunning(ctx context.Context, admission *
 		return err
 	}
 	if recovered && outcome == core.TargetRecoveryOutcomeMissing {
-		return core.RefusalPrecondition("The retained suspend target is missing. Resume the session to recover its runtime.")
+		return core.RefusalPreconditionf("The retained suspend target is missing. Resume the session to recover its runtime.")
 	}
 	return nil
 }
@@ -2159,9 +2159,9 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			}
 			failure := preflightErr
 			if legacyClosingIntent {
-				failure = core.RefusalPrecondition(fmt.Sprintf(
+				failure = core.RefusalPreconditionf(
 					"suspend requested before the upgrade needs consent: %s", alternateErrorText(preflightErr),
-				))
+				)
 			}
 			if previous.State == core.SessionStateClosing {
 				record := c.State.Sessions.GetMut(sessionID)
@@ -3186,7 +3186,7 @@ func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID stri
 	case restoreSourceNone:
 	}
 	if !hasVerifiedSource && !confirmNoCheckpoint {
-		return nil, cloneRetirementPrerequisiteNone, core.RefusalPrecondition(
+		return nil, cloneRetirementPrerequisiteNone, core.RefusalPreconditionf(
 			"No verified checkpoint exists for this session; suspending without a checkpoint cannot be resumed. Confirm explicitly (CLI: pass --yes) to proceed.",
 		)
 	}
@@ -3908,9 +3908,9 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 		return finishRetiredSessionDestroy(id)
 	}()
 	if destroyed != nil {
-		return core.RefusalPrecondition(fmt.Sprintf(
+		return core.RefusalPreconditionf(
 			"Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.", id, sessionID,
-		)).Wrap(destroyed)
+		).Wrap(destroyed)
 	}
 	return nil
 }
@@ -4243,6 +4243,10 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 	if !ok {
 		return nil
 	}
+	// A Windows session runs in the attached checkout and never wrote one.
+	if template.HostOS().IsWindows() {
+		return nil
+	}
 	switch template := template.(type) {
 	case core.TargetTemplateLocalBare:
 		if info, err := os.Stat(projectDirectory); err != nil || !info.IsDir() {
@@ -4254,10 +4258,6 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		git := executorGitLocal(executor)
 		return checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
 	case core.TargetTemplateSshBare:
-		// A Windows session runs in the attached checkout and never wrote one.
-		if template.SSH.Os.IsWindows() {
-			return nil
-		}
 		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
 			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))
 		})

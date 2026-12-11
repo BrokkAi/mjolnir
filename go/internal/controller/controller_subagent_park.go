@@ -506,7 +506,7 @@ func decodeStagedOwnershipProfile(data []byte) (harvestStoppedLoginStagedOwnersh
 func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor) {
 	if _, err := c.harvestStoppedLogin(ctx, sessionID, session, backend, executor); err != nil {
 		slog.Warn("could not pull parked native login",
-			"session_id", sessionID, "profile", session.LastProfile, "error", err.Error())
+			"session_id", sessionID, "profile_id", session.LastProfile, "error", err.Error())
 	}
 }
 
@@ -861,36 +861,34 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			return observeErr
 		}
 	}
+
 	exit, exitErr := func() (*workerstaging.WorkerExitRecord, error) {
-		var output core.CommandOutput
+		var data []byte
 		var err error
 		if workerstaging.WindowsHost(backend) != nil {
 			if !dead {
 				return nil, nil
 			}
-			// The wake has already established this build. Never publish while
-			// its permit is held; missing evidence leaves the diagnostic empty.
+			var output core.CommandOutput
 			output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, "exit")
 			if err == nil && output.Status != 0 {
 				err = fmt.Errorf("read Windows worker exit: %s", output.Stderr)
 			}
+			data = output.Stdout
 		} else {
-			command := workerstaging.WorkerExitRecordCommand(backend, workerRoot)
-			output, err = executor.Execute(&command)
-			if err == nil {
-				output, err = core.CheckedCommandOutput(&command, output)
-			}
+			record := workerstaging.WorkerExitRecordReadOf(backend, workerRoot)
+			data, err = record.Read(executor)
 		}
 		if err != nil {
 			return nil, err
 		}
-		record, err := workerstaging.ReadWorkerExitRecord(output.Stdout)
+		record, err := workerstaging.ReadWorkerExitRecord(data)
 		if err != nil {
-			slog.Warn("failed wake left an unreadable exit record; continuing without its exit diagnostic",
-				"session_id", sessionID, "error", err.Error())
+			slog.Warn("failed wake left an unreadable exit record; continuing without its exit diagnostic", "session_id", sessionID, "error", err.Error())
 			return nil, nil
 		}
 		return record, nil
+
 	}()
 	var missingDirectory *core.WorkerHarnessStartupFailure
 	switch {

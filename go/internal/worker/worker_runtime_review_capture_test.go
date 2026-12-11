@@ -1,6 +1,6 @@
 // Port of the tests in mj-worker/src/worker_runtime/review_capture.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -88,6 +88,7 @@ func reviewCaptureHasCommit(value *string, expected string) bool {
 // path must name the same root a capture does, without capturing: no start
 // ref is written, and uncommitted tracked edits do not refuse it.
 func TestResolvingRepositoriesNamesRootsAndWritesNoRefs(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	ctx := context.Background()
 	tempRoot := reviewCaptureTestRoot(t)
 	root := filepath.Join(tempRoot, "root")
@@ -125,6 +126,7 @@ func TestResolvingRepositoriesNamesRootsAndWritesNoRefs(t *testing.T) {
 
 // Hard-won: 10e9fd277: explicit commit reviews were refused on child workers without turn baselines.
 func TestScopedPushCaptureIgnoresDirtyRootAndAcceptsLinkedWorktree(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	ctx := context.Background()
 	tempRoot := reviewCaptureTestRoot(t)
 	root := filepath.Join(tempRoot, "root")
@@ -205,6 +207,7 @@ func TestScopedPushCaptureIgnoresDirtyRootAndAcceptsLinkedWorktree(t *testing.T)
 // without main, master or origin/HEAD has no default branch to bound it. Its
 // first review still covers the commits it already holds.
 func TestScopedPushCaptureStartsANewWorktreeAtItsForkPoint(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	ctx := context.Background()
 	tempRoot := reviewCaptureTestRoot(t)
 	root := filepath.Join(tempRoot, "root")
@@ -255,6 +258,7 @@ func TestScopedPushCaptureStartsANewWorktreeAtItsForkPoint(t *testing.T) {
 // branch shares no history with the session start or the default branch,
 // so every commit it holds is reviewed.
 func TestScopedPushCaptureReviewsAnOrphanWorktreeFromTheEmptyTree(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	ctx := context.Background()
 	tempRoot := reviewCaptureTestRoot(t)
 	root := filepath.Join(tempRoot, "root")
@@ -308,6 +312,7 @@ func TestScopedPushCaptureReviewsAnOrphanWorktreeFromTheEmptyTree(t *testing.T) 
 
 // Hard-won: #1531: a separately reviewed merge parent erased an accepted review baseline.
 func TestSetReviewBaselineSurvivesMergingIndependentReviewedHistories(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	ctx := context.Background()
 	temp := reviewCaptureTestRoot(t)
 	repository := filepath.Join(temp, "repository")
@@ -438,6 +443,7 @@ func reviewCaptureBaseSet(body core.RelayResponseBody) (core.RelayResponsePayloa
 }
 
 func TestAnOverridePinsOnlyTheOverriddenRefAndSetReviewBasePromotesIt(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	ctx := context.Background()
 	temp := reviewCaptureTestRoot(t)
 	repository := filepath.Join(temp, "repository")
@@ -504,6 +510,7 @@ func TestAnOverridePinsOnlyTheOverriddenRefAndSetReviewBasePromotesIt(t *testing
 }
 
 func TestPushCaptureAndRecordingUseTheCommittedGitTree(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	ctx := context.Background()
 	temp := t.TempDir()
 	repository := filepath.Join(temp, "repository")
@@ -617,6 +624,7 @@ func stackedReviewRepository(t *testing.T, root, session, file, prerequisiteBody
 }
 
 func TestStackedCaptureAndReceiptsKeepTheirScope(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	ctx := context.Background()
 	temp := t.TempDir()
 	root := filepath.Join(temp, "repo")
@@ -681,6 +689,7 @@ func TestStackedCaptureAndReceiptsKeepTheirScope(t *testing.T) {
 }
 
 func TestLegacyRelayCaptureOfStackedBranchUsesDefaultBase(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	ctx := context.Background()
 	temp := t.TempDir()
 	root := filepath.Join(temp, "repo")
@@ -742,6 +751,7 @@ func TestLegacyRelayCaptureOfStackedBranchUsesDefaultBase(t *testing.T) {
 }
 
 func TestACaptureReportsLandingForTheChainHeadsItChecks(t *testing.T) {
+	skipOnWindows(t, windowsLacksReviewGate)
 	ctx := context.Background()
 	tempRoot := reviewCaptureTestRoot(t)
 	origin := filepath.Join(tempRoot, "origin.git")

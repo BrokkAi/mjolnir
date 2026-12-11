@@ -320,7 +320,7 @@ func launchesOnEveryTarget(t *testing.T, profile *core.HarnessProfile) []targetL
 	local := store.CheckpointTestSession(parentID)
 	local.TargetTemplateID = "localhost"
 	local.ProjectDirectory = &project
-	localRoot := "/home/me/.local/share/hel/workers/" + parentID
+	localRoot := core.LocalPathFixture("/home/me/.local/share/hel/workers/" + parentID)
 	local.Target = core.TargetLocatorLocalBare{WorkerRoot: localRoot}
 	localhost := launch(local, nil,
 		core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: localRoot},
@@ -726,7 +726,7 @@ func TestACustomProviderSessionCarriesItsKeyAndRunsFromAPrivateHome(t *testing.T
 	session.LastProfile = "glm"
 	session.TargetTemplateID = "localhost"
 	session.ProjectDirectory = &project
-	const root = "/home/me/.local/share/hel/workers/session-glm"
+	root := core.LocalPathFixture("/home/me/.local/share/hel/workers/session-glm")
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
 	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	config := core.DefaultConfig()
@@ -741,7 +741,7 @@ func TestACustomProviderSessionCarriesItsKeyAndRunsFromAPrivateHome(t *testing.T
 	if launch.Environment["ZAI_API_KEY"] != "coding-plan-key" || launch.Environment["CODEX_HOME"] != targetHome {
 		t.Fatalf("%v", launch.Environment)
 	}
-	if targetHome != root+"/profile" {
+	if targetHome != filepath.Join(root, "profile") {
 		t.Fatalf("the session runs from the staged copy, not the user's profile home: %s", targetHome)
 	}
 	if launch.AuthenticationMarker == nil || *launch.AuthenticationMarker != "config.toml" {

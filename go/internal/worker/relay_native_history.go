@@ -6,7 +6,6 @@
 package worker
 
 import (
-	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -74,7 +73,7 @@ func applyRecoveredNativeHistoryEvidence(snapshot *core.RelaySnapshot, evidence 
 		// Old sealed history may be damaged even while the current native
 		// conversation is usable. Keep resume possible, but do not authorize
 		// an empty replacement from unproven evidence.
-		slog.Warn(fmt.Sprintf("could not recover native session history evidence: %v", readErr),
+		slog.Warn("could not recover native session history evidence", "error", readErr,
 			"session_id", snapshot.SessionID)
 		snapshot.NativeSessionUsed = true
 		snapshot.RecordNativeUse(core.NativeSessionUseUnknown)

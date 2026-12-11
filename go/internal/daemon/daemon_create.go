@@ -64,7 +64,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	var providerReservation server.ReservationSlot
 	var placementNotices []string
 	if request.ProviderOfProfile != nil && (request.ProfileID != "" || request.Provider != nil) {
-		return client.RegisteredSession{}, core.RefusalUnusable("provider_of_profile cannot be combined with profile_id or provider")
+		return client.RegisteredSession{}, core.RefusalUnusablef("provider_of_profile cannot be combined with profile_id or provider")
 	}
 	// A reservation not committed to a session on the way out goes back, as
 	// dropping the slot does in Rust.
@@ -159,9 +159,9 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		if err := primary.backend.StartFollowup(ctx, sessionID, followup); err != nil {
 			slog.Warn("failed to queue selected primary model/effort after creating session",
 				"session_id", sessionID, "model", primary.selected.Model, "effort", primary.selected.Effort, "error", err)
-			r.pushNotice(sessionID, fmt.Sprintf(
+			r.pushNoticef(sessionID,
 				"Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.",
-				registered.Session.LastProfile, primary.selected.Model, errorChainText(err)))
+				registered.Session.LastProfile, primary.selected.Model, errorChainText(err))
 		}
 	}
 	// What creation changed is one notice: the dashboard shows the latest
@@ -674,7 +674,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	var admissionTimingOnce sync.Once
 	endAdmissionTiming := func() { admissionTimingOnce.Do(admissionTiming.End) }
 	defer endAdmissionTiming()
-	slog.Info("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
+	slog.Debug("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
 	parent := request.ProfileID
 	useRememberedPolicy := request.RememberLaunchChoices && request.Subagents == nil
 	resolveProvider := request.RememberLaunchChoices
@@ -1014,20 +1014,18 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					return err
 				}
 				if begun.operationID == nil {
-					return core.RefusalPrecondition("This session changed while Retry launch was waiting. Check its current status.")
+					return core.RefusalPreconditionf("This session changed while Retry launch was waiting. Check its current status.")
 				}
 				slog.Info("accepted retry of failed session launch", "session_id", sessionID, "operation_id", *begun.operationID)
-				var notice string
 				if begun.firstPromptUnsent {
 					instance := ""
 					if name, ok := core.InstanceName(); ok {
 						instance = " --instance=" + name
 					}
-					notice = fmt.Sprintf("Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `mj%s message --session %s --prompt-file ORIGINAL_PROMPT_FILE` or pass your original prompt text as an argument to `mj%s message --session %s`.", instance, sessionID, instance, sessionID)
+					state.pushPublicNoticef(sessionID, "Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `mj%s message --session %s --prompt-file ORIGINAL_PROMPT_FILE` or pass your original prompt text as an argument to `mj%s message --session %s`.", instance, sessionID, instance, sessionID)
 				} else {
-					notice = "Relaunching the stored launch request. Prompts that failed with the previous launch are not resent."
+					state.pushPublicNoticef(sessionID, "Relaunching the stored launch request. Prompts that failed with the previous launch are not resent.")
 				}
-				state.pushPublicNotice(sessionID, notice)
 				accepted.SendReplace(&async.Result[struct{}]{})
 				return nil
 			}(); err != nil {
@@ -1052,7 +1050,7 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	// Whatever the create does with the phone's publication, it is finished
 	// with it when this ends.
 	defer inputs.dropPublication()
-	slog.Info("session launch lifecycle scheduled", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds())
+	slog.Debug("session launch lifecycle scheduled", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds())
 	total := workerlaunch.NewLaunchPhaseTimer(sessionID, "create lifecycle")
 	defer total.End()
 	loading := workerlaunch.NewLaunchPhaseTimer(sessionID, "load controller")

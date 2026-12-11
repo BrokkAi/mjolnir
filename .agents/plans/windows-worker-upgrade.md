@@ -16,6 +16,7 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1e8ff0be769e597877cdebe4179a8156/findings.md` of that session's clone).
 - [x] (2026-12-10) Milestone 1: Go store, promotion, verified repair and collection pushed as ca7edfc2d; native tests and Windows CI lane 48670271420 passed.
 - [ ] Milestone 2 in progress, including the host-store runner and Go ownership probe after the round 6 check-in: Windows forms of every target-side step of staging, sweep, cleanup, promotion, configuration refresh, recovery digest and prompt-discard repair; a Windows compatibility test for stopping an older worker. Tell the managed-harness implementer when this is on `master`.
+- [ ] Follow-up #2012: port the prepared-store lifecycle and missing-executable ownership rule to local Windows before enabling local sessions.
 - [ ] Milestone 3: remove the daemon's Windows skip, after the managed-harness track's Milestone 4 is on `master`; live proof on `minastirith`, including deferral while busy or with a live shell, recovery after interruption, and the store race on a separate Windows host.
 
 - [ ] (2026-12-10) Milestone 1 in progress: reworking store primitives after the user selected a single Go store; native and CI validation pending. A copy-based promotion failed the hard-link assertion before the staging-pin revision. Review found the link-count metadata handle could block promotion and did not support long paths; it now shares deletion and uses an extended-length path. Native tests cover both cases.
@@ -46,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 
 ## Decision Log
+
+- Decision: preserve upstream local Windows behavior in the master merge; #2012 tracks applying this store lifecycle and missing-executable ownership rule before local Windows sessions are enabled.
+  Date/Author: 2026-12-11, parent after upstream merge review.
 
 - Decision: Windows store checks use the runner start marker; transport errors and started failures are reported, while an unlaunched helper or digest mismatch permits one upload. An existing helper refused by Windows may cause one unhelpful upload, whose publication reports the actual error and whose upload is later collected.
   Date/Author: 2026-12-11, parent after round 22 review.

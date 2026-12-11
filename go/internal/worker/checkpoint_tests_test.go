@@ -1,6 +1,6 @@
 // Port of mj-worker/src/checkpoint_tests.rs (`cfg(all(test, unix))`).
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

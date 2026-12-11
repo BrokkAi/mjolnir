@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -654,13 +655,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return delta != nil && !delta.HistoryCutoff && delta.OriginURL == nil
 		})
 		if originless {
-			return none, core.RefusalPrecondition("This raw session has no Git origin remote and can only be resumed on its original target.")
+			return none, core.RefusalPreconditionf("This raw session has no Git origin remote and can only be resumed on its original target.")
 		}
 		if isHistoryCutoffOriginDelta && plan == client.ResumePlanWorkspaceToRaw {
-			return none, core.RefusalPrecondition("A history-cutoff session cannot be resumed into a bare checkout.")
+			return none, core.RefusalPreconditionf("A history-cutoff session cannot be resumed into a bare checkout.")
 		}
 		if _, localBare := targetTemplate.(core.TargetTemplateLocalBare); plan == client.ResumePlanWorkspaceToRaw && !localBare {
-			return none, core.RefusalPrecondition("Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.")
+			return none, core.RefusalPreconditionf("Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.")
 		}
 	}
 	if !originDelta && !historyOnlyArchive && !transferringWorkspace &&
@@ -671,7 +672,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, err
 			}
 			if exists {
-				return none, core.RefusalPrecondition("This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.")
+				return none, core.RefusalPreconditionf("This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.")
 			}
 		}
 		token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
@@ -806,7 +807,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	historyMounts := slices.Clone(destinationMounts)
 	// Move applies its resolved settings before restore; the retained
 	// source records the settings the shared destination decision dropped.
-	var resumeNotices []string
+	var resumeNotices []l10n.Message
 	if destinationNotice != nil {
 		resumeNotices = append(resumeNotices, *destinationNotice)
 	} else if moveOperation != nil {
@@ -822,37 +823,42 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			resumeNotices = append(resumeNotices, notice)
 		}
 	} else if selectedIsLegacy && len(selection.MissingRepositories) > 0 {
-		resumeNotices = append(resumeNotices, fmt.Sprintf(
+		resumeNotices = append(resumeNotices, l10n.Msg(
 			"The recovery copy did not restore these repositories: %s.",
 			strings.Join(selection.MissingRepositories, ", "),
 		))
 	}
 	if loss != nil && originDelta && plan == client.ResumePlanRawToWorkspace && isAttachedCheckout {
-		resumeNotices = append(resumeNotices, "The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.")
+		resumeNotices = append(resumeNotices, l10n.Msg("The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured."))
 	}
 	if lostRawHistoryOnly {
-		resumeNotices = append(resumeNotices, "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.")
+		resumeNotices = append(resumeNotices, l10n.Msg("The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch."))
 	}
 	if rawHistoryOnly && !lostRawHistoryOnly {
-		resumeNotices = append(resumeNotices, "Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.")
+		resumeNotices = append(resumeNotices, l10n.Msg("Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved."))
 	}
 	if historyOnlyArchive && !isAttachedCheckout {
-		resumeNotices = append(resumeNotices, "Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.")
+		resumeNotices = append(resumeNotices, l10n.Msg("Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved."))
 	}
 	// The raw-to-workspace notice is written where the conversion snapshot
 	// is taken, because it reports the branch the container arrives on.
 	if workspaceToRaw := worktreeResumeConversionWorkspaceToRaw(conversion); workspaceToRaw != nil {
-		branch := "a detached head"
 		if len(archiveManifest.Repositories) > 0 && archiveManifest.Repositories[0].Metadata.Branch != nil {
-			branch = *archiveManifest.Repositories[0].Metadata.Branch
+			resumeNotices = append(resumeNotices, l10n.Msg(
+				"This session moved out of its %s target and into %s. Its branch %s is now %s.",
+				previous.TargetTemplateID,
+				workspaceToRaw.worktree.WorktreeRoot,
+				*archiveManifest.Repositories[0].Metadata.Branch,
+				workspaceToRaw.worktree.Branch,
+			))
+		} else {
+			resumeNotices = append(resumeNotices, l10n.Msg(
+				"This session moved out of its %s target and into %s. Its branch a detached head is now %s.",
+				previous.TargetTemplateID,
+				workspaceToRaw.worktree.WorktreeRoot,
+				workspaceToRaw.worktree.Branch,
+			))
 		}
-		resumeNotices = append(resumeNotices, fmt.Sprintf(
-			"This session moved out of its %s target and into %s. Its branch %s is now %s.",
-			previous.TargetTemplateID,
-			workspaceToRaw.worktree.WorktreeRoot,
-			branch,
-			workspaceToRaw.worktree.Branch,
-		))
 	}
 	sourceEnvironment, err := store.SessionEnvironment(sessionID)
 	if err != nil {
@@ -1138,7 +1144,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				}
 				switch outcome := outcome.(type) {
 				case managedCloneRestoreOutcomeRestoredLocally:
-					resumeNotices = append(resumeNotices, outcome.value...)
+					resumeNotices = append(resumeNotices, verbatimNotices(outcome.value)...)
 				case managedCloneRestoreOutcomeSeededForRemoteRestore:
 					remoteOriginDeltaCloneRestore = true
 				}
@@ -1149,7 +1155,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				}
 				switch outcome := outcome.(type) {
 				case managedCloneRestoreOutcomeRestoredLocally:
-					resumeNotices = append(resumeNotices, outcome.value...)
+					resumeNotices = append(resumeNotices, verbatimNotices(outcome.value)...)
 				case managedCloneRestoreOutcomeSeededForRemoteRestore:
 					remoteOriginDeltaCloneRestore = true
 				}
@@ -1177,7 +1183,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				if err != nil {
 					return none, err
 				}
-				resumeNotices = append(resumeNotices, notices...)
+				resumeNotices = append(resumeNotices, verbatimNotices(notices)...)
 			}
 		} else if worktree := previousManagedWorktree; worktree != nil {
 			if !transferringWorkspace && plan == client.ResumePlanRawToWorkspace && len(archiveManifest.Repositories) > 0 {
@@ -1215,7 +1221,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					if err != nil {
 						return none, err
 					}
-					resumeNotices = append(resumeNotices, notices...)
+					resumeNotices = append(resumeNotices, verbatimNotices(notices)...)
 				}
 			}
 		}
@@ -1283,7 +1289,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				}
 				switch outcome := outcome.(type) {
 				case managedCloneRestoreOutcomeRestoredLocally:
-					resumeNotices = append(resumeNotices, outcome.value...)
+					resumeNotices = append(resumeNotices, verbatimNotices(outcome.value)...)
 				case managedCloneRestoreOutcomeSeededForRemoteRestore:
 					remoteOriginDeltaCloneRestore = true
 				}
@@ -1301,7 +1307,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					if _, err := restoreManagedWorktree(executor, &workspaceToRaw.worktree); err != nil {
 						return none, err
 					}
-					resumeNotices = append(resumeNotices, fmt.Sprintf(
+					resumeNotices = append(resumeNotices, l10n.Msg(
 						"Before restoring this session's retained branch, Mjolnir preserved its tip at %s.",
 						recoveryRef,
 					))
@@ -1317,13 +1323,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					if err != nil {
 						return none, err
 					}
-					resumeNotices = append(resumeNotices, notices...)
+					resumeNotices = append(resumeNotices, verbatimNotices(notices)...)
 				} else {
 					notices, err := checkpoint.RestoreSingleRepositoryOntoBranch(archivePath, workspaceToRaw.worktree.WorktreeRoot, workspaceToRaw.worktree.Branch, checkpoint.SystemGit{})
 					if err != nil {
 						return none, err
 					}
-					resumeNotices = append(resumeNotices, notices...)
+					resumeNotices = append(resumeNotices, verbatimNotices(notices)...)
 				}
 			}
 		}
@@ -1364,7 +1370,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					rawToWorkspace.retire,
 				))
 				if rawToWorkspace.retire == nil && len(captured.untrackedPaths) > 0 {
-					resumeNotices = append(resumeNotices, fmt.Sprintf(
+					resumeNotices = append(resumeNotices, l10n.Msg(
 						"Untracked files were not copied and remain in %s: %s",
 						rawToWorkspace.checkout,
 						strings.Join(captured.untrackedPaths, ", "),
@@ -1831,8 +1837,8 @@ func validateResumeSourceState(previous *core.SessionRecord, move *core.MoveOper
 	return fmt.Errorf("session %s is not stopped, lost, or retryable", previous.ID)
 }
 
-func worktreeCleanupNotice(worktreeRoot string, errorArg error) string {
-	return fmt.Sprintf(
+func worktreeCleanupNotice(worktreeRoot string, errorArg error) l10n.Message {
+	return l10n.Msg(
 		"Mjolnir could not remove the worktree at %s: %s. Remove it with `git worktree remove --force %s`.",
 		worktreeRoot,
 		alternateErrorText(errorArg),

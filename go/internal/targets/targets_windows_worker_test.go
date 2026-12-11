@@ -309,3 +309,10 @@ func TestWindowsControlPlanUsesFallbackWithoutInstalling(t *testing.T) {
 		t.Fatalf("fallback=%d stages=%d err=%v", f.fallbacks, f.stages, err)
 	}
 }
+
+func TestUnavailableWorkerExitRecordDoesNotReadLocalFiles(t *testing.T) {
+	reader := WorkerExitRecordRead{}
+	if _, err := reader.Read(core.ProcessExecutor{}); err == nil {
+		t.Fatal("empty reader must report unavailable")
+	}
+}

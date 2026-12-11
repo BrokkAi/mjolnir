@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -504,8 +505,8 @@ func owned(record *inspection, sessionID string) error {
 	return nil
 }
 
-func storageUnavailable(message string) core.Refusal {
-	return core.RefusalPrecondition(message).WithCode("container-storage-not-preserved")
+func storageUnavailable(format l10n.Text, args ...any) core.Refusal {
+	return core.RefusalPreconditionf(format, args...).WithCode("container-storage-not-preserved")
 }
 
 // InspectRetainedContainer inspects the session's container and plans its
@@ -699,7 +700,7 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 		if !((mount.Kind == "volume" || mount.Kind == "bind") &&
 			!unsupportedOption &&
 			(mount.Propagation == "" || mount.Propagation == "private" || mount.Propagation == "rprivate")) {
-			return RetainedContainer{}, storageUnavailable(fmt.Sprintf("cannot preserve transient or unsupported mount at %s (%s)", mount.Destination, mount.Kind))
+			return RetainedContainer{}, storageUnavailable("cannot preserve transient or unsupported mount at %s (%s)", mount.Destination, mount.Kind)
 		}
 		source := mount.Source
 		if mount.Kind == "volume" {
@@ -724,7 +725,7 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 		})
 	}
 	if !retainedPath(workspace) {
-		return RetainedContainer{}, storageUnavailable(fmt.Sprintf("cannot preserve workspace: %s lives in the container writable layer; use independent workspace storage before upgrading", workspace))
+		return RetainedContainer{}, storageUnavailable("cannot preserve workspace: %s lives in the container writable layer; use independent workspace storage before upgrading", workspace)
 	}
 	const controlRoot = "/var/lib/hel"
 	var control *controlState
@@ -831,7 +832,7 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 }
 
 func mountConflict(destination string, retained string) core.Refusal {
-	return core.RefusalPrecondition(fmt.Sprintf("attachment %s overlaps %s", destination, retained)).
+	return core.RefusalPreconditionf("attachment %s overlaps %s", destination, retained).
 		WithCode("container-mount-conflict")
 }
 
@@ -1401,9 +1402,9 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 			if mount.Kind == "bind" &&
 				(strings.Contains(detail, fmt.Sprintf("statfs %s: no such file or directory", mount.Source)) ||
 					strings.Contains(detail, fmt.Sprintf("bind source path does not exist: %s", mount.Source))) {
-				return core.RefusalPrecondition(fmt.Sprintf(
+				return core.RefusalPreconditionf(
 					"The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.",
-					mount.Destination)).Wrap(failure)
+					mount.Destination).Wrap(failure)
 			}
 		}
 		return failure

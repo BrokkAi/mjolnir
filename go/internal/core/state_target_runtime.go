@@ -98,13 +98,23 @@ func (s *TargetRuntimeSettings) IsYolo() bool {
 	return s.ExecutionPolicy == ExecutionPolicyUnconstrained
 }
 
-// HostOS is the operating system of the SSH host these settings reach;
-// `SshHostOsPosix` for every other connection.
+// HostOS is the operating system of the host these settings' session runs on
+// (sessionHostOS): this machine's for a local bare session, the configured
+// one for an SSH connection.
 func (s *TargetRuntimeSettings) HostOS() SshHostOs {
-	if connection, ok := s.Connection.(TargetConnectionSsh); ok {
-		return connection.SSH.Os
+	if s.isLocalBare() {
+		return sessionHostOS(sessionHostThisMachine, SshHostOsPosix)
 	}
-	return SshHostOsPosix
+	if connection, ok := s.Connection.(TargetConnectionSsh); ok {
+		return sessionHostOS(sessionHostSSHMachine, connection.SSH.Os)
+	}
+	return sessionHostOS(sessionHostPOSIX, SshHostOsPosix)
+}
+
+// isLocalBare is whether these settings record a local bare session, whose
+// worker and project are on this machine.
+func (s *TargetRuntimeSettings) isLocalBare() bool {
+	return s.Kind == TargetTemplateLocalBare{}.KindName()
 }
 
 // ContainerSettings: desired settings and the applied creation snapshot

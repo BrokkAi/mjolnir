@@ -3446,7 +3446,7 @@ func prepareHarnessPrivate(
 	// Podman supplies its provisioned config path separately because root
 	// worker processes can have HOME=/root.
 	var workerHome *string
-	if home, ok := os.LookupEnv("HOME"); ok {
+	if home, ok := homeFromProcess(); ok {
 		workerHome = &home
 	}
 	baseEnvironment, err := boundedPreparationStep(ctx, &loginBudget, func(ctx context.Context) (map[string]string, error) {
@@ -3533,7 +3533,7 @@ func prepareHarnessPrivate(
 			}
 		}
 		if slopcopErr != nil {
-			slog.Warn("slopcop wrapper not installed: " + slopcopErr.Error())
+			slog.Warn("slopcop wrapper not installed", "error", slopcopErr)
 		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome); err != nil {
 			return nil, err
 		}
@@ -5156,7 +5156,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 				return ctx.Err()
 			}
 			if err != nil {
-				slog.Error("relay request handling failed: "+err.Error(), "session_id", sessionID, "operation", operation)
+				slog.Error("relay request handling failed", "error", err, "session_id", sessionID, "operation", operation)
 				return err
 			}
 			if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {

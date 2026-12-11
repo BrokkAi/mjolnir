@@ -75,8 +75,10 @@ type WorkerRecoveryOutcome struct {
 // replace it. A full-disk exit updates the storage owner; an ACP startup
 // failure ends recovery.
 func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (*core.WorkerHarnessStartupFailure, error) {
-	command := plan.ExitRecord
-	if command == nil && plan.WindowsProbeLocator == nil {
+
+	exitRecord := plan.ExitRecord
+	if exitRecord == nil && plan.WindowsProbeLocator == nil {
+
 		return nil, nil
 	}
 	id := ""
@@ -89,23 +91,24 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	}
 	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
 	host := paths.Host
-	var output core.CommandOutput
+
+	var data []byte
 	var err error
 	if plan.WindowsProbeLocator != nil {
+		var output core.CommandOutput
 		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit")
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
 		}
+		data = output.Stdout
 	} else {
-		output, err = executor.Execute(command)
-		if err == nil {
-			output, err = core.CheckedCommandOutput(command, output)
-		}
+		data, err = exitRecord.Read(executor)
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("read the dead worker's exit record on %s: %w", host, err)
 	}
-	record, err := workerstaging.ReadWorkerExitRecord(output.Stdout)
+	record, err := workerstaging.ReadWorkerExitRecord(data)
 	if err != nil {
 		slog.Warn("dead worker left an unreadable exit record; continuing without its exit diagnostic",
 			"host", host, "root", paths.WorkerRoot, "error", err.Error())

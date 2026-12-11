@@ -306,7 +306,7 @@ func TestWindowsHostPublicationDoesNotRequireSession(t *testing.T) {
 	if err := installWindowsWorkerBinary(host.executor(), locator.SSH, &locator, "", source, ""); err != nil {
 		t.Fatal(err)
 	}
-	if len(host.seen) != 5 || !strings.Contains(host.seen[0].script, `"ensure"`) || strings.Contains(host.seen[2].script, `"--root"`) {
+	if len(host.seen) != 4 || !strings.Contains(host.seen[0].script, `"ensure"`) || strings.Contains(host.seen[2].script, `"--root"`) {
 		t.Fatalf("host publication: %+v", host.seen)
 	}
 	hit := newWindowsTestHost(nil, 0)

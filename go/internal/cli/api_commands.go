@@ -1811,7 +1811,7 @@ func refuseUnknownTarget(named string, targets []server.LaunchTarget) error {
 		ids = append(ids, target.ID)
 	}
 	why := ""
-	if named == "localhost" && !core.HostRunsWorkers {
+	if named == "localhost" && !core.LocalSessionsAvailable {
 		why = l10n.T(" A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.")
 	}
 	if len(ids) == 0 {
@@ -4289,6 +4289,9 @@ func billingName(billing wiretypes.QuotaBilling) string {
 		return l10n.Tc("billing class", "usage")
 	case wiretypes.QuotaBillingSubscription:
 		return l10n.Tc("billing class", "subscription")
+	case wiretypes.QuotaBillingUnknown:
+		// Named with the others; the word is the same as for a value this
+		// build does not know.
 	}
 	return l10n.Tc("billing class", "unknown")
 }

@@ -174,7 +174,7 @@ func TestATargetWhoseLocatorCannotBeDiscoveredIsRemovedAgain(t *testing.T) {
 // nothing that a failure could leak.
 func TestABareProjectFailureRemovesNothing(t *testing.T) {
 	target := &core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}
-	plan, err := targets.ProvisionBareProjectPlan(target, provisionedSession, "/srv/project")
+	plan, err := targets.ProvisionBareProjectPlan(target, provisionedSession, core.LocalPathFixture("/srv/project"))
 	requireNoError(t, err)
 	executor := provRecordingExecutorSucceeding()
 

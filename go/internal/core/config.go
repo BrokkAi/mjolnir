@@ -1558,8 +1558,7 @@ func (i ImagesConfig) validate(bundles map[string]ProjectBundle) error {
 			imagesReportedUnknownBundles.ids[bundleID] = struct{}{}
 			imagesReportedUnknownBundles.Unlock()
 			if !reported {
-				slog.Warn(fmt.Sprintf("image assignments for unknown bundle %s are ignored; the entry is retained in config.toml",
-					debugString(bundleID)), "bundle", bundleID)
+				slog.Warn("image assignments for unknown bundle are ignored; the entry is retained in config.toml", "bundle_id", bundleID)
 			}
 			continue
 		}
@@ -2028,8 +2027,7 @@ func interpretTarget(id string, value any, version uint32) (interpretedTarget, e
 		fused := kind == "apple-container" && !hasMachine && version <= 11
 		if !fused {
 			for _, key := range newlyUnknownTargetKeys(id, kind, table) {
-				slog.Warn(fmt.Sprintf("target %s (%s) has a key Mjolnir does not use, %s; it is ignored",
-					debugString(id), kind, debugString(key)), "target", id, "key", key)
+				slog.Warn("target has an unused key; it is ignored", "target_id", id, "kind", kind, "key", key)
 			}
 			target, err := UnmarshalStoredTargetJSON(data)
 			if err != nil {
@@ -2554,8 +2552,8 @@ func (c Config) EnsureTargetEnabled(id string) (TargetTemplate, error) {
 		return nil, errors.New(notice)
 	}
 	if _, disabled := c.DisabledTargets[id]; disabled {
-		return nil, RefusalPrecondition(fmt.Sprintf(
-			"runtime %s is turned off; turn it on in Settings › Runtimes or choose another", debugString(id)))
+		return nil, RefusalPreconditionf(
+			"runtime %s is turned off; turn it on in Settings › Runtimes or choose another", debugString(id))
 	}
 	return target, nil
 }
@@ -2708,7 +2706,7 @@ func (c Config) WithLocalTargets() Config {
 		template TargetTemplate
 	}
 	var defaults []candidate
-	if HostRunsWorkers {
+	if LocalSessionsAvailable {
 		defaults = append(defaults, candidate{"localhost", TargetTemplateLocalBare{}})
 	}
 	if runtime.GOOS != "darwin" {

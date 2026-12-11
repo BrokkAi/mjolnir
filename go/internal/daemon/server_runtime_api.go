@@ -2892,7 +2892,7 @@ func (a *ApiBackend) resolveOwnedChild(ctx context.Context, parentID string, req
 			return "", err
 		}
 		if relation != nil && relation.Kind.IsHiddenFromAgents() {
-			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+			return "", core.RefusalUnusablef("target session %s does not exist or was destroyed", requestedID)
 		}
 		if owned, found := loaded.State.Subagents.Get(childID); !found || owned.ParentSessionID != parentID || owned.Kind != core.SubagentKindWorker {
 			return "", fmt.Errorf("session %s does not belong to parent %s", requestedID, parentID)
@@ -4577,8 +4577,10 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 				switch {
 				case joinErr != nil:
 					slog.Warn("file transfer task failed", "error", joinErr)
+				case errors.Is(joined.Err, context.Canceled):
+					slog.Debug("cancelled file transfer", "error", joined.Err)
 				case joined.Err != nil:
-					slog.Warn("cancelled file transfer", "error", errorChainText(joined.Err))
+					slog.Warn("cancelled file transfer failed", "error", joined.Err)
 				}
 				lease.Drop()
 				return 0, server.ExportErrorFailed{Err: err}
@@ -4761,7 +4763,7 @@ func (a *ApiBackend) preflightSlot(ctx context.Context) (*async.SemaphorePermit,
 }
 
 func viewerUnavailable() *server.ApiFailure {
-	return server.ApiFailureUnavailable("controller unavailable")
+	return server.ApiFailureUnavailablef("controller unavailable")
 }
 
 func viewerActivity(label string) (*core.UpgradeWork, error) {
@@ -6273,7 +6275,7 @@ func (a *ApiBackend) WriteFile(ctx context.Context, sessionID string, path strin
 	task := core.Spawn(func() written {
 		bytes, err := writeWorkspaceFile(detached, a.exports, sessionID, path, body, expectedLen, overwrite, cancelled)
 		if err != nil {
-			slog.Warn("API file injection failed", "error", fmt.Sprintf("%#v", err))
+			slog.Warn("API file injection failed", "error", err)
 		}
 		return written{bytes, err}
 	})

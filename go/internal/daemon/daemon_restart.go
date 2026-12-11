@@ -201,7 +201,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			result.Close()
 			if err != nil {
 				slog.Warn("interrupted Restart needs attention", "session_id", sessionID, "error", errorChainText(err))
-				state.pushNotice(sessionID, fmt.Sprintf("Restart could not recover automatically: %s", errorChainText(err)))
+				state.pushNoticef(sessionID, "Restart could not recover automatically: %s", errorChainText(err))
 			} else if _, done := outcome.(daemonLifecycleResultDone); !done {
 				panic("restart recovery returned another lifecycle result")
 			}
@@ -423,7 +423,7 @@ func (r *RuntimeState) releaseRestartIntentWith(ctx context.Context, sessionID s
 		if plan := intent.ContainerUpgrade; plan != nil {
 			if err := plan.ReleaseImagePin(core.CancellableProcessExecutorWithTimeout(15 * time.Second)); err != nil {
 				slog.Warn("could not remove the container upgrade's temporary image reference", "session_id", sessionID, "error", errorChainText(err))
-				r.pushNotice(sessionID, fmt.Sprintf("Container upgrade cleanup could not remove its temporary image reference: %s", errorChainText(err)))
+				r.pushNoticef(sessionID, "Container upgrade cleanup could not remove its temporary image reference: %s", errorChainText(err))
 			}
 		}
 		break

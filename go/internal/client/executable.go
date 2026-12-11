@@ -15,9 +15,7 @@
 
 package client
 
-import (
-	"fmt"
-)
+import "github.com/BrokkAi/mjolnir/go/internal/l10n"
 
 // ProcessExecutablePath is the file a process is running, for a message a
 // person reads.
@@ -46,7 +44,7 @@ type BuildDescription struct {
 // message says that rather than omitting the file.
 func DescribeExecutable(path *string) string {
 	if path == nil {
-		return "an unknown file"
+		return l10n.T("an unknown file")
 	}
 	return *path
 }
@@ -63,7 +61,7 @@ func DescribeExecutable(path *string) string {
 // The sentence carries no final period: every caller follows it with its own
 // explanation or advice.
 func DescribeDaemonAndClientBuilds(daemonPid uint32, daemon, client BuildDescription) string {
-	return fmt.Sprintf("Daemon %d runs %s (version %s), while this client runs %s (version %s)",
+	return l10n.F("Daemon %d runs %s (version %s), while this client runs %s (version %s)",
 		daemonPid, DescribeExecutable(daemon.Executable), daemon.Version,
 		DescribeExecutable(client.Executable), client.Version)
 }

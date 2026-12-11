@@ -14,16 +14,47 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M1 CI follow-up: Windows skips the two not-yet-available native artifact metadata checks and three Linux-image shell fixtures; the same five tests still run on Linux.
+
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/66414dddf1921dc29a7ef9093860ef1b/recon.md`, not checked in) and the parent's artifact checks; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1285b37b007a2bf3321e0f89ee21c094/findings.md` of that session's clone).
-- [ ] Milestone 1: managed Node.js on Windows (zip archive, cache root from the passed environment, npm through `node.exe`), with Windows test fixtures and native runs.
-- [ ] Milestone 2: Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
+- [x] (2026-12-11) Milestone 1: Windows Node zip installation, cache roots from the passed environment and npm through `node.exe`; Windows Node fixtures and zip rejection test passed on minastirith.
+- [x] (2026-12-11) Round 7: shared Windows file opens preserve delete sharing and support extended-length paths; interrupted repair and opener tests pass natively with unprefixed paths over 260 characters.
+- [x] (2026-12-11) Round 8: npm invokes the already-resolved managed Node path directly, independent of PATH and PATHEXT.
+- [x] (2026-12-11) Round 9: Windows lease names mark published installs; missing-lease partial trees are removed and republished under the install lock.
+- [x] (2026-12-11) Round 11: concurrency fixtures release paused extraction and installer locks and wait for their goroutines on every test exit, before temporary directories are removed.
+- [x] (2026-12-11) Round 12: cached Node health checks run under the install lock; baked availability means a directory exists, and managed Node on POSIX PATH bypasses the ambient probe.
+- [x] (2026-12-11) Round 13: Windows repair and collection release the exclusive lease before unlinking under the install lock; native legacy-disposition and POSIX executable-decoy regressions pass.
+- [x] (2026-12-11) Round 14: a missing pinned cache entry uses a healthy baked runtime without creating a lock; a lockless read-only cache also falls back to baked content.
+- [x] (2026-12-11) Round 15: one toolchain decision carries exact absolute executable paths and any cache lease through selection, installation, launch, login, quota and discovery. Relative PATH, inaccessible baked content, source ordering and image-only behavior pass on Linux; Windows repair, deletion and concurrent lease tests pass natively on minastirith.
+- [x] (2026-12-11) Round 16: Node shims resolve once to the real interpreter for installation and bridge launch, native JavaScript entrypoints acquire an interpreter during preparation, and cached hits collect obsolete installs once their lease is released. Focused Linux and native Windows regressions pass.
+- [x] (2026-12-11) Round 17: npm and npx probes use the same real-interpreter-first installation PATH as npm itself, including shell launchers that invoke `node` by name. Project tools are restored for the final harness launch.
+- [x] (2026-12-11) Round 18: login and container fixtures answer the combined Node probe, image toolchain selection rejects symlinks into managed caches, and cache hits sweep abandoned staging under the install lock.
+- [x] (2026-12-11) Round 19: image Node demand follows the resolved program, with bundled harness version bounds and no npm requirement; custom native and JavaScript launches retain their distinct requirements.
+- [x] (2026-12-11) Round 20: provider inspection and freezing follow the selected bridge, and cache housekeeping errors warn without rejecting a healthy leased runtime.
+- [ ] Milestone 2 (including Windows session-creation preparation; Windows storage tracking is #1967): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
 - [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
-- [ ] Milestone 4: managed preparation for worker upgrade on Windows (un-stub `PrepareManagedHarness`, remove the two upgrade skips, Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
+- [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
 - [ ] Milestone 5: Claude stripped-credentials check ported to Windows and run.
 
 
 ## Surprises & Discoveries
+
+- Round 18 selection audit: a healthy cache hit retains the old install path's abandoned-staging sweep and obsolete-directory collection while holding its install lock. Fake Node scripts used by login and container preparation now answer the combined probe; the remaining version-only fakes are used by shell preflight, a deliberately blocked cancellation probe, cache health, or a freeze test with an already-selected runtime. Image selection excludes symlinked managed binaries before executing them.
+
+- The baked-Node preflight used to execute the writable cache without its lock, even when no baked runtime existed. Cached health is now decided in the locked installer; only immutable baked metadata is checked before it. The other executable probes are for ambient/image programs, a managed Node held through its runtime lease, or a private staged install while its install lock is held. POSIX ambient Node probing also skips a selected path inside the managed cache (including symlinks to it).
+- Interrupted collection can leave valid entrypoints in a partial tree. On Windows only staged publication creates a lease, and resolution, repair, collection and supervisors open an existing lease without recreating it. Under the install lock, a missing lease permits removal and retry. Baked installs and POSIX leases retain their existing rules. Native Node coverage removes a non-entrypoint file and the lease, then checks that resolution restores the file from the archive and publishes a fresh lease.
+- A Windows PATHEXT without `.EXE` made the installer's redundant PATH lookup discard the managed Node path. npm installation and its script-status check now use the selected runtime's explicit path; ambient PATH lookups remain only for ambient programs.
+- The installer's direct CreateFile calls bypassed Go's long-path handling. The shared opener converts to an extended-length path while preserving the original spelling in its file name and errors; the existing-only lease open still reports fs.ErrNotExist after removal.
+- Windows lease and file-semantics audit: all installer lock/lease opens use one helper with READ|WRITE|DELETE sharing. Installation, Node resolution and supervisor lease acquisition take their shared leases under the install lock. Repair and collection acquire an exclusive lease, release it, then remove the marker and tree while retaining the install lock. A partial tree has no marker and cannot be leased; a later resolution removes it and republishes. Windows supervisors must acquire both harness and Node leases in Milestone 2; the present Windows supervisor does not yet do so.
+- Rename/removal audit: Node and harness publication rename a private staged directory to an absent install name under the install lock, and their lease file is closed before rename. POSIX repairs retain atomic set-aside; Windows deletes in place. GC removes a lease name under its exclusive lock before deleting the tree. Speech has its own install lock and removes an invalid destination before staged publication; staging and npm-cache cleanup happens after their work exits. Mise is Linux-only. Windows Node zip rejects links; the tar symlink path, harness link rewriting, Grok agent symlink, execute-bit validation and worker cache symlinks must remain off the managed Windows path in Milestones 2/3. Native minastirith tests cover interrupted repair, competing resolution and supervisor leasing, obsolete GC and live leases; Windows CI must run the same tests after push.
+
+- Review round 4 found speech shares the harness cache helper but must retain its shipped XDG/HOME location on Windows. Speech now uses the legacy base; harness and Node alone use LocalAppData. Other callers are harness preparation, quota prewarming (controller layering is #1966), Linux-only mise, and tests.
+- Windows environment-read audit: harness installation now uses `core.LookupEnvironment` for HOME, PATH, GROK_HOME, mirror overrides, proxy/no-proxy and test artifact/baked-root overrides; program lookup does so for PATH and HOME. Worker harness launch uses it for temporary-directory selection, PATH, CODEX_PATH and cache settings. The two remaining literal PATH reads in `login_environment.go` are Unix-only shell discovery and its Unix shell-output parser. Direct map writes remain assignments; exact-key reads while iterating a map serialize or compare the specific key rather than select a variable. Manifest and script-status maps are JSON, not process environments. Managed Node PATH output keeps the selected spelling. A semicolon in the Node directory is quoted; inherited PATH is otherwise unchanged.
+
+- Review round 2 found nondeterministic duplicate Windows environment keys. After the third review check-in, worker cache and PATH use deterministic lookup; existing controller quota layering remains in #1966.
+- Review round 1: the Windows checksum fixture explicitly checks its zip and node.exe layout. Controller environment layering is deferred to #1966 after the third review check-in.
+- The existing cache-root API accepted only XDG/HOME strings, so it could not honor the supplied Windows environment; all callers now pass their environment map, including the account quota lookup.
 
 - Observation: every harness Mjolnir manages publishes a Windows x64 build at its pinned version, so no harness needs the host-installed launch.
   Evidence (parent, 2026-12-10, plain HTTPS requests): `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-1.0.89-windows-x86_64.exe.zst` returned 200 (`windows-x86_64` without `.exe` returned 404); `https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-x86-windows.exe` returned 206 (`x86-windows` without `.exe` returned 404); the Kimi Code 2.6.3, OpenCode 2.2.7 and Antigravity 1.5.16 GitHub releases list win32 x64 archives; `https://nodejs.org/dist/v24.22.1/SHASUMS256.txt` lists `d2046d28c2c3dcd211ac5145c0bf30e2047ef9dfb306693c8c6e2eccd8b95fa5  node-v24.22.1-win-x64.zip`.
@@ -35,6 +66,27 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: determine image Node demand from the resolved program. Bundled JavaScript harnesses require their declared Node version but no npm or npx; custom JavaScript needs an interpreter without an inferred harness floor; custom native programs need no Node. Select before bridge validation and carry the same selection through discovery and launch. Repository owner via review check-in, 2026-12-10.
+
+- Decision: retain the existing project-tool PATH restoration before harness launch; #1985 tracks the unchanged `env -S` shebang limitation. Round 17 review override, parent, 2026-12-11.
+
+- Decision: retain one Node selection while resolving version-manager shims to `process.execPath`, choosing npm and npx beside that interpreter, and acquiring any interpreter needed by a resolved JavaScript entrypoint during preparation. The prepared launch owns late leases; cache hits collect obsolete siblings under the installer lock. Repository owner via review check-in, 2026-12-10.
+
+- Decision: one Node toolchain selection owns the source, absolute Node/npm/npx paths and managed lease. Selection prefers a usable locked cache, then healthy baked content, then compatible supplied-PATH tools, then installation; inaccessible optional sources do not prevent fallback. Image policy selects only its own PATH toolchain, without cache or installation. The worker launch and profile-discovery paths reuse the same selection, including `worker_runtime_discovery.go` as a supporting change. Standalone `Locate` callers retain and release the same selected lease in `accounts/harness_login_acp_login.go`, `accounts/quota_harness.go`, `accounts/antigravity_usage.go`, and `mjimport/claude_compaction.go`. Parent, 2026-12-11, after round 14.
+- Decision: after round 12, Windows repair and collection acquire the exclusive lease, release and close it, remove its marker, then remove the tree while retaining the install lock; this replaces the earlier hold-through-publication decision. Ambient Node and companion probes resolve executable paths from the supplied PATH once and execute those paths. User, 2026-12-11.
+- Decision: exercise Win32 delete-pending behavior on native NTFS by a test-only legacy FileDispositionInfo deletion seam; compare the old open-handle ordering and the new close-first repair and collection, alongside a filesystem unlink discriminator. User and parent, 2026-12-11.
+- Decision: after the round 9 review check-in, fix the native concurrency test to report a repair that exits before extraction instead of waiting indefinitely; the production design remains unchanged. User, 2026-12-11.
+- Decision: Mjolnir runs no PowerShell on Windows targets; target-side operations run programs directly, including worker subcommands, tar.exe and git.exe. The user's interactive shell is outside this rule. User, 2026-12-10.
+- Decision: generalize core's ordinary Windows file opener to apply `ExtendedLengthPath` and share deletion for every open; managed install locks and existing supervisor leases use it. Keep specialized reparse-point and pipe opens unchanged. User, 2026-12-10, after round 6 review.
+
+- Decision: Windows repairs an unusable managed installation in place; POSIX retains its atomic set-aside. Windows refused to rename a directory with an open child even when the handle had FILE_SHARE_DELETE, both with and without a lock (native evidence: `windows-rename-review6.txt` in this worker's report directory). Lease names stay inside installations for compatibility with older POSIX workers. The later round-12 decision changes when the exclusive lease is released. Parent, 2026-12-10.
+
+- Decision: after the third review check-in, narrow Milestone 1 to worker-side environment handling. Keep the existing controller quota environment layering; issue #1966 tracks its Windows case-insensitive friction. Preserve the selected Windows PATH spelling and its contents verbatim while prepending Node. User, 2026-12-10.
+- Decision: Windows SSH hosts have no daemon storage tracking. For Milestone 2, skip the unmeasured Windows free-space probe; managed installation errors must propagate as provisioning failures before worker startup. Windows host storage is tracked in #1967. User, 2026-12-10.
+
+- Decision: extend ownership to all cache-root callers and their tests, including `accounts/quota_harness.go`; both cache-root functions take the passed environment map. The parent approved the caller signature changes on 2026-12-10; controller environment layering remains unchanged per the subsequent user decision.
+- Decision: move the session-creation managed-preparation implementation, its Windows skip removal, from Milestone 4 to Milestone 2. The subsequent user decision defers the Windows free-space probe to #1967. Milestone 4 retains only the upgrade-path skip, after the upgrade track's Milestone 2; Windows storage tracking is deferred to #1967. Use the tools track's path helpers and the existing Windows worker command wrapper. The parent approved this advisor recommendation on 2026-12-10.
 
 - Decision: on a Windows SSH target the managed installation is the only way a harness starts. Delete the host-`PATH` launch (`core.WindowsAmbientLaunch`, the Windows branch of `worker.prepareWindowsLaunch`) and add no "use the host's bridge if compatible" check.
   Rationale: the repository owner decided that supporting both host-installed and Mjolnir-owned bridges is not acceptable ("one mechanism per job" in `AGENTS.md`). The bridges are the programs the worker speaks the Agent Client Protocol with, and their behavior is verified only at the pinned versions.
@@ -173,6 +225,8 @@ The installer is designed to be rerun: a failed or cancelled install leaves no p
 
 
 ## Artifacts and Notes
+
+- Milestone 1: `TestMissingNodeIsDownloadedVerifiedAndPrependedOnce`, `TestManagedNodeChecksumFailureNeverPublishesAnInstall`, `TestConcurrentFirstUsePublishesOneManagedNodeInstall`, `TestNodeZipRejectsUnsafeEntries`, and `TestManagedCacheRootWindowsEnvironment` passed natively on minastirith. The unsafe zip cases all failed before rejection checks were added.
 
 Record here the provider-variable values chosen in Milestone 2, the longest installed path, the Windows artifact SHA-256 values used in Milestone 3, the network-isolation method of Milestone 5, and short transcripts of the live acceptance runs.
 

@@ -307,7 +307,7 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 func (r *RuntimeState) reportMissingTargetRetry(sessionID string, errorArg error, reported *bool) {
 	slog.Warn("could not persist missing worker target; retrying", "session_id", sessionID, "error", errorArg)
 	if !*reported {
-		r.pushNotice(sessionID, fmt.Sprintf("Could not record missing session target: %s; retrying", strings.Join(core.ErrorChain(errorArg), ": ")))
+		r.pushNoticef(sessionID, "Could not record missing session target: %s; retrying", strings.Join(core.ErrorChain(errorArg), ": "))
 		*reported = true
 	}
 }
@@ -343,7 +343,7 @@ func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string,
 	}
 	cause := failure.CauseText()
 	observedUpdatedAt := failure.ObservedUpdatedAt
-	slog.Warn(cause, "session_id", sessionID)
+	slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
 	applied, err := blocking(ctx, func() (*string, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {

@@ -106,11 +106,11 @@ func relayProxyPlan(locator *core.TargetsTargetLocator, sessionID string, class 
 	if err != nil {
 		return core.CommandPlan{}, err
 	}
-	if locator.Kind == core.TargetsTargetLocatorSshBare && locator.SSH.Os.IsWindows() {
+	if windows, ok := WindowsTargetOf(locator); ok {
 		return core.CommandPlan{
 			Description: "reconnect Mjolnir session " + sessionID,
 			Commands: []core.CommandSpec{
-				WindowsWorkerProxyCommand(class, locator.SSH, root).
+				windows.ProxyCommand(class, root).
 					WithPurpose("connect to Mjolnir worker").
 					WithStage(core.ProvisionStage{Kind: core.ProvisionStageStarting}),
 			},

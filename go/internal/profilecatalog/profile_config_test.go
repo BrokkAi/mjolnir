@@ -1165,7 +1165,7 @@ func TestDirectDiscoveryReportsReturnedAndCachedProbeFailuresOnce(t *testing.T) 
 	if !strings.Contains(events, "profile staging failed") {
 		t.Fatalf("the log lacks the staging failure:\n%s", events)
 	}
-	if got := strings.Count(events, " message=profile discovery failed profile=\"direct\""); got != 3 {
+	if got := strings.Count(events, " message=profile discovery failed profile_id=\"direct\""); got != 3 {
 		t.Fatalf("%d failure reports, want 3:\n%s", got, events)
 	}
 	if got := strings.Count(events, "private bridge diagnostics"); got != 2 {

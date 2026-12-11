@@ -344,7 +344,7 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 	selected := selectedMirrorFromSessionMirrorRecord(generation)
 	notice, ok := mirrorRestoreNotice(&selected)
 	wantNotice := "Restored from the live checkpoint taken at " + generation.PublishedAt + "; work after that time isn't included."
-	if !ok || notice != wantNotice {
+	if !ok || notice.English() != wantNotice {
 		t.Fatalf("notice = %q, %v", notice, ok)
 	}
 	sealed := *generation
@@ -441,7 +441,7 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 		t.Fatalf("missing = %v", missing)
 	}
 	notice, ok = mirrorMissingRepositoriesNotice(missing)
-	if !ok || notice != "The mirror did not restore these repositories: second." {
+	if !ok || notice.English() != "The mirror did not restore these repositories: second." {
 		t.Fatalf("notice = %q, %v", notice, ok)
 	}
 
@@ -669,7 +669,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 		}
 	}
 	notice, ok := mirrorMissingRepositoriesNotice(selected.MissingRepositories)
-	if !ok || notice != "The mirror did not restore these repositories: second." {
+	if !ok || notice.English() != "The mirror did not restore these repositories: second." {
 		t.Fatalf("notice = %q, %v", notice, ok)
 	}
 	sources := map[string]core.NetworkGitSource{}
@@ -806,7 +806,7 @@ func TestResumeMissingCheckoutRejectsANewMirrorAfterPreflight(t *testing.T) {
 		id := "0123456789abcdef0123456789abcdef"
 		session := store.CheckpointTestSession(id)
 		session.State = core.SessionStateError
-		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + id)}
 		missingCheckout := "/missing-checkout"
 		session.ProjectDirectory = &missingCheckout
 		config := ResumeCompatibilityConfig()

@@ -883,12 +883,12 @@ func (d *directTransferCleanup[E, S, C]) runCleanup(spec *core.CommandSpec, nonZ
 	switch {
 	case err != nil:
 		d.tracker.markDirty()
-		slog.Warn(errorMessage,
+		slog.Warn("move transport cleanup failed", "detail", errorMessage,
 			"operation_id", d.operationID,
 			"error", err)
 	case output.Status != 0:
 		d.tracker.markDirty()
-		slog.Warn(nonZeroMessage,
+		slog.Warn("move transport cleanup exited non-zero", "detail", nonZeroMessage,
 			"operation_id", d.operationID,
 			"status", output.Status,
 			"stderr", strings.TrimSpace(core.LossyUTF8(output.Stderr)))

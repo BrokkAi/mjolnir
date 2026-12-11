@@ -866,11 +866,13 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 	if err != nil {
 		return fail(err)
 	}
-	var exitRecord *core.CommandSpec
+
+	var exitRecord *targets.WorkerExitRecordRead
 	if workerstaging.WindowsHost(&backend) == nil {
-		command := workerstaging.WorkerExitRecordCommand(&backend, workerRoot)
-		exitRecord = &command
+		record := workerstaging.WorkerExitRecordReadOf(&backend, workerRoot)
+		exitRecord = &record
 	}
+
 	binaryRefresh, err := workerstaging.WorkerBinaryRefreshPlan(&backend, sessionID)
 	if err != nil {
 		return fail(err)

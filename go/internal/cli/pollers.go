@@ -86,7 +86,7 @@ func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemonfeed.Work
 	switch {
 	case failure != nil && failure.Kind == wiretypes.ViewErrorKindUnreachable:
 		dashboard.MarkTranscriptUnavailable(update.SessionID)
-		slog.Warn(fmt.Sprintf("relay unreachable: %s", failure.Message), "session_id", update.SessionID)
+		slog.Warn("relay unreachable", "error", failure.Message, "session_id", update.SessionID)
 		dashboard.ReportSessionUnreachable(update.SessionID)
 	case failure != nil && failure.Kind == wiretypes.ViewErrorKindTargetMissing:
 		dashboard.MarkTranscriptUnavailable(update.SessionID)

@@ -221,7 +221,7 @@ func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sess
 				writing = nil
 			case <-warn:
 				warned = true
-				slog.Warn("relay pipeline slot is still waiting for its response", "session_id", sessionID, "operation", slot.operation, "request_id", slot.id)
+				slog.Info("relay pipeline slot is still waiting for its response", "session_id", sessionID, "operation", slot.operation, "request_id", slot.id)
 			case <-timeout.C:
 				failure = fmt.Errorf("relay pipeline %s timed out after %s seconds: deadline has elapsed", slot.operation, relaySeconds(slot.timeout))
 				break wait
@@ -236,7 +236,7 @@ func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sess
 			return nil, failure
 		}
 		if warned {
-			slog.Warn("slow relay pipeline slot finished", "session_id", sessionID, "operation", slot.operation, "request_id", slot.id, "elapsed_seconds", time.Since(started).Seconds())
+			slog.Info("slow relay pipeline slot finished", "session_id", sessionID, "operation", slot.operation, "request_id", slot.id, "elapsed_seconds", time.Since(started).Seconds())
 		}
 		if got.err != nil {
 			return nil, got.err
@@ -504,7 +504,7 @@ func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, fra
 			warning := relayWarningAttributes(sessionID, operation, envelope.RequestID, action, hasAction, warningAfter, timeout)
 			timer = time.AfterFunc(warningAfter, func() {
 				defer close(warned)
-				slog.Warn("relay operation is still waiting for its response", warning...)
+				slog.Info("relay operation is still waiting for its response", warning...)
 			})
 		}
 		line, ok, err := ReadBoundedFrame(ctx, output, kind)
@@ -517,7 +517,7 @@ func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, fra
 				finished = append(finished, "action", action)
 			}
 			finished = append(finished, "elapsed_seconds", time.Since(started).Seconds(), "answered", err == nil)
-			slog.Warn("slow relay operation finished", finished...)
+			slog.Info("slow relay operation finished", finished...)
 		}
 		if err != nil {
 			return "", fmt.Errorf("read relay %s response: %w", operation, err)
