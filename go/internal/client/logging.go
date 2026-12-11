@@ -11,6 +11,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -668,43 +670,86 @@ func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, re
 	if err != nil {
 		return fmt.Errorf("read Mjolnir log directory %s: %w", directory, err)
 	}
+	type launchKey struct {
+		kind    ProcessKind
+		started string
+		pid     uint32
+	}
 	type logFile struct {
-		path     string
-		modified time.Time
+		path   string
+		parsed *core.LogName
+		key    *launchKey
 	}
 	logsByKind := map[ProcessKind][]logFile{}
+	latestLive := map[launchKey]logFile{}
+	alive := map[uint32]bool{}
 	for _, entry := range entries {
 		name := entry.Name()
 		path := filepath.Join(directory, name)
-		if !utf8.ValidString(name) || path == current || !strings.HasPrefix(name, "mj-") || !strings.HasSuffix(name, ".log") {
+		if !utf8.ValidString(name) || !strings.HasPrefix(name, "mj-") || !strings.HasSuffix(name, ".log") {
 			continue
 		}
 		kind, pid, ok := parseLogFilename(name)
 		if !ok {
 			kind, pid = ProcessKindCli, nil
 		}
-		if kind != ProcessKindCrashedDaemon && pid != nil && ((protectedPID != nil && *pid == *protectedPID) || ProcessIsAlive(*pid)) {
-			continue
+		parsed := core.ParseLogName(name)
+		log := logFile{path: path, parsed: parsed}
+		if kind != ProcessKindCrashedDaemon && pid != nil {
+			key := launchKey{kind, parsed.Started, *pid}
+			log.key = &key
+			live, seen := alive[*pid]
+			if !seen {
+				live = (protectedPID != nil && *pid == *protectedPID) || ProcessIsAlive(*pid)
+				alive[*pid] = live
+			}
+			if live {
+				last, found := latestLive[key]
+				if !found || parsed.Segment > last.parsed.Segment || (parsed.Segment == last.parsed.Segment && path > last.path) {
+					latestLive[key] = log
+				}
+			}
 		}
-		info, err := entry.Info()
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("inspect Mjolnir log %s: %w", path, err)
-		}
-		logsByKind[kind] = append(logsByKind[kind], logFile{path, info.ModTime()})
+		logsByKind[kind] = append(logsByKind[kind], log)
 	}
 	for _, logs := range logsByKind {
+		logs = slices.DeleteFunc(logs, func(log logFile) bool {
+			return log.path == current || (log.key != nil && latestLive[*log.key].path == log.path)
+		})
 		sort.Slice(logs, func(i, j int) bool {
-			if logs[i].modified.Equal(logs[j].modified) {
-				return logs[i].path < logs[j].path
+			a, b := logs[i], logs[j]
+			if a.parsed == nil || b.parsed == nil {
+				if (a.parsed == nil) != (b.parsed == nil) {
+					return a.parsed == nil
+				}
+				return a.path < b.path
 			}
-			return logs[i].modified.Before(logs[j].modified)
+			if order := strings.Compare(a.parsed.Started, b.parsed.Started); order != 0 {
+				return order < 0
+			}
+			if (a.parsed.Pid == nil) != (b.parsed.Pid == nil) {
+				return a.parsed.Pid == nil
+			}
+			if a.parsed.Pid != nil {
+				if order := cmp.Compare(*a.parsed.Pid, *b.parsed.Pid); order != 0 {
+					return order < 0
+				}
+			} else if a.parsed.LaunchID != nil && b.parsed.LaunchID != nil {
+				if order := strings.Compare(*a.parsed.LaunchID, *b.parsed.LaunchID); order != 0 {
+					return order < 0
+				}
+			} else if (a.parsed.LaunchID == nil) != (b.parsed.LaunchID == nil) {
+				return a.parsed.LaunchID == nil
+			}
+			if order := cmp.Compare(a.parsed.Segment, b.parsed.Segment); order != 0 {
+				return order < 0
+			}
+			return a.path < b.path
 		})
 		recentCount := 0
+		cutoff := recent.UTC().Format(core.LogTimestampFormat)
 		for _, log := range logs {
-			if !log.modified.Before(recent) {
+			if log.parsed != nil && log.parsed.Started >= cutoff {
 				recentCount++
 			}
 		}

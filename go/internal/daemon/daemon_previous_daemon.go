@@ -101,9 +101,24 @@ type logName struct {
 	name *string
 }
 
+type logLaunchKey struct {
+	started string
+	pid     uint32
+}
+
+func claimLogLaunch(claimed map[logLaunchKey]struct{}, name *string) {
+	if name == nil {
+		return
+	}
+	parsed := core.ParseDaemonLogName(*name)
+	if parsed != nil && !parsed.Crashed && parsed.Pid != nil {
+		claimed[logLaunchKey{parsed.Started, *parsed.Pid}] = struct{}{}
+	}
+}
+
 // When the daemon with `pid` last wrote its tracing log, which the daemon
 // already keeps current: the cheapest record of when it was last alive.
-func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]struct{}) []string {
+func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[logLaunchKey]struct{}) []string {
 	var anchor *core.DaemonLogName
 	if name != nil {
 		if name.name == nil || filepath.Base(*name.name) != *name.name || strings.ContainsAny(*name.name, `/\`) {
@@ -127,7 +142,7 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]
 			if _, found := client.NamedDaemonLog(dataDir, filepath.Base(path)); !found {
 				continue
 			}
-		} else if _, taken := claimed[filepath.Base(path)]; taken {
+		} else if _, taken := claimed[logLaunchKey{parsed.Started, *parsed.Pid}]; taken {
 			continue
 		}
 		selected = append(selected, path)
@@ -197,17 +212,13 @@ func reportUncleanPreviousDaemon(previousLaunch *core.DaemonLaunch, currentLog *
 
 func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.DaemonMetadata], previousLaunch *core.DaemonLaunch, hostBootTime func() (time.Time, bool), currentLog *string) {
 	exits := readExitRecords(dataDir)
-	claimed := map[string]struct{}{}
-	if currentLog != nil {
-		claimed[*currentLog] = struct{}{}
-	}
+	claimed := map[logLaunchKey]struct{}{}
+	claimLogLaunch(claimed, currentLog)
 	for _, exit := range exits {
-		if exit.V1.LogFile != nil {
-			claimed[*exit.V1.LogFile] = struct{}{}
-		}
+		claimLogLaunch(claimed, exit.V1.LogFile)
 	}
-	if previousLaunch != nil && previousLaunch.LogFile != nil {
-		claimed[*previousLaunch.LogFile] = struct{}{}
+	if previousLaunch != nil {
+		claimLogLaunch(claimed, previousLaunch.LogFile)
 	}
 	switch {
 	case previous.Err == nil && previous.Value.Pid > 0:
@@ -354,7 +365,7 @@ func readExitRecords(dataDir string) []struct {
 func reportExitRecord(dataDir string, record *core.DaemonExitRecord, previous *struct {
 	V0 *client.DaemonMetadata
 	V1 *time.Time
-}, matchedLaunch *core.DaemonLaunch, claimed map[string]struct{}) {
+}, matchedLaunch *core.DaemonLaunch, claimed map[logLaunchKey]struct{}) {
 	previousPid := record.Pid
 	if previous != nil {
 		previousPid = previous.V0.Pid

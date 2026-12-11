@@ -312,7 +312,7 @@ func TestPruneLogsDoesNotProtectAnArchivedLogThroughAReusedPid(t *testing.T) {
 
 	reused := reusedPID
 	ageLogs(t, directory)
-	check(t, pruneLogsSince(directory, 0, &reused, time.Unix(2000, 0)))
+	check(t, pruneLogsSince(directory, 0, &reused, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
 
 	for _, name := range []string{legacy, launchKeyed} {
 		if _, err := os.Stat(filepath.Join(directory, name)); err == nil {
@@ -333,7 +333,7 @@ func TestPruneLogsKeepsRecentLogsAndLogsOfRunningProcesses(t *testing.T) {
 	check(t, os.WriteFile(filepath.Join(directory, old), []byte("old"), 0o644))
 
 	check(t, os.Chtimes(filepath.Join(directory, old), time.Unix(1000, 0), time.Unix(1000, 0)))
-	check(t, pruneLogsSince(directory, 2, nil, time.Unix(2000, 0)))
+	check(t, pruneLogsSince(directory, 2, nil, time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)))
 
 	if _, err := os.Stat(filepath.Join(directory, running)); err != nil {
 		t.Fatalf("the running process's log was pruned: %v", err)
@@ -575,7 +575,7 @@ func TestPanicLogBypassesBlockedWorkerAndPreservesBothWrites(t *testing.T) {
 	}
 }
 
-func TestPruneLogsOrdersInterleavedLaunchesByModificationTime(t *testing.T) {
+func TestPruneLogsOrdersInterleavedLaunchesByLaunchAndSegment(t *testing.T) {
 	dir := t.TempDir()
 	cases := []struct {
 		name string
@@ -583,8 +583,8 @@ func TestPruneLogsOrdersInterleavedLaunchesByModificationTime(t *testing.T) {
 		keep bool
 	}{
 		{"mj-daemon-20200101T000000.000Z-999999999.log", 1000, false},
-		{"mj-daemon-20250101T000000.000Z-999999999.log", 2000, false},
-		{"mj-daemon-20200101T000000.000Z-999999999.2.log", 3000, true},
+		{"mj-daemon-20250101T000000.000Z-999999999.log", 2000, true},
+		{"mj-daemon-20200101T000000.000Z-999999999.2.log", 3000, false},
 		{"mj-daemon-20250101T000000.000Z-999999999.1.log", 4000, true},
 	}
 	for _, tc := range cases {
@@ -593,11 +593,25 @@ func TestPruneLogsOrdersInterleavedLaunchesByModificationTime(t *testing.T) {
 		at := time.Unix(tc.at, 0)
 		check(t, os.Chtimes(path, at, at))
 	}
-	check(t, pruneLogsSince(dir, 2, nil, time.Unix(5000, 0)))
+	check(t, pruneLogsSince(dir, 2, nil, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)))
 	for _, tc := range cases {
 		_, err := os.Stat(filepath.Join(dir, tc.name))
 		if (err == nil) != tc.keep {
 			t.Fatalf("%s: keep = %t, stat error = %v", tc.name, tc.keep, err)
 		}
 	}
+	t.Run("live launch keeps only its newest segment", func(t *testing.T) {
+		dir := t.TempDir()
+		base := fmt.Sprintf("mj-daemon-20200101T000000.000Z-%d", os.Getpid())
+		for _, suffix := range []string{".log", ".2.log", ".10.log"} {
+			check(t, os.WriteFile(filepath.Join(dir, base+suffix), nil, 0o600))
+		}
+		check(t, pruneLogsSince(dir, 0, nil, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)))
+		for _, suffix := range []string{".log", ".2.log", ".10.log"} {
+			_, err := os.Stat(filepath.Join(dir, base+suffix))
+			if (err == nil) != (suffix == ".10.log") {
+				t.Fatalf("%s: %v", suffix, err)
+			}
+		}
+	})
 }
