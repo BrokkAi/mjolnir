@@ -55,7 +55,7 @@ type ImportedLogins struct {
 func importedLoginsPrepare(environment map[string]string) (ImportedLogins, error) {
 	kind := core.HarnessKindOpenCode
 	variable := func(name string) (string, error) {
-		value, ok := environment[name]
+		value, ok := core.LookupEnvironment(environment, name)
 		if !ok {
 			return "", fmt.Errorf("the OpenCode launch sets no %s", name)
 		}
