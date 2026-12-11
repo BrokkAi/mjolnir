@@ -1140,9 +1140,6 @@ func TestSnapshotAndEstimateOverrideConfiguredPackSplitting(t *testing.T) {
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestIntegrationSnapshotFetchHonorsRepositorySSHCommand(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	root := newSnapRepo(t)
 	staging := root.provision("staging")
 	root.commit("published after the seed was cloned\n")
@@ -1172,9 +1169,6 @@ func TestIntegrationSnapshotFetchHonorsRepositorySSHCommand(t *testing.T) {
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestIntegrationReviewLegacyGitPreservesQuotedNestedWorktreePaths(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	root := newSnapRepo(t)
 	relative := "lanes/tab\tquote\"slash\\café"
 	nested := filepath.Join(root.checkout, relative)

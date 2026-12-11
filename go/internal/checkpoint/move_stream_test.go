@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -24,9 +23,6 @@ func moveStreamPath(path string) *string { return &path }
 
 func TestStreamsOver128KiBThroughRealPipeWithSkipAndSHA256(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	dir := t.TempDir()
 	srcArchive := filepath.Join(dir, "src.hel.zip")
 	dstArchive := filepath.Join(dir, "dst.hel.zip")
@@ -210,9 +206,6 @@ func TestRejectsSymlinkEscapeInKeepTarExtraction(t *testing.T) {
 
 func TestRejectsDanglingSymlinkAtExtractionTarget(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	dir := t.TempDir()
 	outsideDir := t.TempDir()
 	outsideTarget := filepath.Join(outsideDir, "pwned.txt")
@@ -258,9 +251,6 @@ func TestRejectsDanglingSymlinkAtExtractionTarget(t *testing.T) {
 
 func TestPreservesExecutableAndPrivatePermissionsOnRoundTrip(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	dir := t.TempDir()
 	srcArchive := filepath.Join(dir, "src.hel.zip")
 	dstArchive := filepath.Join(dir, "dst.hel.zip")
@@ -416,9 +406,6 @@ func TestFailedArchivePersistRollsBackKeepDest(t *testing.T) {
 
 func TestRejectsSymlinkedKeepAncestorsOnExportAndReceive(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	dir := t.TempDir()
 	outside := filepath.Join(dir, "outside")
 	if err := os.MkdirAll(outside, 0o755); err != nil {

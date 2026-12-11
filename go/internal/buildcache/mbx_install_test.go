@@ -549,7 +549,6 @@ func TestVerifiedDownloadCacheSurvivesStagingCleanupAndSupportsOfflineRetry(t *t
 
 // Hard-won: #1514: a short profile append left an open function that another append could not repair.
 func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
-	requireUnix(t)
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	tools := filepath.Join(root, "tools")
@@ -800,7 +799,6 @@ else:
 
 // Hard-won: 7f871fd03: inherited fixture writers made the shell probe silently select the wrong profile.
 func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T) {
-	requireUnix(t)
 	type profileCase struct {
 		name       string
 		loginShell string
@@ -934,7 +932,6 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 }
 
 func TestProfileSelectionFallsBackToShellThenSh(t *testing.T) {
-	requireUnix(t)
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home")
 	tools := filepath.Join(temp, "tools")

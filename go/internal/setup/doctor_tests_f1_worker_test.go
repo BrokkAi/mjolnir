@@ -60,9 +60,6 @@ func TestWorkerChecksCoverABuiltInTargetWhoseEngineIsReady(t *testing.T) {
 //
 // Hard-won: 527f018a: installed users were sent to a repository docs path and the Podman fix was printed twice.
 func TestSessionEnvironmentReportsNodePathsAndInstallsMissingWithCurl(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	bin := filepath.Join(t.TempDir(), "tools")
 	if err := os.MkdirAll(bin, 0o777); err != nil {
 		t.Fatal(err)

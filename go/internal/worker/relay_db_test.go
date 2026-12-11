@@ -1467,9 +1467,6 @@ func TestLegacyImportReplaysJournalWhenSnapshotIsAbsent(t *testing.T) {
 }
 
 func TestUnreadableExistingDatabaseIsNotOverwrittenOnOpenError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only, as in Rust")
-	}
 	root := t.TempDir()
 	db, state := dbOpen(root)
 	preserved := "preserve-me"
