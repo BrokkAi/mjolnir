@@ -763,3 +763,131 @@ func TestLaunchOptionsRecentBundleIDsIncludesStoppedSessions(t *testing.T) {
 		t.Fatalf("RecentBundleIDs = %v, want %v", opts.RecentBundleIDs, want)
 	}
 }
+
+func TestViewerSessionsStoppedFilterPaginatesDirectMatchesWithAncestorContext(t *testing.T) {
+	t.Run("paginated_siblings_keep_nonmatching_stopped_root_on_each_page", func(t *testing.T) {
+		root := feedRow(t, "stopped-root", "suspended")
+		root.State = "suspended"
+		root.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+		root.Title = "Unrelated parent"
+		root.UpdatedAt = "2026-12-10T01:00:00Z"
+
+		sib1 := feedRow(t, "sib-1", "suspended")
+		sib1.State = core.SessionStateParked.AsStr()
+		sib1.SubagentParentID = &root.ID
+		sib1.Title = "Jasmine alpha"
+		sib1.UpdatedAt = "2026-12-10T03:00:00Z"
+
+		sib2 := feedRow(t, "sib-2", "suspended")
+		sib2.State = core.SessionStateParked.AsStr()
+		sib2.SubagentParentID = &root.ID
+		sib2.Title = "Jasmine beta"
+		sib2.UpdatedAt = "2026-12-10T02:00:00Z"
+
+		app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
+			s.Sessions = ViewerSessionsFromRows([]ViewerSession{root, sib1, sib2})
+		}, nil)
+		cookie := loginCookie(t, app.handler)
+
+		p1Resp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&q=jasmine&limit=1", cookieHeader(cookie), "")
+		if p1Resp.Code != http.StatusOK {
+			t.Fatalf("page 1: %d %s", p1Resp.Code, p1Resp.Body.String())
+		}
+		p1 := jsonBody(t, p1Resp)
+		if p1["total"].(float64) != 2 || p1["has_more"] != true {
+			t.Fatalf("page 1 meta: %v", p1)
+		}
+		var p1IDs []string
+		for _, raw := range p1["sessions"].([]any) {
+			p1IDs = append(p1IDs, raw.(map[string]any)["id"].(string))
+		}
+		if !reflect.DeepEqual(p1IDs, []string{"sib-1", "stopped-root"}) {
+			t.Fatalf("page 1 ids = %v, want [sib-1 stopped-root]", p1IDs)
+		}
+
+		p2Resp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&q=jasmine&limit=1&cursor="+url.QueryEscape(p1["next_cursor"].(string)), cookieHeader(cookie), "")
+		if p2Resp.Code != http.StatusOK {
+			t.Fatalf("page 2: %d %s", p2Resp.Code, p2Resp.Body.String())
+		}
+		p2 := jsonBody(t, p2Resp)
+		if p2["total"].(float64) != 2 || p2["has_more"] != false {
+			t.Fatalf("page 2 meta: %v", p2)
+		}
+		var p2IDs []string
+		for _, raw := range p2["sessions"].([]any) {
+			p2IDs = append(p2IDs, raw.(map[string]any)["id"].(string))
+		}
+		if !reflect.DeepEqual(p2IDs, []string{"sib-2", "stopped-root"}) {
+			t.Fatalf("page 2 ids = %v, want [sib-2 stopped-root]", p2IDs)
+		}
+	})
+
+	t.Run("walks_through_live_intermediate_and_stops_at_workspace_gap", func(t *testing.T) {
+		grandparent := feedRow(t, "stopped-gp", "suspended")
+		grandparent.State = "suspended"
+		grandparent.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+		grandparent.Title = "Grandparent"
+		grandparent.WorkspaceID = "w1"
+		grandparent.UpdatedAt = "2026-12-10T01:00:00Z"
+
+		liveMid := feedRow(t, "live-mid", "running")
+		liveMid.SubagentParentID = &grandparent.ID
+		liveMid.Title = "Live intermediate"
+		liveMid.WorkspaceID = "w1"
+		liveMid.UpdatedAt = "2026-12-10T02:00:00Z"
+
+		grandchild := feedRow(t, "parked-gc", "suspended")
+		grandchild.State = core.SessionStateParked.AsStr()
+		grandchild.SubagentParentID = &liveMid.ID
+		grandchild.Title = "Marigold grandchild"
+		grandchild.WorkspaceID = "w1"
+		grandchild.UpdatedAt = "2026-12-10T03:00:00Z"
+
+		gapRoot := feedRow(t, "gap-root", "suspended")
+		gapRoot.State = "suspended"
+		gapRoot.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+		gapRoot.Title = "Gap root"
+		gapRoot.WorkspaceID = "w1"
+
+		gapMid := feedRow(t, "gap-mid", "suspended")
+		gapMid.State = core.SessionStateParked.AsStr()
+		gapMid.SubagentParentID = &gapRoot.ID
+		gapMid.Title = "Other workspace mid"
+		gapMid.WorkspaceID = "w2"
+
+		gapChild := feedRow(t, "gap-child", "suspended")
+		gapChild.State = core.SessionStateParked.AsStr()
+		gapChild.SubagentParentID = &gapMid.ID
+		gapChild.Title = "Lotus bridged gap"
+		gapChild.WorkspaceID = "w1"
+
+		app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
+			s.Sessions = ViewerSessionsFromRows([]ViewerSession{grandparent, liveMid, grandchild, gapRoot, gapMid, gapChild})
+		}, nil)
+		cookie := loginCookie(t, app.handler)
+
+		resp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&workspace_id=w1&q=marigold", cookieHeader(cookie), "")
+		if resp.Code != http.StatusOK {
+			t.Fatalf("marigold: %d %s", resp.Code, resp.Body.String())
+		}
+		var ids []string
+		for _, raw := range jsonBody(t, resp)["sessions"].([]any) {
+			ids = append(ids, raw.(map[string]any)["id"].(string))
+		}
+		if !reflect.DeepEqual(ids, []string{"parked-gc", "stopped-gp"}) {
+			t.Fatalf("live intermediate ids = %v, want [parked-gc stopped-gp]", ids)
+		}
+
+		gapResp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&workspace_id=w1&q=lotus", cookieHeader(cookie), "")
+		if gapResp.Code != http.StatusOK {
+			t.Fatalf("lotus: %d %s", gapResp.Code, gapResp.Body.String())
+		}
+		var gapIDs []string
+		for _, raw := range jsonBody(t, gapResp)["sessions"].([]any) {
+			gapIDs = append(gapIDs, raw.(map[string]any)["id"].(string))
+		}
+		if !reflect.DeepEqual(gapIDs, []string{"gap-child"}) {
+			t.Fatalf("workspace gap ids = %v, want [gap-child]", gapIDs)
+		}
+	})
+}

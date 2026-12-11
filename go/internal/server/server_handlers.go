@@ -337,18 +337,11 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	}
 	snapshot := views.Current
 	rows := []*ViewerSession{}
+	var feedScope browserFeedScope
+	includeExcludedChildren := false
 	if isRootCatalog {
 		search := strings.ToLower(q.Get("q"))
-		seen := map[string]struct{}{}
-		addRow := func(row *ViewerSession) {
-			if _, ok := seen[row.ID]; ok {
-				return
-			}
-			seen[row.ID] = struct{}{}
-			rows = append(rows, row)
-		}
-		var feedScope browserFeedScope
-		includeExcludedChildren := scope == "stopped" && search != ""
+		includeExcludedChildren = scope == "stopped" && search != ""
 		if includeExcludedChildren {
 			feedScope = browserFeedScopeOf(snapshot)
 		}
@@ -362,29 +355,12 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 			}
 			if include {
 				if search == "" || viewerSuspendedMatchesSearch(row, search) {
-					addRow(row)
+					rows = append(rows, row)
 				}
 				continue
 			}
 			if includeExcludedChildren && row.SubagentParentID != nil && !feedScope.includes(row.ID) && viewerSuspendedMatchesSearch(row, search) {
-				addRow(row)
-				// Include any excluded stopped ancestors so the sidebar tree can attach the matching child under its root.
-				visited := map[string]struct{}{row.ID: {}}
-				parentID := row.SubagentParentID
-				for parentID != nil {
-					if _, cycle := visited[*parentID]; cycle {
-						break
-					}
-					visited[*parentID] = struct{}{}
-					parent, ok := snapshot.Sessions.Get(*parentID)
-					if !ok {
-						break
-					}
-					if !feedScope.includes(parent.ID) && (workspaceID == "" || parent.WorkspaceID == workspaceID) {
-						addRow(parent)
-					}
-					parentID = parent.SubagentParentID
-				}
+				rows = append(rows, row)
 			}
 		}
 		slices.SortFunc(rows, func(a, b *ViewerSession) int {
@@ -431,9 +407,46 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	}
 	hasMore := len(rows) > limit
 	page := rows[:min(limit, len(rows))]
-	projected := make([]any, 0, len(page))
+	// `total`, `has_more`, and `next_cursor` describe direct matches only. For
+	// filtered `scope=stopped`, append each selected hit's connected excluded
+	// ancestor chain as context on the same page so matching children never
+	// render as orphans while keeping expansion bounded by limit * depth.
+	emit := page
+	if includeExcludedChildren {
+		emitted := make(map[string]struct{}, len(page))
+		for _, row := range page {
+			emitted[row.ID] = struct{}{}
+		}
+		emit = make([]*ViewerSession, len(page))
+		copy(emit, page)
+		for _, row := range page {
+			if row.SubagentParentID == nil {
+				continue
+			}
+			visited := map[string]struct{}{row.ID: {}}
+			parentID := row.SubagentParentID
+			for parentID != nil {
+				if _, cycle := visited[*parentID]; cycle {
+					break
+				}
+				visited[*parentID] = struct{}{}
+				parent, ok := snapshot.Sessions.Get(*parentID)
+				if !ok || (workspaceID != "" && parent.WorkspaceID != workspaceID) {
+					break
+				}
+				if !feedScope.includes(parent.ID) {
+					if _, dup := emitted[parent.ID]; !dup {
+						emitted[parent.ID] = struct{}{}
+						emit = append(emit, parent)
+					}
+				}
+				parentID = parent.SubagentParentID
+			}
+		}
+	}
+	projected := make([]any, 0, len(emit))
 	interned := map[string]any{}
-	for _, row := range page {
+	for _, row := range emit {
 		wire, err := WireRowOf(row)
 		if err != nil {
 			return nil, err

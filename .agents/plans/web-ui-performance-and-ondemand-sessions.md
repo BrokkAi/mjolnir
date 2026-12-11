@@ -19,7 +19,7 @@ You can observe the improvement both by opening the web viewer against a large s
 - [x] (2026-12-10 21:05Z) Milestone 1: Scoped browser snapshot/SSE feed to live + exceptional sessions with incremental `O(delta)` `browserFeedScope`, direct intern-key hashing, metadata caching, and paginated `GET /api/v1/viewer/sessions`.
 - [x] (2026-12-10 21:03Z) Milestone 2: Reused the persistent writer connection in `database_prompts.go` and decoupled prompt submission from SQLite write latency via non-blocking writer-owned prompt-history queueing (`EnqueueUserPrompt`, `FlushUserPrompts`, atomic shutdown close-on-empty drain).
 - [x] (2026-12-10 21:14Z) Milestone 3: Updated `web/` and `desktop/` for on-demand stopped/suspended/child sessions (`onDemandSessionsById` + `selectSessionRow`), incremental `useSessionStore` state and `O(1)` `useAttentionCount`, render/reflow guards, and `O(L)` block-split streaming Markdown.
-- [ ] Milestone 4: Rebuilt `go/internal/server/data/web/dist`, validated Go (`store`, `server`, `daemon`), web (Vitest, typecheck, l10n), and desktop (10/10) suites plus post-fix benchmarks; remaining: final Round 16 review and push to `origin/master`.
+- [ ] Milestone 4: Rebuilt `go/internal/server/data/web/dist`, validated Go (`store`, `server`, `daemon`), web (381 Vitest tests, typecheck, l10n), and desktop (10/10) suites plus post-fix benchmarks; remaining: final Round 19 review and push to `origin/master`.
 
 ## Surprises & Discoveries
 
@@ -116,6 +116,10 @@ You can observe the improvement both by opening the web viewer against a large s
 - Decision: Close all four remaining "all-sessions" consumers across web and desktop without reintroducing stopped rows into live browser state: (1) expose O(1) `total_sessions` in `wireMetadata` and `metadataFields` for desktop `StatusBar` and `Welcome`; (2) add `scope=search` on `GET /api/v1/viewer/sessions` (matching stopped roots and parked children via `viewerSuspendedMatchesSearch` + `SubagentTaskName` with keyset pagination) consumed via `useViewerSessionsPage` in desktop `CommandPalette` when the query is non-empty, tracking selection by command ID; (3) return `recent_bundle_ids` ordered by activity across all sessions from `GET /api/v1/options` (`launchOptions`) for `NewSessionView` on web and desktop; and (4) retain sessions referenced by `snapshot.LaunchFailures` in `browserFeedScope` so `DashboardView` keeps the Open button for surviving quiet stopped sessions while hiding it for rolled-back/deleted ones.
   Rationale: Selected by the user on the Round-15 review check-in (`dec_0d286b9ba4de8e898f3c430373cfa93a`, after Oracle audit identified the New Session bundle picker and LaunchFailures Open link alongside Reviewer 1's two desktop `Chrome.tsx` P2s).
   Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 15 check-in)
+
+- Decision: In filtered `GET /api/v1/viewer/sessions?scope=stopped&q=...`, collect, sort, count (`total`), slice (`page`), and cursor (`next_cursor`) direct matches only, then append each selected page hit's connected excluded ancestor chain (walking through live intermediates, cycle-guarded, stopping on missing or out-of-workspace parents) as context on the same page.
+  Rationale: Selected by the user on the Round-18 review check-in (`dec_1939eb2896e5de27f315393f7a5fb8e1`, incorporating Oracle's fan-out warning). Keeps matching parked children attached to their ancestors on every page without splitting across pages or fanning out thousands of matching siblings under one root.
+  Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 18 check-in)
 
 ## Outcomes & Retrospective
 
