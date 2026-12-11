@@ -349,20 +349,18 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 }
 
 // launchEnvironment is the environment a launch starts from: the login
-// environment with the overrides on Unix, and the worker's own on Windows,
-// which has no login shell.
+// environment with the overrides on Unix, and the account's environment on
+// Windows, which has no login shell. The caller applies overrides on Windows.
 func launchEnvironment(ctx context.Context, overrides map[string]string) (map[string]string, error) {
 	if runtime.GOOS != "windows" {
 		return loginEnvironmentWith(ctx, overrides)
 	}
-	raw := map[string]string{}
-	for _, entry := range os.Environ() {
-		if name, value, found := strings.Cut(entry, "="); found && name != "" {
-			raw[name] = value
-		}
+	account, err := resolveLoginEnvironment(ctx)
+	if err != nil {
+		return nil, err
 	}
 	environment := map[string]string{}
-	applyEnvOverrides(environment, raw)
+	applyEnvOverrides(environment, account)
 	return environment, nil
 }
 

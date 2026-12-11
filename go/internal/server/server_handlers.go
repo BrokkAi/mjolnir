@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -995,7 +996,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 		if err != nil {
 			slog.Warn("failed to queue selected primary model/effort after creating session",
 				"session_id", sessionID, "model", model, "effort", autoPrimarySelection.Effort, "error", err.Error())
-			state.subagent.PushNotice(sessionID, fmt.Sprintf(
+			state.subagent.PushNotice(sessionID, l10n.Msg(
 				"Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.",
 				autoPrimarySelection.ProfileID, model, err.Error()))
 		}
