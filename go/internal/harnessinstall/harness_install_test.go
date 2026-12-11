@@ -123,10 +123,15 @@ func harnessTestCompleteFake(t *testing.T, root string, harness core.HarnessKind
 	}
 }
 
+func harnessTestNodeProbeScript(version, executable string) string {
+	body, _ := json.Marshal(map[string]string{"version": "v" + version, "execPath": executable})
+	return "#!/bin/sh\nprintf '%s\\n' " + core.PosixQuote(string(body)) + "\n"
+}
+
 func harnessTestFakeNodeTools(t *testing.T, root, installs string) map[string]string {
 	t.Helper()
 	bin := filepath.Join(root, "bin")
-	harnessTestExecutable(t, filepath.Join(bin, "node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.22.1; fi\n")
+	harnessTestExecutable(t, filepath.Join(bin, "node"), harnessTestNodeProbeScript("24.22.1", filepath.Join(bin, "node")))
 	harnessTestExecutable(t, filepath.Join(bin, "npx"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.6.2; fi\n")
 	codex, claude := core.Pin(core.HarnessKindCodex), core.Pin(core.HarnessKindClaude)
 	harnessTestExecutable(t, filepath.Join(bin, "npm"), fmt.Sprintf(`#!/bin/sh
@@ -1054,7 +1059,7 @@ func TestImageHarnessesNeverFallBackToAManagedInstall(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	home := t.TempDir()
 	tools := t.TempDir()
-	core.InstallFakeCommand(tools, "node", "#!/bin/sh\necho v"+core.NodeVersion+"\n")
+	core.InstallFakeCommand(tools, "node", harnessTestNodeProbeScript(core.NodeVersion, filepath.Join(tools, "node")))
 	core.InstallFakeCommand(tools, "npm", "#!/bin/sh\nexit 0\n")
 	core.InstallFakeCommand(tools, "npx", "#!/bin/sh\nexit 0\n")
 	environment := func(path string) map[string]string {
@@ -1203,7 +1208,7 @@ func TestImageNodeToolchainUsesOnlyImagePath(t *testing.T) {
 	root := t.TempDir()
 	env := harnessTestFakeNodeTools(t, root, filepath.Join(root, "installs"))
 	env["XDG_CACHE_HOME"] = filepath.Join(root, "cache")
-	node, err := SelectNodeRuntimeFor(context.Background(), core.HarnessKindCodex, env, core.HarnessRuntimePolicyImage)
+	node, err := SelectNodeRuntimeFor(context.Background(), core.HarnessKindCodex, env, core.HarnessRuntimePolicyImage, NodeToolchain)
 	if err != nil || node == nil || node.Source != "image" || node.LeasePath() != nil {
 		t.Fatalf("image toolchain: %v %v", node, err)
 	}
@@ -1259,6 +1264,11 @@ func TestNodeSelectionPrefersLeasedCacheOverBakedAndAmbient(t *testing.T) {
 	selected.Release()
 }
 
+func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[string]string, node, npm, npx, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) bool {
+	interpreter, version, ok := probeNodeInterpreter(ctx, environment, node)
+	return ok && nodeVersionCompatible(version, minimumVersion, maximumMajorExclusive, excludedMajor) && nodeCompanionsWork(ctx, environment, interpreter, npm, npx)
+}
+
 // systemNodeIsCompatible is Rust's test-only system_node_is_compatible.
 func systemNodeIsCompatible(ctx context.Context, environment map[string]string, minimumVersion string) bool {
 	path, ok := core.LookupEnvironment(environment, "PATH")
@@ -1297,7 +1307,7 @@ func TestMcodeNodeProbeObeysThePinnedPackagesEngineRange(t *testing.T) {
 		{"26.0.0", true},
 		{"27.0.0", false},
 	} {
-		harnessTestExecutable(t, filepath.Join(temp, "bin/node"), fmt.Sprintf("#!/bin/sh\necho v%s\n", test.version))
+		harnessTestExecutable(t, filepath.Join(temp, "bin/node"), harnessTestNodeProbeScript(test.version, filepath.Join(temp, "bin/node")))
 		if got := systemNodeIsCompatibleWithMaximum(context.Background(), environment, filepath.Join(temp, "bin", "node"), filepath.Join(temp, "bin", "npm"), filepath.Join(temp, "bin", "npx"),
 			core.HarnessNodeMinimumVersion(core.HarnessKindMcode), &maximum, &excluded); got != test.expected {
 			t.Fatalf("Node %s: got %v, want %v", test.version, got, test.expected)
@@ -1326,7 +1336,7 @@ func TestDshDoesNotReuseNode22ForItsPinnedNpmPackage(t *testing.T) {
 	temp := t.TempDir()
 	environment := harnessTestFakeNodeTools(t, temp, filepath.Join(temp, "unused"))
 	tools := filepath.Join(temp, "bin")
-	harnessTestExecutable(t, filepath.Join(tools, "node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v22.22.0; fi\n")
+	harnessTestExecutable(t, filepath.Join(tools, "node"), harnessTestNodeProbeScript("22.22.0", filepath.Join(tools, "node")))
 
 	if !systemNodeIsCompatible(context.Background(), environment, core.NodeMinimumVersion) {
 		t.Fatal("Node.js 22 serves the default floor")
@@ -3565,4 +3575,198 @@ func TestWindowsInterruptedRepairCannotLeasePartialInstallAndRetries(t *testing.
 		t.Fatal(err)
 	}
 	repaired.Release()
+}
+
+// The cache-hit path must retry collection after an older supervisor exits.
+func TestCachedNodeHitCollectsObsoleteOnlyAfterLeaseReleased(t *testing.T) {
+	temp := t.TempDir()
+	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
+	_, env := harnessTestFakeNodeServer(t, archive, temp)
+	env["XDG_CACHE_HOME"], env["LocalAppData"] = temp, temp
+	root, err := core.ManagedNodeCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := installManagedNode(context.Background(), root, env, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed.Release()
+	old := filepath.Join(root, "node-obsolete")
+	if err := os.Mkdir(old, 0755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openLock(filepath.Join(old, core.LeaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := AcquireSupervisorLease(filepath.Join(old, core.LeaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Drop()
+	first, err := EnsureNodeRuntime(context.Background(), maps.Clone(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Release()
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("leased install was collected: %v", err)
+	}
+	lease.Drop()
+	second, err := EnsureNodeRuntime(context.Background(), maps.Clone(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Release()
+	if _, err := os.Stat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("obsolete install remains: %v", err)
+	}
+}
+
+// A project-dependent shim reports the real interpreter from a neutral cwd;
+// npm scripts must use that exact interpreter even from the staging directory.
+func TestNodeShimSelectsRealInterpreterForNpmInstall(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	shimDir, realDir := filepath.Join(root, "shim"), filepath.Join(root, "real")
+	if err := os.MkdirAll(realDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	realNode := filepath.Join(realDir, "node")
+	log := filepath.Join(root, "runs")
+	body, err := json.Marshal(map[string]string{"version": "v24.22.1", "execPath": realNode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	harnessTestExecutable(t, filepath.Join(shimDir, "node"), "#!/bin/sh\n[ \"$PWD\" = / ] || exit 7\nprintf '%s\\n' "+core.PosixQuote(string(body))+"\n")
+	harnessTestExecutable(t, realNode, "#!/bin/sh\nprintf '%s\\n' "+core.PosixQuote(realNode)+" >> "+core.PosixQuote(log)+"\ncase \"$2\" in --version) echo 12;; install-scripts) echo '[]';; esac\n")
+	for _, name := range []string{"npm", "npx"} {
+		if err := os.WriteFile(filepath.Join(realDir, name), []byte("#!/usr/bin/env node\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := map[string]string{"PATH": shimDir, "XDG_CACHE_HOME": filepath.Join(root, "cache")}
+	selected, err := EnsureNodeRuntime(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer selected.Release()
+	if selected.Node != realNode || selected.Npm != filepath.Join(realDir, "npm") {
+		t.Fatalf("selected %+v", selected)
+	}
+	if entries := filepath.SplitList(env["PATH"]); len(entries) == 0 || entries[0] != realDir {
+		t.Fatalf("harness PATH does not start with real interpreter directory: %q", env["PATH"])
+	}
+	staging := filepath.Join(root, "staging")
+	if err := os.Mkdir(staging, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := installNpm(context.Background(), staging, []byte("{}"), []byte("{}"), core.HarnessKindCodex, env, selected); err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(root, "workspace")
+	if err := os.Mkdir(workspace, 0755); err != nil {
+		t.Fatal(err)
+	}
+	bridge := filepath.Join(workspace, "bridge")
+	if err := os.WriteFile(bridge, []byte("#!/usr/bin/env node\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	command, err := nodeEntrypointCommand(bridge, nil, env, selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command.Dir = workspace
+	if err := runBoundedCommandChecked(context.Background(), command, "run bridge", harnessCommandTimeout); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Fields(string(runs))
+	if len(lines) < 5 {
+		t.Fatalf("expected version, installation and bridge runs, got %q", runs)
+	}
+	for _, path := range lines {
+		if path != realNode {
+			t.Fatalf("wrong interpreter used: %q", path)
+		}
+	}
+}
+
+func TestNodeShimCannotSelectAnUnleasedCachedInterpreter(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	env := map[string]string{"XDG_CACHE_HOME": root, "PATH": filepath.Join(root, "shim"), "NODEJS_ORG_MIRROR": "http://invalid.example"}
+	cache, err := core.ManagedNodeCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cachedNode := filepath.Join(cache, "obsolete", "bin", "node")
+	marker := filepath.Join(root, "cached-executed")
+	harnessTestExecutable(t, cachedNode, "#!/bin/sh\ntouch "+core.PosixQuote(marker)+"\n")
+	harnessTestExecutable(t, filepath.Join(root, "shim", "node"), harnessTestNodeProbeScript(core.NodeVersion, cachedNode))
+	selected, err := EnsureNodeRuntime(context.Background(), env)
+	if selected != nil {
+		selected.Release()
+		t.Fatalf("unleased cache interpreter selected: %+v", selected)
+	}
+	if err == nil {
+		t.Fatal("expected installation to reject the insecure test mirror")
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("unleased cached interpreter executed: %v", err)
+	}
+}
+
+func TestImageToolchainRequiresCompanionsBesideRealInterpreter(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	shim, real := filepath.Join(root, "shim"), filepath.Join(root, "real")
+	node := filepath.Join(real, "node")
+	harnessTestExecutable(t, node, "#!/bin/sh\nexit 0\n")
+	harnessTestExecutable(t, filepath.Join(shim, "node"), harnessTestNodeProbeScript(core.NodeVersion, node))
+	for _, name := range []string{"npm", "npx"} {
+		harnessTestExecutable(t, filepath.Join(shim, name), "#!/bin/sh\nexit 0\n")
+	}
+	env := map[string]string{"PATH": shim, "XDG_CACHE_HOME": filepath.Join(root, "cache")}
+	selected, err := SelectNodeRuntimeFor(context.Background(), core.HarnessKindCodex, env, core.HarnessRuntimePolicyImage, NodeToolchain)
+	if selected != nil {
+		selected.Release()
+		t.Fatalf("accepted mismatched companions: %+v", selected)
+	}
+	if err == nil {
+		t.Fatal("expected missing real-interpreter companions to fail")
+	}
+	if _, err := os.Stat(env["XDG_CACHE_HOME"]); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("image policy touched cache: %v", err)
+	}
+}
+
+func TestImageShimRejectsInterpreterInManagedCache(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	env := map[string]string{"XDG_CACHE_HOME": root, "PATH": filepath.Join(root, "shim")}
+	cache, err := core.ManagedNodeCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cachedNode := filepath.Join(cache, "old", "node")
+	harnessTestExecutable(t, filepath.Join(root, "shim", "node"), harnessTestNodeProbeScript(core.NodeVersion, cachedNode))
+	selected, err := SelectNodeRuntimeFor(context.Background(), core.HarnessKindCodex, env, core.HarnessRuntimePolicyImage, NodeInterpreter)
+	if selected != nil {
+		selected.Release()
+		t.Fatalf("image selected managed-cache interpreter: %+v", selected)
+	}
+	if err == nil {
+		t.Fatal("expected rejection of managed-cache interpreter")
+	}
+	if _, err := os.Stat(cache); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("image touched cache: %v", err)
+	}
 }

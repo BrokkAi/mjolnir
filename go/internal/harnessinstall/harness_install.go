@@ -343,7 +343,7 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 	var node *ManagedNodeRuntime
 	if core.HarnessUsesNodeRuntime(harness) {
 		var err error
-		node, err = SelectNodeRuntimeFor(ctx, harness, environment, policy)
+		node, err = SelectNodeRuntimeFor(ctx, harness, environment, policy, NodeToolchain)
 		if err != nil {
 			return Located{}, err
 		}
@@ -2050,17 +2050,29 @@ func EnsureNodeRuntime(ctx context.Context, environment map[string]string) (*Man
 // EnsureNodeRuntimeFor is EnsureNodeRuntime for a harness whose Node.js floor
 // may be higher than the default.
 func EnsureNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string) (*ManagedNodeRuntime, error) {
-	return SelectNodeRuntimeFor(ctx, harness, environment, core.HarnessRuntimePolicyManaged)
+	return SelectNodeRuntimeFor(ctx, harness, environment, core.HarnessRuntimePolicyManaged, NodeToolchain)
 }
 
-// SelectNodeRuntimeFor chooses one toolchain, respecting image-only launches.
-func SelectNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string, policy core.HarnessRuntimePolicy) (*ManagedNodeRuntime, error) {
+// NodeRequirement says whether a launch needs npm and npx as well as Node.
+type NodeRequirement bool
+
+const (
+	NodeInterpreter NodeRequirement = false
+	NodeToolchain   NodeRequirement = true
+)
+
+// SelectNodeRuntimeFor chooses one runtime, respecting image-only launches.
+func SelectNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string, policy core.HarnessRuntimePolicy, requirement NodeRequirement) (*ManagedNodeRuntime, error) {
 	var maximumMajorExclusive, excludedMajor *uint64
 	if harness == core.HarnessKindMcode {
 		maximum, excluded := uint64(27), uint64(23)
 		maximumMajorExclusive, excludedMajor = &maximum, &excluded
 	}
-	return selectNodeRuntime(ctx, environment, core.HarnessNodeMinimumVersion(harness), maximumMajorExclusive, excludedMajor, policy == core.HarnessRuntimePolicyImage)
+	minimum := core.HarnessNodeMinimumVersion(harness)
+	if requirement == NodeInterpreter {
+		minimum, maximumMajorExclusive, excludedMajor = "0.0.0", nil, nil
+	}
+	return selectNodeRuntime(ctx, environment, minimum, maximumMajorExclusive, excludedMajor, policy == core.HarnessRuntimePolicyImage, requirement)
 }
 
 // bakedHarnessRootForTests is set by this package's own tests, as Rust's
@@ -2127,17 +2139,23 @@ func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]st
 }
 
 func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]string, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) (*ManagedNodeRuntime, error) {
-	return selectNodeRuntime(ctx, environment, minimumVersion, maximumMajorExclusive, excludedMajor, false)
+	return selectNodeRuntime(ctx, environment, minimumVersion, maximumMajorExclusive, excludedMajor, false, NodeToolchain)
 }
 
-func selectNodeRuntime(ctx context.Context, environment map[string]string, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64, image bool) (*ManagedNodeRuntime, error) {
+func selectNodeRuntime(ctx context.Context, environment map[string]string, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64, image bool, requirement NodeRequirement) (*ManagedNodeRuntime, error) {
 	metadata, err := runtimeManifest("node")
 	if err != nil {
 		return nil, err
 	}
-	root, cacheErr := "", errors.New("image policy does not use the managed cache")
-	if !image {
-		root, cacheErr = core.ManagedNodeCacheRoot(environment)
+	root, cacheErr := core.ManagedNodeCacheRoot(environment)
+	insideCache := func(path string) bool {
+		if cacheErr != nil {
+			return false
+		}
+		if image {
+			return core.IsWithin(path, root)
+		}
+		return nodePathIsInCache(path, root)
 	}
 	if !image && cacheErr == nil {
 		cached, err := tryCachedNode(ctx, root, environment, metadata, minimumVersion)
@@ -2164,35 +2182,39 @@ func selectNodeRuntime(ctx context.Context, environment map[string]string, minim
 			}
 		}
 		path, ok := core.LookupEnvironment(environment, "PATH")
-		var selected [3]string
-		found := true
-		for i, name := range []string{"node", "npm", "npx"} {
-			value, present := FindExecutableOnPath(name, path, ok)
-			if !present {
-				found = false
-				break
-			}
-			selected[i], err = filepath.Abs(value)
-			if err != nil || (cacheErr == nil && nodePathIsInCache(selected[i], root)) {
-				found = false
-				break
-			}
-		}
-		if found && systemNodeIsCompatibleWithMaximum(ctx, environment, selected[0], selected[1], selected[2], minimumVersion, maximumMajorExclusive, excludedMajor) {
-			source := NodeRuntimeAmbient
-			if image {
-				source = NodeRuntimeImage
-			}
-			if !image {
-				if err := prependPath(environment, filepath.Dir(selected[0])); err != nil {
-					return nil, err
+		shim, found := FindExecutableOnPath("node", path, ok)
+		if found {
+			shim, err = filepath.Abs(shim)
+			if err == nil && !insideCache(shim) {
+				interpreter, version, ok := probeNodeInterpreter(ctx, environment, shim)
+				if ok && !insideCache(interpreter) && EntrypointIsExecutable(interpreter) {
+					compatible := requirement == NodeInterpreter || nodeVersionCompatible(version, minimumVersion, maximumMajorExclusive, excludedMajor)
+					npm, npx := "", ""
+					if compatible && requirement == NodeToolchain {
+						var npmOK, npxOK bool
+						npm, npmOK = FindExecutableOnPath("npm", filepath.Dir(interpreter), true)
+						npx, npxOK = FindExecutableOnPath("npx", filepath.Dir(interpreter), true)
+						compatible = npmOK && npxOK && (!insideCache(npm) && !insideCache(npx)) && nodeCompanionsWork(ctx, environment, interpreter, npm, npx)
+					}
+					if compatible {
+						source := NodeRuntimeAmbient
+						if image {
+							source = NodeRuntimeImage
+						}
+						if err := prependPath(environment, filepath.Dir(interpreter)); err != nil {
+							return nil, err
+						}
+						return &ManagedNodeRuntime{Source: source, Node: interpreter, Npm: npm, Npx: npx}, nil
+					}
 				}
 			}
-			return &ManagedNodeRuntime{Source: source, Node: selected[0], Npm: selected[1], Npx: selected[2]}, nil
 		}
 	}
 	if image {
 		return nil, errors.New("the image does not provide a compatible Node.js, npm and npx toolchain")
+	}
+	if requirement == NodeInterpreter {
+		return nil, errors.New("no usable Node.js interpreter on PATH")
 	}
 	if cacheErr != nil {
 		return nil, fmt.Errorf("Node.js cache, baked runtime and ambient toolchain unavailable: %w", cacheErr)
@@ -2243,6 +2265,10 @@ func tryCachedNode(ctx context.Context, root string, environment map[string]stri
 			return nil, err
 		}
 		return nil, nil
+	}
+	if err := gcNodeRoot(root, filepath.Base(install)); err != nil {
+		lease.Drop()
+		return nil, err
 	}
 	node := newNodeRuntime(NodeRuntimeManaged, install)
 	node.leasePath, node.lease = &leasePath, lease
@@ -2527,44 +2553,43 @@ func nodeMajorVersion(version string) (uint64, bool) {
 	return major, err == nil
 }
 
-func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[string]string, node, npm, npx, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) bool {
-	probe := harnessCommand(node, []string{"--version"}, environment)
+func probeNodeInterpreter(ctx context.Context, environment map[string]string, node string) (string, string, bool) {
+	probe := harnessCommand(node, []string{"-p", `JSON.stringify({version:process.version,execPath:process.execPath})`}, environment)
 	probe.Dir = "/"
 	output, err := boundedCommandOutput(ctx, probe)
-	if err != nil {
-		slog.Warn("system Node.js exists but its version probe failed; using Mjolnir's managed runtime", "error", err)
-		return false
+	if err != nil || output.Status == nil || !output.Status.Success() {
+		return "", "", false
 	}
-	success := output.Status != nil && output.Status.Success()
-	version := strings.ToValidUTF8(string(output.Stdout), "�")
-	major, hasMajor := nodeMajorVersion(version)
-	if !success ||
-		(maximumMajorExclusive != nil && (!hasMajor || major >= *maximumMajorExclusive)) ||
-		(excludedMajor != nil && hasMajor && major == *excludedMajor) ||
-		!core.NodeVersionIsAtLeast(strings.TrimSpace(version), minimumVersion) {
-		if !success {
-			slog.Warn("system Node.js exists but its version probe exited unsuccessfully; using Mjolnir's managed runtime", "status", harnessExitStatus(output.Status))
-		}
-		return false
+	var result struct {
+		Version  string `json:"version"`
+		ExecPath string `json:"execPath"`
 	}
+	if json.Unmarshal(output.Stdout, &result) != nil || result.Version == "" || !filepath.IsAbs(result.ExecPath) {
+		return "", "", false
+	}
+	return result.ExecPath, result.Version, true
+}
+
+func nodeCompanionsWork(ctx context.Context, environment map[string]string, node, npm, npx string) bool {
 	for _, selected := range []string{npm, npx} {
-		command := filepath.Base(selected)
 		probe, err := nodeEntrypointCommand(selected, []string{"--version"}, environment, &ManagedNodeRuntime{Node: node})
 		if err != nil {
 			return false
 		}
 		probe.Dir = "/"
 		output, err := boundedCommandOutput(ctx, probe)
-		if err != nil {
-			slog.Warn("system Node.js companion command exists but its probe failed; using Mjolnir's managed runtime", "command", command, "error", err)
-			return false
-		}
-		if output.Status == nil || !output.Status.Success() {
-			slog.Warn("system Node.js companion command exited unsuccessfully; using Mjolnir's managed runtime", "command", command, "status", harnessExitStatus(output.Status))
+		if err != nil || output.Status == nil || !output.Status.Success() {
 			return false
 		}
 	}
 	return true
+}
+
+func nodeVersionCompatible(version, minimum string, maximumMajorExclusive, excludedMajor *uint64) bool {
+	major, hasMajor := nodeMajorVersion(version)
+	return core.NodeVersionIsAtLeast(version, minimum) &&
+		(maximumMajorExclusive == nil || (hasMajor && major < *maximumMajorExclusive)) &&
+		(excludedMajor == nil || !hasMajor || major != *excludedMajor)
 }
 
 func managedNodePublishedHealth(ctx context.Context, install string, environment map[string]string, minimumVersion string) (ManagedNodeHealth, error) {
@@ -2742,6 +2767,11 @@ func npmCommand(args []string, environment map[string]string, node *ManagedNodeR
 }
 func environmentPath(environment map[string]string) (string, bool) {
 	return core.LookupEnvironment(environment, "PATH")
+}
+
+// PrependNodePath gives a harness the interpreter chosen by its toolchain.
+func PrependNodePath(environment map[string]string, node *ManagedNodeRuntime) error {
+	return prependPath(environment, filepath.Dir(node.Node))
 }
 
 func prependPath(environment map[string]string, bin string) error {

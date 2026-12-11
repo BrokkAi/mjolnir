@@ -8,8 +8,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -163,7 +165,7 @@ func TestHarnessLaunchResolvesEmptyPathEntryInBridgeCwd(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := t.TempDir()
-	core.InstallFakeCommand(tools, "node", "#!/bin/sh\necho v"+core.NodeVersion+"\n")
+	core.InstallFakeCommand(tools, "node", "#!/bin/sh\nprintf '%s\\n' "+core.PosixQuote(fmt.Sprintf(`{"version":"v%s","execPath":%q}`, core.NodeVersion, filepath.Join(tools, "node")))+"\n")
 	core.InstallFakeCommand(tools, "npm", "#!/bin/sh\nexit 0\n")
 	core.InstallFakeCommand(tools, "npx", "#!/bin/sh\nexit 0\n")
 	spec := AcpSupervisorSpec{
@@ -181,7 +183,75 @@ func TestHarnessLaunchResolvesEmptyPathEntryInBridgeCwd(t *testing.T) {
 		t.Fatalf("command %q, want %q", prepared.Spec.Command, expected)
 	}
 	entries := filepath.SplitList(prepared.environment["PATH"])
-	if len(entries) == 0 || filepath.Clean(entries[0]) != root {
-		t.Fatalf("PATH %q", prepared.environment["PATH"])
+	if !slices.ContainsFunc(entries, func(entry string) bool { return filepath.Clean(entry) == root }) {
+		t.Fatalf("PATH %q does not include the bridge working directory", prepared.environment["PATH"])
+	}
+}
+
+// A native harness may be configured with a JavaScript entrypoint even when
+// it does not normally use npm. Preparation must select Node before freezing.
+func TestNativeHarnessJavaScriptEntrypointNeedsOnlyImageInterpreter(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	node := filepath.Join(bin, "node")
+	core.InstallFakeCommand(bin, "node", "#!/bin/sh\nprintf '%s\\n' "+core.PosixQuote(fmt.Sprintf(`{"version":"v8.0.0","execPath":%q}`, node))+"\n")
+	entry := filepath.Join(root, "custom")
+	if err := os.WriteFile(entry, []byte("#!/usr/bin/env node\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
+		AcpSupervisorSpec{Command: entry, Cwd: root, Environment: map[string]string{"PATH": bin}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Release()
+	if prepared.managedNode == nil || prepared.managedNode.Node != node || prepared.managedNode.Npm != "" {
+		t.Fatalf("interpreter: %+v", prepared.managedNode)
+	}
+	if err := freezeNodeEntrypoints(context.Background(), t.TempDir(), prepared); err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Spec.Command != node || !slices.Equal(prepared.Spec.Args, []string{entry}) {
+		t.Fatalf("launch: %q %q", prepared.Spec.Command, prepared.Spec.Args)
+	}
+}
+
+func TestShimInterpreterIsFrozenForBridgeInWorkspace(t *testing.T) {
+	root := t.TempDir()
+	shim, real, workspace := filepath.Join(root, "shim"), filepath.Join(root, "real"), filepath.Join(root, "workspace")
+	for _, dir := range []string{shim, real, workspace} {
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node, log := filepath.Join(real, "node"), filepath.Join(root, "bridge-ran")
+	core.InstallFakeCommand(real, "node", "#!/bin/sh\nprintf '%s\\n' "+core.PosixQuote(node)+" > "+core.PosixQuote(log)+"\n")
+	body := fmt.Sprintf(`{"version":"v8.0.0","execPath":%q}`, node)
+	core.InstallFakeCommand(shim, "node", "#!/bin/sh\n[ \"$PWD\" = / ] || exit 7\nprintf '%s\\n' "+core.PosixQuote(body)+"\n")
+	entry := filepath.Join(workspace, "custom")
+	if err := os.WriteFile(entry, []byte("#!/usr/bin/env node\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
+		AcpSupervisorSpec{Command: entry, Cwd: workspace, Environment: map[string]string{"PATH": shim}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Release()
+	if err := freezeNodeEntrypoints(context.Background(), t.TempDir(), prepared); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(prepared.Spec.Command, prepared.Spec.Args...)
+	cmd.Dir = workspace
+	cmd.Env = workerRuntimeEnvironmentList(prepared.Spec.Environment)
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	used, err := os.ReadFile(log)
+	if err != nil || strings.TrimSpace(string(used)) != node {
+		t.Fatalf("bridge interpreter %q: %v", used, err)
 	}
 }

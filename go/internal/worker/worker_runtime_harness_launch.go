@@ -202,20 +202,14 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			return nil, err
 		}
 		if needed {
-			node, err := harnessinstall.SelectNodeRuntimeFor(ctx, harness, environment, policy)
+			nodeEnvironment := maps.Clone(environment)
+			node, err := harnessinstall.SelectNodeRuntimeFor(ctx, harness, nodeEnvironment, policy, harnessinstall.NodeToolchain)
 			if err != nil {
 				return nil, fmt.Errorf("prepare Node.js for %s: %w", harness.DisplayName(), err)
 			}
 			if node != nil {
 				launch.managedNode = node
 				spec.NodeLease = node.LeasePath()
-				key, path, ok := core.LookupEnvironmentKey(environment, "PATH")
-				if !ok {
-					launch.Release()
-					return nil, errors.New("managed Node.js runtime did not produce PATH")
-				}
-				removeEnvKey(spec.Environment, "PATH")
-				spec.Environment[key] = path
 			}
 		}
 	}
@@ -229,6 +223,12 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			if previous, ok := before[name]; !ok || previous != value {
 				spec.Environment[name] = value
 			}
+		}
+	}
+	if launch.managedNode != nil {
+		if err := applyHarnessNodePath(environment, &spec, launch.managedNode); err != nil {
+			launch.Release()
+			return nil, err
 		}
 	}
 	located, err := harnessinstall.LocateWithNode(ctx, policy, harness, executionPolicy, spec.Command, spec.Args, environment, launch.managedNode)
@@ -271,7 +271,66 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	}
 	launch.Spec = spec
 	launch.environment = environment
+	if err := prepareNodeEntrypoints(ctx, launch, policy); err != nil {
+		launch.Release()
+		return nil, err
+	}
 	return launch, nil
+}
+
+func applyHarnessNodePath(environment map[string]string, spec *AcpSupervisorSpec, node *harnessinstall.ManagedNodeRuntime) error {
+	if err := harnessinstall.PrependNodePath(environment, node); err != nil {
+		return err
+	}
+	key, path, ok := core.LookupEnvironmentKey(environment, "PATH")
+	if !ok {
+		return errors.New("selected Node.js runtime did not produce PATH")
+	}
+	removeEnvKey(spec.Environment, "PATH")
+	spec.Environment[key] = path
+	spec.NodeLease = node.LeasePath()
+	return nil
+}
+
+// prepareNodeEntrypoints acquires a runtime before any launch spec is written.
+func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, policy core.HarnessRuntimePolicy) error {
+	paths := []string{launch.Spec.Command}
+	for _, name := range []string{"CODEX_PATH", "CLAUDE_CODE_EXECUTABLE", "MUSE_CLI"} {
+		path, ok := core.LookupEnvironment(launch.environment, name)
+		if !ok || path == "" {
+			continue
+		}
+		if !filepath.IsAbs(path) && len(workerRuntimePathComponents(path)) > 1 {
+			path = filepath.Join(launch.Spec.Cwd, path)
+		}
+		resolved, found, err := harnessinstall.FindCommand(path, launch.environment)
+		if err != nil {
+			return err
+		}
+		if found {
+			launch.environment[name], launch.Spec.Environment[name] = resolved, resolved
+			paths = append(paths, resolved)
+		}
+	}
+	if launch.managedNode != nil {
+		return nil
+	}
+	for _, path := range paths {
+		uses, err := harnessinstall.UsesEnvNode(path)
+		if err != nil {
+			return err
+		}
+		if !uses {
+			continue
+		}
+		node, err := harnessinstall.SelectNodeRuntimeFor(ctx, launch.harness, launch.environment, policy, harnessinstall.NodeInterpreter)
+		if err != nil {
+			return fmt.Errorf("prepare Node.js interpreter for %s: %w", launch.harness.DisplayName(), err)
+		}
+		launch.managedNode = node
+		return applyHarnessNodePath(launch.environment, &launch.Spec, node)
+	}
+	return nil
 }
 
 // launchEnvironment is the environment a launch starts from: the login
