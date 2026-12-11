@@ -614,17 +614,16 @@ func hostKeyRefusal(stderr string, sshArgs []string) *Refusal {
 	}
 	knownHosts := knownHostsFileFromSSHArgs(sshArgs)
 	file := knownHosts.phrase()
-	var message string
+	var refusal Refusal
 	if strings.Contains(stderr, "REMOTE HOST IDENTIFICATION HAS CHANGED") {
 		keygen := "`ssh-keygen -R`"
 		if path, ok := knownHosts.firstNamed(); ok {
 			keygen = fmt.Sprintf("`ssh-keygen -f %s -R`", path)
 		}
-		message = fmt.Sprintf("ssh reported \"Host key verification failed\": the machine's host key is not the one saved in %s. If you expected the change, remove the old entry with %s and the host name, add the new key, and try again.", file, keygen)
+		refusal = RefusalPreconditionf("ssh reported \"Host key verification failed\": the machine's host key is not the one saved in %s. If you expected the change, remove the old entry with %s and the host name, add the new key, and try again.", file, keygen)
 	} else {
-		message = fmt.Sprintf("ssh reported \"Host key verification failed\": the machine's host key is not in %s, and its ssh options require a known key. Add the host key (for example with `ssh-keyscan`, after checking the fingerprint), or put `-o StrictHostKeyChecking=accept-new` in the machine's extra_args, and try again.", file)
+		refusal = RefusalPreconditionf("ssh reported \"Host key verification failed\": the machine's host key is not in %s, and its ssh options require a known key. Add the host key (for example with `ssh-keyscan`, after checking the fingerprint), or put `-o StrictHostKeyChecking=accept-new` in the machine's extra_args, and try again.", file)
 	}
-	refusal := RefusalPrecondition(message)
 	return &refusal
 }
 

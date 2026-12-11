@@ -2751,6 +2751,11 @@
         "internal/server/server_api_subagents.go"
       ]
     },
+    "%s sessions use their harness's own delegation; Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile": {
+      "in": [
+        "internal/profilecatalog/profile_config.go"
+      ]
+    },
     "%s set the %s pane to %s.": {
       "in": [
         "internal/tui/ui_requests.go"
@@ -9491,6 +9496,11 @@
     "Mjolnir never destroys a harness's own session.": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Mjolnir requires [subagents.straightforward] or --subagent-straightforward <MODEL>": {
+      "in": [
+        "internal/profilecatalog/profile_config.go"
       ]
     },
     "Mjolnir session %s": {
@@ -17168,6 +17178,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "[%s]: %s": {
+      "in": [
+        "internal/profilecatalog/profile_config.go"
+      ]
+    },
     "[Q %d]": {
       "in": [
         "internal/chat/chat_transcript_render.go",
@@ -17394,6 +17409,11 @@
     "a daemon upgrade handoff is waiting": {
       "in": [
         "internal/core/upgrade.go"
+      ]
+    },
+    "a live container on this host has no recorded RAM size, so Mjolnir cannot work out the RAM left safely": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "a managed clone is not yet supported on Windows targets (#1791)": {
@@ -17791,6 +17811,41 @@
         "internal/cli/clapstyle.go"
       ]
     },
+    "cannot preserve storage of an auto-remove container": {
+      "in": [
+        "internal/targets/targets_container_upgrade.go"
+      ]
+    },
+    "cannot preserve transient or unsupported mount at %s (%s)": {
+      "in": [
+        "internal/targets/targets_container_upgrade.go"
+      ]
+    },
+    "cannot preserve workspace: %s lives in the container writable layer; use independent workspace storage before upgrading": {
+      "in": [
+        "internal/targets/targets_container_upgrade.go"
+      ]
+    },
+    "cannot restart session worker: another worker restart is already in progress; wait for it to finish and retry": {
+      "in": [
+        "internal/controller/controller_worker_restart.go"
+      ]
+    },
+    "cannot restart session worker: container upgrade owns target; wait for the container upgrade to finish and retry": {
+      "in": [
+        "internal/controller/controller_worker_restart.go"
+      ]
+    },
+    "cannot restart session worker: worker is no longer idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry `mj restart --session %s`": {
+      "in": [
+        "internal/controller/controller_worker_restart.go"
+      ]
+    },
+    "cannot restart session worker: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry `mj restart --session %s`": {
+      "in": [
+        "internal/controller/controller_worker_restart.go"
+      ]
+    },
     "cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt": {
       "in": [
         "internal/sessionruntime/session_manager_actor.go"
@@ -17817,6 +17872,26 @@
       "in": [
         "internal/daemon/daemon_close.go",
         "internal/store/database_sessions.go"
+      ]
+    },
+    "cannot upgrade older worker before suspend: another worker restart is already in progress; wait for it to finish and retry": {
+      "in": [
+        "internal/controller/controller_worker_restart.go"
+      ]
+    },
+    "cannot upgrade older worker before suspend: container upgrade owns target; wait for the container upgrade to finish and retry": {
+      "in": [
+        "internal/controller/controller_worker_restart.go"
+      ]
+    },
+    "cannot upgrade older worker before suspend: worker is no longer idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry": {
+      "in": [
+        "internal/controller/controller_worker_restart.go"
+      ]
+    },
+    "cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry": {
+      "in": [
+        "internal/controller/controller_worker_restart.go"
       ]
     },
     "change any setting advertised by the active agent": {
@@ -18029,6 +18104,11 @@
     "container targets require bundle_id, not project_directory": {
       "in": [
         "internal/server/server_validation.go"
+      ]
+    },
+    "container upgrade cannot safely restart this custom container entrypoint; retain the current environment": {
+      "in": [
+        "internal/targets/targets_container_upgrade.go"
       ]
     },
     "container upgrade is unavailable or writable-layer loss has not been acknowledged": {
@@ -21606,6 +21686,16 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
+    "ssh reported \"Host key verification failed\": the machine's host key is not in %s, and its ssh options require a known key. Add the host key (for example with `ssh-keyscan`, after checking the fingerprint), or put `-o StrictHostKeyChecking=accept-new` in the machine's extra_args, and try again.": {
+      "in": [
+        "internal/core/targets_ssh.go"
+      ]
+    },
+    "ssh reported \"Host key verification failed\": the machine's host key is not the one saved in %s. If you expected the change, remove the old entry with %s and the host name, add the new key, and try again.": {
+      "in": [
+        "internal/core/targets_ssh.go"
+      ]
+    },
     "sshd MaxStartups is %s.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -21669,6 +21759,11 @@
     "stop superseded Mjolnir daemon: %w": {
       "in": [
         "internal/cli/daemon_signal_unix.go"
+      ]
+    },
+    "storage-preserving upgrades do not support this container's device, privilege, port, or namespace overrides; the existing container is unchanged": {
+      "in": [
+        "internal/targets/targets_container_upgrade.go"
       ]
     },
     "straightforward": {
@@ -22271,6 +22366,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "this container lacks the tar support needed to preserve worker state; the source is unchanged": {
+      "in": [
+        "internal/targets/targets_container_upgrade.go"
+      ]
+    },
     "this content is in the daemon's pinned worker cache": {
       "in": [
         "internal/setup/doctor.go"
@@ -22370,6 +22470,11 @@
     "this server has no subagent backend installed": {
       "in": [
         "internal/server/server_api_subagent_backend.go"
+      ]
+    },
+    "this session asks for %s GiB of RAM, but this host has %s GiB left after its reserve and live containers. Mjolnir enforces this host's RAM budget because %s. Suspend or stop a session on this host, or choose less RAM. Mjolnir does not stop sessions automatically": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "this session cannot be moved now": {

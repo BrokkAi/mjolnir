@@ -740,7 +740,8 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 		return containerAdmission{}, nil, capacityRefusal(capacity, allocation, template.reason)
 	}
 	var warning *string
-	if text, overcommitted := capacity.OvercommitWarning(allocation); overcommitted {
+	if words, overcommitted := capacity.OvercommitWords(allocation); overcommitted {
+		text := words.English()
 		warning = &text
 		attributes := []any{"target_id", targetID}
 		if sessionID != nil {
@@ -748,7 +749,7 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 		}
 		slog.Warn(text, attributes...)
 		if sessionID != nil {
-			r.pushNotice(*sessionID, text)
+			r.pushNoticeMsg(*sessionID, words)
 		}
 	}
 	if sessionID != nil {
@@ -771,7 +772,7 @@ func capacityRefusal(capacity core.HostContainerCapacity, allocation core.Sessio
 	if capacity.Complete {
 		code = "container-capacity-exceeded"
 	}
-	return core.RefusalUnusable(capacity.RefusalMessage(allocation, reason.Explanation())).WithCode(code)
+	return core.RefusalUnusableMsg(capacity.RefusalWords(allocation, reason.Explanation())).WithCode(code)
 }
 
 // Capacity with reservations and sessions that are about to be replaced
