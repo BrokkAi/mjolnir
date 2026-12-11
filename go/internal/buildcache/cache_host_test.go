@@ -31,7 +31,7 @@ func newHomeHost(t *testing.T, stdout string, os core.SshHostOs) *windowsHomeHos
 		data := []byte(stdout)
 		if os.IsWindows() {
 			data = nil
-			for _, u := range utf16.Encode([]rune(stdout + "\r\n")) {
+			for _, u := range utf16.Encode([]rune("USERPROFILE=" + stdout + "\r\n")) {
 				data = binary.LittleEndian.AppendUint16(data, u)
 			}
 		}
@@ -58,7 +58,7 @@ func TestAWindowsHostsHomeIsReadAsUTF16AndExpandsTildePaths(t *testing.T) {
 		t.Fatalf("home = %q", home)
 	}
 	last := host.seen[0].Args[len(host.seen[0].Args)-1]
-	if last != `cmd /d /u /c "echo %USERPROFILE%"` {
+	if last != `cmd /d /u /c "set USERPROFILE"` {
 		t.Fatal(last)
 	}
 	// Cached: a second ask runs nothing.
@@ -139,14 +139,36 @@ func TestWindowsCmdHomeOutputPreservesUnicode(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires Windows cmd")
 	}
-	command := exec.Command("cmd", "/d", "/u", "/c", "echo %USERPROFILE%")
-	command.Env = append(os.Environ(), `USERPROFILE=C:\Users\Jörg`)
+	command := exec.Command("cmd", "/d", "/u", "/c", "set USERPROFILE")
+	command.Env = append(os.Environ(), `USERPROFILE=C:\Users\Jörg & ^ (test)`)
 	output, err := core.RunCapturingStdout(command)
 	if err != nil {
 		t.Fatal(err)
 	}
 	home, err := parseHomeOutput(&core.CommandOutput{Status: 0, Stdout: output.Stdout}, core.SshHostOsWindows)
-	if err != nil || home != `C:\Users\Jörg` {
+	if err != nil || home != `C:\Users\Jörg & ^ (test)` {
 		t.Fatalf("home = %q, err = %v", home, err)
+	}
+}
+
+func TestWindowsHomeSelectsExactVariable(t *testing.T) {
+	encode := func(s string) []byte {
+		var b []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			b = binary.LittleEndian.AppendUint16(b, u)
+		}
+		return b
+	}
+	for _, test := range []struct {
+		input, want string
+		missing     bool
+	}{
+		{"USERPROFILE_EXTRA=wrong\r\nuserprofile=C:\\Users\\right\r\n", `C:\Users\right`, false},
+		{"USERPROFILE_EXTRA=wrong\r\n", "", true},
+	} {
+		home, err := parseHomeOutput(&core.CommandOutput{Stdout: encode(test.input)}, core.SshHostOsWindows)
+		if (err != nil) != test.missing || home != test.want {
+			t.Fatalf("%q: %q %v", test.input, home, err)
+		}
 	}
 }

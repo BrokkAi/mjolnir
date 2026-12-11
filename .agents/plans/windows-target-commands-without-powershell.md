@@ -20,7 +20,7 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 ## Surprises & Discoveries
 
-- The unquoted nested `cmd /d /u /c echo %USERPROFILE%` returned a trailing double quote through Windows OpenSSH; quoting the echo command produces the exact home. Native UTF-16 test with `USERPROFILE=C:\Users\Jörg` passed.
+- Expanding USERPROFILE in the outer cmd lets metacharacters be parsed as commands by the inner cmd. The `set USERPROFILE` builtin prints it as data; its `/c` argument still needs quotes because OpenSSH otherwise appends a stray quote.
 
 - Observation: Windows OpenSSH starts a non-interactive command in the user's home directory with `cmd.exe` as the default shell, so relative paths resolve against `%USERPROFILE%` and `cmd.exe` expands `%VAR%` references, even inside double quotes.
   Evidence: `.agents/plans/native-windows-worker-mvp.md` ("Surprises & Discoveries").
@@ -29,7 +29,7 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 ## Decision Log
 
-- Quote `"echo %USERPROFILE%"` as the `/c` argument: this corrects OpenSSH/cmd quoting while preserving the chosen command and UTF-16 output. Windows architecture parsing is shared by both platform-probe callers.
+- Use `cmd /d /u /c "set USERPROFILE"` and parse the exact variable name, case-insensitively. It does not interpolate the value into a command line. Windows architecture parsing is shared by both platform-probe callers.
 
 - Decision: no PowerShell in any command Mjolnir sends to a Windows target. The user's own shell and local controller features are out of scope.
   Rationale: repository owner, 2026-12-10, after PowerShell 5.1 defects in many review rounds.
@@ -37,7 +37,7 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 - Decision: the platform probe runs `echo %PROCESSOR_ARCHITECTURE%` through the default shell, with nothing else. If the output is a known architecture (`AMD64`, `ARM64`, `x86`), the default shell is `cmd.exe` and the architecture is known. If it is the literal text `%PROCESSOR_ARCHITECTURE%`, the default shell is not `cmd.exe`, and the probe refuses with a message telling the user to make `cmd.exe` the OpenSSH default shell (remove the `DefaultShell` value under `HKLM\SOFTWARE\OpenSSH`) and offering the exact command.
   Rationale: one native command answers both questions the PowerShell probe asked (registry `DefaultShell` and architecture), and Mjolnir's direct commands need `cmd.exe` as the shell anyway.
   Date/Author: 2026-12-10, parent session.
-- Decision: the home lookup runs `cmd /d /u /c echo %USERPROFILE%`, and the controller decodes the output as UTF-16LE.
+- Decision: the home lookup runs `cmd /d /u /c "set USERPROFILE"`, and the controller decodes the output as UTF-16LE.
   Rationale: `/u` makes `cmd.exe` write the output of its built-in commands as UTF-16, so a non-ASCII user name survives without depending on the console code page (the code-page problem the suspend/resume track hit with PowerShell).
   Date/Author: 2026-12-10, parent session.
 - Decision: bare project validation runs `git -C <path> rev-parse --verify HEAD` directly. Git's own failure (the directory is missing, or isn't a repository, or has no commits) is the answer. A path containing `%` (or any character `cmd.exe` cannot pass literally) is refused with a clear message naming the character, because `cmd.exe` expands `%` even inside quotes.
@@ -98,7 +98,7 @@ All changes are code; native tests use scratch directories that can be deleted a
 
 ## Artifacts and Notes
 
-On minastirith, the architecture probe returned `AMD64` and the quoted home probe decoded to `C:\Users\jbell`. Native `TestWindowsPlatformProbeRefusesNonCmdShell`, `TestAWindowsHostsHomeIsReadAsUTF16AndExpandsTildePaths`, and `TestWindowsCmdHomeOutputPreservesUnicode` passed.
+On minastirith, the architecture probe returned `AMD64` and the home probe decoded to `C:\Users\jbell`. Native `TestWindowsPlatformProbeRefusesNonCmdShell`, `TestAWindowsHostsHomeIsReadAsUTF16AndExpandsTildePaths`, and `TestWindowsCmdHomeOutputPreservesUnicode` passed.
 
 
 ## Interfaces and Dependencies

@@ -374,7 +374,7 @@ func SSHWindowsDirectCommand(class SshTrafficClass, ssh *SshTarget, args []strin
 func SSHWindowsEnvironmentProbe(class SshTrafficClass, ssh *SshTarget, home bool) CommandSpec {
 	line := `echo %PROCESSOR_ARCHITECTURE%`
 	if home {
-		line = `cmd /d /u /c "echo %USERPROFILE%"`
+		line = `cmd /d /u /c "set USERPROFILE"`
 	}
 	return windowsSSHCommand(class, ssh, windowsDirect(line, nil))
 }

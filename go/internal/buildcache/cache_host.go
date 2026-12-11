@@ -80,7 +80,16 @@ func parseHomeOutput(output *core.CommandOutput, os core.SshHostOs) (string, err
 		for i := range units {
 			units[i] = binary.LittleEndian.Uint16(output.Stdout[i*2:])
 		}
-		home = strings.TrimSuffix(string(utf16.Decode(units)), "\r\n")
+		for _, line := range strings.Split(string(utf16.Decode(units)), "\r\n") {
+			name, value, ok := strings.Cut(line, "=")
+			if ok && strings.EqualFold(name, "USERPROFILE") {
+				home = value
+				break
+			}
+		}
+		if home == "" {
+			return "", errors.New("Remote USERPROFILE is missing or empty")
+		}
 	} else {
 		home, err = fromUTF8(output.Stdout)
 	}
