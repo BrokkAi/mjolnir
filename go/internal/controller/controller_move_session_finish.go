@@ -272,7 +272,10 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		recoveryWords := failedMoveRecovery(operation, &c.State, generation != nil)
 		recoveryText := recoveryWords.English()
 		errorMessage := alternateErrorText(resultErr)
-		slog.Debug("session move did not finish",
+		// The public error sends users to this Move's operation ID; this
+		// line is where that ID meets the full diagnostic, so it stays
+		// visible at the default level. The lifecycle line decides severity.
+		slog.Info("session move did not finish",
 			"session_id", sessionID,
 			"reference", operation.OperationID,
 			"phase", phase.English(),
