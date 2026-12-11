@@ -1649,12 +1649,13 @@ func (d *DashboardState) WantedNotificationMessage() *NotificationReadRequest {
 	if !d.ViewingPriority() {
 		return nil
 	}
-	entries := d.notificationEntries()
-	if len(entries) == 0 {
+	deck := d.priorityDeck()
+	if len(deck) == 0 {
 		d.syncNotificationSelection(nil)
 		return nil
 	}
-	d.syncNotificationSelection(&entries[0])
+	active := d.priorityActiveIndex(deck)
+	d.syncNotificationSelection(&deck[active])
 	// What a card remembers outlives a visit to the other tab, which lists
 	// only some of the cards: it is kept for every card that can be shown.
 	every := d.displayableNotificationEntries()
@@ -1663,8 +1664,6 @@ func (d *DashboardState) WantedNotificationMessage() *NotificationReadRequest {
 	// Load outward from the active card, a card above it before the one
 	// below at each distance: the cards nearest it are the ones the window
 	// shows, whichever end of the stream it opened at.
-	deck := d.priorityDeck()
-	active := d.priorityActiveIndex(deck)
 	for distance := range len(deck) {
 		for _, index := range [2]int{active - distance, active + distance} {
 			if index < 0 || index >= len(deck) || (distance == 0 && index != active) {
