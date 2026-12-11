@@ -203,7 +203,7 @@ func (p *PreparedWorkerBinary) Name() string { return p.name }
 // (Rust: Drop).
 func (p *PreparedWorkerBinary) Close() {
 	if p.cleanupNeeded && p.localPath != "" {
-		if err := os.Remove(p.localPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeLocalWindowsWorkerPin(p.localPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("worker binary staging cleanup failed", "error", err, "staging", p.name)
 		}
 		p.cleanupNeeded = false

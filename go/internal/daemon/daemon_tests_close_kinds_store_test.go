@@ -216,7 +216,7 @@ func TestSuspendAndResumeOfAWindowsSessionAreRefusedBeforeAnyProbe(t *testing.T)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	suspend := state.SuspendSession(ctx, session.ID)
-	if suspend == nil || !strings.HasSuffix(suspend.Error(), "suspend is not yet supported on Windows targets") {
+	if suspend == nil || !strings.Contains(suspend.Error(), "suspend is not yet supported on Windows targets") {
 		t.Fatalf("suspend = %v", suspend)
 	}
 	resume := state.ResumeSession(ctx, client.ResumeSessionRequest{

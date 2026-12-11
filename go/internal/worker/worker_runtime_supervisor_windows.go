@@ -64,10 +64,7 @@ func startSupervisedBridge(_ context.Context, spec *AcpSupervisorSpec) (*supervi
 		removeEnvKey(environment, name)
 	}
 	command := exec.Command(spec.Command, spec.Args...)
-	command.Env = make([]string, 0, len(environment))
-	for name, value := range environment {
-		command.Env = append(command.Env, name+"="+value)
-	}
+	command.Env = workerRuntimeEnvironmentList(environment)
 	command.Dir = spec.Cwd
 	command.Stderr = os.Stderr
 	stdinRead, childStdin, err := os.Pipe()

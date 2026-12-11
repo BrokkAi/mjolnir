@@ -800,7 +800,7 @@ func (r *RuntimeState) cancelStalledLifecycle(sessionID string, kind lifecycleKi
 		}
 		stages := operation.stageLabels()
 		var phase stalledLifecycle
-		if operation.requestCancel(sessionID, cancelCause) {
+		if operation.requestCancelWith(sessionID, cancelCause, func(control *LifecycleControl) bool { return control.RequestCancelForFailure(cancelCause) }) {
 			phase = stalledLifecycleCancelled
 		} else if _, cancelling := operation.phase.(lifecyclePhaseCancelling); cancelling {
 			phase = stalledLifecycleAlreadyCancelling
@@ -840,6 +840,17 @@ func (r *RuntimeState) pushPublicNoticef(sessionID string, format l10n.Text, arg
 // chooses between whole sentences.
 func (r *RuntimeState) pushNoticeMsg(sessionID string, words l10n.Message) {
 	r.pushSurfaceNoticeWords(sessionID, words, nil)
+}
+
+// joinNotices is several whole notices as one, separated by a space, for a
+// surface that shows a single notice. Each keeps its own words, so a reader
+// sees every sentence in its language.
+func joinNotices(notices []l10n.Message) l10n.Message {
+	joined := notices[0]
+	for _, notice := range notices[1:] {
+		joined = l10n.Msg("%s %s", joined, notice)
+	}
+	return joined
 }
 
 // pushNoticeWithPublicTextf pushes a notice that belongs to no session, in

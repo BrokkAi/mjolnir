@@ -358,7 +358,7 @@ func TestSubscribeProfilesRemoveLegacyRegistrationAndPassGate(t *testing.T) {
 
 // Hard-won: #1473: OpenCode must retain each message before acknowledging the relay lease.
 func TestOpencodeMailboxPluginRetainsBeforeAckAndDeduplicatesRetries(t *testing.T) {
-	skipOnWindows(t, windowsLacksWorkerIntegrations)
+	skipOnWindows(t, windowsPosixIntegrationFixture)
 	root := t.TempDir()
 	environment := map[string]string{
 		"OPENCODE_CONFIG_CONTENT": "{ // keep user plugins\n\"plugins\": [\"user-plugin\"], \"permissions\": [] }",
@@ -921,7 +921,7 @@ func TestMailboxHooksReplaceOldHandlersAndPreserveUserHandlers(t *testing.T) {
 }
 
 func TestClaudeDelegationLaunchesFromACheckoutAfterRemoteProfileRepair(t *testing.T) {
-	skipOnWindows(t, windowsLacksWorkerIntegrations)
+	skipOnWindows(t, windowsPosixIntegrationFixture)
 	for _, check := range []struct {
 		role    core.SubagentMcpRole
 		oldRoot string

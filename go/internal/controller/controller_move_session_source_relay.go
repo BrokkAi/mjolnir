@@ -178,7 +178,7 @@ func (m *MoveSourceRelay) drainSubagentMutations(ctx context.Context, id string,
 	drain := func() error {
 		for {
 			if executor.CancellationRequested() {
-				return errors.New("Move cancelled while waiting for sub-agent requests")
+				return core.OperationCancelled("Move cancelled while waiting for sub-agent requests")
 			}
 			snapshot, held, err := m.sync(ctx, id)
 			if err != nil {
@@ -229,7 +229,7 @@ func (m *MoveSourceRelay) drainSubagentMutations(ctx context.Context, id string,
 		if err := m.reopenSubagentMutationsWithRetry(ctx, id); err != nil {
 			return nil, err
 		}
-		return nil, errors.New("Move cancelled before source interruption; sub-agent requests reopened")
+		return nil, core.OperationCancelled("Move cancelled before source interruption; sub-agent requests reopened")
 	}
 	return subagentMutationDrainDrained{}, nil
 }

@@ -16,7 +16,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -55,7 +54,7 @@ func (c *crossHarnessProvisionExecutor[E]) cancelled() bool {
 // Rust: `CommandExecutor::execute_to_file`.
 func (c *crossHarnessProvisionExecutor[E]) ExecuteToFile(command *core.CommandSpec, output *os.File) (core.CommandOutput, error) {
 	if c.cancelled() {
-		return core.CommandOutput{}, errors.New("operation cancelled while provisioning destination")
+		return core.CommandOutput{}, core.OperationCancelled("operation cancelled while provisioning destination")
 	}
 	return core.ExecuteCommandToFile(c.inner, command, output)
 }
@@ -73,7 +72,7 @@ func (c *crossHarnessProvisionExecutor[E]) CancellationRequestedWithoutDeadline(
 // Rust: `CommandExecutor::execute`.
 func (c *crossHarnessProvisionExecutor[E]) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if c.cancelled() {
-		return core.CommandOutput{}, errors.New("operation cancelled while provisioning destination")
+		return core.CommandOutput{}, core.OperationCancelled("operation cancelled while provisioning destination")
 	}
 	return c.inner.Execute(command)
 }
@@ -116,7 +115,7 @@ func (c *crossHarnessProvisionExecutor[E]) NotifyNotice(notice string) {
 // Rust: `CommandExecutor::execute_with_stdin`.
 func (c *crossHarnessProvisionExecutor[E]) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	if c.cancelled() {
-		return core.CommandOutput{}, errors.New("operation cancelled while provisioning destination")
+		return core.CommandOutput{}, core.OperationCancelled("operation cancelled while provisioning destination")
 	}
 	return c.inner.ExecuteWithStdin(command, input)
 }
@@ -124,7 +123,7 @@ func (c *crossHarnessProvisionExecutor[E]) ExecuteWithStdin(command *core.Comman
 // Rust: `CommandExecutor::execute_without_deadline`.
 func (c *crossHarnessProvisionExecutor[E]) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
 	if c.cancelled() {
-		return core.CommandOutput{}, errors.New("operation cancelled while provisioning destination")
+		return core.CommandOutput{}, core.OperationCancelled("operation cancelled while provisioning destination")
 	}
 	return c.inner.ExecuteWithoutDeadline(command)
 }
@@ -132,7 +131,7 @@ func (c *crossHarnessProvisionExecutor[E]) ExecuteWithoutDeadline(command *core.
 // Rust: `CommandExecutor::execute_with_stdin_without_deadline`.
 func (c *crossHarnessProvisionExecutor[E]) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	if c.cancelled() {
-		return core.CommandOutput{}, errors.New("operation cancelled while provisioning destination")
+		return core.CommandOutput{}, core.OperationCancelled("operation cancelled while provisioning destination")
 	}
 	return c.inner.ExecuteWithStdinWithoutDeadline(command, input)
 }
@@ -180,7 +179,7 @@ func provisionWithCrossHarnessHandoff(ctx context.Context, controller *Controlle
 		return "", err
 	}
 	if executor.CancellationRequested() {
-		return "", errors.New("operation cancelled while provisioning destination")
+		return "", core.OperationCancelled("operation cancelled while provisioning destination")
 	}
 	return handoff, nil
 }
@@ -338,7 +337,7 @@ func nativePriorFromTargetWhileCancellable(ctx context.Context, sessionID string
 	}
 
 	if executor.CancellationRequested() {
-		return none, false, errors.New("operation cancelled while reading native compaction")
+		return none, false, core.OperationCancelled("operation cancelled while reading native compaction")
 	}
 	spool, err := checkpoint.CreateFetchSpool()
 	if err != nil {
@@ -360,7 +359,7 @@ func nativePriorFromTargetWhileCancellable(ctx context.Context, sessionID string
 		return none, false, nil
 	}
 	if executor.CancellationRequested() {
-		return none, false, errors.New("operation cancelled while reading native compaction")
+		return none, false, core.OperationCancelled("operation cancelled while reading native compaction")
 	}
 	if output.Status != 0 {
 		slog.Warn("could not read source native transcript; using canonical history",
@@ -394,7 +393,7 @@ func nativePriorFromTargetWhileCancellable(ctx context.Context, sessionID string
 func nativePriorSourceWhileCancellable(ctx context.Context, sessionID string, source mjimport.NativePriorSource, snapshot *core.CanonicalSessionSnapshot, executor core.CommandExecutor) (mjimport.PriorCompaction, bool, error) {
 	var none mjimport.PriorCompaction
 	if executor.CancellationRequested() {
-		return none, false, errors.New("operation cancelled while reading native compaction")
+		return none, false, core.OperationCancelled("operation cancelled while reading native compaction")
 	}
 	// Rust: `cancel.clone().drop_guard()`; the deferred cancel runs after the
 	// join below, so the task never outlives this call.
@@ -437,7 +436,7 @@ func nativePriorSourceWhileCancellable(ctx context.Context, sessionID string, so
 				if result.err != nil {
 					return none, false, fmt.Errorf("operation cancelled while reading native compaction: %w", result.err)
 				}
-				return none, false, errors.New("operation cancelled while reading native compaction")
+				return none, false, core.OperationCancelled("operation cancelled while reading native compaction")
 			}
 		}
 	}
@@ -452,7 +451,7 @@ func nativePriorSourceWhileCancellable(ctx context.Context, sessionID string, so
 func utilityHandoffWhileCancellable(ctx context.Context, sessionID string, config *core.Config, snapshot *core.CanonicalSessionSnapshot, prior *mjimport.PriorCompaction, contextBytes int, executor core.CommandExecutor, cancellation context.Context) (string, error) {
 	phase := newResumePhaseTimer(sessionID, "cross-harness handoff")
 	defer phase.Drop()
-	cancelledError := errors.New("operation cancelled while compacting the cross-harness handoff")
+	cancelledError := core.OperationCancelled("operation cancelled while compacting the cross-harness handoff")
 	if executor.CancellationRequested() {
 		return "", cancelledError
 	}

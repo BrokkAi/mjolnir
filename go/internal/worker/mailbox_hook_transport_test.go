@@ -43,13 +43,6 @@ func mailboxListen(t *testing.T, socket string) *mailboxTestListener {
 	return &mailboxTestListener{listener, guard}
 }
 
-func requireMailboxIntegration(t *testing.T) {
-	t.Helper()
-	if !workerIntegrationRegistrationsReady() {
-		t.Skip("Windows mailbox integration is gated until milestone 2")
-	}
-}
-
 // mailboxHookServe answers one request per payload on listener, in order, as
 // a worker's control socket would, and reports the first failure.
 func mailboxHookServe(listener *mailboxTestListener, payloads ...core.RelayResponsePayload) <-chan error {
@@ -113,7 +106,6 @@ func mailboxHookTimingRecord(t *testing.T, root string) map[string]any {
 }
 
 func TestMailboxHookTimingDeadlineAndJSONOutput(t *testing.T) {
-	requireMailboxIntegration(t)
 	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener := mailboxListen(t, socket)
@@ -163,7 +155,6 @@ func TestMailboxHookTimingDeadlineAndJSONOutput(t *testing.T) {
 }
 
 func TestMailboxHookTimingDeliveredAndAcknowledged(t *testing.T) {
-	requireMailboxIntegration(t)
 	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener := mailboxListen(t, socket)
@@ -208,7 +199,6 @@ func TestMailboxHookTimingDeliveredAndAcknowledged(t *testing.T) {
 }
 
 func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
-	requireMailboxIntegration(t)
 	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener := mailboxListen(t, socket)
@@ -268,7 +258,6 @@ func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
 }
 
 func TestMailboxHookSlowInputAndOutputDoNotConsumeRPCDeadlines(t *testing.T) {
-	requireMailboxIntegration(t)
 	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener := mailboxListen(t, socket)
@@ -374,7 +363,6 @@ func (s *slowOutput) Write(buffer []byte) (int, error) {
 
 // Hard-won: eab4bed08: macOS inherited nonblocking mode on the fake Stop socket.
 func TestMailboxHookAntigravityStopObservesMainConversationAndStaysPassive(t *testing.T) {
-	requireMailboxIntegration(t)
 	socket := filepath.Join(core.ShortTempDir(t), "control.sock")
 	listener := mailboxListen(t, socket)
 	unix := listener

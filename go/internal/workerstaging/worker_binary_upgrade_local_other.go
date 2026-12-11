@@ -17,3 +17,7 @@ func promoteLocalWindowsWorker(string, string) error {
 func localWindowsFileDigest(string, core.CommandExecutor) (string, error) {
 	return "", errors.New("local Windows worker unavailable")
 }
+
+func removeLocalWindowsWorkerPin(string) error {
+	return errors.New("local Windows worker unavailable")
+}

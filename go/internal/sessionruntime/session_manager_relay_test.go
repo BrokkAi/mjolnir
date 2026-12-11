@@ -349,7 +349,7 @@ func smLeaseALiveActor(t *testing.T) (*smLeasedActor, uint64, *StandaloneSession
 func smLeaseALiveActorWithReconnect(t *testing.T, interval time.Duration) (*smLeasedActor, uint64, *StandaloneSession) {
 	t.Helper()
 	RegisterLeasedRelaySession()
-	relayRoot := t.TempDir()
+	relayRoot := smRelayRoot(t)
 	actor := smStartActorWithReconnect(t, LeasedRelayTarget(relayRoot), interval)
 	reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
 	err := actor.commands.Send(context.Background(), ActorCommandLease{
@@ -685,7 +685,7 @@ func TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight(t *testing.T) {
 	defer writer.Shutdown()
 	smFailIfTheActorStalls(t, "the sync cadence test stalled")
 	RegisterLeasedRelaySession()
-	relayRoot := t.TempDir()
+	relayRoot := smRelayRoot(t)
 	target := LeasedRelayTarget(relayRoot)
 	target.Spec.Env[core.RelaySessionConfigured] = "1"
 	actor := smStartActor(t, target)

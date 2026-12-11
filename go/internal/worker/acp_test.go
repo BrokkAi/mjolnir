@@ -1740,7 +1740,12 @@ func silentAfterPromptBridgeWithLateReply(t *testing.T, stream io.ReadWriteClose
 		var response any
 		switch {
 		case method == "initialize":
-			response = acpTestsResult(id, map[string]any{"protocolVersion": 1})
+			// The tests here read the next warning as the stall's, so the
+			// bridge takes the standing instructions as the pinned adapters do.
+			response = acpTestsResult(id, map[string]any{
+				"protocolVersion":   1,
+				"agentCapabilities": map[string]any{"sessionCapabilities": map[string]any{"systemPrompt": map[string]any{}}},
+			})
 		case (method == "session/new" || method == "session/load") && childTraffic:
 			response = acpTestsResult(id, map[string]any{"sessionId": "scripted", "modes": map[string]any{
 				"currentModeId": "auto", "availableModes": []any{map[string]any{"id": "auto", "name": "Auto"}},

@@ -376,6 +376,53 @@
         ]
       }
     },
+    "move phase": {
+      "admitting the destination queue": {
+        "in": [
+          "internal/controller/controller_move_session_finish.go"
+        ]
+      },
+      "capturing the source snapshot": {
+        "in": [
+          "internal/controller/controller_move_session_finish.go"
+        ]
+      },
+      "recovering the move": {
+        "in": [
+          "internal/controller/controller_move_session_finish.go"
+        ]
+      },
+      "releasing in-place dispatch": {
+        "in": [
+          "internal/controller/controller_move_session_finish.go"
+        ]
+      },
+      "restoring the destination": {
+        "in": [
+          "internal/controller/controller_move_session_finish.go"
+        ]
+      },
+      "retiring the source": {
+        "in": [
+          "internal/controller/controller_move_session_finish.go"
+        ]
+      },
+      "settling the move": {
+        "in": [
+          "internal/controller/controller_move_session_finish.go"
+        ]
+      },
+      "starting the destination worker": {
+        "in": [
+          "internal/controller/controller_move_session_finish.go"
+        ]
+      },
+      "transferring the snapshot": {
+        "in": [
+          "internal/controller/controller_move_session_finish.go"
+        ]
+      }
+    },
     "native agent state": {
       "completed": {
         "in": [
@@ -689,6 +736,11 @@
       }
     },
     "reviewer effort": {
+      "%s default": {
+        "in": [
+          "internal/profilecatalog/profile_catalog.go"
+        ]
+      },
       "default": {
         "in": [
           "internal/tui/review_settings.go"
@@ -1031,6 +1083,28 @@
       "Tool": {
         "in": [
           "internal/chat/chat_transcript_render.go"
+        ]
+      }
+    },
+    "transfer route": {
+      "daemon stream": {
+        "in": [
+          "internal/core/state_session_move.go"
+        ]
+      },
+      "direct pull": {
+        "in": [
+          "internal/core/state_session_move.go"
+        ]
+      },
+      "direct push": {
+        "in": [
+          "internal/core/state_session_move.go"
+        ]
+      },
+      "same-host pipe": {
+        "in": [
+          "internal/core/state_session_move.go"
         ]
       }
     },
@@ -1742,6 +1816,12 @@
       ],
       "other": "%d hours selected"
     },
+    "%d idle sub-agent was stopped too": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "%d idle sub-agents were stopped too"
+    },
     "%d important": {
       "in": [
         "internal/tui/notify.go"
@@ -2134,7 +2214,12 @@
     "%s": {
       "in": [
         "internal/controller/controller_resume_restore.go",
-        "internal/reviewhost/review_host_persist.go"
+        "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_lifecycle.go",
+        "internal/daemon/daemon_session_move.go",
+        "internal/reviewhost/review_host_persist.go",
+        "internal/server/server_actions.go",
+        "internal/sessiontypes/lib.go"
       ]
     },
     "%s\nRunning · %s": {
@@ -2145,6 +2230,13 @@
     "%s  %s  (choices: %s)": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "%s %s": {
+      "in": [
+        "internal/core/subagent.go",
+        "internal/daemon/daemon_views.go",
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "%s %s free of %s%s": {
@@ -2181,6 +2273,11 @@
     "%s (built-in `%s` target; the dashboard downloads its image when it starts)": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s (cancelled). %s The daemon log records the reason under reference %s": {
+      "in": [
+        "internal/controller/controller_move_session.go"
       ]
     },
     "%s (in place)": {
@@ -2532,6 +2629,11 @@
         "internal/tui/render_quotas.go"
       ]
     },
+    "%s failed": {
+      "in": [
+        "internal/daemon/daemon.go"
+      ]
+    },
     "%s failed its readiness check. Verify this profile in Settings › Profiles.": {
       "in": [
         "internal/setup/setup_availability.go"
@@ -2859,7 +2961,8 @@
     },
     "%s set to %s": {
       "in": [
-        "internal/transcript/transcript.go"
+        "internal/transcript/transcript.go",
+        "internal/worker/relay_commands.go"
       ]
     },
     "%s staged %s. Review and press Save to keep, or Esc to discard.": {
@@ -2917,6 +3020,16 @@
         "internal/tui/render_quota_pools.go"
       ]
     },
+    "%s uses %s (%s is not offered)": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
+    "%s uses the default (%s is not offered)": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
     "%s was not run: %s": {
       "in": [
         "internal/chat/chat_remote.go"
@@ -2925,6 +3038,16 @@
     "%s was written by a newer Mjolnir (config version %d; this build supports %d)": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "%s while %s (cancelled). %s The daemon log records the reason under reference %s": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
+    "%s while %s. %s The daemon log records the reason under reference %s": {
+      "in": [
+        "internal/controller/controller_move_session.go"
       ]
     },
     "%s worker is available from %s: %s": {
@@ -2974,6 +3097,11 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "%s, %s": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
     "%s, +%d more": {
       "in": [
         "internal/client/settings_schema.go"
@@ -3009,9 +3137,19 @@
         "internal/tui/render_quotas.go"
       ]
     },
+    "%s. %s The daemon log records the reason under reference %s": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
     "%s. A review is open now.": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "%s. Follow this guidance, then retry the action.": {
+      "in": [
+        "internal/server/server_actions.go"
       ]
     },
     "%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `mj doctor` afterwards.": {
@@ -3065,6 +3203,11 @@
         "internal/setup/setup_startup.go"
       ]
     },
+    "%s: %s Reference %s.": {
+      "in": [
+        "internal/server/server_actions.go"
+      ]
+    },
     "%s: %s → %s": {
       "in": [
         "internal/server/server_settings.go",
@@ -3114,6 +3257,7 @@
     },
     "%s; %s": {
       "in": [
+        "internal/profilecatalog/profile_catalog.go",
         "internal/setup/doctor.go",
         "internal/tui/session_cpu_report.go"
       ]
@@ -4232,6 +4376,21 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Auth failure on profile %s (session %s): a refusal of the profile's current login was not established: %s.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Auth failure on profile %s (session %s): credential reconciliation failed: %s.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
     "Auto": {
       "in": [
         "internal/client/settings_schema.go",
@@ -4278,6 +4437,16 @@
       "in": [
         "internal/server/server_settings.go",
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Automatic": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "Automatic review is off; /review reviews commits": {
@@ -5071,6 +5240,11 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "Clear a configured GPU index to allow automatic WebGPU selection. DirectML uses the default adapter. Takes effect when the background server next starts.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Clear hidden index flags and move eligible worktrees inside the clone": {
       "in": [
         "internal/cli/api_commands.go"
@@ -5203,6 +5377,16 @@
     "Code Review": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Code review reviewers were configured from your profiles: %s.": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
+    "Code review reviewers were configured from your profiles: %s; %s.": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": {
@@ -6405,9 +6589,24 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "Creating Windows sub-agents with report folders and waking parked Windows sub-agents are temporarily unavailable.": {
+      "in": [
+        "internal/core/windows_child_gate.go"
+      ]
+    },
     "Creating session": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Credential sync for profile %s (session %s) failed: %s": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Credential sync for profile %s failed: %s": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
       ]
     },
     "Credentials in config.toml": {
@@ -6572,11 +6771,6 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Default (GPU %d)": {
-      "in": [
-        "internal/client/settings_schema.go"
-      ]
-    },
     "Default (on)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -6705,6 +6899,11 @@
     "Destination instance name": {
       "in": [
         "internal/cli/migrate.go"
+      ]
+    },
+    "Destination is live; retry queue admission on this same destination. Already accepted work may have effects.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
       ]
     },
     "Destination profile. Omit to retain the current profile": {
@@ -7583,6 +7782,21 @@
         "internal/client/settings_view.go"
       ]
     },
+    "Environment and checkpoint retained. Retry Move on the same target; the checkout will not be recreated.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
+    "Environment kept; Restart could not save its recovery checkpoint. Retry Restart.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
+    "Environment kept; the worker refused the checkpoint: %s.": {
+      "in": [
+        "internal/server/server_actions.go"
+      ]
+    },
     "Environment variables": {
       "in": [
         "internal/client/settings_schema.go"
@@ -7660,6 +7874,11 @@
     "Executable the session runs to start the server: a name on the session's PATH or an absolute path where the session runs.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Execution policy restored": {
+      "in": [
+        "internal/worker/relay_commands.go"
       ]
     },
     "Existing bundle to run. Bare targets use `--project-directory` instead": {
@@ -7811,6 +8030,11 @@
     "Finished": {
       "in": [
         "internal/tui/notify.go"
+      ]
+    },
+    "Finished forward recovery for upgraded Move %s on destination.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
       ]
     },
     "Finishing dictation… click the microphone again to cancel": {
@@ -8035,12 +8259,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "GPU %d (not currently detected)": {
-      "in": [
-        "internal/client/settings_schema.go"
-      ]
-    },
-    "GPU %d: %s": {
+    "GPU %d (configured)": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -8189,6 +8408,11 @@
     "Go, Gradle, Turbo and Bazel on local disk. Nx 23.2+ uses ~/.nx. Blank uses ~/.cache/mjolnir/build.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Goal: %s": {
+      "in": [
+        "internal/worker/relay_commands.go"
       ]
     },
     "Google OAuth login": {
@@ -8608,6 +8832,12 @@
       "in": [
         "internal/tui/dashboard_standby.go"
       ]
+    },
+    "In-place harness swap kept %d sub-agent attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "In-place harness swap kept %d sub-agents attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message."
     },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
       "in": [
@@ -9838,6 +10068,11 @@
     "Move %s for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Move %s was interrupted before the destination took ownership and was rolled back to the source after upgrading. Run `mj move` again.": {
+      "in": [
+        "internal/controller/controller_move_session_recovery.go"
       ]
     },
     "Move a session to another configured profile and/or target": {
@@ -12706,10 +12941,22 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "Removed the GitHub CLI token from %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Removed the GitHub CLI token from %d sessions."
+    },
     "Removed the fence to %s. The next `mj` command starts a daemon on this store.": {
       "in": [
         "internal/cli/main.go"
       ]
+    },
+    "Removed the slopcop login from %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Removed the slopcop login from %d sessions."
     },
     "Removed; kept so the old name says what replaced it": {
       "in": [
@@ -13010,6 +13257,11 @@
         "internal/daemon/daemon_restart.go"
       ]
     },
+    "Restart failed": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Restart now": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -13133,6 +13385,11 @@
     "Resume previous settings": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Resume the session with `mj resume` using its current profile and target, then retry suspension, or run `mj destroy --session <id>` to discard the session.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
       ]
     },
     "Resume with previous settings is unavailable until queue admission finishes.": {
@@ -14198,6 +14455,21 @@
         "internal/daemon/daemon_resume.go"
       ]
     },
+    "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
     "Session %s was lost because its managed target no longer exists; its record was removed.": {
       "in": [
         "internal/daemon/daemon_resume.go"
@@ -14245,7 +14517,8 @@
     },
     "Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.": {
       "in": [
-        "internal/daemon/daemon_create.go"
+        "internal/daemon/daemon_create.go",
+        "internal/server/server_handlers.go"
       ]
     },
     "Session environment": {
@@ -14277,6 +14550,11 @@
     "Session is busy: %s": {
       "in": [
         "internal/daemon/daemon_close.go"
+      ]
+    },
+    "Session mode: %s": {
+      "in": [
+        "internal/worker/relay_commands.go"
       ]
     },
     "Session must be running (idle) or parked to fix suspend blockers (current state: %s).": {
@@ -14828,6 +15106,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Source and recovery data retained. Automatic EC2 cleanup is pending for %s; charges may continue until termination is confirmed.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
+    "Source and recovery data retained. Automatic EC2 cleanup is pending for the recorded launch token; charges may continue until termination is confirmed.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
     "Source file, or - for stdin": {
       "in": [
         "internal/cli/api_commands.go"
@@ -14849,9 +15137,29 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Source is stopped with a verified checkpoint. Bring it back with `%s`.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
     "Source is unavailable; Move will recover its saved data without starting its old harness.": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Source or partial destination is retained. Retry move after resolving the reported error.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
+    "Source retained and still running. EC2 destination cleaned up; prepare Move again when ready.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
+    "Source retained and still running. Retry Move when ready.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
       ]
     },
     "Source: %s": {
@@ -15269,6 +15577,24 @@
         "internal/tui/actions.go"
       ]
     },
+    "Suspend stopped %d idle sub-agent.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d idle sub-agents."
+    },
+    "Suspend stopped %d working sub-agent: %s.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d working sub-agents: %s."
+    },
+    "Suspend stopped %d working sub-agent: %s; %s.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d working sub-agents: %s; %s."
+    },
     "Suspend with history only": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -15361,9 +15687,44 @@
         "internal/tui/palette.go"
       ]
     },
+    "Suspension could not contact the worker. Resume the session to repair its runtime, then retry suspension.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
+    "Suspension could not establish a sealed Move checkpoint. %s Existing environments and recovery data were kept.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
+    "Suspension could not finish observing the accepted work. Retry Suspend to continue.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
+    "Suspension could not finish removing its target. Retry suspension to finish cleanup; retained environments and recovery data were kept.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
+    "Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
+    "Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
     "Suspension failed: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Suspension interrupted Move before the destination was ready; the source workspace was kept. Resume the session to repair its runtime, then retry suspension.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
       ]
     },
     "Suspension refused: %s": {
@@ -15431,6 +15792,24 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Synced skills for profile %s to %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Synced skills for profile %s to %d sessions."
+    },
+    "Synced the GitHub CLI token to %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Synced the GitHub CLI token to %d sessions."
+    },
+    "Synced the slopcop login to %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Synced the slopcop login to %d sessions."
+    },
     "Syncing %s %d/%d ▕%s%s▏ %d/%d": {
       "in": [
         "internal/tui/wiki_sync.go"
@@ -15496,6 +15875,11 @@
     "Target %s environment": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Target access settings changed before provisioning. Destroy the session and create it again.": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
       ]
     },
     "Target actions": {
@@ -15749,6 +16133,16 @@
         "internal/cli/daemon.go"
       ]
     },
+    "The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained; copy out anything you need, then destroy the session.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
+    "The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout in %s are retained; copy out anything you need, then destroy the session.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
     "The `container` command is not installed: %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -15803,6 +16197,16 @@
     "The agent's account directory, such as ~/.codex. Save, then choose Sign in.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "The automatic switch to profile %s after the quota stop failed: %s.": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
+      ]
+    },
+    "The automatic switch to profile %s after the quota stop failed: %s. %s": {
+      "in": [
+        "internal/daemon/daemon_continuation_quota.go"
       ]
     },
     "The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.": {
@@ -15970,6 +16374,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "The lifecycle operation could not finish. Retry the action; if the runtime is unavailable, Resume the session to repair it first.": {
+      "in": [
+        "internal/server/server_actions.go"
+      ]
+    },
     "The login user on %s holds %d of its %d kernel keyring quota, and `kernel.keys.maxkeys` is %d.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -16013,6 +16422,11 @@
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": {
+      "in": [
+        "internal/core/subagent.go"
       ]
     },
     "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.": {
@@ -16362,6 +16776,11 @@
         "internal/chat/chat.go"
       ]
     },
+    "This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses, except starting sub-agents with report folders and waking parked sub-agents. Codex receives mailbox messages at the end of a turn. The pre-push review gate, Git sandbox, and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This action is available in the web viewer.": {
       "in": [
         "internal/client/settings_view.go"
@@ -16403,6 +16822,11 @@
     "This computer will use the daemon on %s. To change that, edit [daemon] in %s.": {
       "in": [
         "internal/cli/daemon_choice.go"
+      ]
+    },
+    "This daemon has no usable pinned Windows worker for this host. Install the matching worker and restart the daemon, then retry destroy.": {
+      "in": [
+        "internal/workerstaging/windows_cleanup_prepare.go"
       ]
     },
     "This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `mj daemon restart` from this build.": {
@@ -16977,6 +17401,11 @@
         "internal/tui/pane_controls.go"
       ]
     },
+    "Usage by Role": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Usage load failed: %s\nUse Refresh to retry.": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -17380,11 +17809,6 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Which GPU device index to use for the local classifier when GPU acceleration is enabled. Blank uses the default GPU (0). Takes effect when the background server next starts.": {
-      "in": [
-        "internal/client/settings_schema.go"
-      ]
-    },
     "Which machine this runtime runs on.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -17784,6 +18208,11 @@
     "[prompt]": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "[session restarted]": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "[subcommands: %s]": {
@@ -19060,6 +19489,11 @@
     "detach": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "details are in the daemon log under reference %s": {
+      "in": [
+        "internal/daemon/daemon_session_move.go"
       ]
     },
     "detecting agent profiles": {
@@ -22314,6 +22748,11 @@
         "internal/client/daemon.go"
       ]
     },
+    "startup delivery gave up after %d attempts: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "startup request queue is unavailable: channel closed": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -22450,6 +22889,11 @@
     "susp": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session": {
+      "in": [
+        "internal/daemon/daemon_close.go"
       ]
     },
     "suspend requested before the upgrade needs consent: %s": {
@@ -22632,6 +23076,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "the container upgrade did not finish; its environment and recovery intent were retained": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "the controller could not check this checkout": {
       "in": [
         "internal/server/server_handlers.go"
@@ -22775,6 +23224,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "the destruction did not finish": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "the downloaded %s does not match the checksum in the release; it was not installed": {
       "in": [
         "internal/cli/app_command.go"
@@ -22828,6 +23282,11 @@
     "the local machine": {
       "in": [
         "internal/client/settings_machine_check.go"
+      ]
+    },
+    "the move did not finish": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "the pinned worker cache holds %s instead": {
@@ -22898,6 +23357,11 @@
     "the session's worker did not answer: %s": {
       "in": [
         "internal/daemon/daemon_session_terminal.go"
+      ]
+    },
+    "the suspension did not finish": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "the turn ended as %s": {

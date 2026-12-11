@@ -137,7 +137,10 @@ func TestSnapshotPublishesLaunchAvailabilityFromTheRuntimeCapture(t *testing.T) 
 
 func TestQuotaProjectionPreservesResetMetadataAndMarksOnlyOverdueReadingsStale(t *testing.T) {
 	controllerArg := controllerWithProfilesS2("codex")
-	now := uint64(time.Now().Unix())
+	// The readings are dated from the clock the snapshot is taken at: a
+	// second read of the clock can fall in the next second, and a reading
+	// exactly at the limit is then past it.
+	now := nowSeconds()
 	quotaRefreshed := func(age time.Duration) bool {
 		t.Helper()
 		one, resetsAt := uint64(1), int64(now)+3600
@@ -164,7 +167,7 @@ func TestQuotaProjectionPreservesResetMetadataAndMarksOnlyOverdueReadingsStale(t
 				NextCheckAtEpochSeconds:      &next,
 			},
 		}
-		snapshot := viewerSnapshot(&controllerArg, nil, quotas, emptyPhoneViews(), 1)
+		snapshot := viewerSnapshotAt(&controllerArg, nil, quotas, emptyPhoneViews(), 1, now)
 		if len(snapshot.Profiles) == 0 || snapshot.Profiles[0].Quota == nil {
 			t.Fatal("the profile carries its quota")
 		}

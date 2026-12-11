@@ -162,6 +162,19 @@ def render_terminal(raw: bytes, rows: int = 32, columns: int = 140) -> str:
                     column = max(0, column - (values[0] if values and values[0] else 1))
                 elif final == "G":
                     column = max(0, (values[0] if values and values[0] else 1) - 1)
+                elif final == "d":
+                    row = min(rows - 1, max(0, (values[0] if values and values[0] else 1) - 1))
+                elif final == "X":
+                    # Erase characters: blank from the cursor, which stays put.
+                    count = values[0] if values and values[0] else 1
+                    for position in range(column, min(columns, column + count)):
+                        screen[min(row, rows - 1)][position] = " "
+                elif final == "P":
+                    # Delete characters: the rest of the line shifts left.
+                    count = values[0] if values and values[0] else 1
+                    line = screen[min(row, rows - 1)]
+                    del line[column : column + count]
+                    line.extend(" " * (columns - len(line)))
                 elif final == "J" and (not values or values[0] in (0, 2, 3)):
                     clear()
                 elif final == "K":
@@ -440,6 +453,7 @@ class Lab:
         self.clients: list[PtyClient] = []
         self.daemon_pid: int | None = None
         self.web_incarnation: str | None = None
+        self.titled_sessions: dict[str, str] = {}
         self.cookie_jar = http.cookiejar.CookieJar()
         self.http = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookie_jar))
         self.base_url = ""
@@ -829,7 +843,8 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
             continue
         if "uncertain steer" in text:
-            report_execution("running")
+            # The prompt already reported that it is running, above. Scripts
+            # that extend this fixture insert their code after that one report.
             say("waiting for steering")
             outcome = wait_for_steer_or_cancel(60.0)
             say("steering outcome: " + outcome)
@@ -1188,11 +1203,61 @@ pull_policy = "never"
             time.sleep(0.1)
         raise ScenarioFailure(f"timed out waiting for {description}: {json.dumps(last)[:4000]}")
 
-    @staticmethod
-    def session(snapshot: dict[str, object], session_id: str) -> dict[str, object] | None:
+    def session(self, snapshot: dict[str, object], session_id: str) -> dict[str, object] | None:
         sessions = snapshot.get("sessions", [])
         assert isinstance(sessions, list)
-        return next((item for item in sessions if item.get("id") == session_id), None)
+        row = next((item for item in sessions if item.get("id") == session_id), None)
+        if row is not None:
+            return row
+        # The viewer feed carries only the sessions a browser keeps live; a
+        # stopped session leaves it and is read on demand from its row.
+        status, value = self.request("GET", f"/api/v1/sessions/{session_id}/row")
+        if status == 404:
+            return None
+        if status != 200 or not isinstance(value, dict) or not isinstance(value.get("row"), dict):
+            raise ScenarioFailure(f"session row returned {status}: {value!r}")
+        return value["row"]
+
+    def suspend_when_quiet(self, session_id: str) -> None:
+        """Suspend without interrupting, waiting out work that is settling.
+
+        Suspend refuses a session that is still busy with the documented
+        "retry later" hint (the reason before it names the busy fact), so
+        that transient refusal is retried; anything else, or the deadline
+        passing, fails.
+        """
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            status, value = self.request(
+                "POST",
+                "/api/v1/actions",
+                {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False},
+            )
+            if status == 202:
+                return
+            if (
+                status != 409
+                or "cannot suspend:" not in repr(value)
+                or "retry later" not in repr(value)
+                or time.monotonic() >= deadline
+            ):
+                raise ScenarioFailure(f"suspend returned {status}: {value!r}")
+            time.sleep(0.1)
+
+    def session_titled(self, snapshot: dict[str, object], title: str) -> dict[str, object] | None:
+        """The session with this title, in the feed or stopped and out of it.
+
+        A row leaves the feed when its session stops, so the id is remembered
+        from the feed while the session is live and its row is read after.
+        """
+        sessions = snapshot.get("sessions", [])
+        assert isinstance(sessions, list)
+        row = next((item for item in sessions if item.get("title") == title), None)
+        if row is not None:
+            self.titled_sessions[title] = str(row["id"])
+            return row
+        session_id = self.titled_sessions.get(title)
+        return None if session_id is None else self.session(snapshot, session_id)
 
     def owned_processes(self) -> list[tuple[int, str]]:
         """This run's own Mjolnir processes, each with the command it runs.
@@ -1639,25 +1704,8 @@ pull_policy = "never"
         if any(preflight.get(key) for key in ("untracked", "nested_repositories", "untracked_stashes", "keep_dir_entries")):
             raise ScenarioFailure(f"expected clean suspend inventory: {preflight!r}")
         # A review's own turn can still be settling when start-review answers.
-        # Suspend refuses a session that is still busy with the documented
-        # "retry later" hint (the reason before it names the busy fact), so
-        # retry that transient refusal and fail on anything else or once the
-        # deadline passes.
         # Hard-won: 356497937: checkpoint capture overflowed the daemon stack during suspend.
-        deadline = time.monotonic() + TIMEOUT
-        while True:
-            status, value = self.request(
-                "POST",
-                "/api/v1/actions",
-                {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False},
-            )
-            if status == 202:
-                break
-            if status != 409 or "cannot suspend:" not in repr(value) or "retry later" not in repr(value):
-                raise ScenarioFailure(f"close action returned {status}: {value!r}")
-            if time.monotonic() >= deadline:
-                raise ScenarioFailure(f"close action returned {status}: {value!r}")
-            time.sleep(0.1)
+        self.suspend_when_quiet(session_id)
         self.record_action("close", session_id=session_id)
         self.wait_snapshot(
             lambda value: (self.session(value, session_id) or {}).get("state") == "suspended",
@@ -1758,11 +1806,13 @@ pull_policy = "never"
         self.record_action("active-prompt", session_id=session_id, text=prompt)
 
         started = time.monotonic()
-        status, _ = self.request(
-            "POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id}
+        status, value = self.request(
+            "POST",
+            "/api/v1/actions",
+            {"action": "suspend", "session_id": session_id, "interrupt": True},
         )
         if status != 202:
-            raise ScenarioFailure(f"active close action returned {status}")
+            raise ScenarioFailure(f"active close action returned {status}: {value!r}")
         # The Stop commits the record as stopped before its lifecycle
         # completes, and the daemon publishes committed records at once, so
         # a row can read "suspended" while the Stop still owns the session
@@ -2092,11 +2142,13 @@ pull_policy = "never"
         # not exercised here: the lab's local bundle source is refused when a
         # suspended bundle session has to re-stage its managed clone, which
         # reproduces in the active-stop scenario without any steering.
-        status, _ = self.request(
-            "POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id}
+        status, value = self.request(
+            "POST",
+            "/api/v1/actions",
+            {"action": "suspend", "session_id": session_id, "interrupt": True},
         )
         if status != 202:
-            raise ScenarioFailure(f"suspend with an uncertain steer returned {status}")
+            raise ScenarioFailure(f"suspend with an uncertain steer returned {status}: {value!r}")
         suspended = self.wait_snapshot(
             lambda value: (row := self.session(value, session_id) or {}).get("state")
             == "suspended"

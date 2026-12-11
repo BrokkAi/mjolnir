@@ -17,7 +17,7 @@ import { copySessionId } from '@/components/copySessionId';
 import { describeError } from '@/features/conversation/format';
 import { useLifecycleModal } from '@/features/lifecycle/useLifecycleModal';
 import { notificationsIgnored } from '@/features/notifications/notificationsLogic';
-import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { refreshSessionDetail, selectDetailLoading, selectDetailError, selectSessionRow, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -136,8 +136,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
       !row && {
         id: 'refresh', label: t('Refresh'), icon: <RefreshCw size={14} />,
         run: () => {
-          const store = useSessionStore.getState();
-          if (!store.sessionsById[id] || selectSessionRow(store, id)?.detail === false) void store.ensureSessionDetail(id).catch(() => {});
+          refreshSessionDetail(id);
           void useTranscriptStore.getState().syncConversation(id, { force: true });
         },
       },
@@ -371,18 +370,19 @@ function PendingPopup({ menu, error }: { menu: SessionMenuAnchor; error?: string
 export function SessionMenuHost() {
   const menu = useDesktop(state => state.sessionMenu);
   const pushId = useDesktop(state => state.pushBranchFor);
-  const storeSession = useSessionStore(state => (menu ? selectSessionRow(state, menu.sessionId) : undefined));
   const pushing = useSessionStore(state => (pushId ? selectSessionRow(state, pushId) : undefined));
   const menuId = menu?.sessionId;
-  const menuLoading = useSessionStore(state => (menuId ? state.detailLoadingIds[menuId] === true : false));
-  const menuError = useSessionStore(state => (menuId ? state.detailErrors[menuId] : undefined));
-  const session = storeSession ?? (menuError ? undefined : menu?.row);
+  const menuLoading = useSessionStore(state => (menuId ? selectDetailLoading(state, menuId) : false));
+  const menuError = useSessionStore(state => (menuId ? selectDetailError(state, menuId) : undefined));
+  // The row captured when the menu opened stands in only until the store has its own, an error or a confirmed missing session.
+  const fallback = menuError ? undefined : menu?.row;
+  const session = useSessionStore(state => (menu ? selectSessionRowOr(state, menu.sessionId, fallback) : undefined));
   useRetainedSessionDetail(menuId);
   useRetainedSessionDetail(pushId);
   // A session that goes away takes its menu and its dialog with it.
   useEffect(() => {
     const current = useSessionStore.getState();
-    if (menu && !session && !menuLoading && !menuError && !current.detailLoadingIds[menu.sessionId] && !current.detailErrors[menu.sessionId] && !selectSessionRow(current, menu.sessionId)) useDesktop.getState().set({ sessionMenu: null });
+    if (menu && !session && !menuLoading && !menuError && !selectDetailLoading(current, menu.sessionId) && !selectDetailError(current, menu.sessionId) && !selectSessionRow(current, menu.sessionId)) useDesktop.getState().set({ sessionMenu: null });
     if (pushId && !pushing) useDesktop.getState().set({ pushBranchFor: null });
   }, [menu, session, menuLoading, menuError, pushId, pushing]);
   return (

@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -2137,7 +2138,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		if !owningSuspend && originDelta.alreadyQuiescent() && userCancelled() {
 			return false, c.restartAfterRefusedOriginDelta(
 				ctx, admission, sessionID, executor, manager, originDelta, &previous,
-				errors.New("operation cancelled before parked capture"),
+				core.OperationCancelled("operation cancelled before parked capture"),
 			)
 		}
 		legacyClosingIntent := previous.State == core.SessionStateClosing && !originDelta.accepted()
@@ -3029,7 +3030,13 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 		return false, nil
 	}
 	if _, interrupted := InterruptedLifecycleCause(current); !interrupted {
-		return false, nil
+		if current.State != core.SessionStateDisconnected {
+			return false, nil
+		}
+		pending, err := store.HasSessionCreateIntent(sessionID)
+		if err != nil || !pending {
+			return false, err
+		}
 	}
 	previous := *current
 	record := c.State.Sessions.GetMut(sessionID)
@@ -3086,7 +3093,7 @@ func (c *Controller) persistHarnessPreparationFailure(ctx context.Context, sessi
 // Publish a safe lifecycle failure even if a previous internal error exists.
 // Detailed diagnostics belong in logs; the stored outcome must be visible
 // on all control surfaces. Reports whether the session still exists.
-func (c *Controller) RecordFailedClose(sessionID string, cause string, reason *sessiontypes.LifecycleFailureReason) (bool, error) {
+func (c *Controller) RecordFailedClose(sessionID string, kind core.SessionFailureKind, cause l10n.Message, reason *sessiontypes.LifecycleFailureReason) (bool, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
 		return false, nil
@@ -3094,7 +3101,7 @@ func (c *Controller) RecordFailedClose(sessionID string, cause string, reason *s
 	// The supervisor logs the detailed failure. Always publish this safe
 	// outcome, including when an older raw error was already recorded.
 	record := *current
-	record.LastError = &cause
+	record.SetLastFailureWords(kind, cause)
 	record.UpdatedAt = now()
 	// The writer decides from the durable close owner in the same
 	// transaction as failure publication; admission may have been refused.
@@ -3518,7 +3525,7 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	if session == nil {
 		return false
 	}
-	if session.LastError == nil || !strings.HasPrefix(*session.LastError, "deferred target cleanup failed:") {
+	if session.FailureKind() != core.SessionFailureDeferredCleanup {
 		return false
 	}
 	failure := *session.LastError
@@ -3636,8 +3643,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			} else if strings.Contains(detail, "retained a non-Podman target after stopping") {
 				remedy = " Review the retained target placement before retrying cleanup."
 			}
-			text := "deferred target cleanup failed: " + detail + remedy
-			record.LastError = &text
+			record.SetLastFailure(core.SessionFailureDeferredCleanup, "deferred target cleanup failed: "+detail+remedy)
 			persisted := persistSessionRecordTransitionOrRestore(
 				&c.State,
 				sessionID,
@@ -3757,7 +3763,6 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 		if err := c.CleanupPreparedMoveDestination(ctx, operation, executor); err != nil {
 			return "", false, err
 		}
-		CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 	}
 	owns, known := c.State.OwnsEnvironment(sessionID)
 	if !known {
@@ -3775,9 +3780,22 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 			return "", false, err
 		}
 	}
+	if executor.CancellationRequested() {
+		return "", false, errors.New("destroy cancelled before removing session data")
+	}
 	if err := c.removeRawLaunchRecord(&session, executor); err != nil {
+		var lookup rawLaunchLookupError
+		if errors.As(err, &lookup) {
+			return "", false, err
+		}
 		slog.Warn("Failed to remove raw launch record during stopped session destroy; continuing",
 			"session_id", session.ID, "target_id", session.TargetTemplateID, "error", alternateErrorText(err))
+	}
+	if executor.CancellationRequested() {
+		return "", false, errors.New("destroy cancelled before removing session data")
+	}
+	if operation != nil {
+		CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 	}
 	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint); err != nil {
 		return "", false, err
@@ -4117,6 +4135,11 @@ func (c *Controller) settleFailedDestroy(sessionID string) {
 	}
 }
 
+// SettleFailedDestroy leaves a partially stopped session retryable.
+func (c *Controller) SettleFailedDestroy(sessionID string) {
+	c.settleFailedDestroy(sessionID)
+}
+
 func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, deleteArg func(string) error, cleanup destroyCleanup, loss *ConfirmedTargetLoss) (DestroyOutcome, error) {
 	return store.RunBlocking(ctx, sessionID, "force destroy session steps", executor, func(ctx context.Context) (DestroyOutcome, error) {
 		owner, err := store.Require(ctx, sessionID)
@@ -4189,8 +4212,9 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 			return DestroyOutcome{}, err
 		}
 		if operation != nil {
+			moveCleanup := c.CleanupPreparedMoveDestination(ctx, operation, executor)
 			if _, err := outcome.cleanup(
-				c.CleanupPreparedMoveDestination(ctx, operation, executor),
+				moveCleanup,
 				&session,
 				"prepared Move destination",
 				cleanup,
@@ -4198,7 +4222,6 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 			); err != nil {
 				return DestroyOutcome{}, err
 			}
-			CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 		}
 		owns, known := c.State.OwnsEnvironment(sessionID)
 		if !known {
@@ -4207,7 +4230,24 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		var environmentCleanup error
 		switch {
 		case !owns:
-			environmentCleanup = stopBorrower(ctx, sessionID, &c.Config, executor)
+			var onFailure func(environmentWorkerRemoteError) bool
+			if loss != nil {
+				onFailure = func(remoteErr environmentWorkerRemoteError) bool {
+					placement := &remoteErr.environment.Placement
+					owner := c.State.Sessions.GetShared(remoteErr.environment.OwnerSessionID)
+					matched := owner != nil && loss.StillMatches(owner, &c.Config) &&
+						reflect.DeepEqual(placement.Target, loss.target) &&
+						optionalMachineIDEqual(placement.MachineID, loss.machineID) &&
+						placement.TargetTemplateID == loss.targetTemplateID &&
+						workerSharesPlacement(placement, &remoteErr.worker)
+					if !matched {
+						return false
+					}
+					_, err := outcome.cleanup(remoteErr, &session, "session environment", cleanup, executor)
+					return err == nil
+				}
+			}
+			environmentCleanup = stopBorrowerWithLoss(ctx, sessionID, &c.Config, executor, onFailure)
 		case loss != nil:
 			_, _, environmentCleanup = retireInactiveEnvironments(ctx, &session, &c.Config, executor, branch, CheckoutDispositionRemove, loss)
 		default:
@@ -4216,8 +4256,22 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if _, err := outcome.cleanup(environmentCleanup, &session, "session environment", cleanup, executor); err != nil {
 			return DestroyOutcome{}, err
 		}
-		if _, err := outcome.cleanup(c.removeRawLaunchRecord(&session, executor), &session, "raw launch record", cleanup, executor); err != nil {
+		if executor.CancellationRequested() {
+			return DestroyOutcome{}, errors.New("destroy cancelled before removing session data")
+		}
+		rawErr := c.removeRawLaunchRecord(&session, executor)
+		var lookup rawLaunchLookupError
+		if errors.As(rawErr, &lookup) {
+			return DestroyOutcome{}, rawErr
+		}
+		if _, err := outcome.cleanup(rawErr, &session, "raw launch record", cleanup, executor); err != nil {
 			return DestroyOutcome{}, err
+		}
+		if executor.CancellationRequested() {
+			return DestroyOutcome{}, errors.New("destroy cancelled before removing session data")
+		}
+		if operation != nil {
+			CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 		}
 		if err := retireWorkerRestartIntent(ctx, sessionID); err != nil {
 			return DestroyOutcome{}, err
@@ -4265,6 +4319,42 @@ const removeLaunchRecordScript = "dir=$1; id=$2; " +
 	"rm -f \"$common/mj/sessions/$id/launch\" || exit 1; " +
 	"rmdir \"$common/mj/sessions/$id\" 2>/dev/null || true"
 
+type rawLaunchLookupError struct{ cause error }
+
+func (e rawLaunchLookupError) Error() string { return e.cause.Error() }
+func (e rawLaunchLookupError) Unwrap() error { return e.cause }
+
+// RawLaunchRecordBackend resolves the same durable placement used by
+// environment retirement, even after the environment has been reclaimed.
+func RawLaunchRecordBackend(session *core.SessionRecord, config *core.Config) (core.TargetsTargetLocator, error) {
+	environment, err := store.SessionEnvironment(session.ID)
+	if err != nil {
+		return core.TargetsTargetLocator{}, rawLaunchLookupError{cause: err}
+	}
+	if environment != nil && environment.Placement.Target != nil {
+		placement := environment.Placement
+		return targets.RecordedBackendLocator(placement.Target, environment.OwnerSessionID, placement.TargetTemplateID, placement.Runtime, placement.MachineID, config)
+	}
+	if session.Target == nil {
+		return core.TargetsTargetLocator{}, fmt.Errorf("session %s has no recorded placement for raw launch record cleanup", session.ID)
+	}
+	return targets.BackendLocator(session.Target, session, config)
+}
+
+// Check cancellation after Git resolves the local launch path and before unlink.
+type cancellableLaunchGit struct {
+	runner   checkpoint.GitCommandRunner
+	executor core.CommandExecutor
+}
+
+func (g cancellableLaunchGit) Run(repository string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	output, err := g.runner.Run(repository, command)
+	if g.executor.CancellationRequested() {
+		return checkpoint.GitOutput{}, errors.New("destroy cancelled before removing raw launch record")
+	}
+	return output, err
+}
+
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {
 	if c.State.Subagents.ContainsKey(session.ID) ||
 		session.ManagedWorktree != nil ||
@@ -4275,33 +4365,41 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		return nil
 	}
 	projectDirectory := *session.ProjectDirectory
-	template, ok := c.Config.Targets[session.TargetTemplateID]
-	if !ok {
-		return nil
+	locator, err := RawLaunchRecordBackend(session, &c.Config)
+	if err != nil {
+		return err
 	}
-	// A Windows session runs in the attached checkout and never wrote one.
-	if template.HostOS().IsWindows() {
-		return nil
-	}
-	switch template := template.(type) {
-	case core.TargetTemplateLocalBare:
+	switch locator.Kind {
+	case core.TargetsTargetLocatorLocalBare:
 		if info, err := os.Stat(projectDirectory); err != nil || !info.IsDir() {
 			return nil
 		}
 		if resolved, err := core.ResolveLocalDirectory(projectDirectory, executor); err == nil && resolved.PlainDirectory {
 			return nil
 		}
+		if executor.CancellationRequested() {
+			return errors.New("destroy cancelled before removing raw launch record")
+		}
 		git := executorGitLocal(executor)
-		return checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
-	case core.TargetTemplateSshBare:
+		return checkpoint.RemoveLaunchRecord(cancellableLaunchGit{runner: &git, executor: executor}, projectDirectory, session.ID)
+	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
 			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))
 		})
 		if !valid {
 			return fmt.Errorf("invalid session id %s for remote raw launch record removal", core.RustDebugString(session.ID))
 		}
-		ssh := core.SshTargetFromSshConnection(&template.SSH)
-		spec := core.SSHCommandOwned(core.SshTrafficClassControl, &ssh, []string{
+		if _, windows := targets.WindowsTargetOf(&locator); windows {
+			output, err := workerstaging.RunWindowsWorkerOperationForRecovery(executor, &locator, []string{"remove-raw-launch-record", "--checkout", projectDirectory, "--session-id", session.ID})
+			if err != nil {
+				return fmt.Errorf("remove remote raw launch record: %w", err)
+			}
+			if output.Status != 0 {
+				return fmt.Errorf("remote raw launch record removal failed: %s", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+			}
+			return nil
+		}
+		spec := core.SSHCommandOwned(core.SshTrafficClassControl, locator.SSH, []string{
 			"sh",
 			"-c",
 			removeLaunchRecordScript,

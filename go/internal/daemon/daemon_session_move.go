@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -177,15 +178,18 @@ type moveRecoveryOwners struct {
 	closes map[string]struct{}
 }
 
-func publicQuotaFailure(errorArg error, reference string) string {
+func publicQuotaFailure(errorArg error, reference string) l10n.Message {
 	// General configuration refusals can contain parser source lines. Only
 	// the Move safety check's explicit code certifies journal-safe text.
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		if code, coded := refusal.Code(); coded && code == controller.QuotaMoveSafetyRefusal {
-			return refusal.Message()
+			if words := refusal.Words(); !words.IsZero() {
+				return words
+			}
+			return l10n.Msg("%s", refusal.Message())
 		}
 	}
-	return fmt.Sprintf("details are in the daemon log under reference %s", reference)
+	return l10n.Msg("details are in the daemon log under reference %s", reference)
 }
 
 func validatePreparedMoveEnvironment(prepared bool, durable bool) error {
@@ -512,7 +516,7 @@ func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSess
 	case daemonLifecycleResultMove:
 		return result.value, nil
 	case daemonLifecycleResultDone:
-		return core.MoveOutcome{}, errors.New("quota Move was cancelled before it started")
+		return core.MoveOutcome{}, core.OperationCancelled("quota Move was cancelled before it started")
 	default:
 		return core.MoveOutcome{}, errors.New("quota Move returned an unrelated lifecycle result")
 	}
@@ -760,6 +764,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 							return core.MoveOutcome{}, err
 						}
 						_ = store.DeleteMoveOperation(sessionID)
+						recovery := notice.English()
 						return core.MoveOutcome{
 							OperationID:      legacyForTask.OperationID,
 							SessionID:        sessionID,
@@ -768,14 +773,15 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 							Outcome:          "completed",
 							Error:            nil,
 							PublicError:      nil,
-							Recovery:         &notice,
+							Recovery:         &recovery,
+							RecoveryWords:    &notice,
 						}, nil
 					})
 				if err != nil {
 					return nil, err
 				}
-				if outcome.Recovery != nil {
-					state.pushNotice(sessionID, *outcome.Recovery)
+				if outcome.RecoveryWords != nil {
+					state.pushNoticeMsg(sessionID, *outcome.RecoveryWords)
 				}
 				return daemonLifecycleResultMove{value: outcome}, nil
 			})
@@ -1845,7 +1851,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 							return core.MoveOutcome{}, err
 						}
 						if cleanupErr != nil {
-							return core.MoveOutcome{}, cleanupErr
+							return core.MoveOutcome{}, core.RetryScheduled(cleanupErr)
 						}
 						profileID := ""
 						if operation.Selection.ProfileID != nil {

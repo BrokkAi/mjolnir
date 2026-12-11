@@ -210,7 +210,11 @@ type workerCommandPrepareHarness struct {
 }
 
 // workerCommandEnsureDirectory creates a target directory.
-type workerCommandEnsureDirectory struct{ path string }
+type workerCommandEnsureDirectory struct {
+	path          string
+	printAbsolute bool
+	excludeIn     *string
+}
 
 // workerCommandWritePrivateFile atomically installs private bytes from stdin.
 type workerCommandWritePrivateFile struct {
@@ -280,8 +284,16 @@ type workerCommandCaptureCheckpoint struct{}
 // dispatch has resumed (hidden).
 type workerCommandPackCheckpoint struct{}
 
-// workerCommandRestoreCheckpoint restores a verified archive into a freshly
-// cloned target.
+// workerCommandWindowsCleanup stops a worker and removes its owned paths.
+type workerCommandWindowsCleanup struct {
+	root  string
+	stop  bool
+	paths []string
+}
+
+type workerCommandRemoveRawLaunchRecord struct{ checkout, sessionID string }
+
+// workerCommandRestoreCheckpoint restores a verified archive into a freshly cloned target.
 type workerCommandRestoreCheckpoint struct {
 	spec string
 	// missingParent restores only missing parent state; it never modifies
@@ -483,6 +495,7 @@ func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
 func (workerCommandEnsureDirectory) isWorkerCommand()        {}
+func (workerCommandClearWindowsProfile) isWorkerCommand()    {}
 func (workerCommandWritePrivateFile) isWorkerCommand()       {}
 func (workerCommandWindowsStore) isWorkerCommand()           {}
 func (workerCommandLaunch) isWorkerCommand()                 {}
@@ -494,6 +507,8 @@ func (workerCommandSuspendPreflight) isWorkerCommand()       {}
 func (workerCommandCaptureCheckpoint) isWorkerCommand()      {}
 func (workerCommandPackCheckpoint) isWorkerCommand()         {}
 func (workerCommandRestoreCheckpoint) isWorkerCommand()      {}
+func (workerCommandWindowsCleanup) isWorkerCommand()         {}
+func (workerCommandRemoveRawLaunchRecord) isWorkerCommand()  {}
 func (workerCommandDiscardQueuedPrompts) isWorkerCommand()   {}
 func (workerCommandInstallResource) isWorkerCommand()        {}
 func (workerCommandUtilMcp) isWorkerCommand()                {}
@@ -906,7 +921,20 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return worker.PrepareManagedHarness(ctx, launch)
+	case workerCommandClearWindowsProfile:
+		return core.ClearWindowsProfile(command.home, command.clear, command.protected)
 	case workerCommandEnsureDirectory:
+		if command.printAbsolute || command.excludeIn != nil {
+			absolute, err := core.PrepareSubagentReportDirectory(command.path, command.excludeIn)
+			if err != nil {
+				return err
+			}
+			if command.printAbsolute {
+				_, err = fmt.Fprintln(os.Stdout, absolute)
+				return err
+			}
+			return nil
+		}
 		return os.MkdirAll(command.path, 0700)
 	case workerCommandWritePrivateFile:
 		return writePrivateFile(command.path, command.size, os.Stdin)
@@ -1040,6 +1068,10 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return printJSONLine(packed)
+	case workerCommandWindowsCleanup:
+		return worker.WindowsCleanup(command.root, command.stop, command.paths)
+	case workerCommandRemoveRawLaunchRecord:
+		return worker.RemoveRawLaunchRecord(command.checkout, command.sessionID)
 	case workerCommandRestoreCheckpoint:
 		switch {
 		case command.missingParent:

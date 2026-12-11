@@ -362,7 +362,7 @@ func TestTextOnlyCapacityMessageAndStructuredErrorsWaitForJev(t *testing.T) {
 	}
 
 	capacityStart(t, relay, "structured-prompt")
-	diagnostic := core.TurnDiagnosticFromACP(&acp.RPCError{
+	diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindCodex, &acp.RPCError{
 		Code:    -32603,
 		Message: "failed",
 		Data:    json.RawMessage(`{"codex_error_info":"server_overloaded"}`),

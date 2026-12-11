@@ -22,8 +22,8 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 - [x] (2026-12-11) Milestone 1 (prototype): Dawn's adapter eligibility and ordering, the probe, memory phases and failure survival, plus a follow-up on reuse after OOM, memory by input length and real request lengths (report: `.mj/agents/dac80857b3a34cc3b112e67a863fd238/m1-findings.md`, not committed; findings copied below).
 - [x] (2026-12-11) User decision on the residual software-adapter gap: ship gated, document the gap, push an upstream fix (see `Decision Log`).
 - [ ] Milestone 2: Linux `-webgpu` bundles, plugin binding, hardware gate, GPU failure transition, calibration tooling, full calibration; CUDA retired.
-- [ ] Milestone 3: macOS arm64 `-webgpu` bundle (macOS 14+), validated and calibrated on the Mac test host.
-- [ ] Milestone 4: Windows on `minastirith` (NVIDIA T1000): qualify WebGPU, then review a Windows loading design, then implement it; or keep DirectML with evidence.
+- [x] (2026-12-11) Milestone 3: macOS arm64 `-webgpu` bundle (macOS 14+), validated on the Mac test host. The reference-score test passed on real WebGPU, and the side-by-side measurement is recorded. The user waived the Mac full calibration and chose to ship despite the higher footprint (#2055).
+- [x] (2026-12-11) Milestone 4: WebGPU does not qualify on Windows yet; Windows keeps DirectML on ORT 1.23 (#2052). See `Outcomes & Retrospective`.
 - [ ] Milestone 5: live install through normal daemon replacement, measurement, follow-up issues.
 
 
@@ -67,6 +67,22 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 
   Long-request p50 in an earlier sweep was `bucket` 2.0 s, `simple` 1.2 s, `disabled` 2.5 s. The weight allocator setting `session.use_device_allocator_for_initializers=1` saved nothing (+438 MiB host against +432 MiB).
   Evidence: `m1b/{disabled,bucket,simple}.log`, `m1/cache-*.log`, `m1/init-*.log`. The modes ran on different GPUs, and the sampled peaks can miss short spikes.
+
+- Observation: most of the host memory that loading appears to add is freed memory that has not been returned to the operating system. After load, only about 20 MiB of Go heap is live, about 14 MiB of it tokenizer tables. The rest of the ~140 MiB Go growth is freed pages the runtime has not yet scavenged. glibc keeps about 290 MiB (WebGPU) or 180 MiB (CPU) of native memory freed during model loading, which it does not return until `malloc_trim` is called. The 375 MiB embedding table already runs on WebGPU. `enableInt64`, disabling prepacking, the device initializer allocator, and loading from bytes saved nothing. Both paths already disable ORT's CPU arena; enabling it makes CPU inference about 2.5x faster on long inputs but holds about 2.8 GiB more afterwards.
+  Evidence: `.mj/agents/793211c58b1e98e0c27440a3c8fc9acf/findings.md` (heap profiles under `/mnt/optane/mjolnir-build/ort-webgpu/mem/`).
+
+- Observation: with one `malloc_trim(0)` after load, and `measure` scavenging Go pages before its snapshots, host memory added at load is 68.6 MiB on WebGPU and 627 MiB on CPU. Inference re-grows it. Absolute idle anonymous RSS after 146, 2,048 and 6,099 tokens was 167, 240 and 251 MiB on WebGPU, and 667, 840 and 1,224 MiB on CPU. The CPU growth predates this work and is tracked in #2045.
+  Evidence: `.mj/agents/c235b97cd1041bc6aa57a74502c620ea/trim-cpu.log`, `trim-gpu.log`.
+
+- Observation: on `minastirith` (NVIDIA T1000 8 GB, driver 538.67, Developer Mode off, about 4.4 GB of GPU memory already used by desktop applications), D3D12 WebGPU worked for short and medium inputs. That held with the bundled `D3D12/` Agility folder removed too: Dawn logged that it skipped the Agility SDK without Developer Mode. Scores at 146 and 1,000 tokens matched the CPU within 1e-4. Both 6,099-token attempts lost the device, and the session then could not score a short request. Against DirectML on ORT 1.23, WebGPU was slower on short requests (63 vs 53 ms p50) and used more process memory at load (+1,048 vs +741 MiB). DirectML scored 6,099 tokens at 3.0 s p50. `dawnBackendType=Vulkan` failed to load `vulkan-1.dll` (Windows error 87). An earlier loss of contact with the machine turned out to be a user-initiated restart followed by an OS-upgrade restart, not a crash.
+  Evidence: `.mj/agents/e021acbaf31ea8bf6087873630e3e816/windows-qualify.md` and the adjacent logs.
+
+- Observation: on the Mac test host (MacBook Air, Apple silicon, 16 GB, macOS 27), WebGPU on Metal loaded and matched the CPU reference scores. Medians of three interleaved runs:
+  - Physical footprint added at load: WebGPU 1,974 MiB, CPU (ORT 1.23) 1,625 MiB. On unified memory this includes GPU allocations.
+  - Latency at 146, 2,048 and 6,099 tokens: WebGPU 86 ms, 734 ms and 4,521 ms; CPU 52 ms, 1,309 ms and 8,582 ms.
+
+  `malloc_zone_pressure_relief` after load saved nothing, so macOS gets no trim. The ORT core and the plugin both define the Objective-C class `MATStreamingSessionDelegate`, and macOS logs a duplicate-class warning when the plugin loads.
+  Evidence: `.mj/agents/cb5790a151df942d8ba739401ac63aa6/` (measure, vm_stat, relief and parity logs).
 
 ## Decision Log
 
@@ -129,6 +145,22 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 - Decision: set all four WebGPU buffer cache modes to `bucket`, and leave `session.use_device_allocator_for_initializers` at its default of 0.
   Rationale: the daemon keeps the session for its lifetime, so memory held while idle costs the user's other GPU work. `bucket` keeps peak and idle memory near 1.4 GiB at every length real requests reach, and drops back to about 2.3 GiB after a maximum-length request. `simple` keeps whatever the largest request needed (9.8 GiB), and `disabled` spikes higher even at 1,024 tokens. A small GPU that runs out of memory on a rare long request escalates only that request, under the previous decision. The initializer setting gave no measured saving.
   Date/Author: 2026-12-11, agent, from Milestone 1 and 1b measurements.
+
+- Decision: host memory has no hard acceptance threshold. Instead, find where the memory goes and take reasonable steps to shrink it. This replaces the "at most 450 MiB" gate.
+  Rationale: the 450 MiB target came from one spike sample at the low end of a measured 425-499 MiB spread; the production median is about 491 MiB, against about 785 MiB for the CPU path. A scratch smaps diff attributes about +316 MiB to unnamed native mappings and +140 MiB to Go heap, and restricting Vulkan to the NVIDIA driver changes nothing. The user asked to "figure out what's going on and take reasonable steps to shrink the memory footprint without a hard gate that you obsess over at any cost". The investigation covers Go heap retention (likely shared with the CPU path), host copies of initializers used by CPU-placed nodes (the WebGPU EP's `enableInt64` option may move int64 Gather and shape operations to the GPU), the CPU arena, prepacking and the model proto. Each change is judged by its saving, its risk and score parity.
+  Date/Author: 2026-12-11, user (review of the Milestone 2 gates).
+
+- Decision: after the Wolf session loads, call glibc's `malloc_trim(0)` once, on Linux, for every provider. Do not force a Go GC in the daemon. `guardian_eval measure` scavenges Go pages with `debug.FreeOSMemory()` before both of its snapshots.
+  Rationale: the trim returns about 290 MiB (WebGPU) or 180 MiB (CPU) of native memory that glibc would otherwise keep for the daemon's lifetime, at the cost of one call per load. It goes through purego, so no cgo is needed, and it is a no-op where glibc is absent. Freed Go pages are reused by the daemon or returned by the runtime's background scavenger, so forcing a GC in the daemon would only shrink RSS briefly; in `measure`, scavenging makes the figure count live memory only. Memory regrowth after inference is a separate, pre-existing CPU-path issue (#2045).
+  Date/Author: 2026-12-11, agent, under the user's direction to take reasonable steps without a hard threshold.
+
+- Decision: Windows keeps DirectML on ORT 1.23, and its device selection returns exactly to the behavior before this branch: the default adapter, with `gpu_device` ignored. The settings screen offers Automatic, plus clearing a stale `gpu_device`, on every platform. #2052 revisits WebGPU on Windows (device loss on long inputs, the Vulkan load error) and DirectML adapter selection.
+  Rationale: WebGPU failed the Milestone 4 qualification and the side-by-side rule. Rounds 4, 5 and 9 of the Milestone 2 review kept extending a Windows device choice that had never worked and that cannot be tested on hardware here; returning to the previous behavior gives up nothing users had.
+  Date/Author: 2026-12-11, user (review check-in after round 9), with the Windows qualification evidence.
+
+- Decision: ship WebGPU on Apple silicon Macs running macOS 14 or later, even though its footprint is about 350 MiB higher than the CPU path and short requests are slower. Skip the multi-hour full calibration on the Mac.
+  Rationale: the user chose this ("just ship it, we don't need hours-long tests"). The Mac reference-score test passed on real WebGPU, and the full Linux calibration on the same ORT 1.32 core and plugin showed identical decisions and no new escapes. This overrides, for macOS, the side-by-side rule and the per-configuration full-gate rule in this plan. #2055 tracks the footprint, the short-request latency and the duplicate Objective-C class.
+  Date/Author: 2026-12-11, user.
 
 ## Outcomes & Retrospective
 
@@ -238,7 +270,7 @@ In `go/cmd/guardian_eval`, add `--gpu` to `score`, which prepares the runtime th
 
 - the provider used, and the process's host memory added at load, measured per platform. On Linux it is anonymous RSS from `/proc/self/smaps_rollup`. On macOS it is `ri_phys_footprint` from `proc_pid_rusage(getpid(), RUSAGE_INFO_V4, ...)`, called in `libSystem` through purego; on Apple silicon this footprint also counts memory the GPU allocates. On Windows it is `PrivateUsage` from `GetProcessMemoryInfo`. Read each value after a Go GC and print it with its metric name, for example `host_anon_added_at_load_mib` or `host_phys_footprint_added_at_load_mib`. Figures from different platforms are not comparable with each other;
 - short, typical and long latency p50/p95 over 20 warm runs, using the 146-, 2,048- and 6,099-token inputs, embedded or given by path, built like the spike's;
-- the process's GPU memory where `nvidia-smi` exists: after load, the sampled peak during each input, and the idle level 3 s after that input's last run. Read it with `nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader`, filtered to the tool's own PID, polled every 20 ms during runs. Elsewhere it prints `gpu_memory=unavailable`. This replaces the spike's uncommitted measurement test and makes every number in this plan reproducible.
+- its own PID, and a timestamped boundary line (RFC 3339 with nanoseconds) at load start and end and at each input's run start and end. After loading, and after each input's last run, it stays alive and idle for 5 seconds between `idle_start` and `idle_end` boundaries. `measure` itself reads no GPU telemetry, so a stalled or missing GPU tool can never affect its latency figures. GPU memory is observed from outside, as Milestone 1 did: run `nvidia-smi --query-compute-apps=timestamp,pid,used_memory --format=csv,noheader --loop-ms=20` in a separate shell during the run, and match its samples to `measure`'s PID and phase boundaries. If the sampler shows no entry for that PID, or stalls, the GPU memory figures stay unverified while the latency figures still count.
 
 Add the manifest target `x86_64-unknown-linux-gnu-webgpu`, and move every target to the per-target `"version"` field. The new target has the 1.32.0 core archive (extract `lib/libonnxruntime.so.1.32.0`, `LICENSE` and `ThirdPartyNotices.txt`) and the platform's plugin wheel (extract the plugin library and its license files). Teach the extractor to treat `.whl` as zip. Give extracted files distinct destination names, for example the plugin's notices as `webgpu-LICENSE` and `webgpu-ThirdPartyNotices.txt`, because the extractor writes with `O_EXCL` into one directory. Add the `provider_library` field naming the plugin file, and make `cacheDirectory` use the selected target's version. In `preparePlatform` (`onnx_runtime_runtime.go`, around lines 306-342), before downloading each archive, look for its files in sibling cache directories of the same target. If all of them are present with the pinned size and SHA-256, copy them into staging instead of downloading. Publication verifies them as usual. The extractor and publisher otherwise stay as they are; separate targets keep separate cache directories.
 
@@ -261,7 +293,7 @@ Both are described in the `Decision Log`.
 
 In `onnxruntime.go`, add the plugin slots (301, 302, 303, 304, 312) and two environment methods, one to register a provider library and one to find an EP device by provider name. Add a WebGPU case to provider registration that appends the device through slot 304 with the Milestone 1 options. Register the plugin under the name `webgpu` when the environment is created with the `-webgpu` target. If registration fails, the loader reports it and builds a CPU session on the same core.
 
-`loadSession` returns the provider it actually used alongside the session: WebGPU, DirectML while it exists, or CPU after a failed GPU attempt. It keeps honoring the device index on the DirectML path. The classifier logs it when a session loads, and `guardian_eval` reports it.
+`loadSession` returns the provider it actually used alongside the session: WebGPU, DirectML while it exists, or CPU after a failed GPU attempt. DirectML keeps its pre-branch behavior: it always uses the default adapter and ignores `gpu_device`. It never honored the index, because the binding calls `OrtDmlApi`'s DML2 entry with the default preference. Adapter selection for DirectML is tracked in #2052.
 
 Add the engine's failure handling exactly as the `Decision Log` describes:
 
@@ -300,7 +332,7 @@ Add `aarch64-apple-darwin-webgpu`: the 1.32.0 core, plus the dylib and license f
 
 Otherwise it keeps `aarch64-apple-darwin` on 1.23. There is no probe, because every Apple-silicon Mac has a Metal GPU; leave Dawn's backend at its default, Metal. Intel Macs are untouched.
 
-Validate on the Mac test host (`ssh jonathans-macbook-air`, arm64, 16 GB). Use a detached worktree of the user's checkout (`git -C ~/Projects/mjolnir worktree add --detach ~/Projects/<name> <rev>`) and leave their checkout alone. Non-interactive SSH has only `/usr/bin:/bin` on `PATH`, so set `PATH` in a script file that includes `/opt/homebrew/bin` and the Go toolchain's `bin`. Install nothing there. Run `guardian_eval measure --gpu`, and also record unified memory pressure (`vm_stat` before, during and after), because Apple silicon shares memory between CPU and GPU. Then run the full `cal_eval` and `challenge` gate on WebGPU and on the CPU session in the bundle. Copy the corpus inputs over rather than cloning the private repository there, and copy the scores back to commit them on the development host. Dispatch the macOS lane after pushing (`gh workflow run nightly.yml --ref master -f lanes=macos`).
+Validate on the Mac test host (`ssh jonathans-macbook-air`, arm64, 16 GB). Use a detached worktree of the user's checkout (`git -C ~/Projects/mjolnir worktree add --detach ~/Projects/<name> <rev>`) and leave their checkout alone. Non-interactive SSH has only `/usr/bin:/bin` on `PATH`, so set `PATH` in a script file that includes `/opt/homebrew/bin` and the Go toolchain's `bin`. Install nothing there. Run `guardian_eval measure --gpu`, and on the same Mac and inputs run `guardian_eval measure` on the 1.23 CPU bundle (the provider WebGPU would replace). Record both side by side, together with unified memory pressure (`vm_stat` before, during and after), because Apple silicon shares memory between CPU and GPU. Then run the full `cal_eval` and `challenge` gate on WebGPU and on the CPU session in the bundle. Copy the corpus inputs over rather than cloning the private repository there, and copy the scores back to commit them on the development host. Dispatch the macOS lane after pushing (`gh workflow run nightly.yml --ref master -f lanes=macos`).
 
 ### Milestone 4: Windows
 
@@ -314,7 +346,7 @@ Windows today uses DirectML on ORT 1.23. WebGPU replaces it only with evidence f
 
 This milestone has three parts.
 
-First, qualify WebGPU on Windows. Read Developer Mode's state without changing it (`reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock /v AllowDevelopmentWithoutDevLicense`). With it off, run the plugin with the default D3D12 backend and determine whether the bundled Agility runtime is required, or whether Dawn uses the system's Direct3D 12 when Agility activation fails. If D3D12 fails, test `dawnBackendType=Vulkan`; a Vulkan-only success counts only if the machines that use DirectML today would keep GPU coverage. Record the latency and memory figures (`guardian_eval measure`, and `nvidia-smi` for GPU memory), and check that the Milestone 1b behaviors hold on this smaller GPU: a maximum-length request that runs out of memory escalates without poisoning the session. Pass the plugin path as UTF-16 (`ortPathChars`). A GitHub Actions Windows runner, which has only the "Microsoft Basic Render Driver" software adapter, can show that a DXGI hardware check refuses software (`IDXGIFactory1::EnumAdapters1`, rejecting `DXGI_ADAPTER_FLAG_SOFTWARE`). It cannot show hardware D3D12 working, and that check is insufficient if the chosen backend is Vulkan.
+First, qualify WebGPU on Windows. Read Developer Mode's state without changing it (`reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock /v AllowDevelopmentWithoutDevLicense`). With it off, run the plugin with the default D3D12 backend and determine whether the bundled Agility runtime is required, or whether Dawn uses the system's Direct3D 12 when Agility activation fails. If D3D12 fails, test `dawnBackendType=Vulkan`; a Vulkan-only success counts only if the machines that use DirectML today would keep GPU coverage. Record the latency and memory figures (`guardian_eval measure`, and `nvidia-smi` for GPU memory). Record them side by side with the same measurements, on the same machine and inputs, for today's DirectML provider on ORT 1.23, using `guardian_eval measure --provider directml`. WebGPU replaces DirectML only if it is no worse in host memory added at load and in long-input p50; otherwise the user decides with the numbers in hand. and check that the Milestone 1b behaviors hold on this smaller GPU: a maximum-length request that runs out of memory escalates without poisoning the session. Pass the plugin path as UTF-16 (`ortPathChars`). A GitHub Actions Windows runner, which has only the "Microsoft Basic Render Driver" software adapter, can show that a DXGI hardware check refuses software (`IDXGIFactory1::EnumAdapters1`, rejecting `DXGI_ADAPTER_FLAG_SOFTWARE`). It cannot show hardware D3D12 working, and that check is insufficient if the chosen backend is Vulkan.
 
 Second, if WebGPU qualifies, revise this plan with the Windows loading design, and have it reviewed, before writing Windows code. The design must show that a failed native load leaves the 1.23 CPU bundle usable in the same process. On Windows that boundary sits earlier than the Go API pointer. Today's `preloadWindowsLibraries` (`onnx_runtime_runtime_windows.go:70-103`) keeps earlier DLLs mapped when a later one fails, and caches a successful preload before `loadOrtAPI` validates the core. Both bundles also contain DLLs with the same names (`onnxruntime.dll`, `onnxruntime_providers_shared.dll`), and Windows resolves a dependency by name to a module already loaded. The design must therefore cover three things:
 
@@ -382,7 +414,10 @@ The expected output shape is one line per figure (the numbers will differ):
     provider=WebGPU target=x86_64-unknown-linux-gnu-webgpu
     host_anon_added_at_load_mib=423
     short_p50_ms=24 short_p95_ms=28 typical_p50_ms=... long_p50_ms=1824 long_p95_ms=1924
-    gpu_mib_after_load=644 gpu_mib_peak_2048=1406 gpu_mib_idle_2048=1406 ...
+    phase=idle_start input=2048 t=2026-12-11T12:00:00.123456789Z pid=1234
+    phase=idle_end input=2048 t=2026-12-11T12:00:05.124001234Z pid=1234
+
+The GPU memory figure for the gate is the external sampler's last reading for that PID inside the 2,048-token idle window (about 1,406 MiB in Milestone 1b).
 
 Calibration, in `/mnt/optane/guardian-eval-corpus`, with the `guardian_eval` built from the commit under test:
 
@@ -398,15 +433,15 @@ The comparison must report identical row sets and zero denials allowed by the ca
 Milestone 2 is accepted when all of the following hold on the development host:
 
 - The focused tests, the opt-in artifact test and the opt-in WebGPU model test pass. The WebGPU model test fails, not skips, when it was requested and no WebGPU session loaded.
-- An isolated-instance daemon logs the Wolf session loaded on `WebGPU`, and `nvidia-smi` shows that daemon process holding GPU memory.
-- `guardian_eval measure --gpu` reports host anonymous memory added at load of at most 450 MiB (spike: 423) and a long-input p50 of at most 2.5 s (spike: 1.8 s).
+- The smoke recipe in `Concrete Steps` passes in an isolated instance. The daemon logs a fresh, scored Stage-1 result with provider `WebGPU` for the second session's request, after the classifier's session-loaded line, from the same PID, and `nvidia-smi` shows that daemon process holding GPU memory. A session-loaded line alone does not pass.
+- Host memory added at load is investigated and reduced where reasonable, and the measured medians and spread are recorded for WebGPU and for the CPU path. There is no hard threshold (see the `Decision Log`). Long-input p50 is at most 2.5 s (spike: 1.8 s), measured when the host is not heavily loaded.
 - The full `cal_eval` and `challenge` comparisons, for both WebGPU and the bundle's CPU session, show identical row sets and zero new denial escapes.
 - Under `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` and under `VK_ICD_FILENAMES=/nonexistent.json`, the daemon logs one INFO line saying no eligible GPU was found, never downloads the `-webgpu` target, and scores on the 1.23 CPU bundle.
 - With `gpu_device = 0` set, the daemon logs the WARN and scores on the CPU.
 - Offline upgrade: populate only the cache directory of the previous manifest (today's 1.23 CPU bundle), not the new one, and block downloads (for example `HTTPS_PROXY=http://127.0.0.1:9` in the daemon's environment). The upgraded daemon logs one WARN naming the `-webgpu` failure, reuses the verified 1.23 files into its new CPU directory without downloading, and scores on the CPU bundle.
-- `guardian_eval measure --gpu` reports `gpu_mib_idle_2048` within about 0.5 GiB of the Milestone 1b figure for the `bucket` cache mode (1.4 GiB).
+- An external `nvidia-smi` sampler run alongside `guardian_eval measure --gpu` shows that process's GPU memory in the 2,048-token idle window within about 0.5 GiB of the Milestone 1b figure for the `bucket` cache mode (1.4 GiB). If the sampler shows no entry for that PID, this check is unverified, not passed.
 
-Milestone 3 is accepted when the Mac shows the session on `WebGPU`, its memory figures (including unified memory pressure) are recorded, and the full gate passes on both of its configurations. Milestone 4 is complete when its outcome is recorded. Either WebGPU is adopted, with real-machine evidence from `minastirith`, a reviewed loading design and a passing full gate, or DirectML is kept with the evidence recorded and a GitHub issue filed. Milestone 5 is accepted when the live daemon's numbers are recorded after a normal daemon replacement.
+Milestone 3 is accepted when the Mac's smoke run shows a scored Stage-1 result on `WebGPU`, the full gate passes on both of its configurations, and the paired comparison described in Milestone 3 shows WebGPU no worse than the 1.23 CPU bundle on the same Mac in both host memory added at load and long-input p50. If WebGPU is worse on either, the default does not change until the user decides with the numbers in hand. Milestone 4 is complete when its outcome is recorded. Either WebGPU is adopted, with real-machine evidence from `minastirith`, a paired comparison against DirectML, a reviewed loading design and a passing full gate, or DirectML is kept with the evidence recorded and a GitHub issue filed. Milestone 5 is accepted when the live daemon's numbers are recorded after a normal daemon replacement.
 
 Add tests only of the kinds `AGENTS.md` allows ("Which tests to add"):
 
@@ -492,7 +527,7 @@ In `guardian_classifier.go`, `loadSession` returns the provider it actually used
     type sessionProvider int // CPU, WebGPU, or DirectML while it exists
     func loadSession(environment *ortEnvironment, model string, gpu runtimeGPU, gpuDevice *uint32) (*ortSession, sessionProvider, error)
 
-The `gpuDevice` argument is honored only on the DirectML path.
+No provider honors the `gpuDevice` argument. WebGPU treats a set value as a reason to stay on the CPU, and DirectML ignores it, as it always has.
 
 The engine state gains the ready-to-failed transition described in the `Decision Log`.
 
@@ -520,3 +555,15 @@ Revision note (2026-12-11, review check-in answer): the user chose to include Wi
 Revision note (2026-12-11, review round 4): the smoke recipe now creates a workspace, warms the classifier with a first request (which only starts loading), and checks the second request. The Windows implementation probes the backend that qualified (DXGI for D3D12, Vulkan for Vulkan) and passes that backend to Dawn. `guardian_eval measure` adds a 2,048-token input and samples the process's GPU memory, so the GPU memory gate is measurable.
 
 Revision note (2026-12-11, review round 5): the smoke test's measured request now comes from a fresh second session, so a Stage-2 denial of the warm-up request cannot suppress the Stage-1 score. That also removes the misused `mj prompt` call. `guardian_eval measure` defines a host-memory metric for each platform: anonymous RSS on Linux, physical footprint on macOS, private usage on Windows.
+
+Revision note (2026-12-11, deferred review round 6 findings): Milestone 2 acceptance now requires the scored second-session smoke request, not just a session-loaded line. Milestones 3 and 4 now compare WebGPU side by side with the provider it replaces (1.23 CPU on the Mac, DirectML on Windows), on the same machine and inputs, before the default changes. The user chose to push the plan first and fix these in this revision, which rides with Milestone 2.
+
+Revision note (2026-12-11, Milestone 2 review check-in): `guardian_eval measure` no longer reads GPU telemetry; the user chose this after four review rounds of findings in that sampling. GPU memory is observed by an external `nvidia-smi` sampler matched to `measure`'s PID and timestamped phase boundaries, with 5-second idle windows. The Windows DirectML baseline uses `measure --provider directml`.
+
+Revision note (2026-12-11, Milestone 2 gate decision): the 450 MiB host-memory gate is replaced by an investigation and reasonable reductions, with the measured figures recorded. The latency gate is kept, measured on a lightly loaded host.
+
+Revision note (2026-12-11, memory investigation): most of the apparent load memory was freed pages. The daemon now trims glibc once after load, and `measure` scavenges Go pages before measuring. WebGPU adds about 69 MiB at load and CPU about 627 MiB. Memory regrowth after inference is #2045.
+
+Revision note (2026-12-11, Milestone 4 outcome and round-9 check-in): WebGPU did not qualify on Windows, so Windows keeps DirectML (#2052). DirectML device selection returns to its pre-branch behavior (default adapter, index ignored), and the plan no longer claims DirectML honors `gpu_device`.
+
+Revision note (2026-12-11, Milestone 3): WebGPU ships on macOS 14+ Apple silicon by the user's decision, without the Mac full calibration and despite a higher footprint. Follow-ups are in #2055.

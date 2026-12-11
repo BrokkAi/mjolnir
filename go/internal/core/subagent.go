@@ -2521,16 +2521,14 @@ func InPlaceSubagentsPromptContext(children []InPlaceSubagent) (string, bool) {
 
 // InPlaceSubagentsNotice is the conversation line that tells the person the
 // same children are still live.
-func InPlaceSubagentsNotice(children []InPlaceSubagent) (string, bool) {
+func InPlaceSubagentsNotice(children []InPlaceSubagent) (l10n.Message, bool) {
 	if len(children) == 0 {
-		return "", false
+		return l10n.Message{}, false
 	}
-	noun := "sub-agents"
-	if len(children) == 1 {
-		noun = "sub-agent"
-	}
-	return fmt.Sprintf("In-place harness swap kept %d %s attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.",
-		len(children), noun), true
+	return l10n.CountMsg(len(children),
+		"In-place harness swap kept %d sub-agent attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.",
+		"In-place harness swap kept %d sub-agents attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.",
+		len(children)), true
 }
 
 // StoppedTaskChars is the longest task line a StoppedSubagent keeps, in
@@ -2673,24 +2671,27 @@ func subagentSplitOracle(stopped []StoppedSubagent) (bool, []StoppedSubagent) {
 // parent whose suspend stopped sub-agents resumes. It names only the
 // children that had not handed back, since those lost work; the idle ones
 // that had are counted. False when nothing was stopped.
-func StoppedSubagentsNotice(stopped []StoppedSubagent) (string, bool) {
+func StoppedSubagentsNotice(stopped []StoppedSubagent) (l10n.Message, bool) {
 	if len(stopped) == 0 {
-		return "", false
+		return l10n.Message{}, false
 	}
 	oracleStopped, children := subagentSplitOracle(stopped)
 	notice, ok := stoppedChildrenNotice(children)
 	if !oracleStopped {
 		return notice, ok
 	}
+	// The person reads the oracle's line in their language; the agent is
+	// told StoppedOracleLine, which stays English.
+	oracle := l10n.Msg("The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.")
 	if ok {
-		return notice + " " + StoppedOracleLine, true
+		return l10n.Msg("%s %s", notice, oracle), true
 	}
-	return StoppedOracleLine, true
+	return oracle, true
 }
 
-func stoppedChildrenNotice(stopped []StoppedSubagent) (string, bool) {
+func stoppedChildrenNotice(stopped []StoppedSubagent) (l10n.Message, bool) {
 	if len(stopped) == 0 {
-		return "", false
+		return l10n.Message{}, false
 	}
 	var working []string
 	for _, child := range stopped {
@@ -2699,15 +2700,17 @@ func stoppedChildrenNotice(stopped []StoppedSubagent) (string, bool) {
 		}
 	}
 	idle := len(stopped) - len(working)
-	if len(working) == 0 {
-		return fmt.Sprintf("Suspend stopped %s.", Counted(idle, "idle sub-agent", "idle sub-agents")), true
+	names := strings.Join(working, ", ")
+	switch {
+	case len(working) == 0:
+		return l10n.CountMsg(idle, "Suspend stopped %d idle sub-agent.", "Suspend stopped %d idle sub-agents.", idle), true
+	case idle == 0:
+		return l10n.CountMsg(len(working), "Suspend stopped %d working sub-agent: %s.", "Suspend stopped %d working sub-agents: %s.",
+			len(working), names), true
 	}
-	notice := fmt.Sprintf("Suspend stopped %s: %s",
-		Counted(len(working), "working sub-agent", "working sub-agents"), strings.Join(working, ", "))
-	if idle > 0 {
-		notice += fmt.Sprintf("; %s stopped too", Counted(idle, "idle sub-agent was", "idle sub-agents were"))
-	}
-	return notice + ".", true
+	return l10n.CountMsg(len(working), "Suspend stopped %d working sub-agent: %s; %s.", "Suspend stopped %d working sub-agents: %s; %s.",
+		len(working), names,
+		l10n.CountMsg(idle, "%d idle sub-agent was stopped too", "%d idle sub-agents were stopped too", idle)), true
 }
 
 // SuspendWarning is what a person is told before a suspend stops

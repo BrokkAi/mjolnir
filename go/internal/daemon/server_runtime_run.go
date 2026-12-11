@@ -667,25 +667,25 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					noticeAction = phoneNoticeAnswer
 				default:
 				}
-				lifecycleFailurePrefix := ""
+				var lifecycleFailureKind core.SessionFailureKind
 				// Admitted Suspend failures belong to the lifecycle
 				// supervisor; an unaccepted phone request owns no close.
 				if _, destroy := action.(server.ControllerActionDestroy); destroy {
-					lifecycleFailurePrefix = core.DestructionFailurePrefix
+					lifecycleFailureKind = core.SessionFailureDestruction
 				}
 				spawnPhoneAction(ctx, phoneActionSpawn{
-					action:                 action,
-					actionID:               actionID,
-					control:                actionControl,
-					sessionID:              heldSession,
-					upgradeWork:            upgradeWork,
-					admissionReply:         admissionReply,
-					noticeAction:           noticeAction,
-					lifecycleFailurePrefix: lifecycleFailurePrefix,
-					sessions:               workerCommandsTx,
-					daemonRuntime:          daemonRuntime,
-					started:                actionStarted,
-					done:                   actionDone,
+					action:               action,
+					actionID:             actionID,
+					control:              actionControl,
+					sessionID:            heldSession,
+					upgradeWork:          upgradeWork,
+					admissionReply:       admissionReply,
+					noticeAction:         noticeAction,
+					lifecycleFailureKind: lifecycleFailureKind,
+					sessions:             workerCommandsTx,
+					daemonRuntime:        daemonRuntime,
+					started:              actionStarted,
+					done:                 actionDone,
 				})
 			case <-actionStarted.Ready():
 				startedAction, received, _ := actionStarted.TryRecv()
@@ -693,51 +693,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					runtime.Gosched()
 					continue
 				}
-				startedSessionID := startedAction.sessionID
-				// Registration turned review off for a session it cannot
-				// review; tell whoever asked for it.
-				var startedNotices []string
-				if startedAction.reviewNotice != nil {
-					startedNotices = append(startedNotices, *startedAction.reviewNotice)
-				}
-				if startedAction.capacityWarning != nil {
-					startedNotices = append(startedNotices, *startedAction.capacityWarning)
-				}
-				var startedNotice *string
-				if len(startedNotices) != 0 {
-					joined := strings.Join(startedNotices, "\n")
-					startedNotice = &joined
-				}
-				var publication error
-				if _, known := actionCancellations[startedAction.actionID]; !known {
-					publication = errors.New("phone action completed before its provisional session was published")
-				} else {
-					publication = trackStartedPhoneSession(activeActions, actionSessions, startedAction.actionID, startedSessionID)
-				}
-				if publication == nil {
-					requestDaemonControllerReload(daemonRuntime, "new session publication")
-				}
-				if publication != nil {
-					if actionControl, found := actionCancellations[startedAction.actionID]; found {
-						actionControl.requestCancel("phone action publication failed")
-					}
-				}
-				// The phone asked for a session, and now there is one to
-				// point at: that is what its request was waiting for.
-				var outcome server.ActionOutcome
-				if publication == nil {
-					outcome = server.ActionOutcomeAccepted{ID: &startedSessionID, Notice: startedNotice}
-				} else {
-					// Publication fails only for reasons this loop
-					// words itself -- a race for the new session, or
-					// an action that ended first -- so the text is
-					// already safe and specific enough to send.
-					outcome = server.ActionOutcomeRefused{Refusal: core.RefusalPrecondition(publication.Error())}
-				}
-				actionReplies.resolve(startedAction.actionID, outcome)
-				if !startedAction.published.Send(async.Result[struct{}]{Err: publication}) {
-					slog.Debug("phone new-session publication reply dropped after client disconnect", "action_id", startedAction.actionID)
-				}
+				publishPhoneActionStart(startedAction, activeActions, actionSessions, actionCancellations, &actionReplies, daemonRuntime)
 			case <-actionDone.Ready():
 				completed, received, closed := actionDone.TryRecv()
 				if !received {
@@ -901,16 +857,65 @@ type phoneActionSpawn struct {
 	// noticeAction names the action in the conversation notice of its
 	// failure; phoneNoticeNone for an action that records none.
 	noticeAction phoneNoticeAction
-	// lifecycleFailurePrefix is the prefix a failed close records, or empty.
-	lifecycleFailurePrefix string
-	sessions               sessionruntime.SessionManagerControl
-	daemonRuntime          *RuntimeState
-	started                *async.Unbounded[phoneActionStarted]
-	done                   *async.Unbounded[phoneActionDone]
+	// lifecycleFailureKind is the kind of failure a failed close records,
+	// or empty.
+	lifecycleFailureKind core.SessionFailureKind
+	sessions             sessionruntime.SessionManagerControl
+	daemonRuntime        *RuntimeState
+	started              *async.Unbounded[phoneActionStarted]
+	done                 *async.Unbounded[phoneActionDone]
 }
 
-// spawnPhoneAction runs one admitted phone action on a task of its own, as
-// Rust's `mj_core::runtime::spawn` does: the control loop never waits for it.
+// publishPhoneActionStart handles the publication event on the phone control loop.
+func publishPhoneActionStart(startedAction phoneActionStarted, activeActions map[string]struct{}, actionSessions map[uint64]string, actionCancellations map[uint64]phoneActionControl, actionReplies *pendingActionReplies, daemonRuntime *RuntimeState) {
+	startedSessionID := startedAction.sessionID
+	// Registration turned review off for a session it cannot
+	// review; tell whoever asked for it.
+	var startedNotices []string
+	if startedAction.reviewNotice != nil {
+		startedNotices = append(startedNotices, *startedAction.reviewNotice)
+	}
+	if startedAction.capacityWarning != nil {
+		startedNotices = append(startedNotices, *startedAction.capacityWarning)
+	}
+	var startedNotice *string
+	if len(startedNotices) != 0 {
+		joined := strings.Join(startedNotices, "\n")
+		startedNotice = &joined
+	}
+	var publication error
+	if _, known := actionCancellations[startedAction.actionID]; !known {
+		publication = errors.New("phone action completed before its provisional session was published")
+	} else {
+		publication = trackStartedPhoneSession(activeActions, actionSessions, startedAction.actionID, startedSessionID)
+	}
+	if publication == nil {
+		requestDaemonControllerReload(daemonRuntime, "new session publication")
+	}
+	if publication != nil {
+		if actionControl, found := actionCancellations[startedAction.actionID]; found {
+			actionControl.requestCancelForFailure(publication.Error())
+		}
+	}
+	// The phone asked for a session, and now there is one to
+	// point at: that is what its request was waiting for.
+	var outcome server.ActionOutcome
+	if publication == nil {
+		outcome = server.ActionOutcomeAccepted{ID: &startedSessionID, Notice: startedNotice}
+	} else {
+		// Publication fails only for reasons this loop
+		// words itself -- a race for the new session, or
+		// an action that ended first -- so the text is
+		// already safe and specific enough to send.
+		outcome = server.ActionOutcomeRefused{Refusal: core.RefusalPrecondition(publication.Error())}
+	}
+	actionReplies.resolve(startedAction.actionID, outcome)
+	if !startedAction.published.Send(async.Result[struct{}]{Err: publication}) {
+		slog.Debug("phone new-session publication reply dropped after client disconnect", "action_id", startedAction.actionID)
+	}
+}
+
+// spawnPhoneAction runs an admitted phone action without blocking the control loop.
 func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 	// The action outlives the control loop's turn, and a daemon shutdown
 	// stops it through its control, not through this context.
@@ -945,12 +950,12 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 			internal := phoneActionFailureInternal(fmt.Sprintf("phone action task failed: %v", joinErr))
 			failure = &internal
 		}
-		if failure != nil && spawn.lifecycleFailurePrefix != "" && spawn.sessionID != nil {
+		if failure != nil && spawn.lifecycleFailureKind != "" && spawn.sessionID != nil {
 			spawn.daemonRuntime.recordLifecycleFailure(actionCtx, *spawn.sessionID, actionReference(spawn.actionID), &lifecycleFailure{
 				detail:  failure.detail,
 				refusal: failure.refusal,
 				reason:  failure.reason,
-			}, spawn.lifecycleFailurePrefix)
+			}, spawn.lifecycleFailureKind)
 		}
 		var noticeSession string
 		var noticeWords l10n.Message
@@ -1010,15 +1015,22 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 // once the daemon accepted it, so `admissionReply` is cleared there.
 func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply **async.OneshotSender[server.ActionOutcome]) error {
 	control := &spawn.control
+	if control.cancelled.Load() {
+		return errors.New("phone action cancelled")
+	}
 	// Move admission can probe an uncached host and load the
 	// store. Keep that preparation off the control loop,
 	// but refuse it before acknowledging the request.
 	var lifecycle *startedLifecycle
 	switch action := spawn.action.(type) {
-	case server.ControllerActionMove:
-		if control.cancelled.Load() {
-			return errors.New("phone action cancelled")
+	case server.ControllerActionDestroy:
+		started, err := spawn.daemonRuntime.startDestroySessionWithPreparation(ctx, action.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestAccepted, false)
+		if err != nil {
+			return err
 		}
+		_, err = waitStartedLifecycle(ctx, started)
+		return err
+	case server.ControllerActionMove:
 		if control.lifecycle == nil {
 			panic("Move has a lifecycle control")
 		}
@@ -1081,9 +1093,6 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 			return err
 		}
 		return finishPhoneLifecycle(outcome)
-	}
-	if control.cancelled.Load() {
-		return errors.New("phone action cancelled")
 	}
 	operationController, err := controller.ControllerLoad()
 	if err != nil {

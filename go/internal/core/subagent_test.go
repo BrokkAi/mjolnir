@@ -860,11 +860,12 @@ func TestInPlaceSubagentNoticeNamesStateAndRecoveryActions(t *testing.T) {
 	if strings.Contains(context, "same child ids") {
 		t.Fatal(context)
 	}
-	notice, _ := InPlaceSubagentsNotice(children)
+	words, _ := InPlaceSubagentsNotice(children)
+	notice := words.English()
 	if !strings.HasPrefix(notice, "In-place harness swap kept 2 sub-agents attached.") || strings.Contains(notice, "child-running") {
 		t.Fatal(notice)
 	}
-	if one, _ := InPlaceSubagentsNotice(children[:1]); !strings.HasPrefix(one, "In-place harness swap kept 1 sub-agent attached.") {
+	if one, _ := InPlaceSubagentsNotice(children[:1]); !strings.HasPrefix(one.English(), "In-place harness swap kept 1 sub-agent attached.") {
 		t.Fatal(one)
 	}
 	if !strings.Contains(notice, "wait in progress was interrupted") || !strings.Contains(notice, "pending_messages before resending") {
@@ -914,7 +915,7 @@ func TestTheResumeNoteNamesEachStoppedChildAndWhatToDoAboutIt(t *testing.T) {
 		"A stopped sub-agent no longer exists: wait, send_message and close cannot reach it.\n"+
 		"</mj-stopped-subagents>")
 	notice, ok := StoppedSubagentsNotice(lost)
-	expect(notice, ok, "Suspend stopped 2 working sub-agents: \"Fix the parser\", \"Review the docs\".")
+	expect(notice.English(), ok, "Suspend stopped 2 working sub-agents: \"Fix the parser\", \"Review the docs\".")
 
 	// Idle children are counted, not named; the model's note above still
 	// lists every child.
@@ -923,13 +924,13 @@ func TestTheResumeNoteNamesEachStoppedChildAndWhatToDoAboutIt(t *testing.T) {
 		subagentTestStopped("Also done", nil, true),
 	}
 	notice, ok = StoppedSubagentsNotice(idleOnly[:1])
-	expect(notice, ok, "Suspend stopped 1 idle sub-agent.")
+	expect(notice.English(), ok, "Suspend stopped 1 idle sub-agent.")
 	notice, ok = StoppedSubagentsNotice(idleOnly)
-	expect(notice, ok, "Suspend stopped 2 idle sub-agents.")
+	expect(notice.English(), ok, "Suspend stopped 2 idle sub-agents.")
 	notice, ok = StoppedSubagentsNotice([]StoppedSubagent{lost[0], idleOnly[0]})
-	expect(notice, ok, "Suspend stopped 1 working sub-agent: \"Fix the parser\"; 1 idle sub-agent was stopped too.")
+	expect(notice.English(), ok, "Suspend stopped 1 working sub-agent: \"Fix the parser\"; 1 idle sub-agent was stopped too.")
 	notice, ok = StoppedSubagentsNotice([]StoppedSubagent{lost[0], lost[1], idleOnly[0], idleOnly[1]})
-	expect(notice, ok, "Suspend stopped 2 working sub-agents: \"Fix the parser\", \"Review the docs\"; 2 idle sub-agents were stopped too.")
+	expect(notice.English(), ok, "Suspend stopped 2 working sub-agents: \"Fix the parser\", \"Review the docs\"; 2 idle sub-agents were stopped too.")
 
 	one, _ := StoppedSubagentsPromptContext(lost[:1])
 	if !strings.Contains(one, "Mjolnir stopped 1 sub-agent when") || !strings.Contains(one, "Its work was not handed back; spawn it again") {
@@ -960,7 +961,7 @@ func TestAStoppedOracleIsOneLineWithNoIDAndNoPrompt(t *testing.T) {
 	if got, _ := StoppedSubagentsPromptContext([]StoppedSubagent{oracle}); got != "<mj-stopped-subagents>\n"+StoppedOracleLine+"\n</mj-stopped-subagents>" {
 		t.Fatalf("got %q", got)
 	}
-	if got, _ := StoppedSubagentsNotice([]StoppedSubagent{oracle}); got != StoppedOracleLine {
+	if got, _ := StoppedSubagentsNotice([]StoppedSubagent{oracle}); got.English() != StoppedOracleLine {
 		t.Fatalf("got %q", got)
 	}
 	// Beside children, it is neither counted nor listed as one.
@@ -970,7 +971,7 @@ func TestAStoppedOracleIsOneLineWithNoIDAndNoPrompt(t *testing.T) {
 		strings.Contains(note, "child_session_id oracle") {
 		t.Fatal(note)
 	}
-	if got, _ := StoppedSubagentsNotice(list); got != "Suspend stopped 1 working sub-agent: \"Fix the parser\". "+StoppedOracleLine {
+	if got, _ := StoppedSubagentsNotice(list); got.English() != "Suspend stopped 1 working sub-agent: \"Fix the parser\". "+StoppedOracleLine {
 		t.Fatalf("got %q", got)
 	}
 }

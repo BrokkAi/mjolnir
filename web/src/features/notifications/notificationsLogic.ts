@@ -10,6 +10,7 @@ import type {
   SessionRow,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
+import { countsDecisionCard } from '../../stores/selectors';
 
 export type InboxBadge = 'needs_input' | 'important' | 'failed' | 'unreachable' | 'attention';
 
@@ -197,7 +198,7 @@ export function visibleDecisionCards(
   return cards.filter(card => {
     const row = rowById.get(card.session_id);
     // A check-in gate can only be answered here, so muting never hides it.
-    return card.status === 'open' && row !== undefined && (card.kind === 'review_checkin' || !notificationsIgnored(row));
+    return countsDecisionCard(card, row);
   });
 }
 

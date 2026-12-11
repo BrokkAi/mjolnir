@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -14,10 +15,33 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// InstallWindowsMemorySeed is the creation-time Windows seed path. The
-// refresh and reload paths remain disabled until their Windows lifecycle
-// milestones arrange the seed outside their own critical sections.
+// PrepareWindowsMemorySeedRunner publishes the startup-pinned helper before
+// session ownership. The returned runner never publishes or waits for the store.
+func PrepareWindowsMemorySeedRunner(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (*WindowsStoreRunner, error) {
+	source, err := WindowsRecoveryWorkerSource(locator, executor)
+	if err != nil {
+		return nil, err
+	}
+	if err := EnsureWindowsRecoverySource(executor, locator, source); err != nil {
+		return nil, err
+	}
+	return NewWindowsStoreRunnerReadOnly(executor, locator, source.Path)
+}
+
+// InstallWindowsMemorySeed installs a creation-time Windows seed.
 func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, source, seed, destination string) error {
+	return installWindowsMemorySeed(executor, locator, sessionID, source, seed, destination, nil)
+}
+
+// InstallPreparedWindowsMemorySeed installs a seed using a prepublished helper.
+func InstallPreparedWindowsMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, seed, destination string, prepared *WindowsStoreRunner) error {
+	if windows, ok := targets.WindowsTargetOf(locator); !ok || (!windows.Local() && (prepared == nil || !prepared.readOnly || !reflect.DeepEqual(prepared.locator, locator))) {
+		return ErrWindowsWorkerNeedsPreparation
+	}
+	return installWindowsMemorySeed(executor, locator, sessionID, "", seed, destination, prepared)
+}
+
+func installWindowsMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, source, seed, destination string, prepared *WindowsStoreRunner) error {
 	windows, ok := targets.WindowsTargetOf(locator)
 	if !ok {
 		return errors.New("Windows project memory seed requires a Windows target")
@@ -64,10 +88,16 @@ func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.Targe
 	stageErr := func() error {
 		untimed := core.NewWithoutDeadline(executor)
 		defer untimed.End()
-		var err error
-		runner, err = NewWindowsStoreRunner(untimed, locator, source)
-		if err != nil {
-			return err
+		if prepared != nil {
+			copy := *prepared
+			copy.executor = untimed
+			runner = &copy
+		} else {
+			var err error
+			runner, err = NewWindowsStoreRunner(untimed, locator, source)
+			if err != nil {
+				return err
+			}
 		}
 		output, err := runner.RunWithInput(args("stage"), archive.Name())
 		return windowsMemorySeedResult("stage", sessionID, destination, output, err)

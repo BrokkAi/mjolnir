@@ -48,8 +48,7 @@ func (s *ChatState) deferredFormResultDrafts() []ChatElicitationDraft {
 		if !ok || answer.Draft == nil || answer.Err == nil {
 			continue
 		}
-		message := answer.Err.Error()
-		if strings.Contains(message, "is no longer pending") {
+		if client.IsElicitationNotPending(answer.Err) {
 			continue
 		}
 		draft := *answer.Draft
@@ -58,7 +57,7 @@ func (s *ChatState) deferredFormResultDrafts() []ChatElicitationDraft {
 			role := *answer.Draft.reviewerRole
 			draft.reviewerRole = &role
 		}
-		draft.form.setResponseError(l10n.F("Answer was not sent: %s", message))
+		draft.form.setResponseError(l10n.F("Answer was not sent: %s", answer.Err.Error()))
 		drafts = append(drafts, draft)
 	}
 	return drafts
@@ -327,7 +326,7 @@ func finishReviewerAnswer(chat *ChatState, draft *ChatElicitationDraft, result e
 		return
 	}
 	message := result.Error()
-	if strings.Contains(message, "is no longer pending") {
+	if client.IsElicitationNotPending(result) {
 		if draft != nil {
 			chat.conversationNotice(l10n.Msg("The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered."))
 		}
@@ -1309,7 +1308,7 @@ func recordElicitationSubmissionOutcome(chat *ChatState, result chatRemoteResult
 		}
 		key := reviewerCanonicalElicitationKey(chat.sessionID, role, requestID)
 		sub.ClearPending(key, chat)
-		if result.Err == nil || strings.Contains(result.Err.Error(), "is no longer pending") {
+		if result.Err == nil || client.IsElicitationNotPending(result.Err) {
 			sub.MarkAnswered(key)
 		}
 	case chatRemoteResultRespondElicitation:

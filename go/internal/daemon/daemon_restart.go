@@ -481,7 +481,7 @@ func (r *RuntimeState) tryCommitContainerUpgrade(sessionID string, operationID s
 		_, executing := active.phase.(lifecyclePhaseExecuting)
 		_, retiring := active.phase.(lifecyclePhaseRetiringContainer)
 		if !(executing || retiring) || active.control.cancelAccepted() {
-			return decision{}, errors.New("container upgrade was cancelled before replacement")
+			return decision{}, core.OperationCancelled("container upgrade was cancelled before replacement")
 		}
 		commit, err := store.TryCommitContainerUpgrade(sessionID, operationID)
 		if err != nil {
@@ -520,7 +520,7 @@ func (r *RuntimeState) beginRestartContainerTeardown(sessionID string, restartIn
 		_, executing := active.phase.(lifecyclePhaseExecuting)
 		_, retiring := active.phase.(lifecyclePhaseRetiringContainer)
 		if !((active.kind == lifecycleKindRestart || active.kind == lifecycleKindUpgradeContainer) && (executing || retiring) && !active.control.cancelAccepted()) {
-			return errors.New("Restart cancelled before container teardown")
+			return core.OperationCancelled("Restart cancelled before container teardown")
 		}
 		if active.restartIntent != nil && *active.restartIntent != restartIntent {
 			return errors.New("Restart intent ownership changed before teardown")
@@ -551,7 +551,7 @@ func (r *RuntimeState) finishRestartContainerTeardown(sessionID string) {
 
 func (r *RuntimeState) restartRecreateContainer(ctx context.Context, sessionID string, controllerArg *controller.Controller, intent *store.SessionRestartIntent, executor core.CommandExecutor, cancelled *atomic.Bool) error {
 	if cancelled.Load() {
-		return errors.New("Restart cancelled before container recreation")
+		return core.OperationCancelled("Restart cancelled before container recreation")
 	}
 	// A shipped daemon wrote RecreatingContainer before deleting the
 	// source. That phase alone is never authority to delete it now.
@@ -617,7 +617,7 @@ func (r *RuntimeState) reconnectRestartReplacement(ctx context.Context, sessionI
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if executor.CancellationRequested() {
-			return errors.New("Restart replacement reconnect cancelled; container retained")
+			return core.OperationCancelled("Restart replacement reconnect cancelled; container retained")
 		}
 		view := handle.CurrentView()
 		if view.Connected && view.Snapshot != nil {
@@ -650,7 +650,7 @@ func (r *RuntimeState) reconnectRestartReplacement(ctx context.Context, sessionI
 
 func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, restartIntent string, controllerArg *controller.Controller, executor core.CommandExecutor, cancelled *atomic.Bool) error {
 	if cancelled.Load() {
-		return errors.New("Restart cancelled before fallback cleanup")
+		return core.OperationCancelled("Restart cancelled before fallback cleanup")
 	}
 	record := controllerArg.State.Sessions.GetShared(sessionID)
 	if record == nil {
@@ -700,7 +700,7 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 		return stopped
 	}
 	if cancelled.Load() {
-		return errors.New("Restart cancelled before fallback resume")
+		return core.OperationCancelled("Restart cancelled before fallback resume")
 	}
 	return r.restartResumeCheckpoint(ctx, sessionID, controllerArg, executor)
 }

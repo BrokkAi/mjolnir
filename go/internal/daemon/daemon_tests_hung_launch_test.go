@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -84,6 +85,10 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 			IsolatedStore(t.TempDir()))
 		return
 	}
+	previousLogger := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 	// The Rust runtime has two async worker threads.
 	previousProcs := runtime.GOMAXPROCS(2)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
@@ -256,6 +261,18 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	var refusal client.DaemonRefusal
 	if !errors.As(waitErr, &refusal) {
 		t.Fatalf("a cancelled launch answers with a refusal, got %T: %v", waitErr, waitErr)
+	}
+	foundCancellation := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "session_id="+sessions[0]) && strings.Contains(line, "level=INFO msg=\"lifecycle operation cancelled\"") {
+			foundCancellation = true
+		}
+		if strings.Contains(line, "session_id="+sessions[0]) && (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) {
+			t.Errorf("unexpected warning or error: %s", line)
+		}
+	}
+	if !foundCancellation {
+		t.Fatalf("missing cancelled launch log:\n%s", logs.String())
 	}
 	core.UpgradeGate().ExpireDrainForTest()
 	api.Stop(t)

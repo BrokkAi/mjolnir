@@ -81,7 +81,7 @@ const (
 	ConflictResolutionMethodReplicaWins
 )
 
-func (m ConflictResolutionMethod) String() string {
+func (m ConflictResolutionMethod) String() string { //l10n:ignore debug form for logs and test failures
 	switch m {
 	case ConflictResolutionMethodUtilityModel:
 		return "utility model"
@@ -180,7 +180,7 @@ func (s *ConflictResolutionSession) resolveTreeMerge(ctx context.Context, merged
 				content, err, timedOut := s.resolveWithin(ctx, resolver, conflict)
 				switch {
 				case ctx.Err() != nil:
-					return core.ProjectMemorySnapshot{}, nil, errors.New("project-memory synchronization was cancelled")
+					return core.ProjectMemorySnapshot{}, nil, core.OperationCancelled("project-memory synchronization was cancelled")
 				case timedOut:
 					s.cancelResolver()
 					slog.Warn("project-memory conflict resolution reached its 60 second deadline; using replica text", "path", conflict.Path)
@@ -266,7 +266,7 @@ func MergeAndSwapCanonical(ctx context.Context, canonicalRoot string, baseline *
 
 	for attempt := 1; attempt <= maxCanonicalSyncAttempts; attempt++ {
 		if ctx.Err() != nil {
-			return CanonicalSyncOutcome{}, errors.New("project-memory synchronization for checkpoint was cancelled")
+			return CanonicalSyncOutcome{}, core.OperationCancelled("project-memory synchronization for checkpoint was cancelled")
 		}
 		canonical, err := readCanonicalBlocking(ctx, canonicalRoot)
 		if err != nil {
@@ -346,7 +346,7 @@ func readCanonicalBlocking(ctx context.Context, root string) (core.ProjectMemory
 	case result := <-reads:
 		return result.tree, result.err
 	case <-ctx.Done():
-		return core.ProjectMemorySnapshot{}, errors.New("project-memory synchronization for checkpoint was cancelled")
+		return core.ProjectMemorySnapshot{}, core.OperationCancelled("project-memory synchronization for checkpoint was cancelled")
 	}
 }
 
@@ -360,7 +360,7 @@ func runCanonicalSwap(ctx context.Context, swap func() (core.SwapOutcome, error)
 	// Nothing waits between this decision and starting the swap. Once it
 	// starts, keep ownership through completion, including its error.
 	if ctx.Err() != nil {
-		return 0, errors.New("project-memory synchronization for checkpoint was cancelled")
+		return 0, core.OperationCancelled("project-memory synchronization for checkpoint was cancelled")
 	}
 	return swap()
 }

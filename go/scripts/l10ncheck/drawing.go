@@ -244,6 +244,29 @@ func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File
 	}
 	ast.Inspect(file, func(node ast.Node) bool {
 		switch node := node.(type) {
+		case *ast.FuncDecl:
+			c.describing(pkg, filePath, excused, node)
+		case *ast.AssignStmt:
+			// A literal assigned to a field the table names as drawn, after
+			// the struct was made (reading.Detail = "unsupported").
+			for index, target := range node.Lhs {
+				selector, isSelector := target.(*ast.SelectorExpr)
+				if !isSelector || index >= len(node.Rhs) || len(node.Lhs) != len(node.Rhs) {
+					continue
+				}
+				selection := info.Selections[selector]
+				if selection == nil || selection.Kind() != types.FieldVal {
+					continue
+				}
+				owner := baseNamed(selection.Recv())
+				if owner == nil {
+					continue
+				}
+				key := drawingKey(owner.Origin().Obj(), "")
+				if slices.Contains(drawing[key], selector.Sel.Name) {
+					check(key+"."+selector.Sel.Name, node.Rhs[index])
+				}
+			}
 		case *ast.CallExpr:
 			if tv, ok := info.Types[node.Fun]; ok && tv.IsType() {
 				named, isNamed := types.Unalias(tv.Type).(*types.Named)
@@ -321,6 +344,83 @@ func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File
 		}
 		return true
 	})
+}
+
+// describingName is the name of a method or function whose result is text
+// about a value, which some surface prints later: String, Label, Describe…
+// and Display…. The drawing calls cannot see that text, because it is built
+// here and drawn elsewhere.
+func describingName(name string) bool {
+	return name == "String" || name == "Label" || strings.HasPrefix(name, "Describe") || strings.HasPrefix(name, "Display")
+}
+
+// describing reports the plain text a describing method or function returns:
+// each returned string constant, the constant format of a returned
+// fmt.Sprintf, and the constant operands of a returned concatenation. A
+// String method of a value that is only logged or stored opts out on the
+// line of its declaration, with the reason.
+func (c *collector) describing(pkg *packages.Package, filePath string, excused map[int]bool, declaration *ast.FuncDecl) {
+	if declaration.Body == nil || !describingName(declaration.Name.Name) {
+		return
+	}
+	function, _ := pkg.TypesInfo.Defs[declaration.Name].(*types.Func)
+	if function == nil {
+		return
+	}
+	signature := function.Type().(*types.Signature)
+	if signature.Results().Len() == 0 {
+		return
+	}
+	if basic, ok := signature.Results().At(0).Type().(*types.Basic); !ok || basic.Kind() != types.String {
+		return
+	}
+	// An opt-out on the line of the declaration excuses the whole body: a
+	// String method for logs has one reason, not one per case.
+	declared := pkg.Fset.Position(declaration.Pos()).Line
+	if excused[declared] {
+		*c.optOuts[fmt.Sprintf("%s:%d", filePath, declared)] = true
+		return
+	}
+	what := declaration.Name.Name
+	if signature.Recv() != nil {
+		what = baseTypeName(signature.Recv().Type()) + "." + what
+	}
+	what = path.Base(pkg.PkgPath) + "." + what
+	var operands func(expression ast.Expr)
+	operands = func(expression ast.Expr) {
+		switch expression := expression.(type) {
+		case *ast.ParenExpr:
+			operands(expression.X)
+			return
+		case *ast.BinaryExpr:
+			if tv, ok := pkg.TypesInfo.Types[expression]; !ok || tv.Value == nil {
+				operands(expression.X)
+				operands(expression.Y)
+				return
+			}
+		}
+		c.reportDrawn(pkg, filePath, excused, what, expression)
+	}
+	ast.Inspect(declaration.Body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(node.Results) > 0 {
+				operands(node.Results[0])
+			}
+		}
+		return true
+	})
+}
+
+// baseNamed is the named type of a value or a pointer to one.
+func baseNamed(t types.Type) *types.Named {
+	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	named, _ := types.Unalias(t).(*types.Named)
+	return named
 }
 
 // reportDrawn reports expression if it is a plain string constant a person

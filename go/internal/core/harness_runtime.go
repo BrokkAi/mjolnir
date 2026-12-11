@@ -103,7 +103,22 @@ func LookupEnvironment(environment map[string]string, name string) (string, bool
 
 // LookupEnvironmentKey also reports the spelling selected from the map.
 func LookupEnvironmentKey(environment map[string]string, name string) (string, string, bool) {
-	if runtime.GOOS != "windows" {
+	target := SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		target = SshHostOsWindows
+	}
+	return LookupEnvironmentKeyForTarget(environment, name, target)
+}
+
+// LookupEnvironmentForTarget looks up a key using the target OS.
+func LookupEnvironmentForTarget(environment map[string]string, name string, target SshHostOs) (string, bool) {
+	_, value, found := LookupEnvironmentKeyForTarget(environment, name, target)
+	return value, found
+}
+
+// LookupEnvironmentKeyForTarget applies the target OS's environment rules.
+func LookupEnvironmentKeyForTarget(environment map[string]string, name string, target SshHostOs) (string, string, bool) {
+	if !target.IsWindows() {
 		value, ok := environment[name]
 		return name, value, ok
 	}
@@ -115,6 +130,35 @@ func LookupEnvironmentKey(environment map[string]string, name string) (string, s
 		}
 	}
 	return selected, value, found
+}
+
+// SetEnvironmentForTarget replaces every matching key with the caller's spelling.
+func SetEnvironmentForTarget(environment map[string]string, name, value string, target SshHostOs) {
+	RemoveEnvironmentForTarget(environment, name, target)
+	environment[name] = value
+}
+
+// RemoveEnvironmentForTarget removes every matching key under target OS rules.
+func RemoveEnvironmentForTarget(environment map[string]string, name string, target SshHostOs) {
+	if !target.IsWindows() {
+		delete(environment, name)
+		return
+	}
+	for key := range environment {
+		if strings.EqualFold(key, name) {
+			delete(environment, key)
+		}
+	}
+}
+
+// ApplyEnvironmentForTarget applies each overriding layer's winning spelling.
+func ApplyEnvironmentForTarget(environment, overrides map[string]string, target SshHostOs) {
+	for name := range overrides {
+		winner, value, _ := LookupEnvironmentKeyForTarget(overrides, name, target)
+		if winner == name {
+			SetEnvironmentForTarget(environment, name, value, target)
+		}
+	}
 }
 
 // ManagedHarnessCacheRoot resolves the shared managed-harness cache root from

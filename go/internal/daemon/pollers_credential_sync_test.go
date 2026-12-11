@@ -101,7 +101,7 @@ func TestAStaleLoginStaysQuietAndEveryOtherAuthFailureReachesThePerson(t *testin
 		verdict := registry.Conclude(&result, &profile)
 		var notices CredentialSyncNotices
 		leveled, ok := notices.LeveledNotice(&result, pointerTo(core.NewStateState()), verdict)
-		return leveled.Text, ok
+		return leveled.Text(), ok
 	}
 	claude, ok := notice(result, core.HarnessKindClaude)
 	if !ok {
@@ -230,7 +230,7 @@ func TestAnImmediateSyncFailureIsNotReportedAsNoNewCredentials(t *testing.T) {
 	if leveled.Routine {
 		t.Fatal("a failed sync stays a warning")
 	}
-	notice := leveled.Text
+	notice := leveled.Text()
 	if !strings.Contains(notice, "reconciliation failed") {
 		t.Fatalf("%s", notice)
 	}
@@ -466,11 +466,11 @@ func TestCredentialSyncNoticesNameTheSessionByItsListedTitle(t *testing.T) {
 		if !ok {
 			t.Fatalf("result %d produced no notice", index)
 		}
-		if !strings.Contains(leveled.Text, "claude-a") {
-			t.Fatalf("%s", leveled.Text)
+		if !strings.Contains(leveled.Text(), "claude-a") {
+			t.Fatalf("%s", leveled.Text())
 		}
-		if strings.Contains(leveled.Text, "790051c5") {
-			t.Fatalf("%s", leveled.Text)
+		if strings.Contains(leveled.Text(), "790051c5") {
+			t.Fatalf("%s", leveled.Text())
 		}
 	}
 

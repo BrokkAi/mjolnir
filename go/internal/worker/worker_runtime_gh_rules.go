@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -66,7 +67,7 @@ func configureNativeRules(root string, sessionID string, home string, harness co
 	case core.GhApprovalStagedFile:
 		// Windows profile paths are recognized now, but these rules have not
 		// yet been verified with the Windows harnesses.
-		if !workerIntegrationRegistrationsReady() {
+		if runtime.GOOS == "windows" {
 			return nil
 		}
 		// Codex reads the rule under every policy, so changing the execution
@@ -184,7 +185,7 @@ func readStagedTOML(path string, parse string) (map[string]any, error) {
 // not its settings file.
 func configureMusePrefixes(environment map[string]string) error {
 	var prefixes [][]string
-	if value, ok := environment[musePrefixes]; ok {
+	if value, ok := core.LookupEnvironment(environment, musePrefixes); ok {
 		if strings.TrimSpace(value) == "null" {
 			return errors.New("parse Muse native command prefixes: invalid type: null, expected a sequence")
 		}
@@ -204,7 +205,7 @@ func configureMusePrefixes(environment map[string]string) error {
 	if err != nil {
 		return err
 	}
-	environment[musePrefixes] = string(encoded)
+	applyEnvOverrides(environment, map[string]string{musePrefixes: string(encoded)})
 	return nil
 }
 

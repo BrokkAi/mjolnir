@@ -215,16 +215,19 @@ func TestUsageReportQueryRoundTripsThroughHttpFormEncoding(t *testing.T) {
 	check(t, err)
 	empty := core.NewUsageHours()
 	pair := core.NewUsageHours(0, 7_200_001)
+	provider, profile := "Anthropic", "claude 2"
 	for _, hours := range []struct {
-		set  *core.UsageHours
-		wire string
+		set      *core.UsageHours
+		provider *string
+		profile  *string
+		wire     string
 	}{
-		{nil, "hour_start_ms=3600000&include_suspended=false"},
-		{&empty, "hour_start_ms=3600000&hour_starts_ms=&include_suspended=false"},
-		{&pair, "hour_start_ms=3600000&hour_starts_ms=0%2C7200001&include_suspended=false"},
+		{nil, nil, nil, "hour_start_ms=3600000&include_suspended=false"},
+		{&empty, nil, nil, "hour_start_ms=3600000&hour_starts_ms=&include_suspended=false"},
+		{&pair, &provider, &profile, "profile=claude+2&provider=Anthropic&hour_start_ms=3600000&hour_starts_ms=0%2C7200001&include_suspended=false"},
 	} {
 		hour := int64(3_600_000)
-		query := core.SessionUsageQuery{HourStartMs: &hour, HourStartsMs: hours.set}
+		query := core.SessionUsageQuery{Profile: hours.profile, Provider: hours.provider, HourStartMs: &hour, HourStartsMs: hours.set}
 		_, err := client.usageReport(t.Context(), &query)
 		check(t, err)
 		sent := raw.Load()
@@ -237,6 +240,10 @@ func TestUsageReportQueryRoundTripsThroughHttpFormEncoding(t *testing.T) {
 		if values.Has("profile") {
 			profile := values.Get("profile")
 			decoded.Profile = &profile
+		}
+		if values.Has("provider") {
+			provider := values.Get("provider")
+			decoded.Provider = &provider
 		}
 		if values.Has("hour_start_ms") {
 			start, err := strconv.ParseInt(values.Get("hour_start_ms"), 10, 64)

@@ -38,7 +38,7 @@ func guardianTestGpuDescriptor(t *testing.T, dashboard *DashboardState) SettingC
 	return SettingControl{}
 }
 
-func TestGuardianStatsAndGpuPickerUpdateOnBackgroundResult(t *testing.T) {
+func TestGuardianStatsAndGpuClearOnBackgroundResult(t *testing.T) {
 	for _, ascii := range []bool{false, true} {
 		dashboard := dashboardWithSession(stoppedSession())
 		if ascii {
@@ -47,6 +47,10 @@ func TestGuardianStatsAndGpuPickerUpdateOnBackgroundResult(t *testing.T) {
 			configuration.Advanced.Symbols = &symbols
 			dashboard.SetConfig(configuration)
 		}
+		configuration := *dashboard.config.Get()
+		gpuIndex := uint32(7)
+		configuration.Guardian.GpuDevice = &gpuIndex
+		dashboard.SetConfig(configuration)
 		dashboard.beginSettingsSection("guardian", nil)
 		request, ok := dashboard.TakeGuardianStatsRequest()
 		if !ok {
@@ -70,7 +74,6 @@ func TestGuardianStatsAndGpuPickerUpdateOnBackgroundResult(t *testing.T) {
 				P50LocalLatencyMs: &p50,
 				AvgLocalLatencyMs: &avg,
 			},
-			AvailableGpus: []core.GuardianGpuDevice{{Index: 0, Name: "Test GPU"}},
 		}, nil)
 		output := strings.Join(drawn(dashboard, 140, 60), "\n")
 		if !strings.Contains(output, "Local 67%") || !strings.Contains(output, "Stage 2 33%") {
@@ -93,13 +96,18 @@ func TestGuardianStatsAndGpuPickerUpdateOnBackgroundResult(t *testing.T) {
 			t.Fatal("the GPU row is not a choice")
 		}
 		setupChoose(t, dashboard, "gpu_device")
-		if output := strings.Join(drawn(dashboard, 140, 60), "\n"); !strings.Contains(output, "Test GPU") {
+		if output := strings.Join(drawn(dashboard, 140, 60), "\n"); !strings.Contains(output, "Automatic") || !strings.Contains(output, "GPU 7 (configured)") {
 			t.Fatal(output)
+		}
+		dashboard.HandleKey(key(tea.KeyUp))
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if got := setupValuePath(setupDialog(t, dashboard).draft, "guardian", "gpu_device"); got != nil {
+			t.Fatalf("gpu_device = %v", got)
 		}
 	}
 }
 
-func TestGuardianStatsEmptyFailureAndNumericGpu(t *testing.T) {
+func TestGuardianStatsEmptyFailureAndAutomaticGpu(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	dashboard.beginSettingsSection("guardian", nil)
 	request, ok := dashboard.TakeGuardianStatsRequest()
@@ -110,8 +118,8 @@ func TestGuardianStatsEmptyFailureAndNumericGpu(t *testing.T) {
 	if output := strings.Join(drawn(dashboard, 140, 60), "\n"); !strings.Contains(output, "No Guardian reviews recorded yet") {
 		t.Fatal(output)
 	}
-	if _, ok := guardianTestGpuDescriptor(t, dashboard).kind.(SettingKindField); !ok {
-		t.Fatal("the GPU row is not a field")
+	if _, ok := guardianTestGpuDescriptor(t, dashboard).kind.(SettingKindChoices); !ok {
+		t.Fatal("the GPU row is not a choice")
 	}
 	dialog := setupDialog(t, dashboard)
 	dialog.openPage([]string{})

@@ -445,7 +445,7 @@ describe('Workspaces dashboard', () => {
     mockFetch({
       '/api/v1/sessions/p-missing/row': () => {
         attempts += 1;
-        if (attempts === 1) return jsonResponse({ error: 'session not found' }, { status: 404 });
+        if (attempts === 1) return jsonResponse({ error: 'session not found' }, { status: 500 });
         return jsonResponse({
           row: liveRow('p-missing', {
             title: 'Recovered parent',

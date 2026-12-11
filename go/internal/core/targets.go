@@ -297,7 +297,7 @@ type SensitiveCommandInput struct {
 }
 
 // String redacts the input.
-func (SensitiveCommandInput) String() string { return "<redacted>" }
+func (SensitiveCommandInput) String() string { return "<redacted>" } //l10n:ignore debug form for logs and test failures
 
 // StreamReplyObserver receives a streamed command's stdout replies, after SSH
 // framing has been removed. A nil chunk is the Rust None: end of an accepted
@@ -2532,6 +2532,11 @@ func targetsSeconds(duration time.Duration) string {
 // ErrOperationCancelled identifies an operation stopped by cancellation.
 var ErrOperationCancelled = errors.New("operation cancelled")
 
+// OperationCancelled retains an existing cancellation message and its identity.
+func OperationCancelled(message string) error {
+	return &cancelledOperationError{message: message}
+}
+
 type cancelledOperationError struct {
 	message string
 	cause   error
@@ -4140,7 +4145,7 @@ func (h *ImageHost) Engine() string {
 }
 
 // Label is how this host is named in a log line.
-func (h *ImageHost) Label() string {
+func (h *ImageHost) Label() string { //l10n:ignore names a container engine in logs, errors and cache keys
 	switch h.Kind {
 	case ImageHostLocalPodman:
 		return "local podman"

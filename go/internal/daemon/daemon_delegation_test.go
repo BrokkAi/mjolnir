@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -218,10 +219,10 @@ func (delegationTestExports) HoldChildInput(string) func() { return func() {} }
 func (delegationTestExports) InProgressCloseKind(string) (core.CloseKind, bool) {
 	return "", false
 }
-func (delegationTestExports) CloseIsRequested(string) bool   { return false }
-func (delegationTestExports) RecordSupervisorCheckin(string) {}
-func (delegationTestExports) RecordPlacement(string, string) {}
-func (delegationTestExports) PushNotice(string, string)      {}
+func (delegationTestExports) CloseIsRequested(string) bool    { return false }
+func (delegationTestExports) RecordSupervisorCheckin(string)  {}
+func (delegationTestExports) RecordPlacement(string, string)  {}
+func (delegationTestExports) PushNotice(string, l10n.Message) {}
 func (delegationTestExports) SubagentConfig() core.SubagentConfig {
 	return core.SubagentConfig{}
 }

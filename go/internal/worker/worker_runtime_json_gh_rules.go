@@ -172,7 +172,7 @@ func jsonGhRulesObject(members [][2]string) *hujson.Object {
 }
 
 func configureOpencodePlugin(directory string, environment map[string]string) error {
-	original, ok := environment[opencodeContent]
+	original, ok := core.LookupEnvironment(environment, opencodeContent)
 	if !ok {
 		original = "{}"
 	}
@@ -191,7 +191,7 @@ func configureOpencodePlugin(directory string, environment map[string]string) er
 	if !present {
 		jsonGhRulesAppend(plugins, hujson.String(directory))
 	}
-	environment[opencodeContent] = document.String()
+	applyEnvOverrides(environment, map[string]string{opencodeContent: document.String()})
 	return nil
 }
 
@@ -301,7 +301,7 @@ var reviewerRules = [8]jsonGhRulesRule{
 // them. A session launched without the guardian's plugin cannot have a
 // contained reviewer, so that is an error.
 func opencodeReviewerEnvironment(environment map[string]string) (map[string]string, error) {
-	original, ok := environment[opencodeContent]
+	original, ok := core.LookupEnvironment(environment, opencodeContent)
 	if !ok {
 		return nil, errors.New("this OpenCode session has no Mjolnir configuration document")
 	}
@@ -360,7 +360,7 @@ func opencodeReviewerEnvironment(environment map[string]string) (map[string]stri
 		}))
 	}
 	reviewer := maps.Clone(environment)
-	reviewer[opencodeContent] = document.String()
+	applyEnvOverrides(reviewer, map[string]string{opencodeContent: document.String()})
 	return reviewer, nil
 }
 
@@ -438,7 +438,7 @@ func appendRules(rules *hujson.Array, wanted []jsonGhRulesRule) {
 // follows it, so only the document Mjolnir supplies there is guaranteed to
 // win. The staged file keeps everything else the profile configured.
 func configureOpencodeRules(policy core.ExecutionPolicy, denials openCodeDenials, environment map[string]string) error {
-	original, ok := environment[opencodeContent]
+	original, ok := core.LookupEnvironment(environment, opencodeContent)
 	if !ok {
 		original = "{}"
 	}
@@ -455,7 +455,7 @@ func configureOpencodeRules(policy core.ExecutionPolicy, denials openCodeDenials
 	// legacy defaults.
 	appendRules(rules, opencodeRules(policy, denials))
 	if updated := document.String(); updated != original {
-		environment[opencodeContent] = updated
+		applyEnvOverrides(environment, map[string]string{opencodeContent: updated})
 	}
 	return nil
 }

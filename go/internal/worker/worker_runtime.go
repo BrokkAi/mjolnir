@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,12 +27,6 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// workerIntegrationRegistrationsReady gates worker endpoints and registrations.
-// Milestone 2 removes it once staging uses <worker-root>\hel.exe and Windows paths.
-func workerIntegrationRegistrationsReady() bool {
-	return runtime.GOOS != "windows"
-}
 
 // supportsToolCache is whether the worker points build tools at its shared
 // caches (toolCachePrepare) and links the build cache configuration: Unix
@@ -342,7 +335,7 @@ func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 		excluded = credentialFreeExclusions(excluded, inherited, config.Environment, config.TargetEnvironment)
 	}
 	environment := make(map[string]string, len(config.Environment))
-	maps.Copy(environment, config.Environment)
+	applyEnvOverrides(environment, config.Environment)
 	return AcpSupervisorSpec{
 		Command:             config.BridgeCommand,
 		Args:                slices.Clone(config.BridgeArgs),
@@ -381,8 +374,8 @@ func (s *AcpSupervisorSpec) writeSpec(path string) error {
 func excludeFromHarnessEnvironment(harness core.HarnessKind, excluded []string, environment map[string]string, overrides map[string]string) {
 	var present []string
 	for _, name := range excluded {
-		_, inEnvironment := environment[name]
-		_, inOverrides := overrides[name]
+		_, inEnvironment := core.LookupEnvironment(environment, name)
+		_, inOverrides := core.LookupEnvironment(overrides, name)
 		if inEnvironment || inOverrides {
 			present = append(present, name)
 		}
@@ -448,7 +441,7 @@ func pinAcceptedBridgeSelectors(harness core.HarnessKind, environment map[string
 		return nil
 	}
 	config := jsonvalue.Object{}
-	if existing, ok := environment[codexConfigEnv]; ok {
+	if existing, ok := core.LookupEnvironment(environment, codexConfigEnv); ok {
 		value, err := jsonvalue.Parse([]byte(existing))
 		object, isObject := value.(jsonvalue.Object)
 		if err != nil || !isObject {
@@ -461,7 +454,7 @@ func pinAcceptedBridgeSelectors(harness core.HarnessKind, environment map[string
 	if err != nil {
 		return err
 	}
-	environment[codexConfigEnv] = string(encoded)
+	applyEnvOverrides(environment, map[string]string{codexConfigEnv: string(encoded)})
 	return nil
 }
 
@@ -485,7 +478,7 @@ func credentialEndpoint(config *core.WorkerLaunchConfig) (CredentialEndpoint, er
 		// A config persisted before the home was stated outright. Those
 		// releases always set the harness home variable.
 		key := config.Harness.HomeEnv()
-		value, ok := config.Environment[key]
+		value, ok := core.LookupEnvironment(config.Environment, key)
 		if !ok {
 			return CredentialEndpoint{}, fmt.Errorf("worker launch config has no harness home and no %s entry, so it cannot locate harness credentials", key)
 		}
@@ -505,20 +498,20 @@ func credentialEndpoint(config *core.WorkerLaunchConfig) (CredentialEndpoint, er
 
 func resolveRelativeHarnessHome(config *core.WorkerLaunchConfig, base string) {
 	if config.Harness.NestedHome() {
-		if value, ok := config.Environment["XDG_DATA_HOME"]; ok && !filepath.IsAbs(value) {
-			config.Environment["XDG_DATA_HOME"] = filepath.Join(base, value)
+		if key, value, ok := core.LookupEnvironmentKey(config.Environment, "XDG_DATA_HOME"); ok && !filepath.IsAbs(value) {
+			applyEnvOverrides(config.Environment, map[string]string{key: filepath.Join(base, value)})
 		}
 	}
 	key := config.Harness.HomeEnv()
-	if value, ok := config.Environment[key]; ok && !filepath.IsAbs(value) {
-		config.Environment[key] = filepath.Join(base, value)
+	if actual, value, ok := core.LookupEnvironmentKey(config.Environment, key); ok && !filepath.IsAbs(value) {
+		applyEnvOverrides(config.Environment, map[string]string{actual: filepath.Join(base, value)})
 	}
 	if !filepath.IsAbs(config.HarnessHome) && config.HarnessHome != "" {
 		config.HarnessHome = filepath.Join(base, config.HarnessHome)
 	}
 	for _, key := range []string{"AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"} {
-		if value, ok := config.Environment[key]; ok && !filepath.IsAbs(value) {
-			config.Environment[key] = filepath.Join(base, value)
+		if actual, value, ok := core.LookupEnvironmentKey(config.Environment, key); ok && !filepath.IsAbs(value) {
+			applyEnvOverrides(config.Environment, map[string]string{actual: filepath.Join(base, value)})
 		}
 	}
 	for index, directory := range config.WritableDirectories {

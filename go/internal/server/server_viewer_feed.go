@@ -613,14 +613,14 @@ func (f *viewerFeed) delta(
 		if nextRow == nil {
 			continue
 		}
-		projected, err := WireRowOf(nextRow)
+		projected, err := WireRowOf(nextRow, f.language)
 		if err != nil {
 			return nil, false, err
 		}
 		unchanged := false
 		if wasIn {
 			if previousRow := previous.Sessions.getShared(id); previousRow != nil {
-				before, err := WireRowOf(previousRow)
+				before, err := WireRowOf(previousRow, f.language)
 				if err != nil {
 					return nil, false, err
 				}

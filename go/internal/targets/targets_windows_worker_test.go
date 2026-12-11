@@ -32,15 +32,6 @@ func remoteLine(command *core.CommandSpec) string {
 	return command.Args[len(command.Args)-1]
 }
 
-func decodedScript(t *testing.T, command *core.CommandSpec) string {
-	t.Helper()
-	script, err := core.DecodePowershellCommand(remoteLine(command))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return script
-}
-
 func TestAWindowsWorkerIsStartedControlledAndReachedByRunningHelExeDirectly(t *testing.T) {
 	locator := windowsLocator()
 	root, err := core.WorkerRoot(locator, windowsWorkerSession)
@@ -121,67 +112,6 @@ type stoppedWindowsWorker struct {
 func (s stoppedWindowsWorker) SessionID() string                  { return windowsWorkerSession }
 func (s stoppedWindowsWorker) Target() *core.TargetsTargetLocator { return s.locator }
 func (s stoppedWindowsWorker) Root() string                       { return s.root }
-
-func TestClosingAWindowsSessionStopsItsWorkerThenRemovesOnlyItsOwnDirectories(t *testing.T) {
-	locator := windowsLocator()
-	root, err := core.WorkerRoot(locator, windowsWorkerSession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	scriptOf := func(plan *WorkerControlPlan) string {
-		commands, err := plan.CommandsWithoutStaging()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return decodedScript(t, &commands[0])
-	}
-	closing, err := ClosePlan(locator, windowsWorkerSession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopping := scriptOf(&closing)
-	stoppedPlan, err := CloseStoppedTargetPlan(stoppedWindowsWorker{locator: locator, root: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopped := scriptOf(&stoppedPlan.plan)
-	// Without proof the worker is stopped first, and only when it was installed.
-	if !strings.Contains(stopping, "& $h worker stop --kill --root $r") {
-		t.Fatal(stopping)
-	}
-	if strings.Contains(stopped, "worker stop") {
-		t.Fatal(stopped)
-	}
-	for _, script := range []string{stopping, stopped} {
-		// The private workspace, worker root and profile home, never the
-		// attached repository, each guarded by `Test-Path` and retried 20
-		// times 250 ms apart; a failure reports the path and exits.
-		for _, directory := range []string{
-			`'.local\share\hel\workspaces\` + windowsWorkerSession + `'`,
-			`'.local\share\hel\workers\` + windowsWorkerSession + `'`,
-			`'.local\share\hel\profiles\` + windowsWorkerSession + `'`,
-		} {
-			if !strings.Contains(script, directory) {
-				t.Fatalf("%s is not in %s", directory, script)
-			}
-		}
-		for _, part := range []string{
-			"if (-not (Test-Path -LiteralPath $p)) { break }",
-			"Remove-Item -LiteralPath $p -Recurse -Force",
-			"$i -le 20",
-			"Start-Sleep -Milliseconds 250",
-			"cannot remove ",
-			"exit 1",
-		} {
-			if !strings.Contains(script, part) {
-				t.Fatalf("%q is not in %s", part, script)
-			}
-		}
-		if strings.Contains(script, "-ErrorAction") {
-			t.Fatal(script)
-		}
-	}
-}
 
 // OpenSSH may start the shell outside the profile directory, so every direct
 // command with a profile-relative path changes into it first, and the
@@ -387,6 +317,47 @@ func TestLocalWindowsDestroyCancellationKeepsFiles(t *testing.T) {
 				t.Fatalf("destroy removed files: %v", err)
 			}
 		})
+	}
+}
+
+func TestLocalWindowsStoppedProofCancellationKeepsRootAndProfile(t *testing.T) {
+	root, profile := t.TempDir(), t.TempDir()
+	for _, path := range []string{root, profile} {
+		if err := os.WriteFile(filepath.Join(path, "keep"), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executor := &testExecutor{cancelled: func() bool { return true }}
+	cleanup := localWindowsCleanup{root: root, stop: localStopNone, remove: []string{root, profile}, purpose: "destroy"}
+	plan := localWindowsCleanupPlan("remove a stopped worker", &cleanup)
+	if _, err := plan.Execute(executor, &windowsFallbackFixture{}); !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+	for _, path := range []string{root, profile} {
+		if _, err := os.Stat(filepath.Join(path, "keep")); err != nil {
+			t.Fatalf("cancelled cleanup removed %s: %v", path, err)
+		}
+	}
+}
+
+func TestLocalWindowsStoppedCleanupChecksCancellationBetweenRoots(t *testing.T) {
+	root, profile := t.TempDir(), t.TempDir()
+	for _, path := range []string{root, profile} {
+		if err := os.WriteFile(filepath.Join(path, "keep"), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executor := &testExecutor{cancelled: func() bool {
+		_, err := os.Stat(root)
+		return os.IsNotExist(err)
+	}}
+	cleanup := localWindowsCleanup{root: root, stop: localStopNone, remove: []string{root, profile}, purpose: "destroy"}
+	plan := localWindowsCleanupPlan("remove a stopped worker", &cleanup)
+	if _, err := plan.Execute(executor, &windowsFallbackFixture{}); !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(profile, "keep")); err != nil {
+		t.Fatalf("cancelled cleanup removed profile: %v", err)
 	}
 }
 

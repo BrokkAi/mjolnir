@@ -490,7 +490,7 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 			s.endpoint = opened
 			endpoint = opened
 		}
-		if serveSocket && workerIntegrationRegistrationsReady() && s.guard == nil {
+		if serveSocket && s.guard == nil {
 			guard, err := subagentsServe(runtime, root, endpoint)
 			if err != nil {
 				return nil, err
@@ -867,7 +867,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	unpublished = nil
-	if workerIntegrationRegistrationsReady() {
+	if runtime.GOOS != "windows" {
 		if err := publishGitSetup(root, setup.gitSetup); err != nil {
 			return nil, err
 		}
@@ -895,7 +895,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		}
 	}()
 	var subagents *SubagentEndpoint
-	if workerIntegrationRegistrationsReady() && (setup.subagentRole != nil || config.GithubSubscribe) {
+	if setup.subagentRole != nil || config.GithubSubscribe {
 		subagents, err = setup.sharedSubagents.ensureEndpoint(setup.runtime, root, relay, config.SubagentKind, config.HandbackTool, setup.subagentRole != nil, nil)
 		if err != nil {
 			return nil, err
@@ -903,12 +903,9 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	} else if err := setup.sharedSubagents.closeSocket(root); err != nil {
 		return nil, err
 	}
-	utilMCPActive := false
-	if workerIntegrationRegistrationsReady() {
-		utilMCPActive, err = controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
-		if err != nil {
-			return nil, err
-		}
+	utilMCPActive, err := controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
+	if err != nil {
+		return nil, err
 	}
 
 	var acpActivity core.AcpActivityClock
@@ -1821,14 +1818,9 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
 	config.TargetEnvironment = maps.Clone(config.TargetEnvironment)
-	if !workerIntegrationRegistrationsReady() && config.ProjectMemory != nil {
-		memory := *config.ProjectMemory
-		memory.HistorySocket = nil
-		config.ProjectMemory = &memory
-	}
-	delete(config.TargetEnvironment, core.SessionNitroMbxEnv)
-	if key, ok := config.TargetEnvironment[core.FastinoKeyEnvironment]; ok {
-		delete(config.TargetEnvironment, core.FastinoKeyEnvironment)
+	removeEnvKey(config.TargetEnvironment, core.SessionNitroMbxEnv)
+	if key, ok := core.LookupEnvironment(config.TargetEnvironment, core.FastinoKeyEnvironment); ok {
+		removeEnvKey(config.TargetEnvironment, core.FastinoKeyEnvironment)
 		if !fastinoKey.Set(key) {
 			return errors.New("the worker's Fastino key was already initialized")
 		}
@@ -1960,7 +1952,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// Only Claude Code's adapter marks the end of a turn it started on its
 	// own, so only it can model those turns without leaving a session stuck
 	// Running. See `.agents/docs/claude-autonomous-turns.md`.
-	if config.Environment[core.DisabledEnvironment] == "1" {
+	if disabled, _ := core.LookupEnvironment(config.Environment, core.DisabledEnvironment); disabled == "1" {
 		durableRelay.jevDisabled = true
 	}
 	durableRelay.recoversChildQuota = config.SubagentKind != nil && *config.SubagentKind == core.SubagentKindWorker &&
@@ -2937,11 +2929,11 @@ func panicPayloadMessage(payload any) string {
 // are persisted, never shell exports.
 func retainChangedEnvironment(environment, explicit, base map[string]string) {
 	for name, value := range environment {
-		if _, ok := explicit[name]; ok {
+		if _, ok := core.LookupEnvironment(explicit, name); ok {
 			continue
 		}
-		if baseValue, ok := base[name]; ok && baseValue == value {
-			delete(environment, name)
+		if baseValue, ok := core.LookupEnvironment(base, name); ok && baseValue == value {
+			removeEnvKey(environment, name)
 		}
 	}
 }
@@ -2952,14 +2944,13 @@ func retainChangedEnvironment(environment, explicit, base map[string]string) {
 // none. Startup and an in-place restart share it.
 func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirectory string) {
 	// The config owns its maps, as Rust's does; the caller's stay untouched.
-	config.TargetEnvironment = maps.Clone(config.TargetEnvironment)
-	environment := maps.Clone(config.TargetEnvironment)
-	if environment == nil {
-		environment = map[string]string{}
-	}
-	maps.Copy(environment, config.Environment)
+	targetEnvironment := make(map[string]string, len(config.TargetEnvironment))
+	applyEnvOverrides(targetEnvironment, config.TargetEnvironment)
+	config.TargetEnvironment = targetEnvironment
+	environment := maps.Clone(targetEnvironment)
+	applyEnvOverrides(environment, config.Environment)
 	for _, directive := range []string{core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath, core.FastinoKeyEnvironment} {
-		delete(environment, directive)
+		removeEnvKey(environment, directive)
 	}
 	config.Environment = environment
 	resolveRelativeHarnessHome(config, startupDirectory)
@@ -3078,7 +3069,7 @@ func applyProfileConfiguration(
 		if environment == nil {
 			environment = map[string]string{}
 		}
-		maps.Copy(environment, nativeExplicitEnvironment)
+		applyEnvOverrides(environment, nativeExplicitEnvironment)
 		config.Environment, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (map[string]string, error) {
 			if stepCtx.Err() != nil {
 				return nil, errors.New("preparation cancelled before configuring command permissions")
@@ -3099,29 +3090,8 @@ func applyProfileConfiguration(
 		if cacheEnvironment == nil {
 			cacheEnvironment = map[string]string{}
 		}
-		maps.Copy(cacheEnvironment, config.Environment)
+		applyEnvOverrides(cacheEnvironment, config.Environment)
 		return linkBuildCacheConfiguration(ctx, cacheEnvironment)
-	}
-	// Do not advertise profile integrations while their endpoints and
-	// platform registrations are unavailable.
-	if !workerIntegrationRegistrationsReady() {
-		if config.Harness == core.HarnessKindClaude && credentialsErr == nil {
-			environment := maps.Clone(baseEnvironment)
-			if environment == nil {
-				environment = map[string]string{}
-			}
-			maps.Copy(environment, config.Environment)
-			home, ok := homeFromEnvironment(environment)
-			if ok {
-				if err := excludeDefaultClaudeInstructions(root, config.SessionID, credentialsEndpoint.Home, &home); err != nil {
-					return false, false, nil, err
-				}
-			}
-		}
-		if !supportsToolCache() {
-			return false, false, nil, nil
-		}
-		return false, false, nil, linkCache()
 	}
 
 	switch {
@@ -3139,6 +3109,10 @@ func applyProfileConfiguration(
 		policy := config.ExecutionPolicy
 		subtleSubagents := config.SubtleSubagents
 		sandbox := harnessSandboxWithDirectories(config, additionalDirectories)
+		var codexSandbox *gitHarnessSandbox
+		if runtime.GOOS != "windows" {
+			codexSandbox = &sandbox
+		}
 		githubSubscribe := config.GithubSubscribe
 		type codexProfile struct {
 			registered  bool
@@ -3149,7 +3123,7 @@ func applyProfileConfiguration(
 			if stepCtx.Err() != nil {
 				return codexProfile{}, errors.New("preparation cancelled before configuring the Codex profile")
 			}
-			registered, err := configureCodexProfile(root, sessionID, home, environment, subagentRole, policy, subtleSubagents, reviewTools, managedSubagent, &sandbox, githubSubscribe)
+			registered, err := configureCodexProfile(root, sessionID, home, environment, subagentRole, policy, subtleSubagents, reviewTools, managedSubagent, codexSandbox, githubSubscribe)
 			if err != nil {
 				return codexProfile{}, err
 			}
@@ -3189,24 +3163,27 @@ func applyProfileConfiguration(
 			// person's profile, which keeps refreshing them. The same switch
 			// stops Claude Code's own updater, which the pinned managed
 			// install does not use.
-			if _, ok := config.Environment["DISABLE_AUTOUPDATER"]; !ok {
-				config.Environment["DISABLE_AUTOUPDATER"] = "1"
+			if _, ok := core.LookupEnvironment(config.Environment, "DISABLE_AUTOUPDATER"); !ok {
+				applyEnvOverrides(config.Environment, map[string]string{"DISABLE_AUTOUPDATER": "1"})
 			}
 			// Claude Code otherwise reminds a child that has gone several
 			// steps without text that "the user hasn't heard from you",
 			// prompting status messages nobody reads; the parent sees only
 			// the child's report.
-			if _, ok := config.Environment["CLAUDE_CODE_SILENT_TURN_REMINDER"]; !ok {
-				config.Environment["CLAUDE_CODE_SILENT_TURN_REMINDER"] = "false"
+			if _, ok := core.LookupEnvironment(config.Environment, "CLAUDE_CODE_SILENT_TURN_REMINDER"); !ok {
+				applyEnvOverrides(config.Environment, map[string]string{"CLAUDE_CODE_SILENT_TURN_REMINDER": "false"})
 			}
 		}
-		// config.Environment keeps only overrides; the login shell's HOME,
-		// which the harness inherits, is in the base environment.
+		// Use the same account-home choice as the rest of the worker. Windows
+		// Claude reads USERPROFILE even when HOME names another directory.
+		mergedEnvironment := maps.Clone(baseEnvironment)
+		if mergedEnvironment == nil {
+			mergedEnvironment = map[string]string{}
+		}
+		applyEnvOverrides(mergedEnvironment, config.Environment)
 		var userHome *string
-		if home, ok := config.Environment["HOME"]; ok {
-			userHome = &home
-		} else if home, ok := baseEnvironment["HOME"]; ok {
-			userHome = &home
+		if resolved, ok := homeFromEnvironment(mergedEnvironment); ok {
+			userHome = &resolved
 		}
 		githubSubscribe := config.GithubSubscribe
 		type claudeProfile struct {
@@ -3236,8 +3213,10 @@ func applyProfileConfiguration(
 					return claudeProfile{}, err
 				}
 			}
-			if err := configureClaudeGitSandbox(root, sessionID, home, policy, &sandbox); err != nil {
-				return claudeProfile{}, err
+			if runtime.GOOS != "windows" {
+				if err := configureClaudeGitSandbox(root, sessionID, home, policy, &sandbox); err != nil {
+					return claudeProfile{}, err
+				}
 			}
 			return claudeProfile{registered, mailboxHookAvailable}, nil
 		})
@@ -3373,8 +3352,10 @@ func applyProfileConfiguration(
 		}
 		profileRegistration = false
 	}
-	if err := linkCache(); err != nil {
-		return false, false, nil, err
+	if supportsToolCache() {
+		if err := linkCache(); err != nil {
+			return false, false, nil, err
+		}
 	}
 	return profileRegistration, boundaryMailboxHookAvailable, mailboxDeliveryMode, nil
 }
@@ -3388,15 +3369,15 @@ func applyProfileEnvironmentDelta(config *core.WorkerLaunchConfig, before map[st
 		spec.Environment = map[string]string{}
 	}
 	for name := range before {
-		if _, ok := config.Environment[name]; !ok {
-			delete(environment, name)
-			delete(spec.Environment, name)
+		if _, ok := core.LookupEnvironment(config.Environment, name); !ok {
+			removeEnvKey(environment, name)
+			removeEnvKey(spec.Environment, name)
 		}
 	}
 	for name, value := range config.Environment {
-		if previous, ok := before[name]; !ok || previous != value {
-			environment[name] = value
-			spec.Environment[name] = value
+		if previous, ok := core.LookupEnvironment(before, name); !ok || previous != value {
+			applyEnvOverrides(environment, map[string]string{name: value})
+			applyEnvOverrides(spec.Environment, map[string]string{name: value})
 		}
 	}
 	for _, name := range append(slices.Clone(config.ExcludedEnvironment), core.FastinoKeyEnvironment) {
@@ -3528,10 +3509,11 @@ func prepareHarnessPrivateWithLoginTimeout(
 	if sessionEnvironment == nil {
 		sessionEnvironment = map[string]string{}
 	}
-	recordRawLaunch := config.Environment[core.SessionRawLaunchRecordEnv] == "1"
-	maps.Copy(sessionEnvironment, config.Environment)
+	rawLaunch, _ := core.LookupEnvironment(config.Environment, core.SessionRawLaunchRecordEnv)
+	recordRawLaunch := rawLaunch == "1"
+	applyEnvOverrides(sessionEnvironment, config.Environment)
 	for _, name := range []string{core.SessionGitConfigIncludePath, core.SessionManagedSubagentEnv, core.SessionRawLaunchRecordEnv, core.SessionMessageMCPEnv, core.SessionProjectToolsRoots} {
-		delete(sessionEnvironment, name)
+		removeEnvKey(sessionEnvironment, name)
 	}
 	if supportsToolCache() {
 		if err := restoreMbxLauncher(root, workerHome, sessionEnvironment); err != nil {
@@ -3543,19 +3525,19 @@ func prepareHarnessPrivateWithLoginTimeout(
 		config.ExcludedEnvironment = credentialFreeExclusions(config.ExcludedEnvironment, sessionEnvironment)
 	}
 	var gitConfigInclude *string
-	if include, ok := config.TargetEnvironment[core.SessionGitConfigIncludePath]; ok {
+	if include, ok := core.LookupEnvironment(config.TargetEnvironment, core.SessionGitConfigIncludePath); ok {
 		gitConfigInclude = &include
 	}
 	explicitEnvironment := maps.Clone(config.Environment)
-	delete(explicitEnvironment, core.SessionManagedSubagentEnv)
-	delete(explicitEnvironment, core.SessionRawLaunchRecordEnv)
-	delete(explicitEnvironment, core.SessionMessageMCPEnv)
+	removeEnvKey(explicitEnvironment, core.SessionManagedSubagentEnv)
+	removeEnvKey(explicitEnvironment, core.SessionRawLaunchRecordEnv)
+	removeEnvKey(explicitEnvironment, core.SessionMessageMCPEnv)
 	// Credential sync installs the session's slopcop login in its harness
 	// home.
 	slopcopEndpoint, slopcopErr := credentialsEndpoint, credentialsErr
 	restoreConfigHome := config.Harness.HomeEnv() == "XDG_CONFIG_HOME"
 	var personConfigHome *string
-	if value, ok := baseEnvironment["XDG_CONFIG_HOME"]; ok {
+	if value, ok := core.LookupEnvironment(baseEnvironment, "XDG_CONFIG_HOME"); ok {
 		personConfigHome = &value
 	}
 	initialLaunch := status != nil
@@ -3787,7 +3769,7 @@ func prepareHarnessPrivateWithLoginTimeout(
 		if preparedHarness.Spec.Environment == nil {
 			preparedHarness.Spec.Environment = map[string]string{}
 		}
-		maps.Copy(preparedHarness.Spec.Environment, preparedHarness.environment)
+		applyEnvOverrides(preparedHarness.Spec.Environment, preparedHarness.environment)
 	}
 	dirBudget, err := preparationStep(ctx, root, status, "session-directories", localPreparationStepTimeout)
 	if err != nil {

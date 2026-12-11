@@ -11,6 +11,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -234,8 +236,26 @@ func TestSealedSuspendRetainsItsCheckpointWhenCaptureContactFails(t *testing.T) 
 	liveMust(t, store.SaveCheckpointedSession(&session))
 	loaded, err := controller.ControllerLoad()
 	liveMust(t, err)
-	_, err = loaded.RecoverInterruptedCloseManaged(t.Context(), &admission, core.LatchRelaySession, core.ProcessExecutor{},
-		&clone.channels.Control, &consent, beforeClose(), controller.SuspendSettlementSuspend)
+	previousLogger := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previousLogger)
+	control := NewLifecycleControl()
+	started, release := make(chan struct{}), make(chan struct{})
+	watch, err := clone.state.startOrJoinLifecycleControlled(t.Context(), core.LatchRelaySession, lifecycleKindSuspend, nil, nil, &control,
+		func(ctx context.Context, _ *RuntimeState, id string, _ LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+			close(started)
+			<-release
+			_, err := loaded.RecoverInterruptedCloseManaged(ctx, &admission, id, core.ProcessExecutor{}, &clone.channels.Control, &consent, beforeClose(), controller.SuspendSettlementSuspend)
+			return nil, err
+		})
+	liveMust(t, err)
+	<-started
+	if !control.RequestCancel("person") {
+		t.Fatal("cancel refused")
+	}
+	close(release)
+	_, err = runtimeStateWaitLifecycleResult(t.Context(), watch)
 	if err == nil {
 		t.Fatal("the recovery succeeded without a verified checkpoint")
 	}
@@ -247,7 +267,10 @@ func TestSealedSuspendRetainsItsCheckpointWhenCaptureContactFails(t *testing.T) 
 	if !hasReason || reason != sessiontypes.LifecycleFailureReasonSuspendPending {
 		t.Fatalf("failure reason = %v (present %v), want SuspendPending", reason, hasReason)
 	}
-	_, err = loaded.RecordFailedClose(core.LatchRelaySession, "sealed cleanup pending", &reason)
+	if !strings.Contains(logs.String(), "level=WARN msg=\"lifecycle operation left a suspension pending\"") {
+		t.Fatalf("missing unresolved cancellation warning: %s", logs.String())
+	}
+	_, err = loaded.RecordFailedClose(core.LatchRelaySession, core.SessionFailureClose, l10n.Msg("%s", "sealed cleanup pending"), &reason)
 	liveMust(t, err)
 	session = liveDurableSession(t, core.LatchRelaySession)
 	if session.State != core.SessionStateClosing {

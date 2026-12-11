@@ -389,9 +389,6 @@ func stdioMCPServer(server schema.McpServerStdio) schema.McpServer {
 }
 
 func projectHistoryMCP(spec *LaunchSpec) []schema.McpServer {
-	if !workerIntegrationRegistrationsReady() {
-		return nil
-	}
 	memory := spec.ProjectMemory
 	if memory == nil || memory.MCPDelivery == core.ProjectMemoryMcpDeliveryHarnessProfile {
 		return nil
@@ -713,7 +710,7 @@ func stageAntigravityGrants(spec *LaunchSpec) error {
 	if spec.Harness != core.HarnessKindAntigravity || spec.ExecutionPolicy != core.ExecutionPolicyConfiguredApprovals {
 		return nil
 	}
-	homeValue, ok := spec.Environment[spec.Harness.HomeEnv()]
+	homeValue, ok := core.LookupEnvironment(spec.Environment, spec.Harness.HomeEnv())
 	if !ok {
 		return fmt.Errorf("the Antigravity launch has no %s, so its permission grants cannot be staged", spec.Harness.HomeEnv())
 	}
@@ -725,7 +722,7 @@ func stageAntigravityGrants(spec *LaunchSpec) error {
 	if runtime.GOOS == "windows" {
 		homeVariable = "USERPROFILE"
 	}
-	userHome, ok := spec.Environment[homeVariable]
+	userHome, ok := core.LookupEnvironment(spec.Environment, homeVariable)
 	if !ok {
 		return fmt.Errorf("the Antigravity launch has no %s, so its home read grant cannot be staged", homeVariable)
 	}

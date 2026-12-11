@@ -43,6 +43,7 @@ func TestExpandsAWindowsHomeWithItsOwnSeparators(t *testing.T) {
 	for _, row := range [][2]string{
 		{"~", `C:\Users\Jörg`},
 		{"~/repo", `C:\Users\Jörg\repo`},
+		{"~/\\repo", `C:\Users\Jörg\\repo`},
 		{"~/dir/日本語/repo", `C:\Users\Jörg\dir\日本語\repo`},
 		{"~/a\\b", `C:\Users\Jörg\a\b`},
 		{"relative/~", "relative/~"},

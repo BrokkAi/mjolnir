@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -54,11 +55,17 @@ func runOwnedWorkerStop(owner *store.WorkerPermit, executor core.CommandExecutor
 	}
 	if err != nil || output.Status != 0 {
 		if WindowsHost(locator) != nil {
+			if err != nil {
+				return fmt.Errorf("worker stop unknown: %w", err)
+			}
+			if output.Status == 255 {
+				return fmt.Errorf("worker stop unknown (status %d): %s", output.Status, output.Stderr)
+			}
 			missing, fallbackErr := windowsMissingControl(executor, locator, workerRoot)
 			if fallbackErr == nil && missing {
 				return nil
 			}
-			return fmt.Errorf("worker stop unknown: %v (status %d); fallback: %v", err, output.Status, fallbackErr)
+			return fmt.Errorf("worker stop unknown (status %d): %w", output.Status, fallbackErr)
 		}
 		if err != nil {
 			return err
@@ -108,6 +115,11 @@ func (ControlWorker) ResolveWindowsControlFailure(executor core.CommandExecutor,
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 	}
 	return core.CommandOutput{}, nil
+}
+
+func (ControlWorker) RunWindowsStoreOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
+	output, err := RunWindowsWorkerOperationForRecovery(executor, locator, args)
+	return output, err
 }
 
 // CheckLocalWindowsOwner applies the same missing-control rule as SSH.
@@ -1050,7 +1062,7 @@ func parseWindowsProbe(data []byte) (*WorkerProbe, error) {
 // windowsMissingControl proves both an absent executable and an unheld root.
 // It never publishes a build; lack of a runnable helper remains unknown.
 func windowsMissingControl(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (bool, error) {
-	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "missing-control")
+	output, err := RunWindowsWorkerProbeForRecovery(executor, locator, root, "missing-control")
 	return interpretWindowsMissingControl(output, err)
 }
 
@@ -1160,19 +1172,75 @@ func RunWindowsWorkerProbeForRecovery(executor core.CommandExecutor, locator *co
 }
 
 func runWindowsWorkerProbe(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string, recovery bool) (core.CommandOutput, error) {
-	platform, err := TargetPlatform(locator, executor)
+	return runWindowsWorkerOperation(executor, locator, []string{"windows-probe", "--root", root, "--mode", mode}, recovery)
+}
+
+// RunWindowsWorkerOperation runs the daemon's pinned Windows build without
+// publishing or waiting for the worker store. It is safe on cleanup paths.
+func RunWindowsWorkerOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
+	return runWindowsWorkerOperation(executor, locator, args, false)
+}
+
+// RunWindowsWorkerOperationForRecovery reports a confirmed missing executable
+// as ErrWindowsWorkerNeedsPreparation, without publishing or retrying work.
+func RunWindowsWorkerOperationForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
+	return runWindowsWorkerOperation(executor, locator, args, true)
+}
+
+func runWindowsWorkerOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string, recovery bool) (core.CommandOutput, error) {
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
 	if err != nil {
 		return core.CommandOutput{}, err
+	}
+	return runner.run(args, false, recovery)
+}
+
+// NewPinnedWindowsStoreRunnerReadOnly uses the daemon's pinned digest without
+// downloading, publishing or waiting on the target store lock.
+func NewPinnedWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (*WindowsStoreRunner, error) {
+	_, digest, err := windowsPinnedCleanupSource(executor, locator)
+	if err != nil {
+		return nil, err
+	}
+	return newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest), nil
+}
+
+// windowsPinnedCleanupSource chooses the same startup-pinned source and digest
+// for preparation and read-only cleanup.
+func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (WorkerBinaryAvailability, string, error) {
+	platform, err := TargetPlatform(locator, executor)
+	if err != nil {
+		return nil, "", err
 	}
 	snapshot := PinnedWorkerBinarySources.Get()
 	if snapshot == nil {
-		return core.CommandOutput{}, errors.New("this daemon has no Windows worker build")
+		return nil, "", windowsWorkerPinFailure(errors.New("worker sources were not pinned at startup"))
 	}
-	source := snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}].Availability
-	digest, err := pinnedWorkerDigest(snapshot, source)
-	if err != nil {
-		return core.CommandOutput{}, err
+	key := WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}
+	pinned, found := snapshot.Entries[key]
+	if !found || pinned.Availability == nil {
+		return nil, "", windowsWorkerPinFailure(fmt.Errorf("Windows worker source unavailable at daemon startup: %s", pinned.Error))
 	}
-	runner := newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest)
-	return runner.run([]string{"windows-probe", "--root", root, "--mode", mode}, false, recovery)
+	source := pinned.Availability
+	var digest string
+	switch value := source.(type) {
+	case WorkerBinaryAvailabilityRemote:
+		if err := ValidateWorkerSHA256(value.SHA256); err != nil {
+			return nil, "", windowsWorkerPinFailure(err)
+		}
+		digest = strings.ToLower(value.SHA256)
+	case WorkerBinaryAvailabilityLocal:
+		parent := filepath.Dir(value.Path)
+		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == "hel" && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
+			digest = strings.ToLower(filepath.Base(parent))
+		} else {
+			digest, err = core.WorkerExecutableDigest(value.Path)
+			if err != nil {
+				return nil, "", windowsWorkerPinFailure(err)
+			}
+		}
+	default:
+		return nil, "", windowsWorkerPinFailure(errors.New("unrecognized pinned worker source"))
+	}
+	return source, digest, nil
 }

@@ -107,7 +107,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		inPlaceSession := c.State.Sessions.Index(id)
 		if inPlaceSession.State == core.SessionStateParked {
 			if operation.CancellationRequested {
-				return errors.New("Move cancelled")
+				return core.OperationCancelled("Move cancelled")
 			}
 			return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
 		}
@@ -213,7 +213,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 	}
 	if recovery.Entry != nil && *recovery.Entry == core.RecoveryEntryDestinationOwned {
 		if !core.DestinationQueueMayContinue(operation) {
-			return errors.New("Move was cancelled; destination retained without further queue admission")
+			return core.OperationCancelled("Move was cancelled; destination retained without further queue admission")
 		}
 		if err := c.retireMoveSourceIfNeeded(ctx, operation, executor); err != nil {
 			return err
@@ -237,7 +237,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 				if _, err := c.restartRetainedMoveSource(ctx, admission, id, &previous, executor); err != nil {
 					return err
 				}
-				return errors.New("Move was cancelled; source retained")
+				return core.OperationCancelled("Move was cancelled; source retained")
 			}
 			return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
 		}
@@ -375,11 +375,11 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 				return err
 			}
 		}
-		return errors.New("Move was cancelled before source interruption; source retained and sub-agent requests reopened")
+		return core.OperationCancelled("Move was cancelled before source interruption; source retained and sub-agent requests reopened")
 	case core.RecoveryContinuationResumeDestination:
 		c.CleanupMoveGrantedKeys(operation, executor)
 		if !core.DestinationQueueMayContinue(operation) {
-			return errors.New("Move was cancelled; ready destination retained")
+			return core.OperationCancelled("Move was cancelled; ready destination retained")
 		}
 		if err := c.retireMoveSourceIfNeeded(ctx, operation, executor); err != nil {
 			return err
@@ -401,7 +401,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		}
 		RestoreMoveQueueHold(operation)
 		if !core.DestinationQueueMayContinue(operation) {
-			return errors.New("Move was cancelled; ready destination retained")
+			return core.OperationCancelled("Move was cancelled; ready destination retained")
 		}
 		return c.admitMoveQueue(ctx, operation, executor)
 	case core.RecoveryContinuationRollBackDestination:
@@ -454,8 +454,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 			if retained {
 				if record := c.State.Sessions.GetMut(id); record != nil {
 					if previous.LastError != nil {
-						lastError := *previous.LastError
-						record.LastError = &lastError
+						record.CopyLastFailure(&previous)
 					} else {
 						record.LastError = nil
 					}
