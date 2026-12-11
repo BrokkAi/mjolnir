@@ -220,7 +220,7 @@ func newWorkspaceSettingPersistence[T any](
 				// shutdown fail in that case.
 				if _, present := receiver.Borrow().requested[workspaceID]; present {
 					message := l10n.F("Could not save %s for %s: %v", settingName.T(), workspaceID, err)
-					slog.Warn(message)
+					slog.Warn("workspace setting save failed", "detail", message)
 					reports.SetFailure(message)
 					failures[workspaceID] = message
 				} else {
@@ -332,7 +332,7 @@ func (w *workspaceSettingPersistence[T]) wait(ctx context.Context) {
 	if result != nil {
 		message := result.Error()
 		w.failure = &message
-		slog.Warn(message)
+		slog.Warn("workspace setting save failed", "detail", message)
 		w.notices.SetFailure(message)
 	}
 }

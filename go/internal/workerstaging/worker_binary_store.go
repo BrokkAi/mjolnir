@@ -832,7 +832,7 @@ func ensurePublished(executor core.CommandExecutor, locator *core.TargetsTargetL
 		}
 		batchCompleted = output.Status == 0
 		for _, warning := range core.StepScriptWarnings(&output) {
-			slog.Warn(warning)
+			slog.Warn("worker store publication cleanup failed", "detail", warning)
 		}
 		_, err = core.CheckedCommandOutput(&command, output)
 		return err
