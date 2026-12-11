@@ -227,7 +227,7 @@ func TestCrashRecoverySelectsLaunchSegments(t *testing.T) {
 		want   string
 		latest int64
 	}{
-		{"clock moves backwards", map[string]int64{launch + ".log": 3000, launch + ".1.log": 4000, launch + ".2.log": 1000}, launch + ".log", launch + ".2.log", 4000},
+		{"clock moves backwards", map[string]int64{launch + ".log": 3000, launch + ".1.log": 4000, launch + ".2.log": 1000}, launch + ".log", launch + ".2.log", 1000},
 		{"pid reused", map[string]int64{launch + ".log": 1000, launch + ".2.log": 2000, "mj-daemon-20010103T000000.000Z-999999998.log": 3000}, launch + ".log", launch + ".2.log", 2000},
 		{"numeric segments", map[string]int64{launch + ".log": 1000, launch + ".2.log": 2000, launch + ".10.log": 3000}, launch + ".log", launch + ".10.log", 3000},
 	}
@@ -270,11 +270,11 @@ func TestCrashRecoverySelectsLaunchSegments(t *testing.T) {
 				slog.SetDefault(previous)
 			}
 			paths := selectedLogs(root, 999999998, &logName{name: &tc.anchor}, nil)
-			if last, ok := lastLoggedAt(paths); !ok || !last.Equal(time.Unix(tc.latest, 0)) {
+			if last, ok := lastLoggedAt(client.LatestDaemonLog(paths)); !ok || !last.Equal(time.Unix(tc.latest, 0)) {
 				t.Fatalf("last seen = %v, %t", last, ok)
 			}
 			id := strings.Repeat("a", 64)
-			kept := keepCrashedLogs(paths, &id)
+			kept := keepCrashedLogs(client.LatestDaemonLog(paths), &id)
 			want := filepath.Join(logs, previousDaemonCrashedLogName(t, tc.want, &id))
 			if len(kept) != 1 || kept[0] != want {
 				t.Fatalf("kept = %v, want %s", kept, want)
@@ -286,6 +286,43 @@ func TestCrashRecoverySelectsLaunchSegments(t *testing.T) {
 			}
 		})
 	}
+	for _, hasExit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("selected segment last seen exit=%t", hasExit), func(t *testing.T) {
+			root := t.TempDir()
+			logs := filepath.Join(root, "logs")
+			if err := os.Mkdir(logs, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			base := "mj-daemon-20010102T163501.626Z-42"
+			for name, modified := range map[string]int64{base + ".log": 4000, base + ".2.log": 1000} {
+				path := filepath.Join(logs, name)
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				previousDaemonSetModified(t, path, modified)
+			}
+			id, name := strings.Repeat("c", 64), base+".log"
+			launch := core.DaemonLaunch{Pid: 42, LaunchID: id, LogFile: &name}
+			warnings := previousDaemonWarnings(t, func() {
+				if hasExit {
+					record := core.DaemonExitRecord{Pid: 42, LaunchID: &id, LogFile: &name}
+					reportExitRecord(root, &record, nil, nil, nil)
+				} else {
+					reportUncleanPreviousDaemonAt(root, previousDaemonMetadataOf(42), &launch, func() (time.Time, bool) { return time.Time{}, false }, nil)
+				}
+			})
+			if !strings.Contains(warnings, "last_seen=1970-01-01T00:16:40Z") {
+				t.Fatalf("warnings = %s", warnings)
+			}
+			if _, ok := lastLoggedAt(filepath.Join(logs, base+".2.log")); ok {
+				t.Fatal("missing selected segment has a last-seen time")
+			}
+			if _, ok := lastLoggedAt(""); ok {
+				t.Fatal("empty selection has a last-seen time")
+			}
+		})
+	}
+
 	for _, legacyFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("legacy first=%t", legacyFirst), func(t *testing.T) {
 			root := t.TempDir()
@@ -555,7 +592,7 @@ func TestThePreviousDaemonKeepsItsLogUnderACrashedName(t *testing.T) {
 		}
 	}
 
-	kept := keepCrashedLogs(selectedLogs(dataDir, dead, nil, map[logLaunchKey]struct{}{}), nil)
+	kept := keepCrashedLogs(client.LatestDaemonLog(selectedLogs(dataDir, dead, nil, map[logLaunchKey]struct{}{})), nil)
 
 	if len(kept) != 1 {
 		t.Fatalf("kept %v", kept)
@@ -581,7 +618,7 @@ func TestThePreviousDaemonKeepsItsLogUnderACrashedName(t *testing.T) {
 		t.Fatalf("present %v, expected %v", present, expected)
 	}
 	// A second report finds nothing left to rename.
-	if again := keepCrashedLogs(selectedLogs(dataDir, dead, nil, map[logLaunchKey]struct{}{}), nil); len(again) != 0 {
+	if again := keepCrashedLogs(client.LatestDaemonLog(selectedLogs(dataDir, dead, nil, map[logLaunchKey]struct{}{})), nil); len(again) != 0 {
 		t.Fatalf("a second report renamed %v", again)
 	}
 }
@@ -614,7 +651,7 @@ func TestKeepCrashedLogsKeepsOnlyNewestRotation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	kept := keepCrashedLogs([]string{newer, older}, nil)
+	kept := keepCrashedLogs(client.LatestDaemonLog([]string{newer, older}), nil)
 	if len(kept) != 1 || kept[0] != previousDaemonWithExtension(newer, "crashed.log") {
 		t.Fatalf("kept = %v", kept)
 	}

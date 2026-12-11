@@ -327,8 +327,7 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 			protected = &pid
 		}
 		if err := pruneLogs(directory, retainedLogs-1, protected); err != nil {
-			// anyhow's `{}` shows the context alone.
-			prepared = fmt.Errorf("prune diagnostic logs in %s", directory)
+			prepared = fmt.Errorf("prune diagnostic logs in %s: %w", directory, err)
 		}
 	}
 	if prepared != nil {
@@ -695,26 +694,38 @@ func pruneLogsForRotation(directory string, retain int, current string) error {
 	return pruneLogsSinceExcept(directory, retain, protected, time.Now().Add(-recentLogWindow), current)
 }
 
+// sidecarLog returns the named launch only after validating the complete name.
+func sidecarLog(dataDir string) (*core.DaemonLogName, error) {
+	path := core.DataLayoutAt(dataDir).DaemonLaunchSidecar()
+	body, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read daemon launch identity %s: %w", path, err)
+	}
+	var launch core.DaemonLaunch
+	if err := json.Unmarshal(body, &launch); err != nil {
+		return nil, fmt.Errorf("decode daemon launch identity %s: %w", path, err)
+	}
+	if launch.LogFile == nil {
+		return nil, nil
+	}
+	name := *launch.LogFile
+	parsed := core.ParseDaemonLogName(name)
+	if filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || parsed == nil || parsed.Crashed || parsed.Pid == nil || *parsed.Pid != launch.Pid {
+		return nil, fmt.Errorf("invalid daemon launch log name %q in %s", name, path)
+	}
+	return parsed, nil
+}
+
 func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, recent time.Time, current string) error {
-	dataDir := filepath.Dir(directory)
-	var sidecar *core.DaemonLogName
-	body, err := os.ReadFile(core.DataLayoutAt(dataDir).DaemonLaunchSidecar())
-	switch {
-	case err == nil:
-		var launch core.DaemonLaunch
-		if err := json.Unmarshal(body, &launch); err != nil {
-			return fmt.Errorf("read daemon launch identity: %w", err)
-		}
-		if launch.LogFile != nil {
-			name := *launch.LogFile
-			sidecar = core.ParseDaemonLogName(name)
-			if filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || sidecar == nil || sidecar.Crashed || sidecar.Pid == nil || *sidecar.Pid != launch.Pid {
-				return fmt.Errorf("invalid daemon launch log name %q", name)
-			}
-			protectedPID = nil
-		}
-	case !errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("read daemon launch identity: %w", err)
+	sidecar, err := sidecarLog(filepath.Dir(directory))
+	if err != nil {
+		core.DiagnosticStderr("Mjolnir could not prepare diagnostic logs: %s", err)
+	}
+	if sidecar != nil {
+		protectedPID = nil
 	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {

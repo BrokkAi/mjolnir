@@ -672,4 +672,43 @@ func TestPruneLogsPreservesNewestSidecarSegment(t *testing.T) {
 			})
 		}
 	}
+	for _, tc := range []struct {
+		name, body, want string
+		directory        bool
+	}{
+		{"read", "", "read daemon launch identity", true},
+		{"decode", "{", "decode daemon launch identity", false},
+		{"invalid pid", `{"pid":999999998,"launch_id":"a","log_file":"mj-daemon-20000101T000000.000Z-nope.log"}`, "invalid daemon launch log name", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := t.TempDir()
+			dir := core.DataLayoutAt(data).LogsDir()
+			check(t, os.Mkdir(dir, 0o700))
+			path := core.DataLayoutAt(data).DaemonLaunchSidecar()
+			if tc.directory {
+				check(t, os.Mkdir(path, 0o700))
+			} else {
+				check(t, os.WriteFile(path, []byte(tc.body), 0o600))
+			}
+			files := []string{"mj-cli-20000101T000000.000Z-999999999.log", "mj-tui-20000101T000000.000Z-999999999.log", "mj-daemon-20000101T000000.000Z-999999998.log"}
+			for _, name := range files {
+				file := filepath.Join(dir, name)
+				check(t, os.WriteFile(file, nil, 0o600))
+				check(t, os.Chtimes(file, time.Unix(1000, 0), time.Unix(1000, 0)))
+			}
+			pid := uint32(999999998)
+			check(t, pruneLogsSince(dir, 0, &pid, time.Unix(2000, 0)))
+			for i, name := range files {
+				_, err := os.Stat(filepath.Join(dir, name))
+				if (err == nil) != (i == 2) {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			tail := strings.Join(core.StderrWriter().RecentLog(), "")
+			if !strings.Contains(tail, tc.want) || !strings.Contains(tail, path) {
+				t.Fatalf("diagnostic missing: %q", tail)
+			}
+		})
+	}
+
 }

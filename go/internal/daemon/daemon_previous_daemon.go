@@ -142,30 +142,25 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[logLaun
 	return selected
 }
 
-func lastLoggedAt(paths []string) (time.Time, bool) {
-	var latest time.Time
-	found := false
-	for _, path := range paths {
-		info, err := os.Stat(path)
-		if err != nil {
-			continue
-		}
-		if !found || info.ModTime().After(latest) {
-			latest, found = info.ModTime(), true
-		}
+func lastLoggedAt(path string) (time.Time, bool) {
+	if path == "" {
+		return time.Time{}, false
 	}
-	return latest, found
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return info.ModTime(), true
 }
 
 // Rename the previous daemon's tracing log to its crashed name so log
 // retention keeps it apart from ordinary logs. An identified launch's
 // archived name carries its launch ID where a PID would otherwise let a later
 // launch claim it by reusing that PID. Returns the new paths.
-func keepCrashedLogs(paths []string, launchID *string) []string {
-	if len(paths) == 0 {
+func keepCrashedLogs(path string, launchID *string) []string {
+	if path == "" {
 		return nil
 	}
-	path := client.LatestDaemonLog(paths)
 	file := filepath.Base(path)
 	crashed, ok := core.CrashedDaemonLogName(file, launchID)
 	if !utf8.ValidString(file) || !ok {
@@ -248,12 +243,12 @@ func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.
 			if previousLaunch != nil && previousLaunch.Pid == metadata.Pid && previousLaunch.LogFile != nil {
 				name = &logName{name: previousLaunch.LogFile}
 			}
-			paths := selectedLogs(dataDir, metadata.Pid, name, claimed)
+			path := client.LatestDaemonLog(selectedLogs(dataDir, metadata.Pid, name, claimed))
 			var lastSeen *time.Time
-			if at, ok := lastLoggedAt(paths); ok {
+			if at, ok := lastLoggedAt(path); ok {
 				lastSeen = &at
 			}
-			keptLogs := keepCrashedLogs(paths, previousID)
+			keptLogs := keepCrashedLogs(path, previousID)
 			attrs := []any{"previous_pid", metadata.Pid}
 			if previousID != nil {
 				attrs = append(attrs, "launch_id", *previousID)
@@ -366,12 +361,12 @@ func reportExitRecord(dataDir string, record *core.DaemonExitRecord, previous *s
 			name.name = matchedLaunch.LogFile
 		}
 	}
-	paths := selectedLogs(dataDir, previousPid, name, claimed)
+	path := client.LatestDaemonLog(selectedLogs(dataDir, previousPid, name, claimed))
 	var lastSeen *time.Time
-	if at, ok := lastLoggedAt(paths); ok {
+	if at, ok := lastLoggedAt(path); ok {
 		lastSeen = &at
 	}
-	keptLogs := keepCrashedLogs(paths, record.LaunchID)
+	keptLogs := keepCrashedLogs(path, record.LaunchID)
 	attrs := []any{"previous_pid", previousPid}
 	if record.LaunchID != nil {
 		attrs = append(attrs, "launch_id", *record.LaunchID)
