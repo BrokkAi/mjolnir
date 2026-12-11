@@ -603,7 +603,7 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	selected, err := draw(resolved.all, enabledPoolName)
 	if err != nil {
 		if refusal, ok := err.(poolRefusal); ok {
-			return ProviderSessionSelection{}, nil, ApiFailureConflict(l10n.F("No profile can start the session now (%s). Enable a profile, log in, or wait for quota.", refusal.failure.Message))
+			return ProviderSessionSelection{}, nil, ApiFailureConflictf("No profile can start the session now (%s). Enable a profile, log in, or wait for quota.", refusal.failure.Message)
 		}
 		return ProviderSessionSelection{}, nil, err
 	}

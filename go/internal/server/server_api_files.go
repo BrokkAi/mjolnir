@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -472,10 +473,10 @@ func (b *fetchedBody) Close() error {
 // handoffUnavailable is the failure of a repeatable read that a shutdown
 // interrupted: 503 with the handoff code, so the client may reconnect and
 // repeat it.
-func handoffUnavailable(message string) func() error {
+func handoffUnavailable(format l10n.Text, args ...any) func() error {
 	return func() error {
 		code := DaemonHandoffCode
-		return ApiFailureUnavailable(message).WithCode(&code)
+		return ApiFailureUnavailablef(format, args...).WithCode(&code)
 	}
 }
 

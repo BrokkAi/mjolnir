@@ -19088,7 +19088,8 @@
     "no indexed session %s": {
       "in": [
         "internal/cli/api_commands.go",
-        "internal/cli/dashboard_io_spawn.go"
+        "internal/cli/dashboard_io_spawn.go",
+        "internal/server/server_api_sessions.go"
       ]
     },
     "no instance role attached": {
@@ -19178,7 +19179,8 @@
     },
     "no session %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/server/server_api_sessions.go"
       ]
     },
     "no session %s: it names neither a Mjolnir session nor an indexed one": {
@@ -20993,6 +20995,21 @@
     "the daemon is shutting down": {
       "in": [
         "internal/server/server_api_turns.go"
+      ]
+    },
+    "the daemon stopped during fetch; reconnect and retry the download": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
+    "the daemon stopped during the bundle export; reconnect and retry": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
+    "the daemon stopped during the patch export; reconnect and retry": {
+      "in": [
+        "internal/server/server_api_files.go"
       ]
     },
     "the daemon's view of this session is %s": {

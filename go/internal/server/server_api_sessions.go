@@ -38,7 +38,7 @@ func sessionWorkingContext(ctx context.Context, state *serverState, r *http.Requ
 		return nil, ApiFailureUnavailablef("working context probe failed: %v", err)
 	}
 	if working == nil {
-		return nil, ApiFailureNotFound("no session " + sessionID)
+		return nil, ApiFailureNotFoundf("no session %s", sessionID)
 	}
 	return JSONResponse(http.StatusOK, working), nil
 }
@@ -59,7 +59,7 @@ func sessionGitStatus(ctx context.Context, state *serverState, r *http.Request) 
 		return nil, ApiFailureUnavailablef("git status probe failed: %v", err)
 	}
 	if status == nil {
-		return nil, ApiFailureNotFound("no session " + sessionID)
+		return nil, ApiFailureNotFoundf("no session %s", sessionID)
 	}
 	return JSONResponse(http.StatusOK, status), nil
 }
@@ -964,7 +964,7 @@ func wikiSession(ctx context.Context, state *serverState, r *http.Request) (*Res
 		return nil, ApiFailureUnavailablef("session history lookup failed: %v", err)
 	}
 	if info == nil {
-		return nil, ApiFailureNotFound("no indexed session " + wikiID)
+		return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)
 	}
 	return JSONResponse(http.StatusOK, info), nil
 }
@@ -987,7 +987,7 @@ func wikiBrief(ctx context.Context, state *serverState, r *http.Request) (*Respo
 		return nil, ApiFailureUnavailablef("session history briefing failed: %v", err)
 	}
 	if markdown == nil {
-		return nil, ApiFailureNotFound("no indexed session " + wikiID)
+		return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)
 	}
 	return JSONResponse(http.StatusOK, WikiBriefResponse{Markdown: *markdown}), nil
 }
@@ -1011,7 +1011,7 @@ func wikiHits(ctx context.Context, state *serverState, r *http.Request) (*Respon
 		return nil, ApiFailureUnavailablef("session history transcript hits failed: %v", err)
 	}
 	if transcript == nil {
-		return nil, ApiFailureNotFound("no indexed session " + wikiID)
+		return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)
 	}
 	return JSONResponse(http.StatusOK, transcript), nil
 }
@@ -1072,7 +1072,7 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 			return nil, ApiFailureUnavailablef("restore failed: %v", err)
 		}
 		if restored == nil {
-			return nil, ApiFailureNotFound("no indexed session " + wikiID)
+			return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)
 		}
 		// Model and effort are applied once the harness is up, as on creation.
 		if err := backend.StartFollowup(ctx, restored.Session.ID, store.StartFollowup{
