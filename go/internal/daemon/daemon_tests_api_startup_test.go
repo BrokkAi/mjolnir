@@ -663,7 +663,7 @@ esac
 		Target:        nil,
 		Workspace:     nil,
 		LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("printf", []string{"dead"})),
-		ExitRecord:    &exitCommand,
+		ExitRecord:    &targets.WorkerExitRecordRead{Command: &exitCommand},
 		BinaryRefresh: nil,
 		LaunchRefresh: nil,
 		Restart:       targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("false", nil)),

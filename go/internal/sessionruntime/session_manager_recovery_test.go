@@ -281,7 +281,7 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 			// root, and the exit record does not say which one was full.
 			Workspace: "/home/jonathan/Projects/app",
 		},
-		ExitRecord:    ptrTo(recoverySpec("printf", "read test worker exit record", "%s", exitRecord)),
+		ExitRecord:    &targets.WorkerExitRecordRead{Command: ptrTo(recoverySpec("printf", "read test worker exit record", "%s", exitRecord))},
 		LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", "dead\n")),
 		Restart:       recoveryRestartPlan("restart test worker", touchSpec(restarted, "restart test worker")),
 	}

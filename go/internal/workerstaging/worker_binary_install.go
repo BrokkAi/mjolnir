@@ -1130,6 +1130,9 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 				return err
 			}
 		}
+		if localWindows(locator) {
+			return installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer)
+		}
 		for _, command := range []core.CommandSpec{
 			core.NewCommandSpec("mkdir", []string{"-p", workerRoot}).
 				WithPurpose("create local bare worker directory"),

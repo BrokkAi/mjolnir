@@ -865,7 +865,7 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 	if err != nil {
 		return fail(err)
 	}
-	exitRecord := workerstaging.WorkerExitRecordCommand(&backend, workerRoot)
+	exitRecord := workerstaging.WorkerExitRecordReadOf(&backend, workerRoot)
 	binaryRefresh, err := workerstaging.WorkerBinaryRefreshPlan(&backend, sessionID)
 	if err != nil {
 		return fail(err)

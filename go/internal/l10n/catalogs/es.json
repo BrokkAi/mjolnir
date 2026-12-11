@@ -3147,7 +3147,6 @@
     "Sessions cannot start until the account's shell environment can be read: %s": "Las sesiones no pueden iniciarse hasta que se pueda leer el entorno del shell de la cuenta: %s",
     "Sessions here share the build cache (%s).": "Las sesiones aquí comparten la caché de compilación (%s).",
     "Sessions on %s receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.": "Las sesiones en %s reciben las credenciales de AWS propias del host del controlador, sin acotar: cualquier cosa que se ejecute en una sesión puede usar todo lo que esas credenciales permiten.",
-    "Sessions on this Windows computer itself are not available yet. Until they are, run the session in a container target, such as docker, or on an SSH host.": "Las sesiones en este mismo equipo Windows aún no están disponibles. Mientras tanto, ejecuta la sesión en un destino de contenedor, como docker, o en un host SSH.",
     "Sessions pane": "Panel Sesiones",
     "Sessions run the worker baked into %s, this release's own image, so no host worker is needed.": "Las sesiones ejecutan el worker incluido en %s, la imagen propia de esta versión, así que no hace falta un worker del host.",
     "Sessions start %s as an interactive login shell (%d ms) and find node at %s, npm at %s, and npx at %s; their PATH has %d entries.": "Las sesiones inician %s como shell de inicio de sesión interactivo (%d ms) y encuentran node en %s, npm en %s y npx en %s; su PATH tiene %d entradas.",
