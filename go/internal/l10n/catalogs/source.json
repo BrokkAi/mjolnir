@@ -8754,7 +8754,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Language of the dashboard. Translation is in progress: text not yet translated stays English, and Follow the system shows English until a language is complete.": {
+    "Language of the dashboard. Follow the system uses the language of this computer's locale when Mjolnir is translated into it, and English otherwise.": {
       "in": [
         "internal/client/settings_schema.go"
       ]

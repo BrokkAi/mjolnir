@@ -29,7 +29,7 @@ export const AUTO = 'auto';
  * terminal; until then only naming it in the configuration selects it, so
  * nobody is handed a partly translated page for having a matching browser.
  */
-export const DETECTED: readonly Language[] = [];
+export const DETECTED: readonly Language[] = ['fr', 'es', 'pt-BR'];
 
 /** The last resolved language, so the first frame is drawn in it. */
 export const LANGUAGE_STORAGE_KEY = 'mj-language';
