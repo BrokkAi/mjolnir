@@ -36,8 +36,11 @@ func exportErrorOf(err error) error {
 	return server.ExportErrorFailed{Err: err}
 }
 
-// The SSH host a locator's commands run on; `None` for a local target.
-func remoteSSH(locator *core.TargetsTargetLocator) *core.SshTarget {
+// The same-host pipeline requires a POSIX SSH host; Windows uses daemon streams.
+func sameHostPipelineSSH(locator *core.TargetsTargetLocator) *core.SshTarget {
+	if _, windows := targets.WindowsTargetOf(locator); windows {
+		return nil
+	}
 	switch locator.Kind {
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		return locator.SSH
@@ -49,14 +52,17 @@ func remoteSSH(locator *core.TargetsTargetLocator) *core.SshTarget {
 	}
 }
 
-// `worker fetch` on the source. A remote payload crosses the wire compressed;
-// the gzip is a no-op for a local target.
+// `worker fetch` on the source. Windows SSH uses direct commands and cannot
+// wrap them in the POSIX gzip pipeline.
 func readCommand(layout controller.SessionExportLayout, session string, binaryArg string, arguments []string) (core.CommandSpec, error) {
 	command, err := workerCommandSpecFor(&layout, session, binaryArg, arguments, "session file fetch")
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
-	return command.GzipSSHStdout(), nil
+	if _, windows := targets.WindowsTargetOf(&layout.Backend); !windows {
+		command = command.GzipSSHStdout()
+	}
+	return command, nil
 }
 
 // `worker store-fetch` arguments up to, not including, the payload's `--source`.
@@ -77,7 +83,7 @@ func storeCommand(layout controller.SessionExportLayout, parent string, session 
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
-	if fetched.Kind == checkpoint.FetchedKindFile {
+	if _, windows := targets.WindowsTargetOf(&layout.Backend); !windows && fetched.Kind == checkpoint.FetchedKindFile {
 		return command.GzipSSHStdin(), nil
 	}
 	return command, nil
@@ -279,7 +285,7 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 		if err != nil {
 			return async.Result[sameHostTransfer]{}, err
 		}
-		sourceSSH, destinationSSH := remoteSSH(&source.Backend), remoteSSH(&destination.Backend)
+		sourceSSH, destinationSSH := sameHostPipelineSSH(&source.Backend), sameHostPipelineSSH(&destination.Backend)
 		if sourceSSH == nil || destinationSSH == nil {
 			return async.Result[sameHostTransfer]{}, nil
 		}

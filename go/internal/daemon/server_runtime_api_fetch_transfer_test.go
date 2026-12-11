@@ -60,7 +60,7 @@ func TestRemoteFetchCompressesTheReadAndOnlyAFileStore(t *testing.T) {
 			},
 			DataRoot: "/old",
 		}
-		if got := remoteSSH(&hostBare); got == nil || got.Destination != "ubuntu@203.0.113.9" {
+		if got := sameHostPipelineSSH(&hostBare); got == nil || got.Destination != "ubuntu@203.0.113.9" {
 			t.Fatalf("remote_ssh = %v", got)
 		}
 		read, err := readCommand(fetchTransferSSHLayout("child-session"), "child-session", "hel", []string{"fetch"})

@@ -4522,18 +4522,14 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		bytes  uint64
 	}
 	transfer := core.SpawnBlockingIn(ctx, func() async.Result[transferred] {
-		workerRoot, err := core.WorkerRoot(&layout.Backend, sessionID)
-		if err != nil {
-			return async.Result[transferred]{Err: err}
-		}
-		argv := []string{workerRoot + "/hel", "worker", "write-file", "--root", root, "--path", relative}
+		arguments := []string{"write-file", "--root", root, "--path", relative}
 		if expectedLen != nil {
-			argv = append(argv, "--length", strconv.FormatUint(*expectedLen, 10))
+			arguments = append(arguments, "--length", strconv.FormatUint(*expectedLen, 10))
 		}
 		if overwrite {
-			argv = append(argv, "--overwrite")
+			arguments = append(arguments, "--overwrite")
 		}
-		command, err := core.CommandOnLocator(core.SshTrafficClassBulk, &layout.Backend, sessionID, argv, "session file write")
+		command, err := workerCommandSpec(layout, sessionID, arguments, "session file write")
 		if err != nil {
 			return async.Result[transferred]{Err: err}
 		}
@@ -4707,7 +4703,7 @@ func workerCommandSpecFor(layout *controller.SessionExportLayout, session string
 		if binaryArg == "hel" {
 			return windows.WorkerCommand(core.SshTrafficClassBulk, root, arguments).WithPurpose(purpose), nil
 		}
-		binary := targets.WindowsWorkerFile(root, binaryArg+".exe")
+		binary := targets.WindowsWorkerFile(root, workerstaging.WorkerBinaryNameForTarget(&layout.Backend, binaryArg))
 		if windows.Local() {
 			return core.NewCommandSpec(binary, append([]string{"worker"}, arguments...)).WithPurpose(purpose), nil
 		}

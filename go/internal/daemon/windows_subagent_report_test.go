@@ -8,6 +8,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 func TestWindowsReportReadUsesTargetAbsolutePathAndDirectWorker(t *testing.T) {
@@ -31,6 +33,45 @@ func TestWindowsReportReadUsesTargetAbsolutePathAndDirectWorker(t *testing.T) {
 	line := strings.Join(command.Args, " ")
 	if !strings.Contains(line, `hel.exe`) || !strings.Contains(line, "read-lines") || !strings.Contains(line, report) || strings.Contains(line, "sh -c") {
 		t.Fatalf("read command %s %s", command.Program, line)
+	}
+}
+
+func TestWindowsFileTransfersUseDirectSSHAndTheStagedControlName(t *testing.T) {
+	layout := controller.SessionExportLayout{Backend: core.TargetsTargetLocator{
+		Kind:      core.TargetsTargetLocatorSshBare,
+		SSH:       &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows},
+		Workspace: `.local\share\hel\workspaces\` + workerCommandTestSession,
+	}}
+	if sameHostPipelineSSH(&layout.Backend) != nil {
+		t.Fatal("Windows SSH transfers must not use the POSIX same-host pipeline")
+	}
+	upload, err := workerCommandSpec(layout, workerCommandTestSession, []string{"write-file", "--path", "test"}, "session file write")
+	if err != nil || !strings.Contains(strings.Join(upload.Args, " "), `\hel.exe"`) {
+		t.Fatalf("Windows workspace upload must run hel.exe: %+v, %v", upload, err)
+	}
+	read, err := readCommand(layout, workerCommandTestSession, "hel", []string{"fetch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.SSHGzipStdout || read.SSHGzipStdin || read.SSHSession == nil {
+		t.Fatalf("Windows fetch must use direct SSH without gzip: %+v", read)
+	}
+	for _, kind := range []checkpoint.FetchedKind{checkpoint.FetchedKindFile, checkpoint.FetchedKindDirectory} {
+		write, err := storeCommand(layout, workerCommandTestSession, workerCommandTestSession, fetchTransferFetched(t, kind))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if write.SSHGzipStdin || write.SSHGzipStdout || write.SSHSession == nil {
+			t.Fatalf("Windows store-fetch %v must use direct SSH without gzip: %+v", kind, write)
+		}
+	}
+	control, err := workerCommandSpecFor(&layout, workerCommandTestSession, targets.ControlWorkerName, []string{"fetch"}, "fetch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := workerstaging.WorkerBinaryNameForTarget(&layout.Backend, targets.ControlWorkerName)
+	if name != targets.ControlWorkerName+".exe" || !strings.Contains(strings.Join(control.Args, " "), `\`+name+`"`) {
+		t.Fatalf("retry must run the staged control worker %q: %q", name, control.Args)
 	}
 }
 
