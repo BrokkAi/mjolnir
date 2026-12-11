@@ -17,7 +17,7 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - [x] (2026-12-10) Milestone 1: Go store, promotion, verified repair and collection pushed as ca7edfc2d; native tests and Windows CI lane 48670271420 passed.
 - [x] (2026-12-11) Milestone 2 landed on master as 678e21e7b, including the host-store runner, Windows control contract and ownership probe. The worker-store filesystem boundary was extracted after the Windows CI import-closure failure; native store tests and the import guard passed.
 - [x] (2026-12-11) Follow-up #2012 landed as ead5c3ab1: local Windows recovery and destroy use the prepared-store lifecycle and birth-qualified ownership controls.
-- [ ] Milestone 3: managed-harness Milestone 4 landed as 56bbea098; the Windows skip is removed. Live proof on `minastirith` observed deferral during a turn and an open shell, one replacement, intact conversation, store reuse and post-promotion recovery. Post-stop recovery required a separate Windows workspace-check fix; the two-daemon store race remains.
+- [x] (2026-12-11) Milestone 3: managed-harness Milestone 4 landed as 56bbea098 and the daemon skip is removed. The `minastirith` live proof covered deferral, replacement and interruption recovery; the separate Windows workspace-check fix landed. The EC2 two-daemon race passed after store-unlink fix 865a54574: two baseline workers upgraded during 122 paced collection passes, both concurrent creates succeeded, and all four worker roots linked the same store image.
 
 
 
@@ -223,7 +223,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Outcomes & Retrospective
 
-None yet.
+Windows workers now use the shared automatic-upgrade state machine, with preparation before idle admission and a hard-linked store image. The live `minastirith` proof observed the same worker PID during a busy turn and an open shell, one replacement afterward, preserved conversation and checkout, and recovery after interruption at promotion and after the old worker stopped. A separate recovery fix made a missing Windows working directory visible without a POSIX check.
+
+On a disposable Windows Server 2022 host, two isolated daemons shared one store. Two baseline sessions upgraded while 122 paced real collection passes ran; two concurrent new sessions succeeded, all four roots linked store SHA-256 `acc650776ba67e7fbe552522a076183827f355911461646b80316c6f13bc7969`, and both upgraded sessions answered a prompt. Store-unlink fix 865a54574 resolved the observed inability to delete links to a mapped Windows image. Earlier unpaced and loaded runs failed Git metadata timeouts and were not counted as a pass; the pre-existing timeout is tracked by #2048. The final race used a test-only worker build identity to force a second replacement. Evidence is in the upgrade worker's `m3-live-progress.md` and `m3-store-race.md` reports.
 
 
 ## Context and Orientation
