@@ -393,10 +393,10 @@ func TestProvisioningPermissionChangesRespectTargetOwnership(t *testing.T) {
 			}
 			detail := alternateErrorText(err)
 			if container {
-				if strings.Contains(detail, "target access settings changed") {
+				if strings.Contains(strings.ToLower(detail), "target access settings changed") {
 					t.Fatalf("%s", detail)
 				}
-			} else if !strings.Contains(detail, "target access settings changed before provisioning") {
+			} else if !strings.Contains(strings.ToLower(detail), "target access settings changed before provisioning") {
 				t.Fatalf("%s", detail)
 			}
 		})

@@ -320,6 +320,47 @@ func TestLocalWindowsDestroyCancellationKeepsFiles(t *testing.T) {
 	}
 }
 
+func TestLocalWindowsStoppedProofCancellationKeepsRootAndProfile(t *testing.T) {
+	root, profile := t.TempDir(), t.TempDir()
+	for _, path := range []string{root, profile} {
+		if err := os.WriteFile(filepath.Join(path, "keep"), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executor := &testExecutor{cancelled: func() bool { return true }}
+	cleanup := localWindowsCleanup{root: root, stop: localStopNone, remove: []string{root, profile}, purpose: "destroy"}
+	plan := localWindowsCleanupPlan("remove a stopped worker", &cleanup)
+	if _, err := plan.Execute(executor, &windowsFallbackFixture{}); !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+	for _, path := range []string{root, profile} {
+		if _, err := os.Stat(filepath.Join(path, "keep")); err != nil {
+			t.Fatalf("cancelled cleanup removed %s: %v", path, err)
+		}
+	}
+}
+
+func TestLocalWindowsStoppedCleanupChecksCancellationBetweenRoots(t *testing.T) {
+	root, profile := t.TempDir(), t.TempDir()
+	for _, path := range []string{root, profile} {
+		if err := os.WriteFile(filepath.Join(path, "keep"), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executor := &testExecutor{cancelled: func() bool {
+		_, err := os.Stat(root)
+		return os.IsNotExist(err)
+	}}
+	cleanup := localWindowsCleanup{root: root, stop: localStopNone, remove: []string{root, profile}, purpose: "destroy"}
+	plan := localWindowsCleanupPlan("remove a stopped worker", &cleanup)
+	if _, err := plan.Execute(executor, &windowsFallbackFixture{}); !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(profile, "keep")); err != nil {
+		t.Fatalf("cancelled cleanup removed profile: %v", err)
+	}
+}
+
 func TestLocalWindowsDestroyUnexpectedStopFailureKeepsFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

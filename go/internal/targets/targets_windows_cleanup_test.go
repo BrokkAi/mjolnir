@@ -22,6 +22,12 @@ type windowsCleanupFixture struct {
 func (*windowsCleanupFixture) StageControlWorker(core.CommandExecutor, *core.TargetsTargetLocator, string, string) error {
 	return fmt.Errorf("unexpected staging")
 }
+func (*windowsCleanupFixture) CheckLocalWindowsOwner(string) error {
+	return fmt.Errorf("unexpected local owner check")
+}
+func (*windowsCleanupFixture) StopLocalWindowsOwner(string) error {
+	return fmt.Errorf("unexpected local owner stop")
+}
 func (f *windowsCleanupFixture) RunWindowsStoreOperation(_ core.CommandExecutor, _ *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
 	f.args = args
 	return f.output, f.err

@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [x] Round 19: Windows Retry Launch refuses repointed access settings as POSIX does; stopped-proof local cleanup checks cancellation before each removal.
+
 - [x] Round 18: a POSIX-to-Windows change during bootstrap replay settles that session after startup; startup-cleanup preparation follows daemon shutdown cancellation.
 
 - [x] Round 17: interrupted-create failure settlement queues behind person actions in lifecycle admission; fresh Create prepares and registers against the same checked destination, re-preparing if the template changes.
@@ -44,6 +46,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Decision Log
 
+- Decision (2026-12-11, user): Windows Retry Launch refuses a repointed target as POSIX does, superseding the round-9 connection rewrite. Stopped-proof local cleanup checks cancellation before each removal; in-progress removal remains #2036.
+
 - Decision (2026-12-11): the one-shot failure settlement uses the existing queue in `daemon_lifecycle.go` behind person requests; that previously unassigned file gains the admission option for this settlement. Fresh Create carries the checked target configuration into registration; a changed destination is prepared within the request before admission; preparation failure stops registration.
 
 - Decision (2026-12-11, user): interrupted Windows creates replay once from the bootstrap snapshot, like Linux. Preparation failure settles through the existing failed-startup cleanup; handoff preserves the intent. A competing lifecycle cancels preparation, and the bootstrap owner waits for it before settling any remaining intent. This supersedes the round-10 periodic create-retry decision.
@@ -63,7 +67,7 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 - Decision (create retry superseded by the 2026-12-11 user decision above): interrupted create preparation failures leave the durable create intent for the existing startup-cleanup retry tick. A conditional store update records the failure and backoff without overwriting a changed lifecycle; the tick uses the existing per-session worker-preparation slot. Definitively unavailable pinned builds settle the existing startup failure. `store/database_session_create.go` owns the conditional intent update. Borrowed-worker teardown handles confirmed-loss failures one environment at a time and continues to reachable environments.
   Date/Author: 2026-12-11, parent after round-10 review.
 
-- Decision (retention policy superseded by round 13): a confirmed lost placement permits best-effort destroy to report that placement's remote cleanup failure as a warning, including a missing pinned helper. Other placements, unconfirmed loss, cancellation and local database failures retain the session. Retry Launch and interrupted-create replay prepare the recorded retirement hosts and prospective owned Windows destination before admission. A changed destination is prepared again and the checked controller configuration is carried into provisioning; failure to prepare the destination stops the attempt before reservation. After retiring the old owned placement, `controller_provisioning.go` replaces its recorded Windows SSH connection with the selected destination and clears the old host's tool-cache placement; its other access settings still pass the existing comparison.
+- Decision (retention policy superseded by round 13; connection rewrite superseded by round 19): a confirmed lost placement permits best-effort destroy to report that placement's remote cleanup failure as a warning, including a missing pinned helper. Other placements, unconfirmed loss, cancellation and local database failures retain the session. Retry Launch and interrupted-create replay prepare the recorded retirement hosts and prospective owned Windows destination before admission. A changed destination is prepared again and the checked controller configuration is carried into provisioning; failure to prepare the destination stops the attempt before reservation. After retiring the old owned placement, `controller_provisioning.go` replaces its recorded Windows SSH connection with the selected destination and clears the old host's tool-cache placement; its other access settings still pass the existing comparison.
   Date/Author: 2026-12-11, user and parent after round-9 review.
 
 - Decision (Force Destroy retention superseded by round 13): tag the two remote errors returned by the tools-owned `stopWorkersInEnvironments` with their environment and worker, preserving messages and causes, so a borrowed child's destroy can identify the matching lost placement. Other-host and database failures still propagate for strict cleanup.

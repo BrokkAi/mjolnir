@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -508,19 +509,7 @@ func (c *Controller) resetInterruptedCreate(ctx context.Context, sessionID strin
 			record.ProjectDirectory = &directory
 		}
 		record.Target = nil
-		// The retired placement's connection names its old host. A retry
-		// uses the checked current Windows destination, while retaining the
-		// other recorded access settings for the normal comparison below.
-		if record.TargetRuntime != nil && record.TargetRuntime.HostOS().IsWindows() {
-			if template, ok := c.Config.Targets[record.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
-				if old, ok := record.TargetRuntime.Connection.(core.TargetConnectionSsh); ok && !core.SSHConnectionEqual(old.SSH, template.SSH) {
-					updated := *record.TargetRuntime
-					updated.Connection = core.TargetConnectionSsh{SSH: template.SSH}
-					updated.ToolCache = nil
-					record.TargetRuntime = &updated
-				}
-			}
-		}
+
 	}
 	record.State = core.SessionStateProvisioning
 	record.LastError = nil
@@ -899,7 +888,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 		runtime.ToolCache = recorded.ToolCache
 		runtime.ContainerSettings = recorded.ContainerSettings
 		if !sameTargetRuntimeSettings(recorded, &runtime) {
-			return nil, errors.New("target access settings changed before provisioning; retry with the selected target")
+			return nil, errors.New(l10n.T("Target access settings changed before provisioning. Destroy the session and create it again."))
 		}
 	} else {
 		record.TargetRuntime = &runtime

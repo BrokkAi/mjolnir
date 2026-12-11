@@ -15502,6 +15502,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Target access settings changed before provisioning. Destroy the session and create it again.": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
+      ]
+    },
     "Target actions": {
       "in": [
         "internal/tui/actions.go",

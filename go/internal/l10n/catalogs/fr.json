@@ -3437,6 +3437,7 @@
     "Taken only so the command can explain itself. `mj suspend <id>` is a common mistake, and every session command in this CLI names its session with `--session`, so clap's \"unexpected argument\" would leave the person guessing which option it wanted": "Accepté uniquement pour que la commande puisse s'expliquer. `mj suspend <id>` est une erreur courante, et chaque commande de session de ce CLI désigne sa session avec `--session` ; l'« argument inattendu » de clap laisserait donc l'opérateur deviner quelle option était voulue",
     "Tank": "Solde",
     "Target %s environment": "Environnement de la cible %s",
+    "Target access settings changed before provisioning. Destroy the session and create it again.": "Les paramètres d’accès à la cible ont changé avant le provisionnement. Détruisez la session et créez-la à nouveau.",
     "Target actions": "Actions de la cible",
     "Target default": "Valeur par défaut de la cible",
     "Target image: %s (%s)": "Image cible : %s (%s)",
