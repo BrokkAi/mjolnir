@@ -7,6 +7,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -335,8 +336,10 @@ func TestHandshakeTimeoutsDoNotLimitAuthenticatedIdleStreams(t *testing.T) {
 		defer conn.Close()
 		time.Sleep(300 * time.Millisecond)
 	}()
-	if _, err := connectLocalStreamWithin(path, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("err = %v", err)
+	_, err = ConnectLocalStreamDeadline(path, time.Now().Add(100*time.Millisecond))
+	var netErr net.Error
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !errors.Is(err, os.ErrDeadlineExceeded) || !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("authentication timeout lost its cause: %v", err)
 	}
 	<-rogueDone
 }

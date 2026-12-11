@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -298,7 +299,11 @@ func (g *gitAccess) claudeDenials(granted bool) []string {
 func gitSandboxPathCompare(a, b string) int {
 	left, right := workerRuntimePathComponents(a), workerRuntimePathComponents(b)
 	for index := range min(len(left), len(right)) {
-		if order := strings.Compare(left[index], right[index]); order != 0 {
+		a, b := left[index], right[index]
+		if runtime.GOOS == "windows" {
+			a, b = strings.ToLower(filepath.FromSlash(a)), strings.ToLower(filepath.FromSlash(b))
+		}
+		if order := strings.Compare(a, b); order != 0 {
 			return order
 		}
 	}

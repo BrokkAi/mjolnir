@@ -3,8 +3,13 @@
 package buildcache
 
 import (
+	"encoding/binary"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -24,7 +29,14 @@ func newHomeHost(t *testing.T, stdout string, os core.SshHostOs) *windowsHomeHos
 			return core.CommandOutput{}, err
 		}
 		host.seen = append(host.seen, *command)
-		return core.CommandOutput{Status: 0, Stdout: []byte(stdout), Stderr: []byte{}}, nil
+		data := []byte(stdout)
+		if os.IsWindows() {
+			data = nil
+			for _, u := range utf16.Encode([]rune("USERPROFILE=" + stdout + "\r\n")) {
+				data = binary.LittleEndian.AppendUint16(data, u)
+			}
+		}
+		return core.CommandOutput{Status: 0, Stdout: data, Stderr: []byte{}}, nil
 	}
 	return host
 }
@@ -33,9 +45,9 @@ func testSSHHost(destination string, os core.SshHostOs) CacheHost {
 	return CacheHost{SSH: &core.SshTarget{Destination: destination, SSHArgs: nil, Os: os}}
 }
 
-// A Windows login home is asked in PowerShell, as raw UTF-8, and expands `~`
+// A Windows login home is read as UTF-16LE, and expands `~`
 // paths the way the worker's relative paths resolve.
-func TestAWindowsHostsHomeIsReadAsUTF8AndExpandsTildePaths(t *testing.T) {
+func TestAWindowsHostsHomeIsReadAsUTF16AndExpandsTildePaths(t *testing.T) {
 	const windowsHome = `C:\Users\Jörg`
 	host := newHomeHost(t, windowsHome, core.SshHostOsWindows)
 	cacheHost := testSSHHost("win-home-test", core.SshHostOsWindows)
@@ -47,12 +59,8 @@ func TestAWindowsHostsHomeIsReadAsUTF8AndExpandsTildePaths(t *testing.T) {
 		t.Fatalf("home = %q", home)
 	}
 	last := host.seen[0].Args[len(host.seen[0].Args)-1]
-	script, err := core.DecodePowershellCommand(last)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(script, "$env:USERPROFILE") || !strings.Contains(script, "OpenStandardOutput()") {
-		t.Fatal(script)
+	if last != `cmd /d /u /c "set USERPROFILE"` {
+		t.Fatal(last)
 	}
 	// Cached: a second ask runs nothing.
 	again, err := cacheHost.Home(host)
@@ -125,5 +133,62 @@ func TestTheSameDestinationWithOtherSSHArgumentsHasItsOwnHome(t *testing.T) {
 		if len(one.seen) != 1 || len(two.seen) != 1 {
 			t.Fatalf("%d %d", len(one.seen), len(two.seen))
 		}
+	}
+}
+
+func TestWindowsCmdHomeOutputPreservesUnicode(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows cmd")
+	}
+	command := exec.Command("cmd", "/d", "/u", "/c", "set USERPROFILE")
+	command.Env = append(os.Environ(), `USERPROFILE=C:\Users\Jörg & ^ (test)`)
+	output, err := core.RunCapturingStdout(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := parseHomeOutput(&core.CommandOutput{Status: 0, Stdout: output.Stdout}, core.SshHostOsWindows)
+	if err != nil || home != `C:\Users\Jörg & ^ (test)` {
+		t.Fatalf("home = %q, err = %v", home, err)
+	}
+}
+
+func TestWindowsHomeSelectsExactVariable(t *testing.T) {
+	encode := func(s string) []byte {
+		var b []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			b = binary.LittleEndian.AppendUint16(b, u)
+		}
+		return b
+	}
+	for _, test := range []struct {
+		input, want string
+		missing     bool
+	}{
+		{"autorun junk\nUSERPROFILE_EXTRA=wrong\r\nuserprofile=C:\\Users\\right\r\n", `C:\Users\right`, false},
+		{"USERPROFILE_EXTRA=wrong\r\n", "", true},
+	} {
+		home, err := parseHomeOutput(&core.CommandOutput{Stdout: encode(test.input)}, core.SshHostOsWindows)
+		if (err != nil) != test.missing || home != test.want {
+			t.Fatalf("%q: %q %v", test.input, home, err)
+		}
+	}
+}
+
+func TestWindowsHomeIgnoresAutoRunBytesAndDecodesErrors(t *testing.T) {
+	encode := func(s string) []byte {
+		var b []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			b = binary.LittleEndian.AppendUint16(b, u)
+		}
+		return b
+	}
+	stdout := append([]byte("autorun!\n"), encode("USERPROFILE=C:\\Users\\Zoë\r\n")...)
+	home, err := parseHomeOutput(&core.CommandOutput{Stdout: stdout}, core.SshHostOsWindows)
+	if err != nil || home != `C:\Users\Zoë` {
+		t.Fatalf("%q %v", home, err)
+	}
+	_, err = parseHomeOutput(&core.CommandOutput{Status: 1, Stderr: encode("missing Zoë\r\n")}, core.SshHostOsWindows)
+	if err == nil || !strings.Contains(err.Error(), "missing Zoë") {
+		t.Fatal(err)
 	}
 }
