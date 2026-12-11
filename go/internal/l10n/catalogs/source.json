@@ -688,6 +688,11 @@
       }
     },
     "reviewer effort": {
+      "%s default": {
+        "in": [
+          "internal/profilecatalog/profile_catalog.go"
+        ]
+      },
       "default": {
         "in": [
           "internal/tui/review_settings.go"
@@ -1741,6 +1746,12 @@
       ],
       "other": "%d hours selected"
     },
+    "%d idle sub-agent was stopped too": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "%d idle sub-agents were stopped too"
+    },
     "%d important": {
       "in": [
         "internal/tui/notify.go"
@@ -2150,7 +2161,9 @@
     },
     "%s %s": {
       "in": [
-        "internal/daemon/daemon_views.go"
+        "internal/core/subagent.go",
+        "internal/daemon/daemon_views.go",
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "%s %s free of %s%s": {
@@ -2923,6 +2936,16 @@
         "internal/tui/render_quota_pools.go"
       ]
     },
+    "%s uses %s (%s is not offered)": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
+    "%s uses the default (%s is not offered)": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
     "%s was not run: %s": {
       "in": [
         "internal/chat/chat_remote.go"
@@ -2978,6 +3001,11 @@
     "%s%s hourly / %s%s recent": {
       "in": [
         "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "%s, %s": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "%s, +%d more": {
@@ -3120,6 +3148,7 @@
     },
     "%s; %s": {
       "in": [
+        "internal/profilecatalog/profile_catalog.go",
         "internal/setup/doctor.go",
         "internal/tui/session_cpu_report.go"
       ]
@@ -4238,6 +4267,21 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Auth failure on profile %s (session %s): a refusal of the profile's current login was not established: %s.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Auth failure on profile %s (session %s): credential reconciliation failed: %s.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
     "Auto": {
       "in": [
         "internal/client/settings_schema.go",
@@ -4284,6 +4328,11 @@
       "in": [
         "internal/server/server_settings.go",
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "Automatic review is off; /review reviews commits": {
@@ -5208,6 +5257,16 @@
     "Code Review": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Code review reviewers were configured from your profiles: %s.": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
+    "Code review reviewers were configured from your profiles: %s; %s.": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": {
@@ -6411,6 +6470,16 @@
     "Creating session": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Credential sync for profile %s (session %s) failed: %s": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Credential sync for profile %s failed: %s": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
       ]
     },
     "Credentials in config.toml": {
@@ -8606,6 +8675,12 @@
       "in": [
         "internal/tui/dashboard_standby.go"
       ]
+    },
+    "In-place harness swap kept %d sub-agent attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "In-place harness swap kept %d sub-agents attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message."
     },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
       "in": [
@@ -12674,10 +12749,22 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "Removed the GitHub CLI token from %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Removed the GitHub CLI token from %d sessions."
+    },
     "Removed the fence to %s. The next `mj` command starts a daemon on this store.": {
       "in": [
         "internal/cli/main.go"
       ]
+    },
+    "Removed the slopcop login from %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Removed the slopcop login from %d sessions."
     },
     "Removed; kept so the old name says what replaced it": {
       "in": [
@@ -14166,6 +14253,21 @@
         "internal/daemon/daemon_resume.go"
       ]
     },
+    "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
     "Session %s was lost because its managed target no longer exists; its record was removed.": {
       "in": [
         "internal/daemon/daemon_resume.go"
@@ -15237,6 +15339,24 @@
         "internal/tui/actions.go"
       ]
     },
+    "Suspend stopped %d idle sub-agent.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d idle sub-agents."
+    },
+    "Suspend stopped %d working sub-agent: %s.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d working sub-agents: %s."
+    },
+    "Suspend stopped %d working sub-agent: %s; %s.": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Suspend stopped %d working sub-agents: %s; %s."
+    },
     "Suspend with history only": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -15398,6 +15518,24 @@
       "in": [
         "internal/client/settings_schema.go"
       ]
+    },
+    "Synced skills for profile %s to %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Synced skills for profile %s to %d sessions."
+    },
+    "Synced the GitHub CLI token to %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Synced the GitHub CLI token to %d sessions."
+    },
+    "Synced the slopcop login to %d session.": {
+      "in": [
+        "internal/daemon/pollers_credential_sync.go"
+      ],
+      "other": "Synced the slopcop login to %d sessions."
     },
     "Syncing %s %d/%d ▕%s%s▏ %d/%d": {
       "in": [
@@ -15996,6 +16134,11 @@
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": {
+      "in": [
+        "internal/core/subagent.go"
       ]
     },
     "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.": {
@@ -16953,6 +17096,11 @@
     "Usage Dashboard…": {
       "in": [
         "internal/tui/pane_controls.go"
+      ]
+    },
+    "Usage by Role": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Usage load failed: %s\nUse Refresh to retry.": {

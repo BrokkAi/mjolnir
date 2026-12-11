@@ -3,7 +3,7 @@ import { RefreshCw } from 'lucide-react';
 import { getUsageReport } from '../../api/client';
 import type { ModelUsageEstimate, SessionUsageReport } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { money, providerRows, usd } from './usageMath';
+import { money, providerRows, roleLabels, usd } from './usageMath';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 
 const HOUR = 3600000;
@@ -21,8 +21,9 @@ function counterPartial(models: ModelUsageEstimate[], keys: string[], basePartia
     if ((model.unreported_turns ?? 0) > 0) return true;
     const present = keys.flatMap(key => model.totals[key] ? [model.totals[key]] : []);
     if (!present.length) return true;
-    const totalTurns = model.totals.total_tokens?.reported_turns ?? 0;
-    return totalTurns > 0 && present.every(counter => counter.reported_turns < totalTurns);
+    // A counter reported on fewer turns than the model's best-reported counter missed some.
+    const reportedTurns = Math.max(0, ...Object.values(model.totals).map(counter => counter.reported_turns));
+    return reportedTurns > 0 && present.every(counter => counter.reported_turns < reportedTurns);
   });
 }
 
@@ -62,10 +63,12 @@ function Gauge({ pace, thin = false, payg = false }: { pace: number | null; thin
 export default function UsageView() {
   const profiles = useSessionStore(s => s.meta?.profiles) ?? [];
   const [report, setReport] = useState<SessionUsageReport | null>(null);
+  const [provider, setProvider] = useState('');
   const [profile, setProfile] = useState('');
   const [suspended, setSuspended] = useState(false);
   const [selected, setSelected] = useState<number[] | null>(null);
-  const [appliedSelection, setAppliedSelection] = useState<number[] | null>(null);
+  // The query the shown report answers; its hours drive the selection labels.
+  const [applied, setApplied] = useState<{ provider: string; profile: string; suspended: boolean; hours: number[] | null } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [paceExpanded, setPaceExpanded] = useState(true);
@@ -83,15 +86,20 @@ export default function UsageView() {
     const current = ++generation.current;
     setError('');
     setLoading(true);
-    getUsageReport({ profile: profile || undefined, include_suspended: suspended, hour_starts_ms: selected ?? undefined }, controller.signal)
-      .then(value => { if (current === generation.current) { setReport(value); setAppliedSelection(selected); } })
+    getUsageReport({ provider: provider || undefined, profile: profile || undefined, include_suspended: suspended, hour_starts_ms: selected ?? undefined }, controller.signal)
+      .then(value => { if (current === generation.current) { setReport(value); setApplied({ provider, profile, suspended, hours: selected }); } })
       .catch(e => { if (!controller.signal.aborted && current === generation.current) setError(String(e)); })
       .finally(() => { if (!controller.signal.aborted && current === generation.current) setLoading(false); });
     return () => controller.abort();
-  }, [profile, suspended, selected, refresh]);
+  }, [provider, profile, suspended, selected, refresh]);
 
   useEffect(() => {
     if (!report) return;
+    const providers = Object.values(report.profile_providers ?? {});
+    const availableProfiles = new Set([...report.profiles, ...Object.keys(report.profile_providers ?? {})]);
+    if (provider && !providers.includes(provider)) setProvider('');
+    const effectiveProvider = providers.includes(provider) ? provider : '';
+    if (profile && (!availableProfiles.has(profile) || (effectiveProvider && report.profile_providers?.[profile] !== effectiveProvider))) setProfile('');
     const visibleHours = new Set(report.hours.map(h => h.start_ms));
     if (anchor.current !== null && !visibleHours.has(anchor.current)) anchor.current = null;
     setSelected(current => {
@@ -100,8 +108,12 @@ export default function UsageView() {
       if (!reconciled.length) { anchor.current = null; return null; }
       return reconciled.length === current.length ? current : reconciled;
     });
-  }, [report]);
+  }, [report, provider, profile]);
 
+  const appliedSelection = applied?.hours ?? null;
+  // A report for other filters is dimmed while the new one loads and hidden
+  // once that request fails; the dropdown choices still come from it.
+  const staleFilters = applied !== null && (applied.provider !== provider || applied.profile !== profile || applied.suspended !== suspended);
   const hours = report?.hours ?? [];
   const range = (a: number, b: number) => hours.map(h => h.start_ms)
     .filter(h => h >= Math.min(a, b) && h <= Math.max(a, b));
@@ -111,7 +123,10 @@ export default function UsageView() {
   const rows = useMemo(() => report ? providerRows(report, profiles, duration) : [], [report, profiles, duration]);
   const selection = preview ?? selected;
   const reportPartial = report?.sessions.some(s => s.coverage.full_turn_reports < s.coverage.recorded_turns || (s.coverage.unfinished_turns ?? 0) > 0) ?? false;
-  const overPace = rows.filter(row => row.pace !== null && row.pace > 100).sort((a, b) => b.pace! - a.pace! || a.name.localeCompare(b.name));
+  const forecasts = [...rows].sort((a, b) => (a.dry ? 0 : a.tight ? 1 : 2) - (b.dry ? 0 : b.tight ? 1 : 2) || a.name.localeCompare(b.name));
+  const providerOptions = [...new Set(Object.values(report?.profile_providers ?? {}))].sort();
+  const profileOptions = [...new Set([...(report?.profiles ?? []), ...Object.keys(report?.profile_providers ?? {})])].sort()
+    .filter(id => !provider || report?.profile_providers?.[id] === provider);
 
   useEffect(() => {
     if (!dragging) return;
@@ -161,9 +176,19 @@ export default function UsageView() {
         <h1 className="text-xl font-semibold">{t('Usage Dashboard')}</h1>
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface p-3 text-sm">
           <label>
+            {t('Provider')} <select className="ml-1 rounded border border-line bg-raised p-1" value={provider} onChange={e => {
+              const next = e.target.value;
+              setProvider(next);
+              if (next && profile && report?.profile_providers?.[profile] !== next) setProfile('');
+            }}>
+              <option value="">{tc('usage filter', 'All')}</option>
+              {providerOptions.map(name => <option key={name}>{name}</option>)}
+            </select>
+          </label>
+          <label>
             {t('Profile')} <select className="ml-1 rounded border border-line bg-raised p-1" value={profile} onChange={e => setProfile(e.target.value)}>
               <option value="">{tc('usage filter', 'All')}</option>
-              {[...new Set([...profiles.map(p => p.id), ...(report?.profiles ?? [])])].map(p => <option key={p}>{p}</option>)}
+              {profileOptions.map(p => <option key={p}>{p}</option>)}
             </select>
           </label>
           <label><input type="checkbox" checked={suspended} onChange={e => setSuspended(e.target.checked)} /> {t('Include suspended sessions')}</label>
@@ -174,7 +199,7 @@ export default function UsageView() {
           </button>
         </div>
         {error && <p role="alert" className="text-danger">{error}</p>}
-        {report && <>
+        {report && !(staleFilters && error) && <div className={`space-y-6 ${staleFilters ? 'opacity-50' : ''}`}>
           <section className="rounded-lg border border-line bg-surface p-4">
             <h2 className="font-semibold">{t('Last 24 hours')}</h2>
             <div className="mt-4 flex gap-2">
@@ -187,6 +212,20 @@ export default function UsageView() {
                     aria-label={tf('Hour %s', new Date(h.start_ms).toLocaleTimeString(activeLocale(), { hour: '2-digit', minute: '2-digit' }))}
                     aria-pressed={selection?.includes(h.start_ms) ?? false}
                     className={`flex h-36 w-full items-end border-b-2 ${selection?.includes(h.start_ms) ? 'border-accent bg-accent/10' : 'border-line'}`}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault(); setSelected(null); anchor.current = null; return;
+                      }
+                      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                      e.preventDefault();
+                      const index = hours.findIndex(hour => hour.start_ms === h.start_ms);
+                      const next = hours[Math.max(0, Math.min(hours.length - 1, index + (e.key === 'ArrowLeft' ? -1 : 1)))];
+                      if (e.shiftKey && anchor.current === null) anchor.current = h.start_ms;
+                      if (e.shiftKey || e.ctrlKey || e.metaKey) choose(next.start_ms, e.shiftKey, e.ctrlKey || e.metaKey);
+                      else { setSelected([next.start_ms]); anchor.current = next.start_ms; }
+                      const buttons = e.currentTarget.closest('.grid')?.querySelectorAll<HTMLButtonElement>('button');
+                      buttons?.[hours.indexOf(next)]?.focus();
+                    }}
                     onClick={e => { if (e.detail === 0) choose(h.start_ms, e.shiftKey, e.ctrlKey || e.metaKey); }}
                     onPointerDown={e => {
                       if (e.shiftKey || e.ctrlKey || e.metaKey) return;
@@ -251,7 +290,7 @@ export default function UsageView() {
           </section>
           <section className="overflow-x-auto rounded-lg border border-line bg-surface p-4">
             <h2 className="font-semibold"><button type="button" aria-expanded={paceExpanded} onClick={() => setPaceExpanded(value => !value)}>{paceExpanded ? '▾' : '▸'} {t('Weekly Pace')}</button></h2>
-            {!paceExpanded && <div className="truncate text-sm text-muted">{overPace.length ? <>{t('Over 100%:')} {overPace.map((row, i) => <Fragment key={row.name}>{i > 0 && ', '}<span className={row.pace! <= 130 ? 'text-warn' : 'text-danger'}>{row.name} {row.partial ? '~' : ''}{row.pace}%</span></Fragment>)}</> : t('No providers over 100%')}</div>}
+            {!paceExpanded && <div className="truncate text-sm text-muted">{forecasts.length ? <>{t('Forecast: ')}{forecasts.map((row, i) => <Fragment key={row.name}>{i > 0 && ', '}<span className={row.dry ? 'text-danger' : row.tight ? 'text-warn' : 'text-muted'}>{row.name} {row.forecast}</span></Fragment>)}</> : t('Forecast: none')}</div>}
             {paceExpanded && <>
             <div className={`${columns} pb-2 text-xs text-muted`}>
               <span>{t('Provider')}</span><span className="flex justify-between"><span>0%</span><span>100%</span><span>200%+</span></span>
@@ -321,7 +360,15 @@ export default function UsageView() {
               </table>
             </div>
           </section>
-        </>}
+          {!!report.agent_usage?.length && <section className="rounded-lg border border-line bg-surface p-4">
+            <h2 className="font-semibold">{t('Usage by Role')}</h2>
+            <div className="mt-3 overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-muted"><th>{t('Role / Model')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Est $')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Tokens')}</th><th /></tr></thead>
+              <tbody>{report.agent_usage.map(role => <Fragment key={role.role}>
+                <tr className="border-t border-line"><th className="py-2 text-left">{roleLabels[role.role]?.() ?? role.role.replaceAll('_', ' ')}</th><td className="px-2 py-2 text-right tabular-nums">{costText(role.cost_usd_ticks, role.models.some(m => (m.unreported_turns ?? 0) > 0))}</td><td className="px-2 py-2 text-right tabular-nums">{tokenText(tokenSum(role.models, ['total_tokens']), counterPartial(role.models, ['total_tokens'], false))}</td><td /></tr>
+                {role.models.map((m, i) => <tr key={i} className="border-t border-line/40 text-muted"><th className="py-2 pl-6 text-left font-normal">{m.model ?? t('Unknown model')}</th><td className="px-2 py-2 text-right tabular-nums">{costText(m.cost_usd_ticks, (m.unreported_turns ?? 0) > 0)}</td><td className="px-2 py-2 text-right tabular-nums">{tokenText(tokenSum([m], ['total_tokens']), counterPartial([m], ['total_tokens'], false))}</td><td className="pl-3">{(m.unreported_turns ?? 0) > 0 && tn(m.unreported_turns ?? 0, '%d unreported', '%d unreported', m.unreported_turns ?? 0)}</td></tr>)}
+              </Fragment>)}</tbody></table></div>
+          </section>}
+        </div>}
       </div>
     </main>
   );

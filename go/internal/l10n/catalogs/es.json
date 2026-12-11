@@ -207,6 +207,7 @@
       "rejected": "rechazado"
     },
     "reviewer effort": {
+      "%s default": "%s predeterminado",
       "default": "predeterminado"
     },
     "runtime choice": {
@@ -513,6 +514,10 @@
     "%d hour selected": {
       "one": "%d hora seleccionada",
       "other": "%d horas seleccionadas"
+    },
+    "%d idle sub-agent was stopped too": {
+      "one": "también se detuvo %d subagente inactivo",
+      "other": "también se detuvieron %d subagentes inactivos"
     },
     "%d important": {
       "one": "%d importante",
@@ -845,6 +850,8 @@
     "%s to cancel %s": "%s para cancelar: %s",
     "%s tok": "%s tok",
     "%s unknown": "%s desconocido",
+    "%s uses %s (%s is not offered)": "%s usa %s (%s no se ofrece)",
+    "%s uses the default (%s is not offered)": "%s usa el valor predeterminado (%s no se ofrece)",
     "%s was not run: %s": "El comando %s no se ejecutó: %s",
     "%s was written by a newer Mjolnir (config version %d; this build supports %d)": "%s lo escribió un Mjolnir más reciente (versión de configuración %d; esta compilación admite la %d)",
     "%s worker is available from %s: %s": "El worker %s está disponible desde %s: %s",
@@ -862,6 +869,7 @@
     "%s · nothing to reclaim": "%s · nada que recuperar",
     "%s · sidebar %s": "%s · barra lateral %s",
     "%s%s hourly / %s%s recent": "%s%s por hora / %s%s reciente",
+    "%s, %s": "%s, %s",
     "%s, +%d more": "%s, +%d más",
     "%s, and remove the HTTPS rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`": "%s, y elimina la reescritura de HTTPS con `git config --global --unset-all url.https://github.com/.insteadOf`",
     "%s, built %s": "%s, compilado el %s",
@@ -1118,6 +1126,9 @@
     "Attached directories:": "Directorios adjuntos:",
     "Attachment failed: %s": "Falló el archivo adjunto: %s",
     "Attention: %d": "Atención: %d",
+    "Auth failure on profile %s (session %s): a refusal of the profile's current login was not established: %s.": "Error de autenticación en el perfil %s (sesión %s): no se pudo establecer que el inicio de sesión actual del perfil fuera rechazado: %s.",
+    "Auth failure on profile %s (session %s): credential reconciliation failed: %s.": "Error de autenticación en el perfil %s (sesión %s): la conciliación de credenciales falló: %s.",
+    "Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.": "Error de autenticación en el perfil %s (sesión %s): el proveedor rechazó el inicio de sesión comprobado durante la conciliación. Ejecuta `mj login --profile %s`.",
     "Auto": "Auto",
     "Auto (%s)": "Auto (%s)",
     "Auto (Primary)": "Auto (principal)",
@@ -1127,6 +1138,7 @@
     "Auto: %s (terminal did not report its background)": "Auto: %s (el terminal no informó su fondo)",
     "Autoconfigure": "Configurar automáticamente",
     "Autoconfigure unavailable: no supported models": "Configuración automática no disponible: ningún modelo compatible",
+    "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": "La revisión de código automática se desactivó: ninguno de tus perfiles ofrece un modelo compatible con Configurar automáticamente. Elige los revisores en Configuración › Revisión de código.",
     "Automatic review is off; /review reviews commits": "La revisión automática está desactivada; /review revisa los commits",
     "Available logical CPUs": "CPU lógicas disponibles",
     "BANK": "RESERVA",
@@ -1320,6 +1332,8 @@
     "Closed": "Cerrada",
     "Closing": "Cierre",
     "Code Review": "Revisión de código",
+    "Code review reviewers were configured from your profiles: %s.": "Los revisores de código se configuraron a partir de tus perfiles: %s.",
+    "Code review reviewers were configured from your profiles: %s; %s.": "Los revisores de código se configuraron a partir de tus perfiles: %s; %s.",
     "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": "Codex en Windows: se omitieron %d permisos de archivos de Linux (lista completa: registro del daemon): %s",
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Solo Codex: el nombre de un archivo de perfil en el directorio de la cuenta, como ds para ds.config.toml, aplicado sobre config.toml como codex -p ds.",
     "Codex profile": "Perfil de Codex",
@@ -1566,6 +1580,8 @@
     "Created %s. Next, Mjolnir prepares it and opens sign-in.": "Se creó %s. Ahora Mjolnir lo prepara y abre el inicio de sesión.",
     "Creating %s. Recovery/cleanup: %s": "Creando %s. Recuperación/limpieza: %s",
     "Creating session": "Creando la sesión",
+    "Credential sync for profile %s (session %s) failed: %s": "La sincronización de credenciales del perfil %s (sesión %s) falló: %s",
+    "Credential sync for profile %s failed: %s": "La sincronización de credenciales del perfil %s falló: %s",
     "Credentials in config.toml": "Credenciales en config.toml",
     "Ctrl+] cancels · Ctrl+Q quits": "Ctrl+] cancelar · Ctrl+Q salir",
     "Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": "Ctrl-Alt-R reenviar · Ctrl-Alt-D descartar",
@@ -2022,6 +2038,10 @@
     "In Sessions, its actions menu has: Dismiss notification or Destroy session.": "En Sesiones, su menú de acciones ofrece: Descartar la notificación o Destruir la sesión.",
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": "En una conexión SSH al host, ejecuta `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` y comprueba MaxSessions y MaxStartups; mj recomienda 200 y 100:30:300, respectivamente.",
     "In workspace %s: %s": "En el espacio de trabajo %s: %s",
+    "In-place harness swap kept %d sub-agent attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.": {
+      "one": "El cambio de harness en el lugar mantuvo %d subagente conectado. Se interrumpió cualquier espera en curso; vuelve a ejecutar wait sin argumentos para recoger los informes. Consulta pending_messages en list_agents antes de reenviar un mensaje.",
+      "other": "El cambio de harness en el lugar mantuvo %d subagentes conectados. Se interrumpió cualquier espera en curso; vuelve a ejecutar wait sin argumentos para recoger los informes. Consulta pending_messages en list_agents antes de reenviar un mensaje."
+    },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": "La operación de Git en curso (%s) se cancelará y se descartará la resolución de conflictos.",
     "Include disabled profiles, probing once for any without a report": "Incluir los perfiles desactivados, sondeando una vez los que no tienen informe",
     "Include sub-agents as well as top-level sessions": "Incluir los subagentes además de las sesiones de nivel superior",
@@ -2842,7 +2862,15 @@
     },
     "Removed machine %s and its runtime %s.": "Se quitó la máquina %s y su entorno de ejecución %s.",
     "Removed project %s.": "Se quitó el proyecto %s.",
+    "Removed the GitHub CLI token from %d session.": {
+      "one": "Se quitó el token de GitHub CLI de %d sesión.",
+      "other": "Se quitó el token de GitHub CLI de %d sesiones."
+    },
     "Removed the fence to %s. The next `mj` command starts a daemon on this store.": "Se quitó la barrera hacia %s. El próximo comando `mj` inicia un daemon en este almacén.",
+    "Removed the slopcop login from %d session.": {
+      "one": "Se quitó el inicio de sesión de slopcop de %d sesión.",
+      "other": "Se quitó el inicio de sesión de slopcop de %d sesiones."
+    },
     "Removed; kept so the old name says what replaced it": "Retirado; se conserva para que el nombre antiguo indique qué lo reemplazó",
     "Removed; suspend saves the session": "Retirado; suspender guarda la sesión",
     "Removing project %s…": "Quitando el proyecto %s…",
@@ -3138,6 +3166,9 @@
     "Session %s is reachable again.": "La sesión %s vuelve a estar accesible.",
     "Session %s is ready": "La sesión %s está lista",
     "Session %s lost its target, but its owned clone remains at %s; keeping the record for inspection": "La sesión %s perdió su destino, pero su clon propio sigue en %s; se conserva el registro para inspección",
+    "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": "La sesión %s no devolvió respuesta; la conciliación de credenciales del perfil %s falló: %s. El fallo queda registrado en la transcripción.",
+    "Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.": "La sesión %s no devolvió respuesta; se enviaron credenciales más recientes del perfil %s. Vuelve a enviar el prompt.",
+    "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": "La sesión %s no devolvió respuesta; el perfil %s no tenía credenciales más recientes que enviar. El fallo queda registrado en la transcripción.",
     "Session %s was lost because its managed target no longer exists; its record was removed.": "Se perdió la sesión %s porque su destino gestionado ya no existe; se eliminó su registro.",
     "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.": "Se perdió la sesión %s porque su destino gestionado ya no existe; se eliminó su registro. Su copia de trabajo tiene cambios sin commit, por lo que se conservó en %s.",
     "Session %s was lost, but its record could not be removed: %s": "Se perdió la sesión %s, pero no se pudo eliminar su registro: %s",
@@ -3368,6 +3399,18 @@
     "Suspend every active session first, saving a recovery copy of each, then stop the daemon. A session that does not suspend keeps the daemon running and is named": "Suspender primero cada sesión activa, guardando una copia de recuperación de cada una, y luego detener el daemon. Una sesión que no se suspende mantiene el daemon en ejecución y se nombra",
     "Suspend now": "Suspender ahora",
     "Suspend session…": "Suspender la sesión…",
+    "Suspend stopped %d idle sub-agent.": {
+      "one": "La suspensión detuvo %d subagente inactivo.",
+      "other": "La suspensión detuvo %d subagentes inactivos."
+    },
+    "Suspend stopped %d working sub-agent: %s.": {
+      "one": "La suspensión detuvo %d subagente que estaba trabajando: %s.",
+      "other": "La suspensión detuvo %d subagentes que estaban trabajando: %s."
+    },
+    "Suspend stopped %d working sub-agent: %s; %s.": {
+      "one": "La suspensión detuvo %d subagente que estaba trabajando: %s; %s.",
+      "other": "La suspensión detuvo %d subagentes que estaban trabajando: %s; %s."
+    },
     "Suspend with history only": "Suspender solo con el historial",
     "Suspend without checkpoint…": "Suspender sin punto de control…",
     "Suspended %s": "Sesión %s suspendida",
@@ -3403,6 +3446,18 @@
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.": "Cambio de %s a %s in situ porque %s; se conservaron el espacio de trabajo y el entorno. Se continúa con el trabajo interrumpido. El trabajo en cola se aceptó.",
     "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.": "Cambio de %s a %s in situ porque %s; se conservaron el espacio de trabajo y el entorno. Se continúa con el trabajo interrumpido. El trabajo en cola se descartó; sesión lista e inactiva.",
     "Symbols": "Símbolos",
+    "Synced skills for profile %s to %d session.": {
+      "one": "Se sincronizaron las skills del perfil %s con %d sesión.",
+      "other": "Se sincronizaron las skills del perfil %s con %d sesiones."
+    },
+    "Synced the GitHub CLI token to %d session.": {
+      "one": "Se sincronizó el token de GitHub CLI con %d sesión.",
+      "other": "Se sincronizó el token de GitHub CLI con %d sesiones."
+    },
+    "Synced the slopcop login to %d session.": {
+      "one": "Se sincronizó el inicio de sesión de slopcop con %d sesión.",
+      "other": "Se sincronizó el inicio de sesión de slopcop con %d sesiones."
+    },
     "Syncing %s %d/%d ▕%s%s▏ %d/%d": "Sincronizando %s %d/%d ▕%s%s▏ %d/%d",
     "Syncing session index…": "Sincronizando el índice de sesiones…",
     "TARGET": "DESTINO",
@@ -3523,6 +3578,7 @@
     "The move ended before this prompt was admitted; its draft is kept.": "El traslado terminó antes de que se admitiera este prompt; se conserva su borrador.",
     "The operation ended before the prompt was ready; the draft is kept.": "La operación terminó antes de que el prompt estuviera listo; se conserva el borrador.",
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": "La operación se guardó, pero el flujo de ejecución no la ha confirmado. Vuelve a conectarte para refrescar la vista antes de reintentar",
+    "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": "El oráculo se detuvo. Si esperabas su respuesta, vuelve a preguntar; un oráculo nuevo responderá.",
     "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.": "La copia de trabajo original se perdió junto con su host, y sus cambios locales no se pueden recuperar. La conversación se reanudó en una copia de trabajo nueva de la rama predeterminada del origin.",
     "The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.": "La copia de trabajo original se perdió junto con su host. Se restauró el Git capturado, incluidas las ediciones con seguimiento capturadas; los archivos sin seguimiento y los cambios de submódulos no se capturaron.",
     "The pane to resize": "El panel que se va a redimensionar",
@@ -3714,6 +3770,7 @@
     "Usage Dashboard": "Tablero de uso",
     "Usage Dashboard: %s": "Tablero de uso: %s",
     "Usage Dashboard…": "Tablero de uso…",
+    "Usage by Role": "Uso por función",
     "Usage load failed: %s\nUse Refresh to retry.": "La carga del uso falló: %s\nUsa Refrescar para reintentar.",
     "Usage:": "Uso:",
     "Usage…": "Uso…",

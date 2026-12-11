@@ -41,6 +41,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -60,8 +61,9 @@ type Probe func(profile string) ProbeRun
 // ModelProbe discovers a profile's choices with model selected.
 type ModelProbe func(profile string, model string) ProbeRun
 
-// NoticeCallback shows the person a message (Rust: `Arc<dyn Fn(String)>`).
-type NoticeCallback func(message string)
+// NoticeCallback shows the person a message, in pieces so that each reader's
+// language words it.
+type NoticeCallback func(message l10n.Message)
 
 // QuotaReports is the daemon's latest quota report per profile, shared with
 // the daemon (Rust: `Arc<Mutex<QuotaReportMap>>`). Hold the mutex while
@@ -917,28 +919,37 @@ func (c *ProfileCatalog) upgradeLegacyReview(ctx context.Context, attempt int) e
 		return errors.New("legacy review upgrade found no reviewers; waiting for matching models")
 	}
 	count := len(reviewers)
-	configuredNotice := ""
+	var configuredNotice l10n.Message
 	if len(reviewers) > 0 {
-		rows := make([]string, len(reviewers))
+		// Each list is one message folded from its items, so an item's own
+		// words ("default", "is not offered") are worded with the sentence.
+		var rows, changes l10n.Message
 		for index, choice := range reviewers {
+			row := l10n.MsgC("reviewer effort", "%s default", choice.Model)
 			if choice.Effort != nil {
-				rows[index] = fmt.Sprintf("%s %s", choice.Model, *choice.Effort)
+				row = l10n.Msg("%s %s", choice.Model, *choice.Effort)
+			}
+			if index == 0 {
+				rows = row
 			} else {
-				rows[index] = fmt.Sprintf("%s default", choice.Model)
+				rows = l10n.Msg("%s, %s", rows, row)
 			}
 		}
-		changes := make([]string, len(adjustments))
 		for index, adjustment := range adjustments {
-			used := "default"
+			change := l10n.Msg("%s uses the default (%s is not offered)", adjustment.Model, adjustment.Requested)
 			if adjustment.Used != nil {
-				used = *adjustment.Used
+				change = l10n.Msg("%s uses %s (%s is not offered)", adjustment.Model, *adjustment.Used, adjustment.Requested)
 			}
-			changes[index] = fmt.Sprintf("%s uses %s (%s is not offered)", adjustment.Model, used, adjustment.Requested)
+			if index == 0 {
+				changes = change
+			} else {
+				changes = l10n.Msg("%s; %s", changes, change)
+			}
 		}
-		if len(changes) == 0 {
-			configuredNotice = fmt.Sprintf("Code review reviewers were configured from your profiles: %s.", strings.Join(rows, ", "))
+		if len(adjustments) == 0 {
+			configuredNotice = l10n.Msg("Code review reviewers were configured from your profiles: %s.", rows)
 		} else {
-			configuredNotice = fmt.Sprintf("Code review reviewers were configured from your profiles: %s; %s.", strings.Join(rows, ", "), strings.Join(changes, "; "))
+			configuredNotice = l10n.Msg("Code review reviewers were configured from your profiles: %s; %s.", rows, changes)
 		}
 	}
 	if c.configPath == nil {
@@ -950,13 +961,13 @@ func (c *ProfileCatalog) upgradeLegacyReview(ctx context.Context, attempt int) e
 	}
 	if wrote {
 		if disableAuto {
-			message := "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review."
+			message := l10n.Msg("Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.")
 			slog.Warn("automatic code review was turned off; no profile offers a supported model")
 			if notice := c.currentNotice(); notice != nil {
 				notice(message)
 			}
 		}
-		if configuredNotice != "" {
+		if !configuredNotice.IsZero() {
 			if notice := c.currentNotice(); notice != nil {
 				notice(configuredNotice)
 			}

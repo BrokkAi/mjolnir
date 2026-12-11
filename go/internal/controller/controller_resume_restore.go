@@ -82,7 +82,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 		reopenMoveSubagents = sessionruntime.WorkerSubagentQueueEnabled(&policy, profile.Kind, handbackTool, true)
 	}
 	if notice, ok := core.StoppedSubagentsNotice(stoppedSubagents); ok {
-		resumeNotices = append(resumeNotices, verbatimNotice(notice))
+		resumeNotices = append(resumeNotices, notice)
 	}
 
 	backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
@@ -302,7 +302,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 			return core.MaterializedSession{}, err
 		}
 		if notice != nil {
-			resumeNotices = append(resumeNotices, verbatimNotice(*notice))
+			resumeNotices = append(resumeNotices, *notice)
 		}
 	}
 	for _, notice := range resumeNotices {
@@ -766,10 +766,10 @@ func (c *Controller) startRestoredWorker(ctx context.Context, sessionID string, 
 }
 
 // `load_in_place_subagent_prompt_data` on a blocking thread, joined.
-func readInPlaceSubagentPromptData(ctx context.Context, sessionID string, joinContext string) (*string, *string, error) {
+func readInPlaceSubagentPromptData(ctx context.Context, sessionID string, joinContext string) (*string, *l10n.Message, error) {
 	type roster struct {
 		context *string
-		notice  *string
+		notice  *l10n.Message
 		err     error
 	}
 	joined, err := core.SpawnBlockingIn(ctx, func() roster {
