@@ -13,7 +13,7 @@ import {
   transcript,
 } from '../../test-utils';
 import { attentionCount, attentionSessions, effectiveRoute } from '../selectors';
-import { DETAIL_RETRY_BACKOFF_MS, retainSessionDetail, selectSessionRow, useSessionStore } from '../useSessionStore';
+import { DETAIL_RETRY_BACKOFF_MS, retainSessionDetail, selectDetailError, selectSessionRow, useSessionStore } from '../useSessionStore';
 import {
   TRANSCRIPT_CACHE_CAPACITY,
   applyTranscriptResponse,
@@ -232,6 +232,22 @@ describe('session store: snapshot and stream frames', () => {
     sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 2 }));
     expect(selectSessionRow(sessions(), 's1')).toBeDefined();
     expect(sessions().missingSessions.s1).toBe(true);
+  });
+
+  it('reports a Retry that fails for another reason instead of repeating that the session is missing', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    const release = retainSessionDetail('s1');
+    let reads = 0;
+    mockFetch({ '/api/v1/sessions/s1/row': () => ++reads === 1
+      ? jsonResponse({ error: 'gone' }, { status: 404 })
+      : jsonResponse({ error: 'upstream unavailable' }, { status: 500 }) });
+    await sessions().ensureSessionDetail('s1').catch(() => {});
+    expect(selectDetailError(sessions(), 's1')).toBe('This session no longer exists.');
+    await sessions().ensureSessionDetail('s1', { force: true }).catch(() => {});
+    // Still missing for borrowed rows, but the view says what the latest lookup ran into.
+    expect(sessions().missingSessions.s1).toBe(true);
+    expect(selectDetailError(sessions(), 's1')).toBe('upstream unavailable');
+    release();
   });
 
   it('keeps detail epochs only for sessions still held, cached or being fetched', async () => {
