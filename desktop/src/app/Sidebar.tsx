@@ -93,18 +93,13 @@ function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: Snapsho
   return [...[...groups.values()].sort((a, b) => a.label.localeCompare(b.label)), { key: 'suspended', label: tc('session group', 'Suspended'), rows: stoppedRows }];
 }
 
-/** Whether a row's children are folded: unfolded when a filter matches a descendant, else the person's choice, else folded unless a child needs them. */
-function isFolded(
-  tree: Tree,
-  collapsed: Record<string, boolean>,
-  row: SessionRow,
-  filter: string,
-  serverMatched: ReadonlySet<string>,
-): boolean {
+function isForcedOpenByFilter(tree: Tree, row: SessionRow, filter: string, serverMatched: ReadonlySet<string>): boolean {
   const needle = filter.trim().toLowerCase();
-  if (needle && tree.childrenOf(row.id).some(child => matchesRow(tree, child, needle, serverMatched))) {
-    return false;
-  }
+  return Boolean(needle) && tree.childrenOf(row.id).some(child => matchesRow(tree, child, needle, serverMatched));
+}
+
+/** Whether a row's children are folded: the person's choice, else folded unless a child needs them. */
+function isFolded(tree: Tree, collapsed: Record<string, boolean>, row: SessionRow): boolean {
   const chosen = collapsed[row.id];
   if (chosen !== undefined) return chosen;
   return rank(tree.treeAttention(row)) > 2 || rank(row.attention) <= 2;
@@ -125,7 +120,9 @@ export function visibleSessionIds(): string[] {
   const serverMatched = new Set(matchedSuspended.map(row => row.id));
   const walk = (row: SessionRow) => {
     ids.push(row.id);
-    if (!isFolded(tree, collapsed, row, filter, serverMatched)) tree.childrenOf(row.id).forEach(walk);
+    if (isForcedOpenByFilter(tree, row, filter, serverMatched) || !isFolded(tree, collapsed, row)) {
+      tree.childrenOf(row.id).forEach(walk);
+    }
   };
   for (const group of buildGroups(tree, groupBy, filter, meta, serverMatched)) {
     if (!isGroupFolded(collapsed, group.key) || (group.key === 'suspended' && filter.trim())) group.rows.forEach(walk);
@@ -152,7 +149,8 @@ function Row({ row, tree, depth, now, meta, serverMatched }: RowProps) {
   const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));
   const { open, setCollapsed } = useDesktop.getState();
   const kids = tree.childrenOf(row.id);
-  const folded = isFolded(tree, collapsed, row, filter, serverMatched);
+  const forcedOpen = isForcedOpenByFilter(tree, row, filter, serverMatched);
+  const folded = !forcedOpen && isFolded(tree, collapsed, row);
   const selected = focusedId === row.id;
   const shown = row.id === mainId || row.id === splitId;
   const urgent = rank(row.attention) <= 2;
@@ -185,13 +183,14 @@ function Row({ row, tree, depth, now, meta, serverMatched }: RowProps) {
         {kids.length > 0 ? (
           <button
             type="button"
+            disabled={forcedOpen}
             aria-label={folded ? t('Show sub-agents') : t('Hide sub-agents')}
             aria-expanded={!folded}
             onClick={event => {
               event.stopPropagation();
-              setCollapsed(row.id, !folded);
+              if (!forcedOpen) setCollapsed(row.id, !folded);
             }}
-            className="mt-0.5 h-4 w-3 shrink-0 text-muted hover:text-fg"
+            className="mt-0.5 h-4 w-3 shrink-0 text-muted enabled:hover:text-fg disabled:opacity-40"
           >
             {folded ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
           </button>
@@ -355,14 +354,18 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
         {groups.map(group => {
-          const folded = isGroupFolded(collapsed, group.key) && !(group.key === 'suspended' && filter.trim());
+          const forcedOpen = group.key === 'suspended' && Boolean(filter.trim());
+          const folded = !forcedOpen && isGroupFolded(collapsed, group.key);
           return (
             <section key={group.key}>
               <button
                 type="button"
+                disabled={forcedOpen}
                 aria-expanded={!folded}
-                onClick={() => setCollapsed('group:' + group.key, !folded)}
-                className="sticky top-0 z-10 flex w-full items-center gap-1 bg-surface px-2 py-1 text-left text-[11px] font-semibold uppercase tracking-wide text-muted hover:text-fg"
+                onClick={() => {
+                  if (!forcedOpen) setCollapsed('group:' + group.key, !folded);
+                }}
+                className="sticky top-0 z-10 flex w-full items-center gap-1 bg-surface px-2 py-1 text-left text-[11px] font-semibold uppercase tracking-wide text-muted enabled:hover:text-fg disabled:cursor-default"
               >
                 {folded ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
                 <span className={`truncate ${group.key === 'you' && groupBy === 'attention' ? 'text-warn' : ''}`}>{group.label}</span>
