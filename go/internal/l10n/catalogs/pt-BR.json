@@ -816,6 +816,7 @@
     "%s sessions cannot spawn Mjolnir sub-agents": "As sessões %s não podem iniciar subagentes do Mjolnir",
     "%s sessions use their harness's own delegation; Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile": "As sessões %s usam a delegação própria do harness delas; os subagentes do Mjolnir precisam de um perfil Claude, Codex, DSH ou OpenCode",
     "%s set the %s pane to %s.": "%s definiu o painel %s como %s.",
+    "%s set to %s": "%s definido como %s",
     "%s staged %s. Review and press Save to keep, or Esc to discard.": "%s preparou %s. Revise e pressione Salvar para manter, ou Esc para descartar.",
     "%s started %s": "%s: início %s",
     "%s stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.": "%s fica nesta máquina e deixará de acompanhar esta sessão. As edições feitas no contêiner não voltam automaticamente; faça push da branch ou mova a sessão de volta.",
