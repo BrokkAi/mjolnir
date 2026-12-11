@@ -910,7 +910,6 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 // text is what lets a reason written for the caller survive the crossing; a
 // failure rebuilt from a string alone would arrive as an internal fault.
 type lifecycleFailure struct {
-	cause   error
 	detail  string
 	refusal *core.Refusal
 	reason  *sessiontypes.LifecycleFailureReason
@@ -952,7 +951,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		refusal := core.RefusalPrecondition(*message)
 		relayRefusal = &refusal
 	}
-	failure := lifecycleFailure{cause: errorArg, detail: strings.Join(core.ErrorChain(errorArg), ": ")}
+	failure := lifecycleFailure{detail: strings.Join(core.ErrorChain(errorArg), ": ")}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
 	} else {

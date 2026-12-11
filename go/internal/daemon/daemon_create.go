@@ -921,6 +921,7 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 		requestKey = &key
 	}
 	start := lifecycleStartRequest("", nil, &control)
+	start.scheduledAt = scheduledAt
 	start.requestKey = requestKey
 	if automatic {
 		start = start.automatic()
@@ -964,8 +965,10 @@ func endAcceptanceWithLifecycle(what string, sessionID string, result lifecycleW
 func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.SessionRecord, requestKey string, control LifecycleControl) (startedLifecycle, error) {
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	scheduledAt := time.Now()
+	start := lifecycleStartRequest(requestKey, nil, &control)
+	start.scheduledAt = scheduledAt
 	started, err := r.admitPreparedLifecycle(ctx, record.ID, lifecycleKindCreate,
-		lifecycleStartRequest(requestKey, nil, &control), acceptance,
+		start, acceptance,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			defer accepted.Close()
 			cancelled := control.Cancelled
@@ -1045,17 +1048,8 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 	return started, nil
 }
 
-func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, cancelled *atomic.Bool, control LifecycleControl, inputs createInputs, recovering bool, scheduledAt time.Time) (result daemonLifecycleResult, resultErr error) {
+func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, cancelled *atomic.Bool, control LifecycleControl, inputs createInputs, recovering bool, scheduledAt time.Time) (daemonLifecycleResult, error) {
 	state := r
-	outcome := "completed"
-	defer func() {
-		if errors.Is(resultErr, context.Canceled) {
-			outcome = "cancelled"
-		} else if resultErr != nil {
-			outcome = "failed"
-		}
-		slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds(), "outcome", outcome)
-	}()
 	// Whatever the create does with the phone's publication, it is finished
 	// with it when this ends.
 	defer inputs.dropPublication()
@@ -1084,7 +1078,6 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	// recovering create is checked by its reset instead.
 	if !recovering {
 		if record := loadedState.State.Sessions.GetShared(sessionID); record == nil || record.State != core.SessionStateProvisioning {
-			outcome = "already settled"
 			return daemonLifecycleResultDone{}, nil
 		}
 	}

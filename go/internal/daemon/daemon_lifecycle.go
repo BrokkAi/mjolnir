@@ -29,6 +29,7 @@ func (p *parkDeferred) Error() string {
 }
 
 type lifecycleStart struct {
+	scheduledAt       time.Time
 	origin            core.LifecycleOrigin
 	resumeWorkspaceID *string
 	requestKey        *string
@@ -819,6 +820,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		kind:                    kind,
 		origin:                  origin,
 		operationReference:      operationReference,
+		scheduledAt:             start.scheduledAt,
 		operationControl:        operationControl,
 		cancelled:               cancelled,
 		work:                    work,
@@ -888,6 +890,7 @@ type lifecycleTask struct {
 	kind                    lifecycleKind
 	origin                  core.LifecycleOrigin
 	operationReference      string
+	scheduledAt             time.Time
 	operationControl        LifecycleControl
 	cancelled               *atomic.Bool
 	work                    lifecycleWork
@@ -1067,6 +1070,20 @@ func (t *lifecycleTask) run() {
 		result = failedLifecycleResult(lifecycleFailureInternal(fmt.Sprintf("test lifecycle publication hook failed: %s", errorChainText(err))))
 		failure, failed = lifecycleFailureOfResult(result)
 	}
+	// Both the launch summary and lifecycle failure use this one snapshot of
+	// the operation's own cancellation decision.
+	cancelled := t.operationControl.Cancelled.Load()
+	if kind == lifecycleKindCreate && !t.scheduledAt.IsZero() {
+		outcome := "completed"
+		if handedOff {
+			outcome = "interrupted"
+		} else if failed && cancelled {
+			outcome = "cancelled"
+		} else if failed {
+			outcome = "failed"
+		}
+		slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", time.Since(t.scheduledAt).Milliseconds(), "outcome", outcome)
+	}
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
 	if handedOff {
@@ -1089,7 +1106,7 @@ func (t *lifecycleTask) run() {
 			slog.Info("suspend refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", failure.detail)
 		case !lifecycleWasAccepted && failure.refusal != nil:
 			slog.Debug("lifecycle operation refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", failure.detail)
-		case errors.Is(failure.cause, context.Canceled):
+		case cancelled:
 			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", failure.detail)
 		case kind == lifecycleKindArchiveStopped:
 			// The archive batch reports errors, including those

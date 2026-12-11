@@ -216,6 +216,7 @@ type requestTrace struct {
 
 	mu        sync.Mutex
 	sessionID *string
+	waited    time.Duration
 }
 
 type requestTraceKey struct{}
@@ -247,13 +248,27 @@ func logRequest(trace *requestTrace, status int, took time.Duration) {
 	if trace.sessionID != nil {
 		attributes = append(attributes, "session_id", *trace.sessionID)
 	}
+	waited := trace.waited
 	trace.mu.Unlock()
-	// Runtime changes intentionally waits for an update before responding.
-	if took >= slowRequest && trace.path != "/api/v1/runtime/changes" {
+	if status < http.StatusBadRequest {
+		took -= waited
+	}
+	if took >= slowRequest {
 		slog.Info("slow HTTP API request", attributes...)
 	} else {
 		slog.Debug("HTTP API request", attributes...)
 	}
+}
+
+// RecordRuntimeWait records time spent waiting for a runtime update.
+func RecordRuntimeWait(ctx context.Context, duration time.Duration) {
+	trace, ok := ctx.Value(requestTraceKey{}).(*requestTrace)
+	if !ok {
+		return
+	}
+	trace.mu.Lock()
+	trace.waited += duration
+	trace.mu.Unlock()
 }
 
 // recordRequestSession is Rust's `record_request_session`: a handler that has
