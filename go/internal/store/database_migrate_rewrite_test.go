@@ -101,9 +101,10 @@ func rewriteTestLocalBare(spec *MigrationRewriteSpec, id string) core.TargetLoca
 // root lies under its own data root (spec.OldDataRoot); the rewrite is what
 // turns that root into a host-bare target. This machine's store accepts a
 // local bare root only as a path on this machine (a drive path on Windows),
-// so the record is saved with its root spelled for this machine and the stored
-// column is then set back to the source's text. A root that is already a
-// path here, as on Unix, is saved as it is.
+// so the record is saved with its root spelled for this machine, and the
+// copies the save made of that root (the target, its environment worker and
+// the environment's placement) are then set back to the source's text. A root
+// that is already a path here, as on Unix, is saved as it is.
 func rewriteSaveSourceSession(t *testing.T, path string, record core.SessionRecord) {
 	t.Helper()
 	bare, ok := record.Target.(core.TargetLocatorLocalBare)
@@ -116,6 +117,23 @@ func rewriteSaveSourceSession(t *testing.T, path string, record core.SessionReco
 	schemaTestSaveSession(t, path, here)
 	connection := schemaTestOpen(t, path)
 	schemaTestExec(t, connection, "UPDATE session_targets SET workspace=?2 WHERE session_id=?1 AND kind='local-bare'", record.ID, pathToBlob(bare.WorkerRoot))
+	schemaTestExec(t, connection, "UPDATE environment_workers SET workspace=?2 WHERE worker_session_id=?1 AND kind='local-bare'", record.ID, pathToBlob(bare.WorkerRoot))
+	rows, err := connection.Query("SELECT environment_id,placement_json FROM environments WHERE owner_session_id=?1", record.ID)
+	schemaTestMust(t, err)
+	placements := map[string]EnvironmentPlacement{}
+	for rows.Next() {
+		var id, encoded string
+		schemaTestMust(t, rows.Scan(&id, &encoded))
+		var placement EnvironmentPlacement
+		schemaTestMust(t, json.Unmarshal([]byte(encoded), &placement))
+		placements[id] = placement
+	}
+	schemaTestMust(t, rows.Err())
+	schemaTestMust(t, rows.Close())
+	for id, placement := range placements {
+		placement.Target = record.Target
+		schemaTestExec(t, connection, "UPDATE environments SET placement_json=?2 WHERE environment_id=?1", id, rewriteTestJSON(t, placement))
+	}
 	schemaTestMust(t, connection.Close())
 }
 
