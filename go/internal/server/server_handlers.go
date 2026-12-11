@@ -467,7 +467,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	projected := make([]any, 0, len(emit))
 	interned := map[string]any{}
 	for _, row := range emit {
-		wire, err := WireRowOf(row)
+		wire, err := WireRowOf(row, requestLocalizer(ctx))
 		if err != nil {
 			return nil, err
 		}
@@ -517,7 +517,7 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if !ok {
 		return nil, apiErrorNotFoundf("session not found")
 	}
-	row, err := wireDetailRow(session)
+	row, err := wireDetailRow(session, requestLocalizer(ctx))
 	if err != nil {
 		slog.Error("could not project browser detail row", "error", err.Error(), "session_id", sessionID)
 		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session") //l10n:ignore an internal failure that deliberately tells a browser only which step failed

@@ -26,6 +26,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -327,7 +328,7 @@ esac
 				_, err = loaded.RecordFailedClose(
 					id,
 					core.SessionFailureClose,
-					fmt.Sprintf("%s: Teardown was interrupted; retry suspension.", core.CloseFailurePrefix),
+					l10n.Msg("%s: Teardown was interrupted; retry suspension.", core.SessionFailureClose.PrefixWords()),
 					nil,
 				)
 				movesMust(t, err)

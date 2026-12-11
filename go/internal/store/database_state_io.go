@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // sessionInterns is scoped to a load/publication: no cache retains deleted
@@ -2322,24 +2323,29 @@ const sessionQuery = `SELECT s.session_id, s.title, s.harness_kind, s.last_profi
                 s.no_github_credentials, s.notifications_ignored, s.dismissed_failure_json, s.failure_generation,
                 s.staged_aws_profile, (SELECT m.published_at FROM session_mirrors m WHERE m.session_id=s.session_id) AS published_mirror_at,
                 EXISTS(SELECT 1 FROM session_suspend_generations g WHERE g.session_id=s.session_id AND g.generation>0) AS lifecycle_generation_pinned,
-                (SELECT f.kind FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_kind
+                (SELECT f.kind FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_kind,
+                (SELECT f.words FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_words
          FROM sessions s JOIN session_contexts c USING(session_id)`
 
 // sessionQueryColumns is the number of columns sessionQuery selects.
-const sessionQueryColumns = 43
+const sessionQueryColumns = 44
 
 // saveFailureFact stores the kind of the record's failure beside the text it
 // belongs to. A record whose failure has no kind writes nothing: a fact
 // counts only while its text is the session's last_error (sessionQuery), so
 // an older fact stops counting when the text changes, whoever changed it.
 func saveFailureFact(connection Queryer, session *core.SessionRecord) error {
-	kind := session.FailureKind()
-	if kind == "" {
+	fact := session.LastFailureFact()
+	if fact == nil {
 		return nil
 	}
-	_, err := connection.Exec(`INSERT INTO session_failure_facts(session_id, kind, text) VALUES (?1, ?2, ?3)
-         ON CONFLICT(session_id) DO UPDATE SET kind = excluded.kind, text = excluded.text`,
-		session.ID, string(kind), *session.LastError)
+	words, err := optionalJSONColumn(fact.Words)
+	if err != nil {
+		return err
+	}
+	_, err = connection.Exec(`INSERT INTO session_failure_facts(session_id, kind, text, words) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(session_id) DO UPDATE SET kind = excluded.kind, text = excluded.text, words = excluded.words`,
+		session.ID, string(fact.Kind), fact.Text, words)
 	return err
 }
 
@@ -2537,6 +2543,9 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 	}
 	if kind != nil && record.LastError != nil {
 		record.SetLastFailure(core.SessionFailureKind(*kind), *record.LastError)
+		if record.LastFailure.Words, err = decodeOptionalColumnJSON[l10n.Message](row, 43); err != nil {
+			return nil, err
+		}
 	}
 	if record.FailureGeneration, err = sqlRowUint64(row, 38); err != nil {
 		return nil, err

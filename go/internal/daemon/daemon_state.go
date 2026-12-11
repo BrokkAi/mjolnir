@@ -852,7 +852,7 @@ func (r *RuntimeState) failUnfinishedProvisioning(ctx context.Context, sessionID
 }
 
 func (r *RuntimeState) recordLifecycleFailure(ctx context.Context, sessionID string, reference string, failure *lifecycleFailure, kind core.SessionFailureKind) {
-	cause := failure.publicMessage(kind.Prefix(), reference)
+	cause := failure.publicWords(kind.PrefixWords(), reference)
 	reason := failure.reason
 	applied, err := blocking(ctx, func() (bool, error) {
 		loaded, err := controller.ControllerLoad()

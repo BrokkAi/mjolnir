@@ -428,7 +428,7 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 		if !scope.includes(session.ID) {
 			continue
 		}
-		wire, err := WireRowOf(session)
+		wire, err := WireRowOf(session, language)
 		if err != nil {
 			return nil, err
 		}
@@ -479,14 +479,20 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Lo
 
 // WireRowOf is `viewer_wire::row`: the session projected for a browser, with
 // interned members replaced by their keys.
-func WireRowOf(session *ViewerSession) (WireRow, error) {
-	return projectRow(session, isSummary(session))
+//
+// The session's failure sentence is worded in language, the language of the
+// client the row is for.
+func WireRowOf(session *ViewerSession, language l10n.Localizer) (WireRow, error) {
+	return projectRow(session, isSummary(session), language)
 }
 
-func projectRow(session *ViewerSession, summary bool) (WireRow, error) {
+func projectRow(session *ViewerSession, summary bool, language l10n.Localizer) (WireRow, error) {
 	row, err := serdeObject(session, "viewer session")
 	if err != nil {
 		return WireRow{}, err
+	}
+	if worded, ok := session.LaunchErrorIn(language); ok {
+		row.Set("launch_error", worded)
 	}
 	if summary {
 		row = slices.DeleteFunc(row, func(member jsonvalue.Member) bool {
@@ -535,8 +541,8 @@ func projectRow(session *ViewerSession, summary bool) (WireRow, error) {
 	return WireRow{Row: row, Interned: interned}, nil
 }
 
-func wireDetailRow(session *ViewerSession) (jsonvalue.Object, error) {
-	wire, err := projectRow(session, false)
+func wireDetailRow(session *ViewerSession, language l10n.Localizer) (jsonvalue.Object, error) {
+	wire, err := projectRow(session, false, language)
 	if err != nil {
 		return nil, err
 	}
