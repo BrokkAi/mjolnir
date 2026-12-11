@@ -37,6 +37,17 @@ import (
 func TestMain(m *testing.M) {
 	if os.Getenv("MJ_TEST_FAKE_NODE") == "1" {
 		if len(os.Args) > 1 && os.Args[1] == "--version" {
+			if block := os.Getenv("MJ_TEST_BLOCK_NODE_PROBE"); block != "" {
+				if err := os.WriteFile(block+".started", nil, 0600); err != nil {
+					panic(err)
+				}
+				for {
+					if _, err := os.Stat(block + ".release"); err == nil {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
 			fmt.Println("v" + core.NodeVersion)
 		} else if slices.Contains(os.Args, "install-scripts") {
 			fmt.Println("[]")
@@ -1264,6 +1275,7 @@ func TestCancellingNodeExtractionStopsTheWriterBeforeStagingIsReleased(t *testin
 	// however the goroutines are scheduled.
 	reached := make(chan struct{}, 1)
 	resume := make(chan struct{})
+	var resumeOnce sync.Once
 	// The hook pauses the first extraction under root only: the later
 	// install that proves the cache is repaired must run unhindered. The
 	// wait is bounded so a broken test fails instead of hanging.
@@ -1282,20 +1294,27 @@ func TestCancellingNodeExtractionStopsTheWriterBeforeStagingIsReleased(t *testin
 	token, cancel := context.WithCancel(context.Background())
 	ctx := core.WithPreparationCancellation(context.Background(), token)
 	result := make(chan error, 1)
+	finished := make(chan struct{})
 	go func() {
+		defer close(finished)
 		runtime, err := installManagedNode(ctx, root, cancelledEnvironment, metadata, core.NodeMinimumVersion)
 		if runtime != nil {
 			runtime.Release()
 		}
 		result <- err
 	}()
+	t.Cleanup(func() {
+		cancel()
+		resumeOnce.Do(func() { close(resume) })
+		<-finished
+	})
 	select {
 	case err := <-result:
 		t.Fatalf("install ended before extraction paused: %v", err)
 	case <-reached:
 	}
 	cancel()
-	close(resume)
+	resumeOnce.Do(func() { close(resume) })
 	err := <-result
 	if err == nil {
 		t.Fatal("a cancelled install must fail")
@@ -2633,9 +2652,9 @@ func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
 		"MJ_TEST_BAKED_HARNESS_ROOT": root,
 		"HOME":                       filepath.Join(root, "unused-home"),
 	}
-	baked, ok := bakedNodeDir(environment, metadata)
-	if !ok {
-		return
+	baked, ok, err := bakedNodeDir(environment, metadata)
+	if err != nil || ok || baked == "" {
+		t.Fatalf("missing baked directory: %q %v %v", baked, ok, err)
 	}
 	for _, name := range []string{"node", "npm", "npx"} {
 		path := filepath.Join(baked, "bin", name)
@@ -2732,10 +2751,23 @@ func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
 		err  error
 	}
 	installing := make(chan installed, 1)
+	installDone := make(chan struct{})
 	go func() {
+		defer close(installDone)
 		node, err := installManagedNode(ctx, cachedRoot, environment, metadata, core.NodeMinimumVersion)
 		installing <- installed{node, err}
 	}()
+	t.Cleanup(func() {
+		lock.Drop()
+		<-installDone
+		select {
+		case remaining := <-installing:
+			if remaining.node != nil {
+				remaining.node.Release()
+			}
+		default:
+		}
+	})
 	select {
 	case got := <-installing:
 		t.Fatalf("the installer did not wait for its lock: %+v", got)
@@ -2987,6 +3019,127 @@ func TestWindowsMissingLeaseRepublishesPartialNode(t *testing.T) {
 	}
 }
 
+func TestWindowsNodeProbeSerializesWithRepair(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows file semantics")
+	}
+	temp := t.TempDir()
+	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
+	_, env := harnessTestFakeNodeServer(t, archive, temp)
+	env["LocalAppData"] = temp
+	env["MJ_TEST_BAKED_HARNESS_ROOT"] = filepath.Join(temp, "no-baked-install")
+	root, err := core.ManagedNodeCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := installManagedNode(context.Background(), root, env, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := first.Path()
+	first.Release()
+	block := filepath.Join(temp, "probe")
+	probeEnv := maps.Clone(env)
+	probeEnv["MJ_TEST_BLOCK_NODE_PROBE"] = block
+	probeDone := make(chan error, 1)
+	repairDone := make(chan error, 1)
+	var workers sync.WaitGroup
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { _ = os.WriteFile(block+".release", nil, 0600) }) }
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		node, err := ensureNodeRuntimeWithMinimum(context.Background(), probeEnv, core.NodeMinimumVersion)
+		if node != nil {
+			node.Release()
+		}
+		probeDone <- err
+	}()
+	t.Cleanup(func() { release(); workers.Wait() })
+	deadline := time.After(15 * time.Second)
+	for {
+		if _, err := os.Stat(block + ".started"); err == nil {
+			break
+		}
+		select {
+		case err := <-probeDone:
+			t.Fatalf("probe exited before starting: %v", err)
+		case <-deadline:
+			t.Fatal("probe did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	lockFile, err := openLock(filepath.Join(root, installLockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, err := harnessTryLock(lockFile, false)
+	lockFile.Close()
+	if err != nil || locked {
+		t.Fatalf("probe ran without the install lock: locked=%v err=%v", locked, err)
+	}
+	if err := os.Remove(filepath.Join(install, "node_modules", "npm", "bin", "npm-cli.js")); err != nil {
+		t.Fatal(err)
+	}
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		node, err := installManagedNode(context.Background(), root, maps.Clone(env), metadata, core.NodeMinimumVersion)
+		if node != nil {
+			node.Release()
+		}
+		repairDone <- err
+	}()
+	select {
+	case err := <-repairDone:
+		t.Fatalf("repair passed the active probe: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	if err := <-probeDone; err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if err := <-repairDone; err != nil {
+		if !strings.Contains(err.Error(), "still in use") {
+			t.Fatalf("repair: %v", err)
+		}
+		node, retryErr := installManagedNode(context.Background(), root, maps.Clone(env), metadata, core.NodeMinimumVersion)
+		if retryErr != nil {
+			t.Fatalf("repair retry: %v", retryErr)
+		}
+		node.Release()
+	}
+	if _, err := os.Stat(filepath.Join(install, core.LeaseFile)); err != nil {
+		t.Fatalf("install was left unpublished: %v", err)
+	}
+}
+
+func TestNodeOnPathIsInManagedCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX ambient Node selection")
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "install", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "node"), nil, 0755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(filepath.Join(bin, "node"), filepath.Join(outside, "node")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{bin, outside} {
+		if !nodeOnPathIsInCache(map[string]string{"PATH": path}, root) {
+			t.Fatalf("managed Node on PATH %q was not recognized", path)
+		}
+	}
+	if nodeOnPathIsInCache(map[string]string{"PATH": outside}, filepath.Join(root, "other")) {
+		t.Fatal("unrelated cache matched")
+	}
+}
+
 func TestWindowsCollectObsoleteManagedNodeWithoutLiveLease(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows filesystem semantics")
@@ -3062,6 +3215,8 @@ func TestWindowsRepairSerializesResolutionAndSupervisorLease(t *testing.T) {
 	reached := make(chan struct{})
 	resume := make(chan struct{})
 	var once sync.Once
+	var resumeOnce sync.Once
+	var workers sync.WaitGroup
 	registerNodeExtractionHook(root, func(index int) {
 		if index == 0 {
 			once.Do(func() { close(reached); <-resume })
@@ -3072,19 +3227,50 @@ func TestWindowsRepairSerializesResolutionAndSupervisorLease(t *testing.T) {
 		err     error
 	}
 	repair := make(chan result, 1)
+	competing := make(chan result, 1)
+	supervisor := make(chan *core.FileLock, 1)
+	supervisorErr := make(chan error, 1)
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		v, err := installManagedNode(context.Background(), root, maps.Clone(environment), metadata, core.NodeMinimumVersion)
 		repair <- result{v, err}
 	}()
-	<-reached
-	competing := make(chan result, 1)
+	t.Cleanup(func() {
+		resumeOnce.Do(func() { close(resume) })
+		workers.Wait()
+		for _, results := range []chan result{repair, competing} {
+			select {
+			case remaining := <-results:
+				if remaining.runtime != nil {
+					remaining.runtime.Release()
+				}
+			default:
+			}
+		}
+		select {
+		case lease := <-supervisor:
+			lease.Drop()
+		default:
+		}
+	})
+	select {
+	case <-reached:
+	case early := <-repair:
+		if early.runtime != nil {
+			early.runtime.Release()
+		}
+		t.Fatalf("repair exited before extraction: %v", early.err)
+	}
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		v, err := installManagedNode(context.Background(), root, maps.Clone(environment), metadata, core.NodeMinimumVersion)
 		competing <- result{v, err}
 	}()
-	supervisor := make(chan *core.FileLock, 1)
-	supervisorErr := make(chan error, 1)
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		lease, err := AcquireSupervisorLease(filepath.Join(install, core.LeaseFile))
 		if err != nil {
 			supervisorErr <- err
@@ -3094,14 +3280,18 @@ func TestWindowsRepairSerializesResolutionAndSupervisorLease(t *testing.T) {
 	}()
 	select {
 	case v := <-competing:
+		if v.runtime != nil {
+			v.runtime.Release()
+		}
 		t.Fatalf("resolution passed while repair was incomplete: %v", v.err)
 	case err := <-supervisorErr:
 		t.Fatalf("supervisor failed during repair: %v", err)
-	case <-supervisor:
+	case lease := <-supervisor:
+		lease.Drop()
 		t.Fatal("supervisor leased an incomplete install")
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(resume)
+	resumeOnce.Do(func() { close(resume) })
 	a := <-repair
 	if a.err != nil {
 		t.Fatal(a.err)

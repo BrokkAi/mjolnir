@@ -1942,19 +1942,27 @@ func bakedHarnessStoreRoot(environment map[string]string) (string, bool) {
 
 // bakedNodeDir is where the image would bake the pinned Node.js for this
 // platform, if it bakes one.
-func bakedNodeDir(environment map[string]string, metadata any) (string, bool) {
+func bakedNodeDir(environment map[string]string, metadata any) (string, bool, error) {
 	root, ok := bakedHarnessStoreRoot(environment)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	object, _ := metadata.(map[string]any)
 	platforms, _ := object["platforms"].(map[string]any)
 	platform, _ := platforms[harnessPlatformKey()].(map[string]any)
 	target, ok := platform["target"].(string)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
-	return core.BakedNodeInstallDir(root, fmt.Sprintf("node-v%s-%s", core.NodeVersion, target)), true
+	path := core.BakedNodeInstallDir(root, fmt.Sprintf("node-v%s-%s", core.NodeVersion, target))
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return path, false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("inspect baked Node.js %s: %w", path, err)
+	}
+	return path, info.IsDir(), nil
 }
 
 func bakedNodeIsUsable(path, minimum string, metadata any) (bool, error) {
@@ -1984,7 +1992,10 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 	if err != nil {
 		return nil, err
 	}
-	baked, hasBaked := bakedNodeDir(environment, metadata)
+	baked, hasBaked, err := bakedNodeDir(environment, metadata)
+	if err != nil {
+		return nil, err
+	}
 	if hasBaked {
 		first := ""
 		if path, ok := core.LookupEnvironment(environment, "PATH"); ok {
@@ -2002,10 +2013,10 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 			}
 		}
 	}
-	if runtime.GOOS != "windows" && systemNodeIsCompatibleWithMaximum(ctx, environment, minimumVersion, maximumMajorExclusive, excludedMajor) {
+	root, cacheErr := core.ManagedNodeCacheRoot(environment)
+	if runtime.GOOS != "windows" && (cacheErr != nil || !nodeOnPathIsInCache(environment, root)) && systemNodeIsCompatibleWithMaximum(ctx, environment, minimumVersion, maximumMajorExclusive, excludedMajor) {
 		return nil, nil
 	}
-	root, cacheErr := core.ManagedNodeCacheRoot(environment)
 	if cacheErr != nil {
 		if hasBaked {
 			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
@@ -2021,12 +2032,10 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 		}
 		return nil, cacheErr
 	}
+	// A baked image need not create a writable cache just to use its runtime.
+	// Existing caches are inspected only under their install lock below.
 	if hasBaked {
-		cached, err := managedNodePublishedHealth(ctx, filepath.Join(root, filepath.Base(baked)), environment, minimumVersion)
-		if err != nil {
-			return nil, err
-		}
-		if cached.Kind != ManagedNodeHealthUsable {
+		if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
 			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
 			if err != nil {
 				return nil, err
@@ -2037,9 +2046,33 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 				}
 				return &ManagedNodeRuntime{path: baked}, nil
 			}
+		} else if err != nil {
+			return nil, err
 		}
 	}
 	return installManagedNode(ctx, root, environment, metadata, minimumVersion)
+}
+
+// A node selected from the managed cache must be probed under its install lock.
+func nodeOnPathIsInCache(environment map[string]string, root string) bool {
+	path, ok := core.LookupEnvironment(environment, "PATH")
+	if !ok {
+		return false
+	}
+	node, ok := FindProgramOnPath("node", path, true)
+	if !ok {
+		return false
+	}
+	absolute, err := filepath.Abs(node)
+	if err != nil {
+		return false
+	}
+	if core.IsWithin(absolute, root) {
+		return true
+	}
+	resolvedNode, nodeErr := filepath.EvalSymlinks(absolute)
+	resolvedRoot, rootErr := filepath.EvalSymlinks(root)
+	return nodeErr == nil && rootErr == nil && core.IsWithin(resolvedNode, resolvedRoot)
 }
 
 func installManagedNode(ctx context.Context, root string, environment map[string]string, metadata any, minimumVersion string) (*ManagedNodeRuntime, error) {
@@ -2081,7 +2114,11 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 		return nil, err
 	}
 	if cached.Kind != ManagedNodeHealthUsable {
-		if baked, ok := bakedNodeDir(environment, metadata); ok {
+		baked, ok, err := bakedNodeDir(environment, metadata)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
 			if err != nil {
 				return nil, err

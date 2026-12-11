@@ -20,6 +20,8 @@ This plan is the critical path for three other plans running in parallel: their 
 - [x] (2026-12-11) Round 7: shared Windows file opens preserve delete sharing and support extended-length paths; interrupted repair and opener tests pass natively with unprefixed paths over 260 characters.
 - [x] (2026-12-11) Round 8: npm invokes the already-resolved managed Node path directly, independent of PATH and PATHEXT.
 - [x] (2026-12-11) Round 9: Windows lease names mark published installs; missing-lease partial trees are removed and republished under the install lock.
+- [x] (2026-12-11) Round 11: concurrency fixtures release paused extraction and installer locks and wait for their goroutines on every test exit, before temporary directories are removed.
+- [x] (2026-12-11) Round 12: cached Node health checks run under the install lock; baked availability means a directory exists, and managed Node on POSIX PATH bypasses the ambient probe.
 - [ ] Milestone 2 (including Windows session-creation preparation; Windows storage tracking is #1967): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
 - [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
 - [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
@@ -28,6 +30,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Surprises & Discoveries
 
+- The baked-Node preflight used to execute the writable cache without its lock, even when no baked runtime existed. Cached health is now decided in the locked installer; only immutable baked metadata is checked before it. The other executable probes are for ambient/image programs, a managed Node held through its runtime lease, or a private staged install while its install lock is held. POSIX ambient Node probing also skips a selected path inside the managed cache (including symlinks to it).
 - Interrupted collection can leave valid entrypoints in a partial tree. On Windows only staged publication creates a lease, and resolution, repair, collection and supervisors open an existing lease without recreating it. Under the install lock, a missing lease permits removal and retry. Baked installs and POSIX leases retain their existing rules. Native Node coverage removes a non-entrypoint file and the lease, then checks that resolution restores the file from the archive and publishes a fresh lease.
 - A Windows PATHEXT without `.EXE` made the installer's redundant PATH lookup discard the managed Node path. npm installation and its script-status check now use the selected runtime's explicit path; ambient PATH lookups remain only for ambient programs.
 - The installer's direct CreateFile calls bypassed Go's long-path handling. The shared opener converts to an extended-length path while preserving the original spelling in its file name and errors; the existing-only lease open still reports fs.ErrNotExist after removal.
@@ -52,6 +55,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Decision Log
 
+- Decision: after the round 9 review check-in, fix the native concurrency test to report a repair that exits before extraction instead of waiting indefinitely; the production design remains unchanged. User, 2026-12-11.
 - Decision: Mjolnir runs no PowerShell on Windows targets; target-side operations run programs directly, including worker subcommands, tar.exe and git.exe. The user's interactive shell is outside this rule. User, 2026-12-10.
 - Decision: generalize core's ordinary Windows file opener to apply `ExtendedLengthPath` and share deletion for every open; managed install locks and existing supervisor leases use it. Keep specialized reparse-point and pipe opens unchanged. User, 2026-12-10, after round 6 review.
 
