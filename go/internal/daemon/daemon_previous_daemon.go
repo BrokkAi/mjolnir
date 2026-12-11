@@ -128,7 +128,10 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]
 		if parsed.Pid == nil || *parsed.Pid != pid || parsed.Crashed {
 			continue
 		}
-		if exitedAt != nil {
+		// The recorded name identifies this launch even if the host clock
+		// moved backwards before the waiter recorded the exit.
+		named := name != nil && filepath.Base(path) == *name.name
+		if exitedAt != nil && !named {
 			if started, err := time.Parse(core.LogTimestampFormat, parsed.Started); err == nil && started.After(*exitedAt) {
 				continue
 			}
@@ -141,7 +144,7 @@ func selectedLogs(dataDir string, pid uint32, name *logName, claimed map[string]
 				continue
 			}
 		}
-		if _, taken := claimed[filepath.Base(path)]; taken && (name == nil || filepath.Base(path) != *name.name) {
+		if _, taken := claimed[filepath.Base(path)]; taken && !named {
 			continue
 		}
 		selected = append(selected, path)
@@ -281,7 +284,7 @@ func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.
 				"host_boot", bootTimestamp(boot),
 				"kept_logs", keptLogs,
 			)
-			slog.Warn(conclusion(lastSeen, boot), attrs...)
+			slog.Warn("previous daemon did not shut down cleanly", append(attrs, "reason", conclusion(lastSeen, boot))...)
 		}
 	case previous.Err != nil:
 		if _, stopped := client.DaemonNotRunningOf(previous.Err); !stopped {
@@ -422,7 +425,7 @@ func reportExitRecord(dataDir string, record *core.DaemonExitRecord, previous *s
 		attrs = append(attrs, "host_boot", bootTimestamp(previous.V1))
 	}
 	attrs = append(attrs, "kept_logs", keptLogs)
-	slog.Warn(core.FormatExitReason(record), attrs...)
+	slog.Warn("previous daemon exited unexpectedly", append(attrs, "reason", core.FormatExitReason(record))...)
 }
 
 func removeExitRecord(path string) {

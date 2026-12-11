@@ -234,6 +234,8 @@ func TestReusedPidCrashesKeepOnlyTheirLaunchLogsAndTimestamps(t *testing.T) {
 		id   string
 		name *string
 	}
+	// The clock moved backwards before launch b exited; its recorded log
+	// still identifies it even though its timestamp is later than ExitedAt.
 	for _, entry := range []launch{{"a", &first}, {"b", &second}, {"0", nil}} {
 		launchID := strings.Repeat(entry.id, 64)
 		exitCode := int32(1)
@@ -242,7 +244,7 @@ func TestReusedPidCrashesKeepOnlyTheirLaunchLogsAndTimestamps(t *testing.T) {
 			Pid:      42,
 			LaunchID: &launchID,
 			LogFile:  entry.name,
-			ExitedAt: map[string]string{"a": "2026-11-06T16:35:01Z", "b": "2026-11-06T16:35:04Z"}[entry.id],
+			ExitedAt: map[string]string{"a": "2026-11-06T16:35:01Z", "b": "2026-11-06T16:35:02Z"}[entry.id],
 			ExitCode: &exitCode,
 		}); err != nil {
 			t.Fatal(err)
