@@ -134,14 +134,50 @@ it('orders sections and collapses provider pace into a sorted over-100 summary',
   expect(pace).toHaveAttribute('aria-expanded', 'true');
   fireEvent.click(pace);
   expect(pace).toHaveAttribute('aria-expanded', 'false');
-  const summary = screen.getByText(/Over 100%:/);
-  expect(summary).toHaveTextContent('Over 100%: Alpha ~142%, Zed ~115%');
-  expect(summary).not.toHaveTextContent('Low');
+  const summary = screen.getByText(/Forecast:/);
+  expect(summary).toHaveTextContent('Forecast: Alpha over pace, Zed over pace, Low on pace · safe');
   expect(screen.queryByText('Tank / Share')).not.toBeInTheDocument();
 });
 
 it('shows a muted message when no providers exceed 100 percent', async () => {
   render(<UsageView />);
   fireEvent.click(await screen.findByRole('button', { name: /Weekly Pace/ }));
-  expect(screen.getByText('No providers over 100%')).toHaveClass('text-muted');
+  expect(screen.getByText('Forecast:').parentElement).toHaveTextContent('a on pace · safe');
+});
+
+
+it('intersects provider and profile filters and clears removed choices', async () => {
+  const data = { ...report, profiles: ['a', 'b'], profile_providers: { a: 'Alpha', b: 'Beta' } };
+  vi.mocked(getUsageReport).mockResolvedValue(data as never);
+  render(<UsageView />); await screen.findByText('Sessions');
+  const provider = screen.getByLabelText('Provider');
+  const profile = screen.getByLabelText('Profile');
+  fireEvent.change(profile, { target: { value: 'b' } });
+  fireEvent.change(provider, { target: { value: 'Alpha' } });
+  await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]).toMatchObject({ provider: 'Alpha', profile: undefined }));
+  expect(within(profile).queryByRole('option', { name: 'b' })).not.toBeInTheDocument();
+  fireEvent.change(profile, { target: { value: 'a' } });
+  vi.mocked(getUsageReport).mockResolvedValue({ ...data, profiles: ['b'], profile_providers: { b: 'Beta' } } as never);
+  fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+  await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]).toMatchObject({ provider: undefined, profile: undefined }));
+});
+
+it('navigates and extends the hour selection with the keyboard', async () => {
+  render(<UsageView />); await screen.findByText('Sessions');
+  const bars = screen.getAllByRole('button', { name: /^Hour / });
+  bars[2].focus(); fireEvent.keyDown(bars[2], { key: 'ArrowRight' });
+  expect(bars[3]).toHaveFocus();
+  fireEvent.keyDown(bars[3], { key: 'ArrowRight', shiftKey: true });
+  await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]?.hour_starts_ms).toEqual(hours.slice(3, 5).map(h => h.start_ms)));
+  fireEvent.keyDown(bars[4], { key: 'Enter' });
+  await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]?.hour_starts_ms).toBeUndefined());
+});
+
+it('renders filtered agent role and model totals with partial counters', async () => {
+  vi.mocked(getUsageReport).mockResolvedValue({ ...report, agent_usage: [{ role: 'primary', cost_usd_ticks: { Ok: 10000000000 }, models: [{ model: 'Model A', cost_usd_ticks: { Ok: 10000000000 }, unreported_turns: 1, totals: { total_tokens: { tokens: 1200, reported_turns: 1 } } }] }] } as never);
+  render(<UsageView />);
+  const heading = await screen.findByText('Usage by Role');
+  const table = heading.parentElement!.querySelector('table')!;
+  expect(within(table).getByText('Primary agents').parentElement).toHaveTextContent('$1.00+1,200+');
+  expect(within(table).getByText('Model A').parentElement).toHaveTextContent('1 unreported');
 });

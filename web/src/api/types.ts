@@ -2090,7 +2090,7 @@ export function resolveSessionInterned(
 }
 
 export type CostUsdTicks = { Ok: number } | { Err: null };
-export interface UsageReportQuery { profile?: string; hour_start_ms?: number; hour_starts_ms?: number[]; include_suspended?: boolean }
+export interface UsageReportQuery { provider?: string; profile?: string; hour_start_ms?: number; hour_starts_ms?: number[]; include_suspended?: boolean }
 export interface UsageCoverage { recorded_turns: number; full_turn_reports: number; last_request_reports: number; unspecified_reports: number; missing_reports: number; unfinished_turns?: number; provider_cost_turns?: number; estimated_cost_turns?: number; missing_cost_turns?: number }
 export interface ModelUsageEstimate { model: string | null; totals: Record<string, { tokens: number; reported_turns: number }>; unreported_turns?: number; cost_usd_ticks: CostUsdTicks }
 export interface ProfileRoleUsageEstimate { profile: string | null; role: string; models: ModelUsageEstimate[]; cost_usd_ticks: CostUsdTicks }
