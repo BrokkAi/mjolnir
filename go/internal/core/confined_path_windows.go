@@ -33,7 +33,7 @@ func openDirNoFollow(parent *os.File, name string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 || info.Mode()&fs.ModeIrregular != 0 {
+	if ModeIsLink(info.Mode()) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: errConfinedLink}
 	}
 	if !info.IsDir() {
@@ -50,7 +50,7 @@ func openFileNoFollow(parent *os.File, name string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
+	if ModeIsLink(info.Mode()) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: errConfinedLink}
 	}
 	return os.Open(path)
@@ -158,3 +158,11 @@ type fileBasicInfo struct {
 	FileAttributes                                          uint32
 	_                                                       uint32
 }
+
+// ModeIsLink reports whether mode, as Lstat or a directory entry gives it,
+// is a link that an operation on the name would follow: a symbolic link, a
+// junction or a volume mount point. Go reports the last two as irregular
+// rather than as symbolic links, and unlike a symbolic link they need no
+// privilege to create (#2026), so every check that refuses to follow a link
+// asks here instead of testing fs.ModeSymlink itself.
+func ModeIsLink(mode fs.FileMode) bool { return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0 }

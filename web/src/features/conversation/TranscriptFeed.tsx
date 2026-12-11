@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowDown, ChevronDown, Clock, LoaderCircle } from 'lucide-react';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import type { HistoryEntry } from '../../api/types';
@@ -182,8 +182,8 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
   const entries = cached.orderedIds
     .map(id => cached.entriesById[id])
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
-  const older = visibleOlderItems(cached);
-  const pending = pendingLocalPrompts(cached);
+  const older = useMemo(() => visibleOlderItems(cached), [cached]);
+  const pending = useMemo(() => pendingLocalPrompts(cached), [cached]);
   const earlierSlot = cached.hasMoreHistory || cached.loadingOlder;
 
   return (
@@ -216,7 +216,7 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
             </div>
           )}
           {older.length > 0 && (
-            <section aria-label={t('Earlier messages')} className="mb-2 flex flex-col gap-2 border-b border-line/60 pb-2">
+            <section aria-label={t('Earlier messages')} className="mb-2 flex flex-col gap-2 border-b border-line/60 pb-2" data-feed-rows>
               {older.map(item => (
                 <HistoryRow
                   key={item.stable_id}
@@ -227,7 +227,7 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
               ))}
             </section>
           )}
-          <div className="flex flex-col gap-2" data-testid="transcript-rows">
+          <div className="flex flex-col gap-2" data-testid="transcript-rows" data-feed-rows>
             {entries.map(entry => {
               const key = entryKey(entry);
               const isStreaming = key === streamingKey;

@@ -5,12 +5,13 @@ package brokksessionwiki
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // kgJSONValue converts the Go literals tests write (maps, slices, strings,
@@ -101,7 +102,7 @@ func kgEpochPlus(seconds int64) time.Time { return time.Unix(seconds, 0) }
 
 func kgCanonical(t testing.TB, path string) string {
 	t.Helper()
-	canonical, err := filepath.EvalSymlinks(path)
+	canonical, err := core.EvalSymlinks(path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -285,7 +285,7 @@ func TestReplaceTreeNeverDeletesOrWritesThroughAPlantedLink(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(root, "notes")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(root, "notes")); err != nil {
+	if err := InstallDirectoryLink(outside, filepath.Join(root, "notes")); err != nil {
 		t.Fatal(err)
 	}
 

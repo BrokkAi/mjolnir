@@ -49,7 +49,7 @@ func TestAbsolutePathKeepsParentComponentsAndTrailingSeparatorsWithoutCleaning(t
 // which filepath.Abs followed by filepath.EvalSymlinks would get wrong by
 // cleaning `link/..` away first.
 func TestCanonicalizeStepsParentOutOfTheLinkTargetLikeRealpath(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

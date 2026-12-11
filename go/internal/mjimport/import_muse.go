@@ -8,7 +8,6 @@ package mjimport
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -279,7 +278,7 @@ func readDirectories(root string) ([]string, error) {
 		if err != nil {
 			return nil, importIOError(err)
 		}
-		if metadata.IsDir() && metadata.Mode()&fs.ModeSymlink == 0 {
+		if metadata.IsDir() && !core.ModeIsLink(metadata.Mode()) {
 			directories = append(directories, path)
 		}
 	}

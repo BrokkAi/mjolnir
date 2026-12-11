@@ -7,7 +7,7 @@ import { FakeEventSource, cursor, jsonResponse, snapshot } from '../../test-util
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
-  configureApi({ onUnauthorized: () => {}, onUpgrade: () => {} });
+  configureApi({ signIn: () => 0, onUnauthorized: () => {}, onUpgrade: () => {} });
 });
 
 describe('apiFetch', () => {
@@ -27,6 +27,67 @@ describe('apiFetch', () => {
     const failure = await apiFetch('/api/v1/actions', { method: 'POST', json: {} }).catch(error => error);
     expect(failure).toBeInstanceOf(ApiError);
     expect(failure).toMatchObject({ message: 'session busy', status: 409, code: 'busy' });
+  });
+
+  it('leaves the viewer signed in when the owner cancels a 401 request while its body drains', async () => {
+    const unauthorized = vi.fn();
+    configureApi({ onUnauthorized: unauthorized });
+    const owner = new AbortController();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        owner.signal.addEventListener('abort', () => controller.error(owner.signal.reason));
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status: 401 })));
+
+    const request = apiFetch('/api/v1/viewer/sessions', { signal: owner.signal });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    owner.abort();
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    expect(unauthorized).not.toHaveBeenCalled();
+  });
+
+  it('never resends a request waiting out an upgrade once its sign-in has ended', async () => {
+    let signIn = 1;
+    const upgrade = vi.fn();
+    configureApi({ signIn: () => signIn, onUpgrade: upgrade });
+    const fetchMock = vi.fn(async (url: string) =>
+      url === '/'
+        ? new Response('<html>', { status: 200 })
+        : new Response('', { status: 503, headers: { 'x-mj-upgrade': 'pending' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const action = { action: 'prompt', command_id: 'c1', session_id: 's1', text: 'hi' } as const;
+    const sent = dispatchAction(action).catch(error => error);
+    await vi.waitFor(() => expect(upgrade).toHaveBeenCalledWith(true));
+    signIn = 2;
+
+    expect(await sent).toMatchObject({ status: 401 });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/v1/actions']);
+    // The banner belongs to the next sign-in now; this request does not clear it.
+    expect(upgrade.mock.calls).toEqual([[true]]);
+  });
+
+  it('withholds a result whose sign-in ended while its body was read', async () => {
+    let signIn = 1;
+    configureApi({ signIn: () => signIn });
+    let finish!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        finish = () => {
+          controller.enqueue(new TextEncoder().encode('{"session_id":"s1"}'));
+          controller.close();
+        };
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status: 200 })));
+
+    const answer = apiFetch('/api/v1/sessions/s1/resume', { method: 'POST' }).catch(error => error);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    signIn = 2;
+    finish();
+    expect(await answer).toMatchObject({ status: 401 });
   });
 
   it('waits out an upgrade 503 and sends the identical request body again', async () => {

@@ -22,7 +22,7 @@ func TestFileAttachmentMaterializationRejectsSymlinksAtEachLevel(t *testing.T) {
 	}
 	path := filepath.Join(store.Root(), "files")
 	for _, component := range []string{reference.Sha256[:16], reference.Filename} {
-		if err := os.Symlink(outside, path); err != nil {
+		if err := InstallDirectoryLink(outside, path); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.MaterializeFile(&reference); err == nil {
@@ -40,10 +40,11 @@ func TestFileAttachmentMaterializationRejectsSymlinksAtEachLevel(t *testing.T) {
 	if err := os.WriteFile(externalFile, []byte("abc"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(externalFile, path); err != nil {
+	refusable, err := InstallFileLink(externalFile, path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.MaterializeFile(&reference); err == nil {
+	if _, err := store.MaterializeFile(&reference); refusable && err == nil {
 		t.Fatal("materialized over a symlinked file")
 	}
 	if external, err := os.ReadFile(externalFile); err != nil || !bytes.Equal(external, []byte("abc")) {

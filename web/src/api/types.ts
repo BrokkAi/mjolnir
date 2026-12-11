@@ -965,6 +965,8 @@ export interface SnapshotMetadata {
   generated_at: string;
   server_time_ms: number;
   server_version?: string;
+  /** Total sessions stored on the daemon, including stopped rows omitted from the live feed. */
+  total_sessions?: number;
   workspaces?: ViewerWorkspace[];
   profiles: ViewerProfile[];
   targets: ViewerTarget[];
@@ -1009,6 +1011,8 @@ export type ViewerFrame =
   | {
       kind: 'delta';
       decision_cards_changed?: boolean;
+      suspended_sessions_changed?: boolean;
+      children_changed_parents?: string[];
       from: RuntimeCursor;
       cursor: RuntimeCursor;
       metadata: Partial<SnapshotMetadata> & { revision: number; server_time_ms: number; generated_at: string };
@@ -1527,12 +1531,18 @@ export interface LaunchDefault {
   target_id: string;
 }
 
+export interface RecentBundle {
+  bundle_id: string;
+  last_activity_at_ms: number;
+}
+
 export interface LaunchOptions {
   revision: number;
   primary_configured?: boolean;
   profiles: LaunchProfile[];
   targets: LaunchTarget[];
   bundles: LaunchBundle[];
+  recent_bundles?: RecentBundle[];
   hosts?: LaunchHost[];
   default?: LaunchDefault;
 }
@@ -2136,4 +2146,24 @@ export interface TranscriptionStatus {
   download_bytes: number;
   /** Why nothing can transcribe, for the backend `none`. */
   reason: string;
+}
+
+export interface ViewerSessionsQuery {
+  scope: 'suspended' | 'stopped' | 'search' | 'children';
+  workspace_id?: string;
+  parent_id?: string;
+  child_kind?: 'subagent' | 'reviewer';
+  q?: string;
+  limit?: number;
+  cursor?: string;
+}
+export interface ViewerSessionsResponse {
+  sessions: WireSessionRow[];
+  interned?: InternedTable;
+  total: number;
+  has_more: boolean;
+  next_cursor?: string;
+}
+export interface ViewerSessionsPage extends Omit<ViewerSessionsResponse, 'sessions' | 'interned'> {
+  sessions: SessionRow[];
 }

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { BarChart3, Bell, CircleHelp, Columns2, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
+import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
@@ -122,6 +123,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const connections = useConnections();
   const set = useDesktop(state => state.set);
   const all = Object.values(rows);
+  const totalSessions = meta?.total_sessions ?? all.length;
   const you = all.filter(row => rank(row.attention) <= 2).length;
   const working = all.filter(row => row.verdict.working).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
@@ -137,7 +139,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
         </span>
       </button>
       <button type="button" onClick={() => set({ groupBy: 'attention', sidebarOpen: true })} className="hover:text-fg">
-        <span className={you ? 'font-semibold text-warn' : ''}>{tn(you, '%d needs you', '%d need you', you)}</span> · {tn(working, '%d working', '%d working', working)} · {tn(all.length, '%d session', '%d sessions', all.length)}
+        <span className={you ? 'font-semibold text-warn' : ''}>{tn(you, '%d needs you', '%d need you', you)}</span> · {tn(working, '%d working', '%d working', working)} · {tn(totalSessions, '%d session', '%d sessions', totalSessions)}
       </button>
       <button type="button" onClick={() => set({ phoneOpen: true })} title={t('Show the QR code and address that open these sessions on a phone')} className="flex items-center gap-1 hover:text-fg">
         <Smartphone size={11} aria-hidden /> {t('Open on phone')}
@@ -179,7 +181,12 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
   const rows = useSessionStore(state => state.sessionsById);
   const { set, open } = useDesktop.getState();
   const [query, setQuery] = useState('');
-  const [index, setIndex] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const trimmed = query.trim();
+  const search = useViewerSessionsPage(
+    trimmed ? { scope: 'search', q: trimmed } : null,
+    { enabled: Boolean(trimmed), limit: 50 },
+  );
   const close = () => set({ paletteOpen: false });
   const commands = useMemo<Command[]>(() => {
     const navigate = (route: Route) => useUiStore.getState().navigate(route);
@@ -210,13 +217,43 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'shortcuts', label: t('Keyboard shortcuts'), hint: shortcutKeys('shortcuts'), run: () => set({ shortcutsOpen: true }) },
       ...(bridge ? [{ id: 'connections', label: t('Switch to Mjolnir on another computer…'), run: onConnections }] : []),
     ];
-    const jump: Command[] = Object.values(rows)
+    const needle = trimmed.toLowerCase();
+    // Live sessions are matched locally in real time; `scope=search` supplies excluded
+    // stopped roots and parked children without consuming page budget on live rows.
+    const liveMatches = Object.values(rows).filter(row => {
+      if (!needle) return true;
+      const label = row.title || row.id;
+      const hint = projectOf(row) + ' · ' + row.target_id;
+      return [
+        row.title,
+        row.id,
+        row.project_label ?? '',
+        row.display_location,
+        row.target_id,
+        label + ' ' + hint,
+      ].some(text => text.toLowerCase().includes(needle));
+    });
+    const nonLiveMatches = trimmed ? search.rows.filter(row => !rows[row.id]) : [];
+    const jump: Command[] = [...liveMatches, ...nonLiveMatches]
       .sort((a, b) => rank(a.attention) - rank(b.attention) || lastActivityMs(b) - lastActivityMs(a))
       .map(row => ({ id: 's:' + row.id, label: row.title || row.id, hint: projectOf(row) + ' · ' + row.target_id, row, run: () => open(row.id) }));
-    const needle = query.trim().toLowerCase();
-    return [...jump, ...actions].filter(command => !needle || (command.label + ' ' + (command.hint ?? '')).toLowerCase().includes(needle));
-  }, [query, rows, open, set, onConnections]);
-  const active = Math.min(index, Math.max(commands.length - 1, 0));
+    const filteredActions = actions.filter(command => !needle || (command.label + ' ' + (command.hint ?? '')).toLowerCase().includes(needle));
+    return [...jump, ...filteredActions];
+  }, [trimmed, rows, search.rows, open, set, onConnections]);
+  const active = useMemo(() => {
+    if (commands.length === 0) return -1;
+    if (selectedId) {
+      const found = commands.findIndex(command => command.id === selectedId);
+      if (found >= 0) return found;
+    }
+    return 0;
+  }, [commands, selectedId]);
+  const activeId = active >= 0 ? commands[active].id : null;
+  // Pin the currently highlighted command ID (initial match or fallback if the
+  // prior item disappeared) so arriving async search results cannot shift Enter.
+  useLayoutEffect(() => {
+    if (activeId !== selectedId) setSelectedId(activeId);
+  }, [activeId, selectedId]);
   const run = (command?: Command) => {
     if (!command) return;
     close();
@@ -230,12 +267,18 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
           value={query}
           onChange={event => {
             setQuery(event.target.value);
-            setIndex(0);
+            setSelectedId(null);
           }}
           onKeyDown={event => {
-            if (event.key === 'ArrowDown') { event.preventDefault(); setIndex(Math.min(active + 1, commands.length - 1)); }
-            if (event.key === 'ArrowUp') { event.preventDefault(); setIndex(Math.max(active - 1, 0)); }
-            if (event.key === 'Enter') run(commands[active]);
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              if (commands.length > 0) setSelectedId(commands[Math.min(active + 1, commands.length - 1)].id);
+            }
+            if (event.key === 'ArrowUp') {
+              event.preventDefault();
+              if (commands.length > 0) setSelectedId(commands[Math.max(active - 1, 0)].id);
+            }
+            if (event.key === 'Enter' && active >= 0) run(commands[active]);
             if (event.key === 'Escape') { event.stopPropagation(); close(); }
           }}
           placeholder={t('Jump to a session or run a command')}
@@ -250,7 +293,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
               ref={node => {
                 if (i === active) node?.scrollIntoView({ block: 'nearest' });
               }}
-              onMouseMove={() => setIndex(i)}
+              onMouseMove={() => setSelectedId(command.id)}
               onClick={() => run(command)}
               className={`flex w-full items-center gap-2 px-4 py-1.5 text-left ${i === active ? 'bg-raised' : ''}`}
             >
@@ -259,7 +302,10 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
               {command.hint && <span className="ml-auto shrink-0 text-[11px] text-muted">{command.hint}</span>}
             </button>
           ))}
-          {commands.length === 0 && <p className="px-4 py-6 text-center text-muted">{t('Nothing matches.')}</p>}
+          {commands.length === 0 && !search.loading && !search.error && <p className="px-4 py-6 text-center text-muted">{t('Nothing matches.')}</p>}
+          {search.loading && <p className="px-4 py-2 text-center text-[12px] text-muted" role="status">{t('Loading…')}</p>}
+          {search.error && <button type="button" onClick={search.retry} className="block w-full px-4 py-2 text-left text-[12px] text-danger" role="alert">{search.error}</button>}
+          {search.hasMore && <button type="button" disabled={search.loading} onClick={search.loadMore} className="block w-full px-4 py-2 text-left text-[12px] text-accent">{t('Load more')}</button>}
         </div>
       </div>
     </div>

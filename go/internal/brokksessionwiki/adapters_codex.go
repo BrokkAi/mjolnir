@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Codex reads Codex rollouts, live or archived.
@@ -349,7 +351,7 @@ func (a *Codex) ReconcileScope() (string, bool) {
 // gets each entry, and errors go to onError.
 func codexWalk(root string, visit func(path string, entry fs.DirEntry), onError func()) {
 	walkRoot := root
-	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+	if info, err := os.Lstat(root); err == nil && core.ModeIsLink(info.Mode()) {
 		if target, err := os.Stat(root); err == nil && target.IsDir() {
 			walkRoot = root + string(filepath.Separator)
 		}

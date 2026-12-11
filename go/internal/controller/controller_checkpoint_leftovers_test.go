@@ -86,7 +86,7 @@ func TestTheSweepRemovesOnlyCheckpointFilesNothingCanStillOwn(t *testing.T) {
 	outside := filepath.Join(directory, "outside")
 	leftoverWrite(t, filepath.Join(outside, "keep"), 10)
 	link := filepath.Join(root, fmt.Sprintf("checkpoint-%s-stage", strings.Repeat("a", 32)))
-	requireNoError(t, os.Symlink(outside, link))
+	requireNoError(t, core.InstallDirectoryLink(outside, link))
 
 	// A worker root whose checkpoint command still runs, as a daemon
 	// that stopped without stopping its children leaves it.

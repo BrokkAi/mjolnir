@@ -1,3 +1,4 @@
+import { useViewerSessionsPage } from '../useViewerSessionsPage';
 // Workspaces: the default all-workspaces dashboard, one workspace, or the
 // virtual workspace of a parent's sub-agents / reviewers.
 
@@ -5,7 +6,7 @@ import { ArrowLeft, FolderKanban, Plus, RotateCw, TriangleAlert, X } from 'lucid
 import { useEffect, useMemo, useState } from 'react';
 import type { SessionRow, ViewerSession } from '../../api/types';
 import { selectedWorkspaceId } from '../../stores/selectors';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { t, tf, tn } from '../../l10n';
 import { SessionCard } from './SessionCard';
@@ -57,14 +58,19 @@ function workspaceChain(
 }
 
 export default function DashboardView({ workspaceId, subagentParentId, childKind }: DashboardViewProps) {
-  const meta = useSessionStore(state => state.meta);
+  const workspacesValue = useSessionStore(state => state.meta?.workspaces);
+  const noticesValue = useSessionStore(state => state.meta?.notices);
+  const failuresValue = useSessionStore(state => state.meta?.launch_failures);
+  const page = useViewerSessionsPage(subagentParentId ? { scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent' } : null, { enabled: Boolean(subagentParentId) });
+  const children = useMemo(() => Object.fromEntries(page.rows.map(row => [row.id, row])), [page.rows]);
   const rows = useSessionStore(state => state.sessionsById);
+  const cachedRows = useSessionStore(state => state.onDemandSessionsById);
   const navigate = useUiStore(state => state.navigate);
   const setSelectedWorkspaceId = useUiStore(state => state.setSelectedWorkspaceId);
   const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<number>>(() => new Set());
   const [dismissedFailures, setDismissedFailures] = useState<ReadonlySet<string>>(() => new Set());
 
-  const parent = subagentParentId ? rows[subagentParentId] : undefined;
+  const parent = useSessionStore(state => subagentParentId ? selectSessionRow(state, subagentParentId) : undefined);
   const reviewer = childKind === 'reviewer';
   const detailLoading = useSessionStore(state =>
     subagentParentId ? state.detailLoadingIds[subagentParentId] === true : false,
@@ -73,15 +79,9 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
     subagentParentId ? state.detailErrors[subagentParentId] : undefined,
   );
 
-  useEffect(() => {
-    if (!subagentParentId) return;
-    const row = useSessionStore.getState().sessionsById[subagentParentId];
-    if (row?.detail === false) {
-      void useSessionStore.getState().ensureSessionDetail(subagentParentId).catch(() => {});
-    }
-  }, [subagentParentId]);
+  useRetainedSessionDetail(subagentParentId);
 
-  const workspaces = meta?.workspaces ?? [];
+  const workspaces = workspacesValue ?? [];
   const workspaceNames = useMemo(() => {
     const names: Record<string, string> = {};
     for (const workspace of workspaces) names[workspace.id] = workspace.name;
@@ -95,8 +95,8 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   const visibleSessions = useMemo(() => {
     if (subagentParentId) {
       return sortSessions(
-        childIds(parent, reviewer)
-          .map(id => rows[id])
+        (parent ? childIds(parent, reviewer) : Object.keys(children))
+          .map(id => rows[id] ?? children[id])
           .filter((row): row is SessionRow => Boolean(row)),
       );
     }
@@ -106,14 +106,20 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         return workspaceId ? row.workspace_id === workspaceId : true;
       }),
     );
-  }, [parent, reviewer, rows, subagentParentId, workspaceId]);
+  }, [parent, reviewer, rows, children, subagentParentId, workspaceId]);
 
-  const notices = (meta?.notices ?? []).filter(notice => !dismissedNotices.has(notice.id));
-  const launchFailures = (meta?.launch_failures ?? []).filter(
+  const parentPending = Boolean(subagentParentId && !parent && (detailLoading || !detailError));
+  const parentFailed = Boolean(subagentParentId && !parent && !detailLoading && detailError);
+  const notices = (noticesValue ?? []).filter(notice => !dismissedNotices.has(notice.id));
+  const launchFailures = (failuresValue ?? []).filter(
     failure => !dismissedFailures.has(failure.id),
   );
 
-  const chain = subagentParentId ? workspaceChain(subagentParentId, rows) : [];
+  const chain = subagentParentId ? workspaceChain(subagentParentId, { ...cachedRows, ...rows }) : [];
+  const missingAncestor = chain.find(segment => !segment.row || segment.row.detail === false)?.id;
+  useEffect(() => {
+    if (missingAncestor) void useSessionStore.getState().ensureSessionDetail(missingAncestor).catch(() => {});
+  }, [missingAncestor]);
   const heading = subagentParentId
     ? reviewer
       ? t('Reviewers')
@@ -298,29 +304,49 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         </section>
       )}
 
-      {subagentParentId && !parent && (
-        <p role="alert" className="rounded-xl border border-danger/50 bg-danger/10 p-3 text-sm text-danger">
-          {t('This parent session is no longer available.')}
-        </p>
-      )}
-      {subagentParentId && parent && (detailLoading || detailError) && visibleSessions.length === 0 && (
-        <p className="text-sm text-muted">
-          {detailError ? tf('Could not load the parent session: %s', detailError) : t('Loading sessions…')}
+      {parentFailed ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/50 bg-danger/10 p-3 text-sm text-danger">
+          <p>{tf('Could not load the parent session: %s', detailError ?? '')}</p>
+          <button
+            type="button"
+            onClick={() => void useSessionStore.getState().ensureSessionDetail(subagentParentId!, { force: true }).catch(() => {})}
+            className="rounded-md border border-danger/40 px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10"
+          >
+            {t('Retry')}
+          </button>
+        </div>
+      ) : subagentParentId && parent && detailError && !detailLoading && visibleSessions.length === 0 ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
+          <p>{tf('Could not load the parent session: %s', detailError)}</p>
+          <button
+            type="button"
+            onClick={() => void useSessionStore.getState().ensureSessionDetail(subagentParentId, { force: true }).catch(() => {})}
+            className="rounded-md border border-danger/40 px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10"
+          >
+            {t('Retry')}
+          </button>
+        </div>
+      ) : (parentPending || (subagentParentId && visibleSessions.length === 0 && (detailLoading || page.loading))) && (
+        <p role="status" className="text-sm text-muted">
+          {t('Loading sessions…')}
         </p>
       )}
 
+      {page.error && <div role="alert">{page.error} <button type="button" disabled={page.loading} onClick={page.retry}>{t('Retry')}</button></div>}
       {visibleSessions.length === 0 ? (
-        <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
-          <FolderKanban className="size-9 text-muted" aria-hidden />
-          <h2 className="text-lg font-semibold text-fg">
-            {subagentParentId ? (reviewer ? t('No reviewers yet') : t('No sub-agents yet')) : t('No sessions here yet')}
-          </h2>
-          <p className="max-w-sm text-sm text-muted">
-            {subagentParentId
-              ? t('When this session delegates work, its children appear here.')
-              : t('Start a new session in this workspace to see it here.')}
-          </p>
-        </section>
+        !page.error && !page.loading && !parentPending && !parentFailed && (
+          <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
+            <FolderKanban className="size-9 text-muted" aria-hidden />
+            <h2 className="text-lg font-semibold text-fg">
+              {subagentParentId ? (reviewer ? t('No reviewers yet') : t('No sub-agents yet')) : t('No sessions here yet')}
+            </h2>
+            <p className="max-w-sm text-sm text-muted">
+              {subagentParentId
+                ? t('When this session delegates work, its children appear here.')
+                : t('Start a new session in this workspace to see it here.')}
+            </p>
+          </section>
+        )
       ) : (
         <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
           {visibleSessions.map(session => (
@@ -334,6 +360,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
           ))}
         </div>
       )}
+      {page.hasMore && <button type="button" disabled={page.loading} onClick={page.loadMore}>{page.loading ? t('Loading…') : t('Load more')}</button>}
     </div>
   );
 }

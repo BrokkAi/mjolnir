@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { destroySession } from '../../api/client';
 import type { ViewerSession } from '../../api/types';
 import { t } from '../../l10n';
+import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DialogButton, ModalFrame } from './ModalFrame';
 
@@ -26,6 +27,7 @@ export function DestroyDialog({
       // `ControllerAction::Destroy` is deliberately absent from the wire;
       // destroy has its own POST route.
       await destroySession(session.id);
+      useSessionStore.getState().forgetDestroyedSession(session.id);
       const route = useUiStore.getState().route;
       if (route.name === 'conversation' && route.sessionId === session.id) {
         navigate({ name: 'workspace', workspaceId: session.workspace_id });

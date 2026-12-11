@@ -909,7 +909,7 @@ func TestEmptyWorkspaceWaitsForExplicitNewBeforeCreatingASession(t *testing.T) {
 	// between, so Target remains. The project still requires its real path.
 	write("\r")
 	waitForScreen(t, master, output, "New session · 2/3 local project", time.Now().Add(ptyTimeout))
-	project, err := filepath.EvalSymlinks(root)
+	project, err := core.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,6 @@ import { MarkdownContent } from '../../components/MarkdownContent';
 import type { BrowserTranscriptEntry, TranscriptDisclosure } from '../../api/types';
 import { ToolCard } from './ToolCard';
 import { useThrottledValue } from './useThrottledValue';
-import { STREAM_MARKDOWN_INTERVAL_MS } from './useConversationScroll';
 import { TranscriptTimestamp } from './TranscriptTimestamp';
 import { t, tc, tf, tn } from '../../l10n';
 
@@ -54,9 +53,12 @@ function isErrorTone(tone: string): boolean {
   return tone === 'failed' || tone === 'error' || tone === 'danger';
 }
 
-/** The newest reply re-parses Markdown at most ten times a second. */
+export function streamingMarkdownIntervalMs(length: number): number {
+  return length <= 2000 ? 100 : Math.min(1000, Math.round((length / 2000) * 100));
+}
+
 function StreamingMarkdown({ text }: { text: string }) {
-  const throttled = useThrottledValue(text, STREAM_MARKDOWN_INTERVAL_MS);
+  const throttled = useThrottledValue(text, streamingMarkdownIntervalMs(text.length));
   return <MarkdownContent text={throttled} />;
 }
 

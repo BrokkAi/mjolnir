@@ -58,6 +58,14 @@ describe('elicitation drafts', () => {
     expect(loadElicitationDraft('s1', 'e1')).toBeNull();
   });
 
+  it('persists only the true explicit marker and reloads it without secrets', () => {
+    saveElicitationDraft('s1', 'e1', { values: { choice: 'allow', token: 'secret' }, step: 0, explicit: true }, new Set(['token']));
+    clearMemoryOnly();
+    expect(loadElicitationDraft('s1', 'e1')).toEqual({ values: { choice: 'allow' }, step: 0, explicit: true });
+    sessionStorage.setItem(elicitationDraftKey('s1', 'legacy'), JSON.stringify({ values: { choice: 'allow' }, step: 0, explicit: false }));
+    expect(loadElicitationDraft('s1', 'legacy')).toEqual({ values: { choice: 'allow' }, step: 0 });
+  });
+
   it('serves the in-memory draft when storage refuses the write', () => {
     saveElicitationDraft('s1', 'e1', { values: { name: 'old' }, step: 0 }, NO_SECRETS);
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {

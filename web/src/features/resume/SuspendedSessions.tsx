@@ -1,3 +1,4 @@
+import { useViewerSessionsPage } from '../useViewerSessionsPage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, LoaderCircle, RefreshCw } from 'lucide-react';
 import { preflightResume } from '../../api/client';
@@ -9,11 +10,10 @@ import {
   type LaunchAvailability,
   type PreflightResume,
   type ResumeQueueDisposition,
-  type SessionRow,
   type ViewerProfile,
   type ViewerTarget,
 } from '../../api/types';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
@@ -108,6 +108,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
 
   const [allWorkspaces, setAllWorkspaces] = useState(false);
   const [selectedId, setSelectedId] = useState(sessionId ?? '');
+  useRetainedSessionDetail(selectedId || null);
   const [profileId, setProfileId] = useState('');
   const [targetId, setTargetId] = useState('');
   const [queue, setQueue] = useState<ResumeQueueDisposition>('start');
@@ -140,27 +141,20 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setActionError('');
   }, [selectedId]);
 
-  const suspended = useMemo(() => {
-    return Object.values(sessionsById)
-      .filter(row => !row.subagent_parent_id)
-      .filter(row => row.lifecycle === 'suspended' || row.capabilities.resume === true)
-      .filter(row => allWorkspaces || !workspaceId || row.workspace_id === workspaceId)
-      .sort((left, right) => (right.updated_at || '').localeCompare(left.updated_at || ''));
-  }, [sessionsById, allWorkspaces, workspaceId]);
-
-  const selected: SessionRow | undefined = selectedId ? sessionsById[selectedId] : undefined;
+  const page = useViewerSessionsPage({ scope: 'suspended', workspace_id: allWorkspaces ? undefined : workspaceId });
+  const suspended = page.rows;
+  const visibleSuspended = suspended.flatMap(row => {
+    const live = sessionsById[row.id];
+    if (live && live.lifecycle !== 'suspended' && live.capabilities.resume !== true) return [];
+    return [live ?? row];
+  });
+  const visibleTotal = Math.max(0, page.total - (suspended.length - visibleSuspended.length));
+  const selected = useSessionStore(state => selectedId ? selectSessionRow(state, selectedId) : undefined) ?? suspended.find(row => row.id === selectedId);
   const detail = selected && !isSummaryRow(selected) ? selected : undefined;
   const detailLoading = useSessionStore(state =>
     selectedId ? state.detailLoadingIds[selectedId] === true : false,
   );
   const detailError = useSessionStore(state => (selectedId ? (state.detailErrors[selectedId] ?? '') : ''));
-
-  useEffect(() => {
-    if (!selectedId) return;
-    const row = useSessionStore.getState().sessionsById[selectedId];
-    if (!row || row.detail !== false) return;
-    void ensureSessionDetail(selectedId).catch(() => {});
-  }, [selectedId, ensureSessionDetail, selected?.detail]);
 
   useEffect(() => {
     if (!detail || initialized.current === detail.id) return;
@@ -285,6 +279,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         ...(overrideSize && allocation ? { resource_allocation: allocation } : {}),
         ...(overrideMounts ? { additional_mounts: mounts.map(serializeAdditionalMount) } : {}),
       });
+      page.refresh();
       pushToast('success', tf('Resuming %s.', detail.title || detail.id));
       navigate({ name: 'conversation', sessionId: detail.id });
     } catch (error) {
@@ -306,6 +301,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     mounts,
     pushToast,
     navigate,
+    page.refresh,
   ]);
 
   return (
@@ -319,13 +315,15 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
           />
           {t('All workspaces')}
         </label>
-        <span className="text-xs text-muted">
-          {tn(suspended.length, '%d suspended session', '%d suspended sessions', suspended.length)}
-        </span>
+        {((!page.loading && !page.error) || visibleSuspended.length > 0) && (
+          <span className="text-xs text-muted">
+            {tn(visibleTotal, '%d suspended session', '%d suspended sessions', visibleTotal)}
+          </span>
+        )}
       </div>
 
       <ul className="flex flex-col gap-1.5" aria-label={t('Suspended sessions')}>
-        {suspended.map(row => (
+        {visibleSuspended.map(row => (
           <li key={row.id}>
             <button
               type="button"
@@ -347,7 +345,14 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
           </li>
         ))}
       </ul>
-      {!suspended.length && (
+      {page.error && <div role="alert"><p>{page.error}</p><button type="button" onClick={page.retry}>{t('Retry')}</button></div>}
+      {page.hasMore && <button type="button" disabled={page.loading} onClick={page.loadMore}>{t('Load more')}</button>}
+      {!visibleSuspended.length && page.loading && (
+        <p className="rounded-lg border border-line bg-surface p-4 text-sm text-muted" role="status">
+          {t('Loading…')}
+        </p>
+      )}
+      {!visibleSuspended.length && !page.loading && !page.error && (
         <p className="rounded-lg border border-line bg-surface p-4 text-sm text-muted">
           {allWorkspaces ? t('No suspended sessions.') : t('No suspended sessions in this workspace.')}
         </p>
@@ -375,7 +380,12 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
             )}
           </div>
 
-          {!selected && <p className="text-sm text-muted">{t('This session is no longer in the snapshot.')}</p>}
+          {!selected && !detailLoading && !detailError && (
+            <p className="flex items-center gap-2 text-sm text-muted" role="status">
+              <LoaderCircle className="size-4 animate-spin" aria-hidden />
+              {t('Loading session details…')}
+            </p>
+          )}
           {selected && isSummaryRow(selected) && !detailLoading && !detailError && (
             <p className="text-sm text-muted">{t('Loading session details…')}</p>
           )}
@@ -385,7 +395,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
               {t('Loading session details…')}
             </p>
           )}
-          {detailError && (
+          {!detailLoading && detailError && (
             <div className="flex flex-col items-start gap-2" role="alert">
               <p className="text-sm text-danger">{detailError}</p>
               <button

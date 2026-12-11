@@ -246,7 +246,7 @@ func (g *gitAccess) denyModules(modules string, deny *[]string) {
 			continue
 		}
 		path := filepath.Join(modules, entry.Name())
-		isSymlink := entry.Type()&fs.ModeSymlink != 0
+		isSymlink := core.ModeIsLink(entry.Type())
 		if isSymlink || !slices.ContainsFunc(g.own, func(own string) bool { return gitSandboxStartsWith(own, path) }) {
 			*deny = gitSandboxSetInsert(*deny, path)
 		} else if !slices.Contains(g.own, path) {
@@ -458,7 +458,7 @@ func resolveDotgit(dotgit, base string, approved []string) (gitSandboxTarget, bo
 		if err != nil {
 			return gitSandboxTarget{}, false, err
 		}
-		if link.Mode()&fs.ModeSymlink != 0 && !gitSandboxInside(approved, gitDir) {
+		if core.ModeIsLink(link.Mode()) && !gitSandboxInside(approved, gitDir) {
 			return gitSandboxTarget{}, false, fmt.Errorf("%s is a symlink to a Git directory outside the workspace", dotgit)
 		}
 		return gitSandboxTarget{gitDir: gitDir, commonDir: gitDir, isWorktree: false}, true, nil

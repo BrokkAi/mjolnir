@@ -14,6 +14,7 @@ import type { DraftValues } from './elicitationLogic';
 export interface StoredElicitationDraft {
   values: DraftValues;
   step: number;
+  explicit?: boolean;
 }
 
 export const DRAFT_KEY_PREFIX = 'mj-elicit:';
@@ -34,7 +35,7 @@ function storage(): Storage | null {
 
 function sanitize(value: unknown): StoredElicitationDraft | null {
   if (!value || typeof value !== 'object') return null;
-  const record = value as { values?: unknown; step?: unknown };
+  const record = value as { values?: unknown; step?: unknown; explicit?: unknown };
   if (!record.values || typeof record.values !== 'object') return null;
   const values: DraftValues = {};
   for (const [id, item] of Object.entries(record.values as Record<string, unknown>)) {
@@ -48,7 +49,7 @@ function sanitize(value: unknown): StoredElicitationDraft | null {
   const step = typeof record.step === 'number' && Number.isInteger(record.step) && record.step >= 0
     ? record.step
     : 0;
-  return { values, step };
+  return { values, step, ...(record.explicit === true ? { explicit: true } : {}) };
 }
 
 export function loadElicitationDraft(
@@ -85,7 +86,7 @@ export function saveElicitationDraft(
     if (!secretFieldIds.has(id)) values[id] = value;
   }
   try {
-    store.setItem(key, JSON.stringify({ values, step: draft.step }));
+    store.setItem(key, JSON.stringify({ values, step: draft.step, ...(draft.explicit ? { explicit: true } : {}) }));
   } catch {
     // Private mode or a full quota: the in-memory copy still serves this tab.
   }

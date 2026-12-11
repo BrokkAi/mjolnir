@@ -165,7 +165,7 @@ func exists(path string) bool {
 // canonical is Rust's `std::fs::canonicalize`.
 func canonical(t *testing.T, path string) string {
 	t.Helper()
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := core.EvalSymlinks(path)
 	if err != nil {
 		t.Fatal(err)
 	}
