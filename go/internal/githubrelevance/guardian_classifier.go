@@ -344,7 +344,6 @@ func NewGuardianEvalScorer(ctx context.Context, dataDirectory, model, provider s
 		if choice == nil || !strings.HasSuffix(choice.target, "-webgpu") {
 			return nil, errors.New("WebGPU bundle was not selected")
 		}
-		excludeWebGPU()
 	}
 	return func() (GuardianEvalScorer, GuardianEvalMetadata, error) {
 		engine, err := loadGuardianClassifierEngineModel(directory, runtimeLib, model, gpu, nil)
@@ -352,6 +351,10 @@ func NewGuardianEvalScorer(ctx context.Context, dataDirectory, model, provider s
 			return GuardianEvalScorer{}, GuardianEvalMetadata{}, err
 		}
 		choice := runtimeSelection.Load()
+		if cpuBundle && (choice == nil || !strings.HasSuffix(choice.target, "-webgpu") || choice.gpu != runtimeGPUWebGPU) {
+			engine.release()
+			return GuardianEvalScorer{}, GuardianEvalMetadata{}, errors.New("WebGPU bundle or provider was not available")
+		}
 		platform := pinnedRuntimeManifest().Platforms[choice.target]
 		metadata := GuardianEvalMetadata{Provider: engine.provider.String(), Target: choice.target, CoreVersion: platform.Version, OS: runtime.GOOS, Digests: map[string]string{}, Backend: "CPU"}
 		if engine.provider == providerWebGPU {
