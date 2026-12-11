@@ -48,6 +48,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: the Windows store uses the shared `core.OpenWindowsFile` for link metadata, digest reads and timestamp updates, with read/write/delete sharing and long-path handling.
+  Date/Author: 2026-12-11, parent after Milestone 2.
+
 - Decision: preserve upstream local Windows behavior in the master merge; #2012 tracks applying this store lifecycle and missing-executable ownership rule before local Windows sessions are enabled.
   Date/Author: 2026-12-11, parent after upstream merge review.
 

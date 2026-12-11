@@ -21,7 +21,7 @@ func TestWindowsStoreReaderHelper(t *testing.T) {
 	if os.Getenv("MJ_STORE_READER") != "1" {
 		return
 	}
-	f, err := openWindowsShared(os.Getenv("MJ_STORE_FILE"), windows.GENERIC_READ)
+	f, err := core.OpenWindowsFile(os.Getenv("MJ_STORE_FILE"), windows.GENERIC_READ, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 	if err != nil {
 		t.Fatal(err)
 	}
