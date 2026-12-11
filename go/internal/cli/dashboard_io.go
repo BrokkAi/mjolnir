@@ -2130,12 +2130,19 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 			c.dashboard.BeginSessionOperation(sessionID, tui.SessionOperationKindLaunching, nil)
 		}
 		noticeName := c.sessionNoticeName(sessionID)
-		launching := tui.DashboardActionAnnotateLaunchNotice(registered.retryLaunch, fmt.Sprintf("Launching %s…", noticeName))
+		action := registered.retryLaunch
+		if create, ok := action.(tui.DashboardActionCreateSession); ok {
+			// Placement already ran, so drop the pre-registration "Choosing a
+			// profile..." annotation on this display copy (keeping retryLaunch intact).
+			create.ProviderOfProfile = ""
+			action = create
+		}
+		launching := tui.DashboardActionAnnotateLaunchNotice(action, fmt.Sprintf("Launching %s…", noticeName))
 		// The daemon publishes what creation changed (a profile fallback, a
-		// delegation downgrade) before it answers, so that notice may already
-		// have been shown; replacing it here would hide why.
+		// delegation downgrade) before it answers. Lead with that change so a
+		// narrow single-line footer does not clip it behind the launch status.
 		if changed, ok := c.reportedSessionNotice(sessionID); ok {
-			launching += " " + changed
+			launching = changed + " " + launching
 		}
 		c.dashboard.SetNotice(launching)
 		if stillLaunching {
@@ -2232,7 +2239,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	case daemonfeed.LifecycleSuccessCreated:
 		ready := fmt.Sprintf("Session %s is ready", name)
 		if changed, ok := c.reportedSessionNotice(sessionID); ok {
-			ready += " " + changed
+			ready = changed + " " + ready
 		}
 		c.dashboard.SetNotice(ready)
 		// No quota probe here. Creating, resuming or moving a session reads

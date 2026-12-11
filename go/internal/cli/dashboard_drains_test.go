@@ -173,14 +173,18 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 			if got := drainsTestNotice(dashboard); got == nil || !strings.Contains(*got, explanation) {
 				t.Fatalf("drained notice %v does not contain explanation", drainsTestDescribe(got))
 			}
+			retry := tui.DashboardActionCreateSession{ProviderOfProfile: "source-profile"}
 			c.applyCreateSessionUpdate(dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
-				retryLaunch: tui.DashboardActionNone{},
+				retryLaunch: retry,
 				session:     lifecycleSession("created", "workspace", core.SessionStateProvisioning),
 				cancelled:   new(atomic.Bool),
 			}})
 			got := drainsTestNotice(dashboard)
-			if got == nil || !strings.Contains(*got, "Launching") || strings.Contains(*got, explanation) != tc.wantExplanation {
-				t.Fatalf("registered notice %v, want Launching and explanation=%t", drainsTestDescribe(got), tc.wantExplanation)
+			if got == nil || !strings.Contains(*got, "Launching") || strings.Contains(*got, "Choosing a profile from") || strings.Contains(*got, explanation) != tc.wantExplanation {
+				t.Fatalf("registered notice %v, want Launching without pre-registration copy suffix and explanation=%t", drainsTestDescribe(got), tc.wantExplanation)
+			}
+			if tc.wantExplanation && !strings.HasPrefix(*got, explanation) {
+				t.Fatalf("registered notice %q should lead with explanation", *got)
 			}
 			c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{update: dashboardLifecycleUpdate{
 				sessionID: "created", success: daemonfeed.LifecycleSuccessCreated{},
@@ -188,6 +192,9 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 			got = drainsTestNotice(dashboard)
 			if got == nil || !strings.Contains(*got, "is ready") || strings.Contains(*got, explanation) != tc.wantExplanation {
 				t.Fatalf("ready notice %v, want explanation=%t", drainsTestDescribe(got), tc.wantExplanation)
+			}
+			if tc.wantExplanation && !strings.HasPrefix(*got, explanation) {
+				t.Fatalf("ready notice %q should lead with explanation", *got)
 			}
 		})
 	}
