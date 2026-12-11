@@ -408,7 +408,7 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 		// A Windows host has its own store and link steps, and no registry
 		// of pins to sweep: direct worker commands over SSH, Go on this machine.
 		if windows.Local() {
-			return installLocalWindowsWorkerBinary(locator, sessionID, *source, destination)
+			return installLocalWindowsWorkerBinary(executor, locator, sessionID, *source, destination)
 		}
 		return installWindowsWorkerBinary(executor, windows.SSH, locator, sessionID, *source, destination)
 	}

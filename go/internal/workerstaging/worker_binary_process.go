@@ -182,8 +182,13 @@ func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 		}
 	}
 	output, err := targets.RunControl(executor, ControlWorker{}, locator, sessionID, WorkerLivenessCommand(locator, workerRoot))
-	if localWindows(locator) && (err != nil || output.Status != 0) {
-		return output, fmt.Errorf("worker liveness unknown: %v (status %d); destroy the session", err, output.Status)
+	if localWindows(locator) {
+		if err != nil {
+			return output, fmt.Errorf("worker liveness unknown; destroy the session: %w", err)
+		}
+		if output.Status != 0 {
+			return output, fmt.Errorf("worker liveness unknown; destroy the session (status %d): %s", output.Status, output.Stderr)
+		}
 	}
 	return output, err
 }

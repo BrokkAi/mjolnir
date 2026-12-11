@@ -48,6 +48,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: local Windows create and upgrade share one cancellable store path. Its cross-process lock wait polls with backoff and its copy and store hashing check the preparation executor's cancellation; SSH store commands keep their existing blocking lock. Local control errors preserve stderr and wrapped executor cancellation.
+  Date/Author: 2026-12-11, parent after #2012 round 2 review.
+
 - Decision: a preparation skipped on an unlocked full-storage hint does not consume recovery's single preparation retry; a subsequent admitted storage check permits the real preparation without repeating the stale hint. Unknown ownership on a still-full host stays unknown.
   Date/Author: 2026-12-11, parent after #2012 review.
 

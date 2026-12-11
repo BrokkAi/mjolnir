@@ -255,6 +255,18 @@ func (l *localWorkerControl) answerWithoutWorker(stager ControlWorkerStager) (co
 	return core.CommandOutput{Status: 0, Stdout: []byte(l.withoutWorker)}, true, nil
 }
 
+// localWindowsControlError preserves the command failure and its stderr.
+func localWindowsControlError(command *core.CommandSpec, output core.CommandOutput, err error) error {
+	if err != nil {
+		return fmt.Errorf("Windows worker control is unknown; destroy the session (status %d, stderr %s): %w", output.Status, output.Stderr, err)
+	}
+	_, err = core.CheckedCommandOutput(command, output)
+	if err != nil {
+		return fmt.Errorf("Windows worker control is unknown; destroy the session: %w", err)
+	}
+	return nil
+}
+
 // RunControl runs one control command: on a local Windows root only when
 // its worker binary exists (localWorkerControl), otherwise through
 // RunStagedControlCommand, staging the control worker when the root needs
@@ -266,11 +278,14 @@ func RunControl(caller core.CommandExecutor, stager ControlWorkerStager, locator
 		}
 	}
 	spec := command.command
-	output, err := RunStagedControlCommand(caller, stager, locator, sessionID, &spec)
-	if command.localWorker != nil && (err != nil || output.Status != 0) {
-		return output, fmt.Errorf("Windows worker control is unknown; destroy the session: %v (status %d)", err, output.Status)
+	if command.localWorker != nil {
+		output, err := caller.Execute(&spec)
+		if err != nil || output.Status != 0 {
+			return output, localWindowsControlError(&spec, output, err)
+		}
+		return output, nil
 	}
-	return output, err
+	return RunStagedControlCommand(caller, stager, locator, sessionID, &spec)
 }
 
 // UnstagedCommand is only for a caller that handles status 78 itself or
@@ -400,7 +415,7 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 				output, err = fallback.ResolveWindowsControlFailure(executor, &detail.locator, detail.root, detail.subcommand, output, err)
 			}
 			if i < len(p.localWorkers) && p.localWorkers[i] != nil && (err != nil || output.Status != 0) {
-				return nil, fmt.Errorf("Windows worker control is unknown; destroy the session: %v (status %d)", err, output.Status)
+				return nil, localWindowsControlError(command, output, err)
 			}
 			if err != nil {
 				return nil, err

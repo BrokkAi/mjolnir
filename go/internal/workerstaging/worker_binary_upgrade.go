@@ -318,7 +318,7 @@ func stageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		if err != nil {
 			return fail(err)
 		}
-		err = stageLocalWindowsWorker(storeRoot, root, staging, source, digest, liveStagingNames(sessionID), requireRoot)
+		err = installLocalWindowsWorkerAt(executor, storeRoot, root, prepared.localPath, source, digest, liveStagingNames(sessionID), requireRoot)
 		guard.Release()
 		if err != nil {
 			return fail(err)

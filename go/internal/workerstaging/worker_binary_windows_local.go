@@ -54,7 +54,10 @@ func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer st
 // build already published there is linked without copying; otherwise source
 // is copied into the store as an upload, which PublishAndLinkWindowsWorker
 // verifies against its digest, publishes and links.
-func installLocalWindowsWorkerBinary(locator *core.TargetsTargetLocator, sessionID, source, destination string) error {
+func installLocalWindowsWorkerBinary(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, source, destination string) error {
+	if executor.CancellationRequestedWithoutDeadline() {
+		return core.ErrOperationCancelled
+	}
 	digest, err := core.WorkerExecutableDigest(source)
 	if err != nil {
 		return err
@@ -63,31 +66,7 @@ func installLocalWindowsWorkerBinary(locator *core.TargetsTargetLocator, session
 	if err != nil {
 		return err
 	}
-	id, err := core.NewCommandID("worker-store")
-	if err != nil {
-		return err
-	}
-	upload := filepath.Join(store, ".upload-"+id)
-	// No upload exists yet, so this links a build the store already holds,
-	// and reports the missing upload when it holds none.
-	linked := publishAndLinkLocalWindowsWorker(store, upload, digest, destination)
-	if linked == nil || !errors.Is(linked, os.ErrNotExist) {
-		return linked
-	}
-	if err := os.MkdirAll(store, 0o700); err != nil {
-		return fmt.Errorf("create the worker store %s: %w", store, rustIOError(err))
-	}
-	if err := installCopyFile(source, upload); err != nil {
-		_ = os.Remove(upload)
-		return fmt.Errorf("copy the worker %s into the store: %w", source, rustIOError(err))
-	}
-	published := publishAndLinkLocalWindowsWorker(store, upload, digest, destination)
-	// Publication renames the upload into the store; one another daemon
-	// published first stays behind.
-	if err := os.Remove(upload); err != nil && !errors.Is(err, os.ErrNotExist) {
-		published = errors.Join(published, fmt.Errorf("remove the worker upload %s: %w", upload, err))
-	}
-	return published
+	return installLocalWindowsWorkerAt(executor, store, "", destination, source, digest, nil, false)
 }
 
 // localWindowsWorkerProbe observes ownership and records under one root lock.

@@ -3,7 +3,10 @@
 package targets
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -322,4 +325,45 @@ func (*windowsFallbackFixture) CheckLocalWindowsOwner(string) error {
 }
 func (*windowsFallbackFixture) StopLocalWindowsOwner(string) error {
 	return fmt.Errorf("unexpected local owner stop")
+}
+
+func TestLocalWindowsControlPreservesFailure(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "hel.exe"), []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	for _, tc := range []struct {
+		name   string
+		output core.CommandOutput
+		err    error
+	}{
+		{"denied", core.CommandOutput{Status: 1, Stderr: []byte("access denied")}, nil},
+		{"cancelled", core.CommandOutput{Stderr: []byte("cancel detail")}, core.ErrOperationCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execute := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return tc.output, tc.err }}
+			command := ControlCommand{command: core.NewCommandSpec("worker", nil).WithPurpose("local control"), localWorker: &localWorkerControl{root: root}}
+			assert := func(err error) {
+				t.Helper()
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				if tc.err != nil && (!errors.Is(err, tc.err) || !strings.Contains(err.Error(), "cancel detail")) {
+					t.Fatalf("lost cancellation or stderr: %v", err)
+				}
+				if tc.err == nil && !strings.Contains(err.Error(), "access denied") {
+					t.Fatalf("lost stderr: %v", err)
+				}
+			}
+			_, err := RunControl(execute, &windowsFallbackFixture{}, locator, "session", command)
+			assert(err)
+			plan, err := NewWorkerControlPlan("local control", []ControlCommand{command}, locator, "session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = plan.Execute(execute, &windowsFallbackFixture{})
+			assert(err)
+		})
+	}
 }

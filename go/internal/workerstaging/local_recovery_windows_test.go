@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,7 +147,7 @@ func TestLocalWindowsPreparedPinPromotesWithoutStoreLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "hel.prepared-test.exe"
-	if err := stageLocalWindowsWorker(storePath, root, name, source, digest, []string{name}, true); err != nil {
+	if err := installLocalWindowsWorkerAt(core.ProcessExecutor{}, storePath, root, filepath.Join(root, name), source, digest, []string{name}, true); err != nil {
 		t.Fatal(err)
 	}
 	locked, release, lockDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
@@ -181,7 +182,7 @@ func TestLocalWindowsPreparedPinPromotesWithoutStoreLock(t *testing.T) {
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatal(err)
 	}
-	if err := stageLocalWindowsWorker(storePath, root, name, source, digest, []string{name}, true); err == nil {
+	if err := installLocalWindowsWorkerAt(core.ProcessExecutor{}, storePath, root, filepath.Join(root, name), source, digest, []string{name}, true); err == nil {
 		t.Fatal("staged into removed root")
 	}
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
@@ -288,5 +289,210 @@ func TestLocalWindowsRefreshUsesInstalledWorker(t *testing.T) {
 	payload, ok := write.SensitiveStdin()
 	if !ok || string(payload) != string(body) {
 		t.Fatal("private configuration was not passed intact on stdin")
+	}
+}
+
+func TestLocalWindowsStoreLockHolder(t *testing.T) {
+	path := os.Getenv("MJ_TEST_HELD_STORE")
+	if path == "" {
+		return
+	}
+	ready := os.Getenv("MJ_TEST_HELD_READY")
+	release := os.Getenv("MJ_TEST_HELD_RELEASE")
+	if err := withWindowsStoreLock(path, func() error {
+		if err := os.WriteFile(ready, []byte("ready"), 0600); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			if _, err := os.Stat(release); err == nil {
+				return nil
+			}
+			if time.Now().After(deadline) {
+				return errors.New("lock holder timed out")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type observedLocalCancelExecutor struct {
+	core.CancellableProcessExecutor
+	checks  atomic.Int32
+	waitAt  int32
+	waiting chan struct{}
+}
+
+func (e *observedLocalCancelExecutor) CancellationRequestedWithoutDeadline() bool {
+	if e.checks.Add(1) == e.waitAt {
+		close(e.waiting)
+	}
+	return e.CancellableProcessExecutor.CancellationRequestedWithoutDeadline()
+}
+
+func TestLocalWindowsPreparationCancelsWhileStoreLocked(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("MJ_DATA_DIR", data)
+	const id = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	root := filepath.Join(data, "workers", id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	storePath, err := StoreRoot(locator, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(data, "lock-ready")
+	release := filepath.Join(data, "lock-release")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(exe, "-test.run=^TestLocalWindowsStoreLockHolder$")
+	child.Env = append(os.Environ(), "MJ_TEST_HELD_STORE="+storePath, "MJ_TEST_HELD_READY="+ready, "MJ_TEST_HELD_RELEASE="+release)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if child != nil {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+		}
+	}()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("other process did not lock store")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	source := filepath.Join(data, "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gate := core.NewRecoveryGate()
+	attempt, refusal := gate.TryStart(id, core.BackgroundWorkWorkerPreparation)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	executor := &observedLocalCancelExecutor{CancellableProcessExecutor: core.NewCancellableProcessExecutor(attempt.Cancellation()), waiting: make(chan struct{}), waitAt: 3}
+	done := make(chan error, 1)
+	go func() {
+		prepared, err := stageWorkerBinaryForUpgrade(executor, locator, id, WorkerInstallHost{Path: source}, true)
+		if prepared != nil {
+			prepared.Close()
+		}
+		attempt.Release()
+		done <- err
+	}()
+	select {
+	case <-executor.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("preparation never waited on the store lock")
+	}
+	gate.CancelBusy(id)
+	select {
+	case err := <-done:
+		if !errors.Is(err, core.ErrOperationCancelled) {
+			t.Fatalf("cancellation: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("cancelled preparation did not release its slot")
+	}
+	admission, refusal := gate.TryEnterForeground(id, "destroy", core.LifecycleOriginPerson)
+	if refusal != nil {
+		t.Fatalf("foreground blocked: %v", refusal)
+	}
+	admission.Release()
+	var createCancelled atomic.Bool
+	createExecutor := &observedLocalCancelExecutor{CancellableProcessExecutor: core.NewCancellableProcessExecutor(&createCancelled), waiting: make(chan struct{}), waitAt: 4}
+	createDone := make(chan error, 1)
+	go func() {
+		createDone <- installLocalWindowsWorkerBinary(createExecutor, locator, id, source, filepath.Join(root, "hel.exe"))
+	}()
+	select {
+	case <-createExecutor.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("create never waited on the store lock")
+	}
+	createCancelled.Store(true)
+	select {
+	case err := <-createDone:
+		if !errors.Is(err, core.ErrOperationCancelled) {
+			t.Fatalf("create cancellation: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("cancelled create did not return")
+	}
+	entries, err := os.ReadDir(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".upload-") {
+			t.Fatalf("partial upload remains: %s", entry.Name())
+		}
+	}
+	if err := os.WriteFile(release, []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	child = nil
+}
+
+type cancelDuringCopyReader struct {
+	cancelled *atomic.Bool
+	reads     int
+}
+
+func (r *cancelDuringCopyReader) Read(buffer []byte) (int, error) {
+	r.reads++
+	if r.reads > 1 {
+		return 0, errors.New("copy read after cancellation")
+	}
+	n := copy(buffer, []byte("partial worker"))
+	r.cancelled.Store(true)
+	return n, nil
+}
+func TestLocalWindowsCancelledCopyRemovesPartialUpload(t *testing.T) {
+	upload := filepath.Join(t.TempDir(), "hel.exe")
+	var cancelled atomic.Bool
+	reader := &cancelDuringCopyReader{cancelled: &cancelled}
+	err := copyLocalWindowsUpload(upload, reader, cancelled.Load)
+	if !errors.Is(err, core.ErrOperationCancelled) || reader.reads != 1 {
+		t.Fatalf("copy err=%v reads=%d", err, reader.reads)
+	}
+	if _, err := os.Stat(upload); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial upload remains: %v", err)
+	}
+}
+
+func TestLocalWindowsCreateHonorsCancellation(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("MJ_DATA_DIR", data)
+	const id = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	root := filepath.Join(data, "workers", id)
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	source := filepath.Join(data, "worker")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var cancelled atomic.Bool
+	cancelled.Store(true)
+	executor := core.NewCancellableProcessExecutor(&cancelled)
+	err := installLocalWindowsWorkerBinary(executor, locator, id, source, filepath.Join(root, "hel.exe"))
+	if !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("create error: %v", err)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cancelled create made root: %v", err)
 	}
 }
