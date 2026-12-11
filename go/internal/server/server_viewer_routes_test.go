@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -250,6 +251,51 @@ func TestConversationEndpointReturnsAuthenticatedBoundedDeltas(t *testing.T) {
 	body = jsonBody(t, response)
 	if body["reset"] != true || body["presentation_key"] != "key-1" || len(body["entries"].([]any)) != 2 {
 		t.Fatalf("body = %v, want a reset with both entries and the current key", body)
+	}
+}
+
+// The conversation is projected once for every viewer, so a line the daemon
+// recorded with its message is worded again for each request's language.
+func TestConversationEndpointWordsRecordedLinesInTheLanguageOfTheRequest(t *testing.T) {
+	recorded := conversationEntry(5, 5, "system", "Mjolnir", "Settings", "!", "notice")
+	words := l10n.Msg("Settings")
+	recorded.Words = &words
+	transcript := client.WebBrowserTranscript{
+		LatestSeq:       5,
+		PresentationKey: "key-1",
+		WindowStartSeq:  5,
+		Entries: []*client.BrowserTranscriptEntry{
+			recorded,
+			conversationEntry(6, 5, "system", "Mjolnir", "Settings", "!", "notice"),
+		},
+	}
+	app := newViewerApp(t, map[string]client.WebBrowserTranscript{"session-1": transcript}, nil, nil)
+	cookie := loginCookie(t, app.handler)
+	lines := func(language string) []string {
+		header := cookieHeader(cookie)
+		if language != "" {
+			header["Accept-Language"] = language
+		}
+		response := request(app.handler, http.MethodGet, "/api/v1/conversations/session-1", header, "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", response.Code)
+		}
+		var got []string
+		for _, entry := range jsonBody(t, response)["entries"].([]any) {
+			got = append(got, entry.(map[string]any)["lines"].([]any)[0].(string))
+		}
+		return got
+	}
+	if got := lines(""); !reflect.DeepEqual(got, []string{"Settings", "Settings"}) {
+		t.Errorf("without a language the lines are %q, want English", got)
+	}
+	// The line recorded with its words is French; the one recorded before the
+	// words were kept stays as it was written.
+	if got := lines("fr"); !reflect.DeepEqual(got, []string{"Paramètres", "Settings"}) {
+		t.Errorf("for a French reader the lines are %q", got)
+	}
+	if recorded.Lines[0] != "Settings" {
+		t.Errorf("wording a response changed the projected entry to %q: it is shared by every viewer", recorded.Lines[0])
 	}
 }
 

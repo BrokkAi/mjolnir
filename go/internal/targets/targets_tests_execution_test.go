@@ -285,7 +285,7 @@ func TestCancellableExecutorTerminatesARunningProcess(t *testing.T) {
 	command := helperCommand(t, "sleep").WithPurpose("test cancellable process")
 	_, err := executor.Execute(&command)
 	<-done
-	if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+	if !errors.Is(err, core.ErrOperationCancelled) {
 		t.Fatalf("%v", err)
 	}
 	if time.Since(started) >= 2*time.Second {
@@ -364,7 +364,7 @@ func TestCancellableExecutorInterruptsABlockedStdinPipe(t *testing.T) {
 	_, err := executor.ExecuteWithStdin(&command, input)
 
 	<-done
-	if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+	if !errors.Is(err, core.ErrOperationCancelled) {
 		t.Fatalf("%v", err)
 	}
 	if time.Since(started) >= 2*time.Second {
@@ -815,7 +815,7 @@ func TestProjectMemoryRelayRidesTheBulkLaneWhileTheLiveRelayStaysOnControl(t *te
 		}
 	}
 	// A target without SSH has no lane; the same worker proxy is used.
-	local := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/var/lib/hel/workers/" + testSession}
+	local := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: core.LocalPathFixture("/var/lib/hel/workers/" + testSession)}
 	memory, err := ProjectMemoryRelayCommand(local, testSession)
 	if err != nil {
 		t.Fatal(err)

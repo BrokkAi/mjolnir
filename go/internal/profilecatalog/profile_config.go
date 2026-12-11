@@ -422,7 +422,7 @@ const (
 // a managed bare worker that matches it may; container and ambient
 // installations cannot establish that match. False is Rust's None.
 func ObservationCheckFor(target core.TargetLocator) (ObservationCheck, bool) {
-	if !core.HostRunsWorkers {
+	if !core.LocalProfileProbes {
 		return ObservationCheckNoProbe, true
 	}
 	switch target.(type) {
@@ -524,9 +524,9 @@ func finishDirectDiscovery(profileID string, discovery Discovery, err error) (co
 	case failure == nil:
 	case DiscoveryIsUnsupported(failure):
 		// A permanent platform limitation, not a failure.
-		slog.Debug("profile discovery unsupported", "profile", profileID, "error", failure.Error())
+		slog.Debug("profile discovery unsupported", "profile_id", profileID, "error", failure.Error())
 	default:
-		slog.Warn("profile discovery failed", "profile", profileID, "error", failure.Error(), "diagnostics", probeDiagnostics(failure))
+		slog.Warn("profile discovery failed", "profile_id", profileID, "error", failure.Error(), "diagnostics", probeDiagnostics(failure))
 	}
 	if err != nil {
 		return core.ProfileConfig{}, err
@@ -678,7 +678,7 @@ func DiscoveryIsUnsupported(err error) bool {
 func probeProfile(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
 	// Checked first, so a profile that is also not signed in is still
 	// reported as the failure no retry can fix.
-	if !core.HostRunsWorkers {
+	if !core.LocalProfileProbes {
 		return core.ProfileConfig{}, DiscoveryUnsupported{}
 	}
 	if err := profile.EnsureReady(profileID); err != nil {

@@ -72,7 +72,7 @@ func ctLocators(t *testing.T) []*core.TargetsTargetLocator {
 		t.Fatal(err)
 	}
 	return []*core.TargetsTargetLocator{
-		{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/var/lib/hel/workers/" + ctSession},
+		{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: core.LocalPathFixture("/var/lib/hel/workers/" + ctSession)},
 		{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: name},
 		{Kind: core.TargetsTargetLocatorAppleContainer, ContainerID: name},
 		{

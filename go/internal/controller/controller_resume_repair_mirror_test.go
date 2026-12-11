@@ -356,7 +356,7 @@ func TestMirrorRestoreCheckoutRetryPreservesParentState(t *testing.T) {
 	_, err = controller.preflightRepositorySourcesWithSource(session.ID, "preflight-test", false, nil, &RefusingExecutor{Value: "checkout preflight"}, &checkoutSelection)
 	requireNoError(t, err)
 	notice, ok := mirrorMissingRepositoriesNotice(selection.MissingRepositories)
-	if !ok || notice != "The mirror did not restore these repositories: second." {
+	if !ok || notice.English() != "The mirror did not restore these repositories: second." {
 		t.Fatalf("notice = %q, %v", notice, ok)
 	}
 	slot := &core.ProjectMemorySyncSlot{}

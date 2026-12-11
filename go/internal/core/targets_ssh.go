@@ -839,8 +839,9 @@ func VerifyLocator(locator *TargetsTargetLocator, sessionID string) error {
 	}
 	switch locator.Kind {
 	case TargetsTargetLocatorLocalBare:
+		// The worker root is a path on this machine: `C:\...` on Windows.
 		components := sshPathComponents(locator.WorkerRoot)
-		if !IsAbsolute(locator.WorkerRoot) || slices.Contains(components, "..") ||
+		if !filepath.IsAbs(locator.WorkerRoot) || slices.Contains(components, "..") ||
 			len(components) == 0 || components[len(components)-1] != sessionID {
 			return errors.New("refusing cleanup: invalid local bare worker root")
 		}
@@ -1137,7 +1138,7 @@ func (r SshRefusal) retryMessage() string {
 func (r SshRefusal) logRetry(destination, purpose string, attempt int, delay time.Duration, stderr string) {
 	attrs := []any{"destination", destination, "purpose", purpose, "attempt", attempt,
 		"delay_ms", uint64(delay.Milliseconds()), "stderr", stderr}
-	slog.Debug(r.retryMessage(), attrs...)
+	slog.Debug("retrying SSH connection", append(attrs, "reason", r.retryMessage())...)
 }
 
 // sshPersistentRefusal is how long a refusal that the command's walk cannot
@@ -1922,7 +1923,7 @@ func lockMasterOpeningUnless(socket string, executor CommandExecutor) (*FileLock
 	}()
 	for {
 		if executor != nil && executor.CancellationRequested() {
-			return nil, errors.New("operation cancelled while waiting for SSH master lock")
+			return nil, fmt.Errorf("%w while waiting for SSH master lock", ErrOperationCancelled)
 		}
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o666)
 		if err != nil {
@@ -2321,7 +2322,7 @@ func takeOpening(ssh *SshTarget, reservation *Reservation, executor CommandExecu
 	}()
 	for {
 		if executor.CancellationRequested() {
-			return nil, errors.New("operation cancelled while waiting for SSH master")
+			return nil, fmt.Errorf("%w while waiting for SSH master", ErrOperationCancelled)
 		}
 		if guard := reservation.opening.tryLock(); guard != nil {
 			if wait != nil {

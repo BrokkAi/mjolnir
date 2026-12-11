@@ -83,10 +83,7 @@ type pinnedCLI struct {
 }
 
 func (p *pinnedCLI) release() {
-	if p.located.Managed != nil {
-		p.located.Managed.Release()
-		p.located.Managed = nil
-	}
+	p.located.Release()
 }
 
 func usesAmbientCLI(profile *core.HarnessProfile) bool {
@@ -114,11 +111,7 @@ func acpLogin(ctx context.Context, profile *core.HarnessProfile, requestedMethod
 	if err != nil {
 		return acpLoginOutcomeUnavailable{Value: fmt.Sprintf("the pinned %s could not be prepared: %v", name, err)}, nil
 	}
-	defer func() {
-		if located.Managed != nil {
-			located.Managed.Release()
-		}
-	}()
+	defer located.Release()
 	if located.Entrypoint == nil {
 		return acpLoginOutcomeUnavailable{Value: fmt.Sprintf("Mjolnir does not install %s", name)}, nil
 	}
@@ -167,9 +160,7 @@ func locatePinnedCLI(ctx context.Context, profile *core.HarnessProfile) (pinnedC
 		return pinnedCLI{}, err
 	}
 	if located.CLIEntrypoint == nil {
-		if located.Managed != nil {
-			located.Managed.Release()
-		}
+		located.Release()
 		return pinnedCLI{}, fmt.Errorf("Mjolnir does not install %s", name)
 	}
 	return pinnedCLI{Command: *located.CLIEntrypoint, Environment: environment, located: located}, nil

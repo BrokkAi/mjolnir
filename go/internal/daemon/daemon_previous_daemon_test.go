@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -95,7 +96,7 @@ func previousDaemonReport(t *testing.T, dataDir string, metadata async.Result[cl
 				return time.Time{}, false
 			}
 			return *boot, true
-		})
+		}, nil)
 	})
 }
 
@@ -175,7 +176,7 @@ func TestLegacyExitWithNamedLogPreservesOnlyItsOwnLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	actual := filepath.Join(logs, "mj-daemon-20261106T163501.626Z-42.log")
-	other := filepath.Join(logs, "mj-daemon-20261106T163502.626Z-42.log")
+	other := filepath.Join(logs, "mj-daemon-20261106T163502.626Z-43.log")
 	for path, seconds := range map[string]int64{actual: 1_000, other: 2_000} {
 		if err := os.WriteFile(path, nil, 0o666); err != nil {
 			t.Fatal(err)
@@ -214,105 +215,189 @@ func TestLegacyExitWithNamedLogPreservesOnlyItsOwnLog(t *testing.T) {
 	}
 }
 
-func TestReusedPidCrashesKeepOnlyTheirLaunchLogsAndTimestamps(t *testing.T) {
-	root := t.TempDir()
-	logs := filepath.Join(root, "logs")
-	if err := os.Mkdir(logs, 0o777); err != nil {
-		t.Fatal(err)
+func TestCrashRecoverySelectsLaunchSegments(t *testing.T) {
+	if isolateRuntimeFeedTest(t, daemonTestsModule) {
+		return
 	}
-	first := "mj-daemon-20261106T163501.626Z-42.log"
-	second := "mj-daemon-20261106T163502.626Z-42.log"
-	for name, seconds := range map[string]int64{first: 1_000, second: 2_000} {
-		path := filepath.Join(logs, name)
-		if err := os.WriteFile(path, nil, 0o666); err != nil {
-			t.Fatal(err)
-		}
-		previousDaemonSetModified(t, path, seconds)
+	const launch = "mj-daemon-20010102T163501.626Z-999999998"
+	cases := []struct {
+		name   string
+		files  map[string]int64
+		anchor string
+		want   string
+		latest int64
+	}{
+		{"clock moves backwards", map[string]int64{launch + ".log": 3000, launch + ".1.log": 4000, launch + ".2.log": 1000}, launch + ".log", launch + ".2.log", 1000},
+		{"pid reused", map[string]int64{launch + ".log": 1000, launch + ".2.log": 2000, "mj-daemon-20010103T000000.000Z-999999998.log": 3000}, launch + ".log", launch + ".2.log", 2000},
+		{"numeric segments", map[string]int64{launch + ".log": 1000, launch + ".2.log": 2000, launch + ".10.log": 3000}, launch + ".log", launch + ".10.log", 3000},
 	}
-	type launch struct {
-		id   string
-		name *string
-	}
-	for _, entry := range []launch{{"a", &first}, {"b", &second}, {"0", nil}} {
-		launchID := strings.Repeat(entry.id, 64)
-		exitCode := int32(1)
-		if _, err := core.WriteDaemonExitRecord(core.DaemonExitsDir(root), &core.DaemonExitRecord{
-			Schema:   core.DaemonExitSchema,
-			Pid:      42,
-			LaunchID: &launchID,
-			LogFile:  entry.name,
-			ExitedAt: "",
-			ExitCode: &exitCode,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The legacy record must not take a log reserved by an identified launch.
-	previousDaemonExitRecord(t, root, 42)
-	warnings := previousDaemonReport(t, root, previousDaemonAbsent(root), nil)
-	line := func(c string) string {
-		for _, candidate := range strings.Split(warnings, "\n") {
-			if strings.Contains(candidate, strings.Repeat(c, 64)) {
-				return candidate
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			logs := filepath.Join(root, "logs")
+			if err := os.Mkdir(logs, 0o700); err != nil {
+				t.Fatal(err)
 			}
-		}
-		t.Fatalf("no line names launch %s: %s", c, warnings)
-		return ""
+			for name, modified := range tc.files {
+				path := filepath.Join(logs, name)
+				if err := os.WriteFile(path, []byte("log"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				previousDaemonSetModified(t, path, modified)
+			}
+			if tc.name == "clock moves backwards" {
+				for i := 1; i <= 12; i++ {
+					path := filepath.Join(logs, fmt.Sprintf("mj-daemon-200001%02dT000000.000Z-999999999.log", i))
+					if err := os.WriteFile(path, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					previousDaemonSetModified(t, path, 2000)
+				}
+				t.Setenv("MJ_DATA_DIR", root)
+				body, err := json.Marshal(core.DaemonLaunch{Pid: 999999998, LaunchID: strings.Repeat("a", 64), LogFile: &tc.anchor})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(core.DataLayoutAt(root).DaemonLaunchSidecar(), body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				previous := slog.Default()
+				guard, err := client.StartControllerLog("test", client.ProcessKindDaemon)
+				if err != nil {
+					t.Fatal(err)
+				}
+				guard.Close()
+				slog.SetDefault(previous)
+			}
+			paths := selectedLogs(root, 999999998, &logName{name: &tc.anchor}, nil)
+			if last, ok := lastLoggedAt(client.LatestDaemonLog(paths)); !ok || !last.Equal(time.Unix(tc.latest, 0)) {
+				t.Fatalf("last seen = %v, %t", last, ok)
+			}
+			id := strings.Repeat("a", 64)
+			kept := keepCrashedLogs(client.LatestDaemonLog(paths), &id)
+			want := filepath.Join(logs, previousDaemonCrashedLogName(t, tc.want, &id))
+			if len(kept) != 1 || kept[0] != want {
+				t.Fatalf("kept = %v, want %s", kept, want)
+			}
+			for name := range tc.files {
+				if name != tc.want && !previousDaemonIsFile(filepath.Join(logs, name)) {
+					t.Fatalf("unexpectedly removed %s", name)
+				}
+			}
+		})
 	}
-	one := line("a")
-	two := line("b")
-	none := line("0")
-	if !(strings.Contains(one, "1970-01-01T00:16:40Z") && strings.Contains(one, "163501.626Z")) {
-		t.Fatalf("%s", warnings)
+	for _, hasExit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("selected segment last seen exit=%t", hasExit), func(t *testing.T) {
+			root := t.TempDir()
+			logs := filepath.Join(root, "logs")
+			if err := os.Mkdir(logs, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			base := "mj-daemon-20010102T163501.626Z-42"
+			for name, modified := range map[string]int64{base + ".log": 4000, base + ".2.log": 1000} {
+				path := filepath.Join(logs, name)
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				previousDaemonSetModified(t, path, modified)
+			}
+			id, name := strings.Repeat("c", 64), base+".log"
+			launch := core.DaemonLaunch{Pid: 42, LaunchID: id, LogFile: &name}
+			warnings := previousDaemonWarnings(t, func() {
+				if hasExit {
+					record := core.DaemonExitRecord{Pid: 42, LaunchID: &id, LogFile: &name}
+					reportExitRecord(root, &record, nil, nil, nil)
+				} else {
+					reportUncleanPreviousDaemonAt(root, previousDaemonMetadataOf(42), &launch, func() (time.Time, bool) { return time.Time{}, false }, nil)
+				}
+			})
+			if !strings.Contains(warnings, "last_seen=1970-01-01T00:16:40Z") {
+				t.Fatalf("warnings = %s", warnings)
+			}
+			if _, ok := lastLoggedAt(filepath.Join(logs, base+".2.log")); ok {
+				t.Fatal("missing selected segment has a last-seen time")
+			}
+			if _, ok := lastLoggedAt(""); ok {
+				t.Fatal("empty selection has a last-seen time")
+			}
+		})
 	}
-	if strings.Contains(one, "163502.626Z") {
-		t.Fatalf("%s", warnings)
-	}
-	if !(strings.Contains(two, "1970-01-01T00:33:20Z") && strings.Contains(two, "163502.626Z")) {
-		t.Fatalf("%s", warnings)
-	}
-	if !(strings.Contains(none, "last_seen=unknown") && strings.Contains(none, "kept_logs=[]")) {
-		t.Fatalf("%s", warnings)
-	}
-	archived := func(name string, id string) string {
-		launchID := strings.Repeat(id, 64)
-		return previousDaemonCrashedLogName(t, name, &launchID)
-	}
-	if !previousDaemonIsFile(filepath.Join(logs, archived(first, "a"))) {
-		t.Fatal("the first launch's log was not archived under its launch")
-	}
-	if !previousDaemonIsFile(filepath.Join(logs, archived(second, "b"))) {
-		t.Fatal("the second launch's log was not archived under its launch")
-	}
-	if previousDaemonExists(filepath.Join(logs, first)) {
-		t.Fatal("the first launch's log was left in place")
-	}
-	if previousDaemonExists(filepath.Join(logs, second)) {
-		t.Fatal("the second launch's log was left in place")
-	}
-}
 
-func TestPreviousSidecarWithoutExitRecordPreservesOnlyItsNamedLog(t *testing.T) {
-	root := t.TempDir()
-	first := previousDaemonLog(t, root, 42)
-	other := filepath.Join(root, "logs", "mj-daemon-20261106T163502.626Z-42.log")
-	if err := os.WriteFile(other, []byte("other"), 0o666); err != nil {
-		t.Fatal(err)
+	for _, hasExit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy clock rollback exit=%t", hasExit), func(t *testing.T) {
+			root := t.TempDir()
+			logs := filepath.Join(root, "logs")
+			if err := os.Mkdir(logs, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// The earlier launch has the lexically later name after clock rollback.
+			old := "mj-daemon-20261201T000000.000Z-42.log"
+			newer := "mj-daemon-20251101T000000.000Z-42.log"
+			for name, modified := range map[string]int64{old: 1000, newer: 4000} {
+				path := filepath.Join(logs, name)
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				previousDaemonSetModified(t, path, modified)
+			}
+			warnings := previousDaemonWarnings(t, func() {
+				if hasExit {
+					reportExitRecord(root, &core.DaemonExitRecord{Pid: 42}, nil, nil, nil)
+				} else {
+					reportUncleanPreviousDaemonAt(root, previousDaemonMetadataOf(42), nil, func() (time.Time, bool) { return time.Time{}, false }, nil)
+				}
+			})
+			if !strings.Contains(warnings, "last_seen=1970-01-01T01:06:40Z") {
+				t.Fatalf("warnings = %s", warnings)
+			}
+			for _, name := range []string{old, newer} {
+				archived := previousDaemonCrashedLogName(t, name, nil)
+				if !previousDaemonIsFile(filepath.Join(logs, archived)) {
+					t.Fatalf("missing %s", archived)
+				}
+			}
+		})
 	}
-	logFile := filepath.Base(first)
-	launch := core.DaemonLaunch{Pid: 42, LaunchID: strings.Repeat("a", 64), LogFile: &logFile}
-	previousDaemonWarnings(t, func() {
-		reportUncleanPreviousDaemonAt(root, previousDaemonMetadataOf(42), &launch, func() (time.Time, bool) { return time.Time{}, false })
-	})
-	archived := previousDaemonCrashedLogName(t, filepath.Base(first), &launch.LaunchID)
-	if !previousDaemonIsFile(filepath.Join(filepath.Dir(first), archived)) {
-		t.Fatal("the named log was not archived under its launch")
-	}
-	if previousDaemonExists(first) {
-		t.Fatal("the named log was left in place")
-	}
-	if !previousDaemonIsFile(other) {
-		t.Fatal("the other log was touched")
+
+	for _, legacyFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("legacy first=%t", legacyFirst), func(t *testing.T) {
+			root := t.TempDir()
+			logs := filepath.Join(root, "logs")
+			if err := os.Mkdir(logs, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			old := "mj-daemon-20250101T000000.000Z-42.log"
+			newer := "mj-daemon-20260101T000000.000Z-42.log"
+			segment := "mj-daemon-20260101T000000.000Z-42.1.log"
+			for _, name := range []string{old, newer, segment} {
+				if err := os.WriteFile(filepath.Join(logs, name), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := strings.Repeat("b", 64)
+			identified := core.DaemonExitRecord{Pid: 42, LaunchID: &id, LogFile: &newer}
+			legacy := core.DaemonExitRecord{Pid: 42}
+			claimed := map[logLaunchKey]struct{}{}
+			claimLogLaunch(claimed, &newer)
+			previousDaemonWarnings(t, func() {
+				if legacyFirst {
+					reportExitRecord(root, &legacy, nil, nil, claimed)
+					reportExitRecord(root, &identified, nil, nil, claimed)
+				} else {
+					reportExitRecord(root, &identified, nil, nil, claimed)
+					reportExitRecord(root, &legacy, nil, nil, claimed)
+				}
+			})
+			if !previousDaemonIsFile(filepath.Join(logs, previousDaemonCrashedLogName(t, segment, &id))) {
+				t.Fatal("identified segment was not archived")
+			}
+			if !previousDaemonIsFile(filepath.Join(logs, previousDaemonCrashedLogName(t, old, nil))) {
+				t.Fatal("legacy launch was not archived")
+			}
+			if !previousDaemonIsFile(filepath.Join(logs, newer)) {
+				t.Fatal("legacy record took the identified launch's sibling")
+			}
+		})
 	}
 }
 
@@ -384,7 +469,7 @@ func TestPreviousDaemonMatchesItsLaunchAndReportsOtherLaunchesSeparately(t *test
 		}
 	}
 	warnings := previousDaemonWarnings(t, func() {
-		reportUncleanPreviousDaemonAt(dataDir, previousDaemonMetadataOf(42), &previousLaunch, func() (time.Time, bool) { return time.Time{}, false })
+		reportUncleanPreviousDaemonAt(dataDir, previousDaemonMetadataOf(42), &previousLaunch, func() (time.Time, bool) { return time.Time{}, false }, nil)
 	})
 	lines := strings.Split(strings.TrimSuffix(warnings, "\n"), "\n")
 	find := func(contains string) string {
@@ -543,7 +628,7 @@ func TestThePreviousDaemonKeepsItsLogUnderACrashedName(t *testing.T) {
 		}
 	}
 
-	kept := keepCrashedLogs(selectedLogs(dataDir, dead, nil, map[string]struct{}{}), nil)
+	kept := keepCrashedLogs(client.LatestDaemonLog(selectedLogs(dataDir, dead, nil, map[logLaunchKey]struct{}{})), nil)
 
 	if len(kept) != 1 {
 		t.Fatalf("kept %v", kept)
@@ -569,7 +654,7 @@ func TestThePreviousDaemonKeepsItsLogUnderACrashedName(t *testing.T) {
 		t.Fatalf("present %v, expected %v", present, expected)
 	}
 	// A second report finds nothing left to rename.
-	if again := keepCrashedLogs(selectedLogs(dataDir, dead, nil, map[string]struct{}{}), nil); len(again) != 0 {
+	if again := keepCrashedLogs(client.LatestDaemonLog(selectedLogs(dataDir, dead, nil, map[logLaunchKey]struct{}{})), nil); len(again) != 0 {
 		t.Fatalf("a second report renamed %v", again)
 	}
 }
@@ -590,5 +675,26 @@ func TestAHostBootAfterTheLastSightingIsReportedAsAHostRestart(t *testing.T) {
 	}
 	if got := conclusion(&lastSeen, nil); got != stoppedUncleanly {
 		t.Fatalf("%s", got)
+	}
+}
+
+func TestKeepCrashedLogsKeepsOnlyNewestRotation(t *testing.T) {
+	dir := t.TempDir()
+	older := filepath.Join(dir, "mj-daemon-20260101T235959.000Z-42.log")
+	newer := filepath.Join(dir, "mj-daemon-20260102T000001.000Z-42.log")
+	for _, path := range []string{older, newer} {
+		if err := os.WriteFile(path, []byte("log"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := keepCrashedLogs(client.LatestDaemonLog([]string{newer, older}), nil)
+	if len(kept) != 1 || kept[0] != previousDaemonWithExtension(newer, "crashed.log") {
+		t.Fatalf("kept = %v", kept)
+	}
+	if _, err := os.Stat(older); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kept[0]); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -1019,7 +1019,7 @@ func (c *RelayClient) downloadMemoryPages(ctx context.Context, started core.Proj
 		return nil, err
 	}
 	transfer.complete()
-	slog.Info("project-memory transfer finished",
+	slog.Debug("project-memory transfer finished",
 		"session_id", sessionID,
 		"direction", "download",
 		"bytes", len(bytes),
@@ -1131,7 +1131,7 @@ func (c *RelayClient) uploadProjectMemoryBytes(ctx context.Context, kind core.Pr
 		return nil, transfer.abort(ctx, err)
 	}
 	transfer.complete()
-	slog.Info("project-memory transfer finished",
+	slog.Debug("project-memory transfer finished",
 		"session_id", sessionID,
 		"direction", "upload",
 		"bytes", totalBytes,

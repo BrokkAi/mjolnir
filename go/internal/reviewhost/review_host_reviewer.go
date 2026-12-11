@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -84,7 +85,7 @@ func (p *PreparationStages) enter(sessionID string, stage string) *preparationSt
 	p.mu.Lock()
 	p.current = &preparationStageEntry{stage: stage, started: started}
 	p.mu.Unlock()
-	slog.Info("review preparation stage started", "session_id", sessionID, "stage", stage)
+	slog.Debug("review preparation stage started", "session_id", sessionID, "stage", stage)
 	return &preparationStage{sessionID: sessionID, stage: stage, started: started}
 }
 
@@ -109,7 +110,7 @@ type preparationStage struct {
 
 // release is Rust's Drop: it logs that the stage ended.
 func (g *preparationStage) release() {
-	slog.Info("review preparation stage ended", "session_id", g.sessionID, "stage", g.stage, "elapsed_ms", time.Since(g.started).Milliseconds())
+	slog.Debug("review preparation stage ended", "session_id", g.sessionID, "stage", g.stage, "elapsed_ms", time.Since(g.started).Milliseconds())
 }
 
 // ReviewScope is which repositories a review covers, as its requester asked.
@@ -429,25 +430,25 @@ func StartRefusalNotice(reason string) string {
 
 // ResolutionNotice is the transcript line a resolution leaves behind, when it
 // adds information; false when it adds none.
-func ResolutionNotice(phase core.TurnReviewPhase, lastVerdict core.ReviewVerdict) (string, bool) {
+func ResolutionNotice(phase core.TurnReviewPhase, lastVerdict core.ReviewVerdict) (l10n.Message, bool) {
 	resolved, isResolved := phase.(core.TurnReviewPhaseResolved)
 	if !isResolved {
-		return "", false
+		return l10n.Message{}, false
 	}
 	switch resolved.Resolution {
 	case core.ResolutionCompleted:
 		if failed, isFailed := lastVerdict.(core.ReviewVerdictFailed); isFailed {
-			return fmt.Sprintf("Review failed: %s", failed.Reason), true
+			return l10n.Msg("Review failed: %s", failed.Reason), true
 		}
-		return "", false
+		return l10n.Message{}, false
 	default:
 		switch verdict := lastVerdict.(type) {
 		case core.ReviewVerdictClean:
-			return "Review cancelled: stopped waiting for approval recording. The worker may already have recorded approval; if it did, the push is allowed. Otherwise, request review again.", true
+			return l10n.Msg("Review cancelled: stopped waiting for approval recording. The worker may already have recorded approval; if it did, the push is allowed. Otherwise, request review again."), true
 		case core.ReviewVerdictFailed:
-			return fmt.Sprintf("Review failed: %s. The change stays unreviewed", shortFailureReason(verdict.Reason)), true
+			return l10n.Msg("Review failed: %s. The change stays unreviewed", shortFailureReason(verdict.Reason)), true
 		default:
-			return "Review cancelled", true
+			return l10n.Msg("Review cancelled"), true
 		}
 	}
 }

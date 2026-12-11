@@ -49,7 +49,7 @@ func acpWriteTools(tools string) {
 	for _, name := range []string{"node", "npm", "npx"} {
 		body := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.6.2; fi\n"
 		if name == "node" {
-			body = "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.22.1; fi\n"
+			body = "#!/bin/sh\nprintf '%s\\n' " + core.PosixQuote(fmt.Sprintf(`{"version":"v24.22.1","execPath":%q}`, filepath.Join(tools, "node"))) + "\n"
 		}
 		acpWriteScript(tools, name, body)
 	}
@@ -76,7 +76,7 @@ func TestPinnedCLIComesFromTheSameManagedInstallAsTheBridge(t *testing.T) {
 	}
 	acpWriteTools(tools)
 	xdgCache := filepath.Join(root, "cache")
-	cacheRoot, err := core.ManagedHarnessCacheRoot(xdgCache, root)
+	cacheRoot, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": xdgCache, "HOME": root, "LocalAppData": xdgCache})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,15 +131,9 @@ func TestSignInUsesTheTerminalEnvironmentWithoutStartingTheAccountShell(t *testi
 	if err := os.Mkdir(tools, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"node", "npm", "npx"} {
-		body := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.6.2; fi\n"
-		if name == "node" {
-			body = "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.22.1; fi\n"
-		}
-		acpWriteScript(tools, name, body)
-	}
+	acpWriteTools(tools)
 	cache := filepath.Join(directory, "cache")
-	cacheRoot, err := core.ManagedHarnessCacheRoot(cache, ambientHome)
+	cacheRoot, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": cache, "HOME": ambientHome, "LocalAppData": cache})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +215,7 @@ func TestHeadlessDaemonLoginStreamsCodexDeviceAuth(t *testing.T) {
 	}
 	acpWriteTools(tools)
 	cache := filepath.Join(root, "cache")
-	cacheRoot, err := core.ManagedHarnessCacheRoot(cache, root)
+	cacheRoot, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": cache, "HOME": root, "LocalAppData": cache})
 	if err != nil {
 		t.Fatal(err)
 	}

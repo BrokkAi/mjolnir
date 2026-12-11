@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -315,7 +316,7 @@ func (s *HostState) RetryPushDelivery(key ReviewKey, errorText string) {
 	epoch := slot.Epoch
 	slog.Warn("push review delivery will retry", "session_id", key.SessionID, "error", errorText, "retry_in_seconds", int64(delay/time.Second))
 	if delay == time.Second {
-		s.RecordNotice(key.SessionID, fmt.Sprintf("Before-push review verdict delivery failed: %s; retrying while the push stays blocked.", errorText))
+		s.RecordNotice(key.SessionID, l10n.Msg("Before-push review verdict delivery failed: %s; retrying while the push stays blocked.", errorText))
 	}
 	events := s.Events
 	ctx := s.taskContext()

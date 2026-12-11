@@ -415,7 +415,7 @@ func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locat
 		return err
 	}
 	// A Windows session has no `gh` rules and no git credential helper.
-	if github.SessionTokenPath != nil && WindowsHost(locator) == nil {
+	if github.SessionTokenPath != nil && !locator.HostOS().IsWindows() {
 		session, err := store.ReadDurableSessionRecord(owner.SessionID())
 		if err != nil {
 			return err

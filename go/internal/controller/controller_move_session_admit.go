@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -369,29 +370,36 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 		return err
 	}
 	RestoreMoveQueueHold(operation)
-	queueSentence := "Queued work was accepted."
-	if operation.Queue == core.ResumeQueueDispositionDiscard {
-		queueSentence = "Queued work was discarded; ready and idle."
-	}
+	discarded := operation.Queue == core.ResumeQueueDispositionDiscard
 	sourceProfile := operation.SourceProfileID
 	sourceTarget := operation.SourceTargetTemplateID
 	destinationProfile := *operation.Selection.ProfileID
 	destinationTarget := *operation.Selection.TargetTemplateID
 	// The two moves are different events for the person reading the
-	// conversation: one rebuilt the environment, the other kept it.
-	var text string
+	// conversation: one rebuilt the environment, the other kept it. Each
+	// combination is a whole sentence, so a translation can reorder it.
+	var words l10n.Message
 	switch {
+	case operation.QuotaStopReason != nil && discarded:
+		words = l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.",
+			sourceProfile, destinationProfile, *operation.QuotaStopReason)
 	case operation.QuotaStopReason != nil:
-		text = fmt.Sprintf("Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. %s",
-			sourceProfile, destinationProfile, *operation.QuotaStopReason, queueSentence)
+		words = l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.",
+			sourceProfile, destinationProfile, *operation.QuotaStopReason)
+	case operation.InPlace && discarded:
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
+			sourceProfile, sourceTarget, destinationProfile, destinationTarget)
 	case operation.InPlace:
-		text = fmt.Sprintf("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. %s The interrupted prompt was not replayed.",
-			sourceProfile, sourceTarget, destinationProfile, destinationTarget, queueSentence)
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.",
+			sourceProfile, sourceTarget, destinationProfile, destinationTarget)
+	case discarded:
+		words = l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
+			sourceProfile, sourceTarget, destinationProfile, destinationTarget)
 	default:
-		text = fmt.Sprintf("Moved from %s / %s to %s / %s in a fresh environment. %s The interrupted prompt was not replayed.",
-			sourceProfile, sourceTarget, destinationProfile, destinationTarget, queueSentence)
+		words = l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Queued work was accepted. The interrupted prompt was not replayed.",
+			sourceProfile, sourceTarget, destinationProfile, destinationTarget)
 	}
-	if _, err := relay.Submit(ctx, fmt.Sprintf("%s-notice", operation.OperationID), core.RelayCommandRecordNotice{Text: text}); err != nil {
+	if _, err := relay.Submit(ctx, fmt.Sprintf("%s-notice", operation.OperationID), core.RecordNoticeOf(words)); err != nil {
 		return err
 	}
 	// Queue completion is already durable. Pin release is cleanup, retried

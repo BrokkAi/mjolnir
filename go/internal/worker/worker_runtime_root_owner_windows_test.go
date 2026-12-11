@@ -25,7 +25,7 @@ func startLockCopyHolder(t *testing.T, file *os.File) (*exec.Cmd, io.WriteCloser
 	if err := windows.DuplicateHandle(process, windows.Handle(file.Fd()), process, &inherited, 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
 		t.Fatal(err)
 	}
-	defer windows.CloseHandle(inherited)
+	defer func() { _ = windows.CloseHandle(inherited) }()
 	child := exec.Command(os.Args[0], "-test.run=^TestWorkerRootProcessChild$")
 	child.Env = append(os.Environ(), rootOwnerChildEnv+"="+file.Name(), "MJ_ROOT_OWNER_MODE=hold")
 	child.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(inherited)}}

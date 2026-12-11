@@ -425,7 +425,7 @@ func replacementRepositorySourceBody(id string, replacement string) (core.Projec
 			return core.ProjectRepository{}, fmt.Errorf("origin must be a Git URL, GitHub owner/repository, or an absolute local repository path: %w", err)
 		}
 		if stripped {
-			slog.Warn(core.HTTPUserinfoRemoved)
+			slog.Warn("HTTP userinfo removed", "detail", core.HTTPUserinfoRemoved)
 		}
 		github = &source
 	}

@@ -96,11 +96,16 @@ func PromptStarted(sessionID string, history LaunchHistory, commandID string) (b
 func DisableMbxCacheShims(sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, reason string) {
 	cleanup := RemoveGeneratedMbxShims(executor, backend, workerRoot)
 	cleanupNote := ""
+	switch {
+	case errors.Is(cleanup, core.ErrOperationCancelled):
+		slog.Debug("removing marked shared-mbx launchers was cancelled", "error", cleanup, "session_id", sessionID)
+	case cleanup != nil:
+		slog.Warn("could not remove marked shared-mbx launchers", "error", cleanup, "session_id", sessionID)
+	}
 	if cleanup != nil {
-		slog.Warn("could not remove marked shared-mbx launchers: "+cleanup.Error(), "session_id", sessionID)
 		cleanupNote = fmt.Sprintf(" Mjolnir could not remove its marked launchers: %s.", cleanup)
 	}
-	slog.Warn("shared mbx is unavailable in this container: "+reason, "session_id", sessionID)
+	slog.Warn("shared mbx is unavailable in this container", "reason", reason, "session_id", sessionID)
 	executor.NotifyNotice(fmt.Sprintf(
 		"The Rust build cache is unavailable in this container: %s.%s The session will start without it.",
 		reason, cleanupNote))
@@ -604,15 +609,15 @@ func excludeHarnessEnvironmentWithResolver(profileID string, profile *core.Harne
 // HarnessRuntimePolicy is where a worker on backend gets its harness. Local
 // work follows core.LocalHarnessRuntime.
 func HarnessRuntimePolicy(backend *core.TargetsTargetLocator) core.HarnessRuntimePolicy {
+	// A Windows host, over SSH or this machine, has no managed Node.js
+	// install; the harness runs as the host provides it.
+	if backend.HostOS().IsWindows() {
+		return core.HarnessRuntimePolicyAmbient
+	}
 	switch backend.Kind {
 	case core.TargetsTargetLocatorLocalBare:
 		return core.LocalHarnessRuntime()
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
-		// A Windows host has no managed Node.js install; the harness runs as
-		// the host provides it.
-		if WindowsHost(backend) != nil {
-			return core.HarnessRuntimePolicyAmbient
-		}
 		return core.HarnessRuntimePolicyManaged
 	default:
 		return core.HarnessRuntimePolicyAmbient

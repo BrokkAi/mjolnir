@@ -1084,6 +1084,7 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	s.CancellingHarnessTurn = &core.HarnessTurnCancel{FirstOrdinal: 4, Applied: true}
 	s.RetainedCommandReceipts = append(s.RetainedCommandReceipts, "receipt")
 	s.CancelledCommandAdmissions = append(s.CancelledCommandAdmissions, "cancelled")
+	s.FinishedKeyPins = map[string]string{"finished:child": "pin"}
 	var fixtureFields map[string]json.RawMessage
 	dbNoErr(json.Unmarshal(dbMust(core.SerdeJSON(s)), &fixtureFields))
 	for _, name := range relayDBOtherFields {

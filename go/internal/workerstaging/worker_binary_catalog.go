@@ -121,7 +121,7 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 			return fmt.Errorf("profile %s: could not fetch the model catalog from %s and no cached copy is available: %w",
 				core.RustDebugString(profileID), url, fetchErr)
 		}
-		slog.Warn(fmt.Sprintf("could not fetch the model catalog from %s, using the last cached copy: %v", url, fetchErr),
+		slog.Warn("could not fetch the model catalog; using the last cached copy", "url", url, "error", fetchErr,
 			"profile_id", profileID, "provider", provider.ID())
 		body = []byte(cached)
 	}

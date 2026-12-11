@@ -434,7 +434,7 @@ func (r *DurableRelay) reaskBackgroundAfterRestart() error {
 		return nil
 	}
 	slog.Info("asking Jev again about leftover processes after a worker restart",
-		"target", "mj_jev", "session", r.snapshot.SessionID, "revision", a.Revision, "phase", "replied")
+		"target", "mj_jev", "session_id", r.snapshot.SessionID, "revision", a.Revision, "phase", "replied")
 	a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 	return r.storeAssessment(a)
 }
@@ -738,10 +738,10 @@ func (r *DurableRelay) applyRepliedDecision(generation uint64, decision core.Dec
 	}
 	after := r.ActivityFacts()
 	slog.Info("Jev activity inference applied",
-		"target", "mj_jev", "session", r.snapshot.SessionID, "generation", generation,
+		"target", "mj_jev", "session_id", r.snapshot.SessionID, "generation", generation,
 		"phase", "replied", "decision", decision,
-		"previous_activity", fmt.Sprintf("%+v", core.Classify(&facts)),
-		"activity", fmt.Sprintf("%+v", core.Classify(&after)))
+		"previous_activity", core.Classify(&facts).Kind,
+		"activity", core.Classify(&after).Kind)
 	return "applied", nil
 }
 

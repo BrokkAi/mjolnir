@@ -33,12 +33,12 @@ func RunningProcessArguments(executor core.CommandExecutor) (arguments []string,
 		if arguments, ok := runningProcessArgumentsWithoutPs(); ok {
 			return arguments, true
 		}
-		slog.Warn("could not list running processes: " + err.Error())
+		slog.Warn("could not list running processes", "error", err)
 		return nil, false
 	}
 	if output.Status != 0 {
 		slog.Warn(
-			"could not list running processes: "+strings.TrimSpace(lossyText(output.Stderr)),
+			"could not list running processes", "stderr", strings.TrimSpace(lossyText(output.Stderr)),
 			"status", output.Status,
 		)
 		return nil, false

@@ -819,6 +819,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		kind:                    kind,
 		origin:                  origin,
 		operationReference:      operationReference,
+		startedAt:               time.Now(),
 		operationControl:        operationControl,
 		cancelled:               cancelled,
 		work:                    work,
@@ -888,6 +889,7 @@ type lifecycleTask struct {
 	kind                    lifecycleKind
 	origin                  core.LifecycleOrigin
 	operationReference      string
+	startedAt               time.Time
 	operationControl        LifecycleControl
 	cancelled               *atomic.Bool
 	work                    lifecycleWork
@@ -1066,6 +1068,24 @@ func (t *lifecycleTask) run() {
 	if err := reachTestHook(ctx, "lifecycle_reservation_before_result_publication"); err != nil {
 		result = failedLifecycleResult(lifecycleFailureInternal(fmt.Sprintf("test lifecycle publication hook failed: %s", errorChainText(err))))
 		failure, failed = lifecycleFailureOfResult(result)
+	}
+	if kind == lifecycleKindCreate {
+		elapsed := time.Since(t.startedAt).Milliseconds()
+		switch {
+		case handedOff:
+			// Shutdown stopped the create. Whether the replacement daemon
+			// continues it or it was rolled back is decided by the create
+			// path; the error, when there is one, says which.
+			attrs := []any{"session_id", sessionID, "elapsed_ms", elapsed, "outcome", "stopped_by_shutdown"}
+			if failed {
+				attrs = append(attrs, "error", failure.detail)
+			}
+			slog.Info("session launch finished", attrs...)
+		case failed:
+			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "failed", "error", failure.detail)
+		default:
+			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "succeeded")
+		}
 	}
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil

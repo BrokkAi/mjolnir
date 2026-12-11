@@ -76,16 +76,16 @@ func TestARawCheckoutThatMovedWhileStoppedGetsAConversationLine(t *testing.T) {
 		t.Fatal("a moved checkout is reported")
 	}
 
-	if !strings.Contains(notice, directory) {
+	if !strings.Contains(notice.English(), directory) {
 		t.Fatalf("%s", notice)
 	}
-	if !strings.Contains(notice, "aaaaaaaaaaaa (main)") {
+	if !strings.Contains(notice.English(), "aaaaaaaaaaaa (main)") {
 		t.Fatalf("%s", notice)
 	}
-	if !strings.Contains(notice, "bbbbbbbbbbbb (mj/0123456789abcdef0123456789abcdef)") {
+	if !strings.Contains(notice.English(), "bbbbbbbbbbbb (mj/0123456789abcdef0123456789abcdef)") {
 		t.Fatalf("%s", notice)
 	}
-	if !strings.Contains(notice, "while this session was stopped") {
+	if !strings.Contains(notice.English(), "while this session was stopped") {
 		t.Fatalf("%s", notice)
 	}
 }
@@ -152,7 +152,7 @@ func TestADetachedCheckoutIsNamedAsDetached(t *testing.T) {
 		t.Fatal("a moved checkout is reported")
 	}
 
-	if !strings.Contains(notice, "cccccccccccc (detached)") {
+	if !strings.Contains(notice.English(), "cccccccccccc (detached)") {
 		t.Fatalf("%s", notice)
 	}
 }

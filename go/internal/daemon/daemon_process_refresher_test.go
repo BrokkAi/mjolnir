@@ -53,7 +53,7 @@ func TestFirstWorkerTargetPublicationExcludesAnOwnedInterruptedCreate(t *testing
 		record := runtimeTestSession(entry.id, workspace.ID, entry.state)
 		record.ProjectDirectory = &data
 		// This only publishes target records; no worker is started or read.
-		record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/mj-test/workers/" + entry.id}
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/mj-test/workers/" + entry.id)}
 		if err := store.SaveNewSession(&record, nil, nil, false); err != nil {
 			t.Fatal(err)
 		}

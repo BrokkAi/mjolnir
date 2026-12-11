@@ -545,7 +545,7 @@ func reconcileTurnSelections(ctx context.Context, cancellation context.Context) 
 					return err
 				}
 				if batch.Err != nil {
-					slog.Warn("could not reconcile turn selections", "session", session, "error", batch.Err)
+					slog.Warn("could not reconcile turn selections", "session_id", session, "error", batch.Err)
 					break
 				}
 				if batch.Value == nil {

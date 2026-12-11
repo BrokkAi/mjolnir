@@ -65,9 +65,7 @@ func (p *quotaProgram) release() {
 	if p.installation == nil {
 		return
 	}
-	if p.installation.Managed != nil {
-		p.installation.Managed.Release()
-	}
+	p.installation.Release()
 	p.installation = nil
 }
 
@@ -215,7 +213,7 @@ func PrepareManaged(ctx context.Context, requests []QuotaRefreshRequest) []Manag
 			candidate = quotaHarnessCandidate{environment: environment}
 			search = searchEnvironment(environment)
 		}
-		root, err := core.ManagedHarnessCacheRoot(search["XDG_CACHE_HOME"], search["HOME"])
+		root, err := core.ManagedHarnessCacheRoot(search)
 		if err != nil {
 			failures = append(failures, ManagedPreparationFailure{Harness: request.Harness, Err: err})
 			continue
@@ -259,8 +257,8 @@ func prepareManagedGroup(ctx context.Context, cancellation context.Context, harn
 		var prepared error
 		if candidate.antigravity {
 			located, err := antigravityManagedRuntime(ctx, candidate.environment)
-			if err == nil && located.Managed != nil {
-				located.Managed.Release()
+			if err == nil {
+				located.Release()
 			}
 			prepared = err
 		} else {
@@ -292,8 +290,8 @@ func prepareManagedGroup(ctx context.Context, cancellation context.Context, harn
 				continue
 			default:
 				located, err := managedInstallation(ctx, harness, candidate.environment)
-				if err == nil && located.Managed != nil {
-					located.Managed.Release()
+				if err == nil {
+					located.Release()
 				}
 				prepared = err
 			}

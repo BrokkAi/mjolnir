@@ -396,7 +396,14 @@ func guardianClassifierPrepare(ctx context.Context, dataDirectory string, useGPU
 	}
 	client := &http.Client{}
 	notice := func(notice RuntimeNotice) {
-		slog.Warn("Wolf Defender Jev runtime preparation notice", "target", "mj_guardian", "notice", fmt.Sprintf("%#v", notice))
+		switch n := notice.(type) {
+		case RuntimeNoticePlatformUnsupported:
+			slog.Warn("Wolf Defender Jev runtime platform unsupported", "target", "mj_guardian")
+		case RuntimeNoticeWindowsRuntimeMissing:
+			slog.Warn("Wolf Defender Jev Windows runtime libraries missing", "target", "mj_guardian", "missing", n.Missing)
+		case RuntimeNoticeCudaLibrariesMissing:
+			slog.Warn("Wolf Defender Jev CUDA libraries missing", "target", "mj_guardian", "missing", n.Missing)
+		}
 	}
 	var directory, runtimeLibrary string
 	err := tryJoinAll(ctx, []func(ctx context.Context) error{
