@@ -129,6 +129,8 @@ var relayDBParts = []relayDBPart{
 	}},
 	{"mailbox_pending", []relayDBPartField{
 		{"pending_mailbox_events", func(s *core.RelaySnapshot) any { return s.PendingMailboxEvents }},
+		{"released_finished_keys", func(s *core.RelaySnapshot) any { return s.ReleasedFinishedKeys }},
+		{"finished_key_pins", func(s *core.RelaySnapshot) any { return s.FinishedKeyPins }},
 	}},
 	{"execution_activity", []relayDBPartField{
 		{"latest_prompt_accepted_ordinal", func(s *core.RelaySnapshot) any { return s.LatestPromptAcceptedOrdinal }},

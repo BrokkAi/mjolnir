@@ -142,7 +142,8 @@ func TestStorageProbeScriptMeasuresMissingPathsAtAnExistingAncestor(t *testing.T
 	directory := t.TempDir()
 	missing := filepath.Join(directory, "not/yet/created")
 	// The probe runs on a POSIX target; a POSIX shell here plays it.
-	output, err := exec.Command(storageProbeShell(t), "-c", StorageProbeScript, "mj-storage", missing, directory).Output()
+	output, err := exec.Command(storageProbeShell(t), "-c", StorageProbeScript, "mj-storage",
+		storageShellPath(t, missing), storageShellPath(t, directory)).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +187,7 @@ func TestStorageProbeScriptMeasuresTheUserSDiskQuota(t *testing.T) {
 		if err := os.WriteFile(output, []byte(strings.ReplaceAll(recordedQuotaOutput, "GRACE", grace)), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		command := exec.Command(storageProbeShell(t), "-c", StorageProbeScript, "mj-storage", directory)
+		command := exec.Command(storageProbeShell(t), "-c", StorageProbeScript, "mj-storage", storageShellPath(t, directory))
 		command.Env = append(os.Environ(), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 		stdout, err := command.Output()
 		if err != nil {
@@ -217,11 +218,12 @@ func TestStorageProbeScriptEndsWhenTheHostLacksDirname(t *testing.T) {
 	directory := t.TempDir()
 	shell := ""
 	if runtime.GOOS == "windows" {
-		// Git's bin/sh.exe (POSIXShell) puts Git's tools ahead of any PATH
-		// it is given; the shell it starts, usr/bin/sh.exe, keeps the PATH,
-		// so a host without dirname can be played.
-		posix := storageProbeShell(t)
-		shell = filepath.Join(filepath.Dir(filepath.Dir(posix)), "usr", "bin", "sh.exe")
+		// A host without dirname: a shell that keeps the PATH it is given.
+		keeping, err := POSIXShellKeepingPATH()
+		if err != nil {
+			t.Fatal(err)
+		}
+		shell = keeping
 	} else {
 		for _, candidate := range []string{"/bin/sh", "/usr/bin/sh"} {
 			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
@@ -242,7 +244,7 @@ func TestStorageProbeScriptEndsWhenTheHostLacksDirname(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	child := exec.Command(shell, "-c", StorageProbeScript, "mj-storage", filepath.Join(directory, "not/yet/created"))
+	child := exec.Command(shell, "-c", StorageProbeScript, "mj-storage", storageShellPath(t, filepath.Join(directory, "not/yet/created")))
 	child.Env = []string{"PATH=" + tools}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
@@ -256,6 +258,16 @@ func TestStorageProbeScriptEndsWhenTheHostLacksDirname(t *testing.T) {
 		<-done //nolint:errcheck // reaps the probe this killed
 		t.Fatal("the storage probe kept walking a path it could not shorten")
 	}
+}
+
+// storageShellPath is path as the probe's shell spells it.
+func storageShellPath(t *testing.T, path string) string {
+	t.Helper()
+	spelled, err := POSIXShellPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spelled
 }
 
 // storageProbeShell is the POSIX shell that plays the target the storage

@@ -29,9 +29,9 @@ func (c *Coordinator) listen(ctrlC <-chan os.Signal, ctrlBreak <-chan os.Signal)
 	for {
 		select {
 		case <-ctrlC:
-			c.receivedSignal(0)
+			c.receivedSignal(signalInterrupt)
 		case <-ctrlBreak:
-			c.receivedSignal(1)
+			c.receivedSignal(signalTerminate)
 		}
 	}
 }
@@ -127,6 +127,6 @@ func installWindowsSignals() (ctrlC <-chan os.Signal, ctrlBreak <-chan os.Signal
 	return interrupts, breaks
 }
 
-func exitCode(int) int {
+func exitCode(terminationSignal) int {
 	return 1
 }

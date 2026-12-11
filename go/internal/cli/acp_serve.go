@@ -115,6 +115,11 @@ func newAcpAdapter(process context.Context, args acpArgs, workspace *string, sup
 // fails, or, under a policy other than `keep`, the process is asked to stop;
 // in each case once the exit policy has been applied.
 func acpServe(ctx context.Context, args acpArgs, workspace *string) error {
+	// The reader of this process is an editor, not a person at a terminal:
+	// every error below travels in the protocol's error message and ends in
+	// the editor's log, so the adapter words all of it in English, and its
+	// error constructions are marked //l10n:ignore.
+	speakEnglish()
 	// The pipe is the protocol: a consumer that is gone must not take the
 	// process down before its exit policy has run, as a write to a broken
 	// standard output otherwise does. Rust's runtime ignores SIGPIPE.
@@ -181,7 +186,7 @@ func acpServeOn(ctx context.Context, adapter *acpAdapter, in io.ReadCloser, out 
 	adapter.stopActiveTurns(ctx)
 	retired := adapter.applyExitPolicy(ctx)
 	if serveErr != nil {
-		serveErr = fmt.Errorf("serving the Agent Client Protocol on standard input and output: %w", serveErr)
+		serveErr = fmt.Errorf("serving the Agent Client Protocol on standard input and output: %w", serveErr) //l10n:ignore error text for the editor (see acpServe)
 	}
 	switch {
 	case serveErr == nil && retired == nil:
@@ -287,7 +292,7 @@ func (a *acpAdapter) Prompt(_ context.Context, _ agent.Client, request schema.Pr
 			}},
 		})
 		if err != nil {
-			return fmt.Errorf("send a session update: %w", err)
+			return fmt.Errorf("send a session update: %w", err) //l10n:ignore error text for the editor (see acpServe)
 		}
 		return nil
 	}
@@ -333,7 +338,7 @@ func (a *acpAdapter) reachDaemon(ctx context.Context) (*apiClient, error) {
 	}
 	client, err := apiClientConnect(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("connect to the Mjolnir daemon: %w", err)
+		return nil, fmt.Errorf("connect to the Mjolnir daemon: %w", err) //l10n:ignore error text for the editor (see acpServe)
 	}
 	return client, nil
 }
@@ -356,7 +361,7 @@ func (a *acpAdapter) newSession(ctx context.Context, cwd string) (string, error)
 		defer a.creating.Done()
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				answered <- created{err: fmt.Errorf("the session creation task failed: %s", core.PanicMessage(recovered))}
+				answered <- created{err: fmt.Errorf("the session creation task failed: %s", core.PanicMessage(recovered))} //l10n:ignore error text for the editor (see acpServe)
 			}
 		}()
 		sessionID, client, err := a.createSession(a.process, cwd)
@@ -403,7 +408,7 @@ func (a *acpAdapter) createSession(ctx context.Context, cwd string) (string, *ap
 	start := acpStartRequest(&a.args, workspaceID, cwd)
 	started, err := client.start(ctx, &start)
 	if err != nil {
-		return "", nil, fmt.Errorf("create the session: %w", nameLaunchFlags(err))
+		return "", nil, fmt.Errorf("create the session: %w", nameLaunchFlags(err)) //l10n:ignore error text for the editor (see acpServe)
 	}
 	a.mu.Lock()
 	a.sessions[started.SessionID] = struct{}{}
@@ -437,7 +442,7 @@ func (a *acpAdapter) isCancelling(sessionID string) bool {
 // active set, as Rust's dropped task does, and stopActiveTurns stops it.
 func (a *acpAdapter) turn(ctx context.Context, sessionID, prompt string, notify func(sessionID, message string) error) (schema.StopReason, error) {
 	if !a.owns(sessionID) {
-		return "", fmt.Errorf("this adapter did not create session %s", sessionID)
+		return "", fmt.Errorf("this adapter did not create session %s", sessionID) //l10n:ignore error text for the editor (see acpServe)
 	}
 	client, err := a.reachDaemon(ctx)
 	if err != nil {
@@ -531,7 +536,7 @@ func (a *acpAdapter) applyExitPolicy(ctx context.Context) error {
 	}
 	client, err := a.reachDaemon(ctx)
 	if err != nil {
-		return fmt.Errorf("reach the Mjolnir daemon to %s sessions %s; they were left as they were: %w",
+		return fmt.Errorf("reach the Mjolnir daemon to %s sessions %s; they were left as they were: %w", //l10n:ignore error text for the editor (see acpServe)
 			policy.name(), strings.Join(sessions, ", "), err)
 	}
 	outcomes := make([]error, len(sessions))
@@ -542,7 +547,7 @@ func (a *acpAdapter) applyExitPolicy(ctx context.Context) error {
 			defer retiring.Done()
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					outcomes[i] = fmt.Errorf("a retirement task failed: %s", core.PanicMessage(recovered))
+					outcomes[i] = fmt.Errorf("a retirement task failed: %s", core.PanicMessage(recovered)) //l10n:ignore error text for the editor (see acpServe)
 				}
 			}()
 			switch policy {
@@ -564,7 +569,7 @@ func (a *acpAdapter) applyExitPolicy(ctx context.Context) error {
 	if len(failures) == 0 {
 		return nil
 	}
-	return fmt.Errorf("the --on-exit %s policy did not complete: %s", policy.name(), strings.Join(failures, "; "))
+	return fmt.Errorf("the --on-exit %s policy did not complete: %s", policy.name(), strings.Join(failures, "; ")) //l10n:ignore error text for the editor (see acpServe)
 }
 
 // ownedSessions is the sessions this adapter created, in order.
@@ -585,7 +590,7 @@ func acpResolveWorkspace(ctx context.Context, client *apiClient, name string) (s
 	wanted := strings.ToLower(strings.TrimSpace(name))
 	listed, err := client.workspaces(ctx)
 	if err != nil {
-		return "", fmt.Errorf("list the workspaces: %w", err)
+		return "", fmt.Errorf("list the workspaces: %w", err) //l10n:ignore error text for the editor (see acpServe)
 	}
 	for _, workspace := range listed.Workspaces {
 		if strings.ToLower(workspace.Name) == wanted {
@@ -618,7 +623,7 @@ func acpSuspendSession(ctx context.Context, client *apiClient, sessionID string,
 		return err
 	}
 	if session == nil {
-		return fmt.Errorf("session %s no longer exists, so it could not be suspended", sessionID)
+		return fmt.Errorf("session %s no longer exists, so it could not be suspended", sessionID) //l10n:ignore error text for the editor (see acpServe)
 	}
 	if session.Lifecycle == sessionruntime.ViewerLifecycleCategorySuspended {
 		return nil
@@ -628,7 +633,7 @@ func acpSuspendSession(ctx context.Context, client *apiClient, sessionID string,
 	// person to handle.
 	accepted, err := client.suspend(ctx, sessionID, &core.SuspendConsent{})
 	if err != nil {
-		return fmt.Errorf("suspend session %s; it was left %s, and `mj suspend --session %s` retries: %w",
+		return fmt.Errorf("suspend session %s; it was left %s, and `mj suspend --session %s` retries: %w", //l10n:ignore error text for the editor (see acpServe)
 			sessionID, session.State, sessionID, err)
 	}
 	if accepted.Warning != nil {
@@ -691,7 +696,7 @@ func acpDestroySession(ctx context.Context, client *apiClient, sessionID string,
 		return acpVerdictFailed(fmt.Sprintf("it is in the unknown lifecycle %q", session.Lifecycle))
 	})
 	if settled != nil {
-		return fmt.Errorf("%s; it was not destroyed, and `mj destroy --session %s` removes it", settled.Error(), sessionID)
+		return fmt.Errorf("%s; it was not destroyed, and `mj destroy --session %s` removes it", settled.Error(), sessionID) //l10n:ignore error text for the editor (see acpServe)
 	}
 	before, err := acpLook(ctx, client, sessionID)
 	if err != nil {
@@ -701,7 +706,7 @@ func acpDestroySession(ctx context.Context, client *apiClient, sessionID string,
 		return nil
 	}
 	if err := client.destroy(ctx, sessionID); err != nil {
-		return fmt.Errorf("destroy session %s; it was left as it was, and `mj destroy --session %s` retries: %w",
+		return fmt.Errorf("destroy session %s; it was left as it was, and `mj destroy --session %s` retries: %w", //l10n:ignore error text for the editor (see acpServe)
 			sessionID, sessionID, err)
 	}
 	progress := acpProgressSince(before)
@@ -812,7 +817,7 @@ func acpWatch(
 		case acpVerdictKindDone:
 			return nil
 		case acpVerdictKindFailed:
-			return fmt.Errorf("could not %s session %s: %s", operation, sessionID, verdict.why)
+			return fmt.Errorf("could not %s session %s: %s", operation, sessionID, verdict.why) //l10n:ignore error text for the editor (see acpServe)
 		case acpVerdictKindPending:
 		}
 		if !time.Now().Before(deadline) {
@@ -820,7 +825,7 @@ func acpWatch(
 			if session != nil {
 				last = session.State + acpReason(session)
 			}
-			return fmt.Errorf("could not %s session %s within %ds; it was last %s, and `mj sessions --session %s` shows whether the daemon finished",
+			return fmt.Errorf("could not %s session %s within %ds; it was last %s, and `mj sessions --session %s` shows whether the daemon finished", //l10n:ignore error text for the editor (see acpServe)
 				operation, sessionID, int64(within/time.Second), last, sessionID)
 		}
 		if err := sleepContext(ctx, timing.poll); err != nil {
@@ -832,13 +837,13 @@ func acpWatch(
 func acpLook(ctx context.Context, client *apiClient, sessionID string) (*server.ApiSession, error) {
 	session, err := client.sessionIfKnown(ctx, sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("look up session %s: %w", sessionID, err)
+		return nil, fmt.Errorf("look up session %s: %w", sessionID, err) //l10n:ignore error text for the editor (see acpServe)
 	}
 	return session, nil
 }
 
 // errAcpDeadlineElapsed is Rust's `tokio::time::error::Elapsed`.
-var errAcpDeadlineElapsed = errors.New("deadline has elapsed")
+var errAcpDeadlineElapsed = errors.New("deadline has elapsed") //l10n:ignore error text for the editor (see acpServe)
 
 // acpWaitForSessionStart finishes ACP session/new only when the worker has
 // attached and the daemon's creation operation has finished. A durable
@@ -854,20 +859,20 @@ func acpWaitForSessionStart(ctx context.Context, client *apiClient, sessionID st
 				return err
 			}
 			if session == nil {
-				return fmt.Errorf("session %s disappeared while starting", sessionID)
+				return fmt.Errorf("session %s disappeared while starting", sessionID) //l10n:ignore error text for the editor (see acpServe)
 			}
 			switch session.Lifecycle {
 			case sessionruntime.ViewerLifecycleCategoryFailed,
 				sessionruntime.ViewerLifecycleCategorySuspending,
 				sessionruntime.ViewerLifecycleCategorySuspended:
-				return fmt.Errorf("session %s did not start: %s%s", sessionID, session.State, acpReason(session))
+				return fmt.Errorf("session %s did not start: %s%s", sessionID, session.State, acpReason(session)) //l10n:ignore error text for the editor (see acpServe)
 			case sessionruntime.ViewerLifecycleCategoryLive:
 				if session.IsIdle {
 					return nil
 				}
 			case sessionruntime.ViewerLifecycleCategoryStarting:
 			default:
-				return fmt.Errorf("session %s did not start: it is in the unknown lifecycle %q", sessionID, session.Lifecycle)
+				return fmt.Errorf("session %s did not start: it is in the unknown lifecycle %q", sessionID, session.Lifecycle) //l10n:ignore error text for the editor (see acpServe)
 			}
 			if err := sleepContext(bounded, poll); err != nil {
 				return err
@@ -880,7 +885,7 @@ func acpWaitForSessionStart(ctx context.Context, client *apiClient, sessionID st
 	}
 	if err != nil && bounded.Err() != nil {
 		// Time ran out, whichever step it ran out in.
-		return fmt.Errorf("session %s did not become ready within %d seconds; inspect it with `mj sessions --session %s`: %w",
+		return fmt.Errorf("session %s did not become ready within %d seconds; inspect it with `mj sessions --session %s`: %w", //l10n:ignore error text for the editor (see acpServe)
 			sessionID, int64(timeout/time.Second), sessionID, errAcpDeadlineElapsed)
 	}
 	return err
@@ -916,7 +921,7 @@ func acpRunTurn(
 ) (schema.StopReason, error) {
 	accepted, err := client.prompt(ctx, sessionID, prompt)
 	if err != nil {
-		return "", fmt.Errorf("submit the prompt: %w", err)
+		return "", fmt.Errorf("submit the prompt: %w", err) //l10n:ignore error text for the editor (see acpServe)
 	}
 	waitRequest := sessionruntime.WaitRequest{
 		// Ask to be told about a structured input request rather than
@@ -930,7 +935,7 @@ func acpRunTurn(
 		return client.wait(ctx, sessionID, &waitRequest)
 	}, cancelled)
 	if err != nil {
-		return "", fmt.Errorf("wait for the turn: %w", err)
+		return "", fmt.Errorf("wait for the turn: %w", err) //l10n:ignore error text for the editor (see acpServe)
 	}
 	if pending := acpPendingInput(&waited); pending != nil {
 		// End the turn instead of leaving the session waiting for a person.
@@ -939,7 +944,7 @@ func acpRunTurn(
 		// a consumer that cannot see why its turn stopped has gained
 		// nothing.
 		acpInterrupt(ctx, client, sessionID)
-		return "", fmt.Errorf("this session is waiting for input a program cannot provide: %s", *pending)
+		return "", fmt.Errorf("this session is waiting for input a program cannot provide: %s", *pending) //l10n:ignore error text for the editor (see acpServe)
 	}
 	if waited.FinalMessage != nil && strings.TrimSpace(*waited.FinalMessage) != "" {
 		if err := notify(sessionID, *waited.FinalMessage); err != nil {
@@ -1057,7 +1062,7 @@ func acpPromptText(blocks []schema.ContentBlock) (string, error) {
 	}
 	text := strings.Join(texts, "\n")
 	if strings.TrimSpace(text) == "" {
-		return "", errors.New("the prompt carried no text, and this adapter forwards text prompts")
+		return "", errors.New("the prompt carried no text, and this adapter forwards text prompts") //l10n:ignore error text for the editor (see acpServe)
 	}
 	return text, nil
 }

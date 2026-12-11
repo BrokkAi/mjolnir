@@ -95,13 +95,14 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 	}
 }
 
-// Rust: the `posix_controller_tests` module, cfg(unix). A POSIX container
-// mount source or cache directory stays a POSIX path on a Linux controller;
-// only a project path may be a Windows drive path.
+// A POSIX container mount source or cache directory stays a POSIX path on a
+// Linux controller; only a project path may be a Windows drive path. On a
+// Windows controller a drive path is this controller's own, so it is absolute
+// on the host there.
 func TestADrivePathIsAbsoluteOnlyForAProject(t *testing.T) {
 	for _, path := range []string{"C:/work", `C:\work`, `C:\`} {
-		if IsAbsoluteOnHostOrTarget(path) {
-			t.Errorf("%q is absolute on the host or target", path)
+		if got, want := IsAbsoluteOnHostOrTarget(path), runtime.GOOS == "windows"; got != want {
+			t.Errorf("%q absolute on the host or target = %v, want %v", path, got, want)
 		}
 		if !IsProjectAbsolute(path) {
 			t.Errorf("%q is not project-absolute", path)
@@ -119,9 +120,11 @@ func TestADrivePathIsAbsoluteOnlyForAProject(t *testing.T) {
 	if err := ValidateAdditionalMounts(mount("/work")); err != nil {
 		t.Fatal(err)
 	}
+	// A drive path is a mount source only on the controller it belongs to: a
+	// Windows controller's local engine mounts it, a POSIX one has none.
 	for _, source := range []string{"C:/work", `C:\work`} {
-		if ValidateAdditionalMounts(mount(source)) == nil {
-			t.Errorf("%s: want an error", source)
+		if accepted, want := ValidateAdditionalMounts(mount(source)) == nil, runtime.GOOS == "windows"; accepted != want {
+			t.Errorf("%s: mount source accepted = %v, want %v", source, accepted, want)
 		}
 	}
 }

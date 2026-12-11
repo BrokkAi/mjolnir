@@ -14,9 +14,7 @@ package targets
 import (
 	"context"
 	"os"
-	"runtime"
 	"sync/atomic"
-	"syscall"
 )
 
 type signalAction int
@@ -97,23 +95,41 @@ func (c *Coordinator) Token() context.Context {
 	return c.token
 }
 
-func (c *Coordinator) receivedSignal(signal int) {
+// terminationSignal is a request to end this process, named the same way on
+// every platform, so the coordinator decides each one in one place
+// (receivedSignal) whichever platform listener delivered it.
+type terminationSignal int
+
+const (
+	// signalInterrupt is Ctrl-C: SIGINT, or CTRL_C_EVENT on Windows. It is
+	// the only request a SuppressInterruptGuard holds back.
+	signalInterrupt terminationSignal = iota
+	// signalTerminate asks the process to stop: SIGTERM, or Ctrl-Break
+	// (CTRL_BREAK_EVENT) on Windows.
+	signalTerminate
+	// signalHangup is SIGHUP: the controlling terminal is gone. A closed
+	// Windows console is CTRL_CLOSE_EVENT, which only login handles
+	// (installLoginCloseHandler); elsewhere Windows ends the process.
+	signalHangup
+)
+
+// receivedSignal is the one decision on a termination request. A Ctrl-C
+// meant for a foreground child does not reach Mjolnir; login cancels on
+// every other request and never exits; otherwise a hangup exits at once,
+// the first request cancels gracefully and a later one exits.
+func (c *Coordinator) receivedSignal(signal terminationSignal) {
+	if signal == signalInterrupt && suppressedInterrupts.Load() > 0 {
+		return
+	}
 	if c.login {
 		c.cancel()
-		return
-	}
-	unix := runtime.GOOS != "windows"
-	if unix && signal == int(syscall.SIGINT) && suppressedInterrupts.Load() > 0 {
-		return
-	}
-	if !unix && signal == 0 && suppressedInterrupts.Load() > 0 {
 		return
 	}
 	// SIGHUP means the controlling terminal is gone. A graceful cancel cannot
 	// work then: the UI may never observe the token on the dead tty and the
 	// process survives as a headless CPU spinner. Exit immediately; detached
 	// workers are unaffected and child proxies exit on EOF.
-	if unix && signal == int(syscall.SIGHUP) {
+	if signal == signalHangup {
 		os.Exit(exitCode(signal))
 	}
 	switch nextSignalAction(c.signalsSeen) {
