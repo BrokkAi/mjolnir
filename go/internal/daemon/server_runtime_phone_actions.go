@@ -87,6 +87,8 @@ func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, action
 			return l10n.Msg("Queued prompt removal failed: %s", detail)
 		case phoneNoticeAnswer:
 			return l10n.Msg("Answer failed: %s", detail)
+		case phoneNoticeNone:
+			// An action that records no notice.
 		}
 		return l10n.Message{}
 	}
@@ -102,6 +104,8 @@ func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, action
 		return l10n.Msg("Queued prompt removal failed: see daemon log reference %s", reference)
 	case phoneNoticeAnswer:
 		return l10n.Msg("Answer failed: see daemon log reference %s", reference)
+	case phoneNoticeNone:
+		// An action that records no notice.
 	}
 	return l10n.Message{}
 }
