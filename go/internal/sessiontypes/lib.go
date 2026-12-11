@@ -19,6 +19,7 @@ import (
 	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -145,6 +146,8 @@ type DeferredWorkerBinaryRefresh struct {
 }
 
 type WorkerLaunchRefreshPlan struct {
+	LocalPath       string
+	LocalBody       []byte
 	ExpectedSHA256  string
 	InstalledDigest core.CommandSpec
 	Replace         core.CommandPlan
@@ -180,28 +183,31 @@ const (
 	LifecycleFailureReasonHarnessUnavailable
 )
 
-// String is Rust's Display.
-func (r LifecycleFailureReason) String() string {
+// Words is the reason as a sentence for the person, in pieces.
+func (r LifecycleFailureReason) Words() l10n.Message {
 	switch r {
 	case LifecycleFailureReasonWorkerContact:
-		return "Suspension could not contact the worker. Resume the session to repair its runtime, then retry suspension."
+		return l10n.Msg("Suspension could not contact the worker. Resume the session to repair its runtime, then retry suspension.")
 	case LifecycleFailureReasonSuspendPending:
-		return "Suspension could not finish observing the accepted work. Retry Suspend to continue."
+		return l10n.Msg("Suspension could not finish observing the accepted work. Retry Suspend to continue.")
 	case LifecycleFailureReasonCheckpoint:
-		return "Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept."
+		return l10n.Msg("Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept.")
 	case LifecycleFailureReasonRestartCheckpoint:
-		return "Environment kept; Restart could not save its recovery checkpoint. Retry Restart."
+		return l10n.Msg("Environment kept; Restart could not save its recovery checkpoint. Retry Restart.")
 	case LifecycleFailureReasonCleanup:
-		return "Suspension could not finish removing its target. Retry suspension to finish cleanup; retained environments and recovery data were kept."
+		return l10n.Msg("Suspension could not finish removing its target. Retry suspension to finish cleanup; retained environments and recovery data were kept.")
 	case LifecycleFailureReasonRetainedMoveSource:
-		return "Suspension interrupted Move before the destination was ready; the source workspace was kept. Resume the session to repair its runtime, then retry suspension."
+		return l10n.Msg("Suspension interrupted Move before the destination was ready; the source workspace was kept. Resume the session to repair its runtime, then retry suspension.")
 	case LifecycleFailureReasonUnsealedMoveSource:
-		return "Suspension could not establish a sealed Move checkpoint. " + UnsealedMoveSourceRemedy + " Existing environments and recovery data were kept."
+		return l10n.Msg("Suspension could not establish a sealed Move checkpoint. %s Existing environments and recovery data were kept.", l10n.Msg(UnsealedMoveSourceRemedy))
 	case LifecycleFailureReasonHarnessUnavailable:
-		return "Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it."
+		return l10n.Msg("Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it.")
 	}
-	return fmt.Sprintf("LifecycleFailureReason(%d)", int(r))
+	return l10n.Msg("%s", fmt.Sprintf("LifecycleFailureReason(%d)", int(r)))
 }
+
+// String is the reason in English: what a log and an error chain read.
+func (r LifecycleFailureReason) String() string { return r.Words().English() } //l10n:ignore the English of Words, for logs and error chains
 
 func (r LifecycleFailureReason) Error() string { return r.String() }
 

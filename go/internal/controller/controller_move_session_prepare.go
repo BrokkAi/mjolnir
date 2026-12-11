@@ -113,7 +113,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		previous.HoldsSourceEnvironment() &&
 		!previous.RetryRetained() &&
 		!source.LifecycleGenerationPinned {
-		return none, fmt.Errorf("this Move cannot be retried. %s", missingMoveCheckpointRecovery(&c.State, source.ID))
+		return none, fmt.Errorf("this Move cannot be retried. %s", missingMoveCheckpointRecovery(&c.State, source.ID).English())
 	}
 	retry := previous != nil &&
 		(previous.RetryRetained() || (!previous.IsResolved() && source.LifecycleGenerationPinned))

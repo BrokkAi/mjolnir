@@ -867,15 +867,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │▸ Anthropic               ━━━━━━······│············   ~47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?   $3.000  over pace                          │
   │                                                                                                                  │
-  │Session / Model                                          Profile           Est $        Tokens  Coverage          │
-  │▸ Write release notes                                    claude          $8.200+    1,100,000+  0 sub · 3/5       │
-  │▸ Investigate recovery                                   codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Session / Model                                       Profile              Est $        Tokens  Coverage          │
+  │▸ Write release notes                                 claude             $8.200+    1,100,000+  0 sub · 3/5       │
+  │▸ Investigate recovery                                codex                    ?             —  2 sub · 4/6       │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                      $123459.800+    1,100,000+                    │
+  │  claude-opus-5-5                                                    $123456.800             —                    │
+  │  gpt-6.1-sol                                                            $2.000+    1,100,000+  1 unreported      │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
+  │Orchestrators                                                             $2.000             —                    │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │
@@ -899,7 +899,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │Total ? · last 24 clock hours · estimated API USD               │
   │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   35%         ?  $8.200+  slack · ~6│
-  │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
+  │▸ Write release notes · 0…  claude          $8.200+   1,100,000+│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
   │  Refresh     Close                                             │
@@ -919,7 +919,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │Total ? · last 24 clock hours · estimated API USD               │
   │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                  ~70%         ?  $8.200+  slack · ~3│
-  │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
+  │▸ Write release notes · 0…  claude          $8.200+   1,100,000+│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
   │  Refresh     Close                                             │
   ╰────────────────────────────────────────────────────────────────╯
@@ -950,7 +950,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │▸ retired-account-with-l…    payg         ∞   $0.500  usage-bill│
   │▸ retired-account-with-l…    payg         ∞   $0.500  usage-bill│
   │                                                                │
-  │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
+  │▸ Write release notes · 0…  claude          $8.200+   1,100,000+│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
   │  Refresh     Close                                             │
@@ -982,13 +982,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │▸ Unattributed profile    ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   payg         ∞        ?  usage-billed                       │
   │▸ retired-account (uncon… ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   payg         ∞   $0.500  usage-billed                       │
   │                                                                                                                  │
-  │Session / Model                                          Profile           Est $        Tokens  Coverage          │
-  │▸ Write release notes                                    claude          $8.200+    1,100,000+  0 sub · 3/5       │
-  │▸ Investigate recovery                                   codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Session / Model                                       Profile              Est $        Tokens  Coverage          │
+  │▸ Write release notes                                 claude             $8.200+    1,100,000+  0 sub · 3/5       │
+  │▸ Investigate recovery                                codex                    ?             —  2 sub · 4/6       │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                      $123459.800+    1,100,000+                    │
+  │  claude-opus-5-5                                                    $123456.800             —                    │
+  │  gpt-6.1-sol                                                            $2.000+    1,100,000+  1 unreported      │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │
@@ -1008,7 +1008,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │Total ? · last 24 clock hours · estimated API USD               │
   │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
-  │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
+  │▸ Write release notes · 0…  claude          $8.200+   1,100,000+│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
   │  Refresh     Close                                             │
   ╰────────────────────────────────────────────────────────────────╯
@@ -1038,14 +1038,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │▸ codex4 (unconfigured)   ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄      ?  38% left   $0.000  unmeasured                         │
   │                                                                                                                  │
-  │Session / Model                                          Profile           Est $        Tokens  Coverage          │
-  │▸ Write release notes                                    claude          $8.200+    1,100,000+  0 sub · 3/5       │
-  │▸ Investigate recovery                                   codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Session / Model                                       Profile              Est $        Tokens  Coverage          │
+  │▸ Write release notes                                 claude             $8.200+    1,100,000+  0 sub · 3/5       │
+  │▸ Investigate recovery                                codex                    ?             —  2 sub · 4/6       │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                      $123459.800+    1,100,000+                    │
+  │  claude-opus-5-5                                                    $123456.800             —                    │
+  │  gpt-6.1-sol                                                            $2.000+    1,100,000+  1 unreported      │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │
@@ -1075,15 +1075,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
-  │Session / Model                                          Profile           Est $        Tokens  Coverage          │
-  │▸ Write release notes                                    claude          $8.200+    1,100,000+  0 sub · 3/5       │
-  │▸ Investigate recovery                                   codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Session / Model                                       Profile              Est $        Tokens  Coverage          │
+  │▸ Write release notes                                 claude             $8.200+    1,100,000+  0 sub · 3/5       │
+  │▸ Investigate recovery                                codex                    ?             —  2 sub · 4/6       │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                      $123459.800+    1,100,000+                    │
+  │  claude-opus-5-5                                                    $123456.800             —                    │
+  │  gpt-6.1-sol                                                            $2.000+    1,100,000+  1 unreported      │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
+  │Orchestrators                                                             $2.000             —                    │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │
@@ -1113,15 +1113,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
-  │Session / Model                                          Profile           Est $        Tokens  Coverage          │
-  │▸ Write release notes                                    claude          $8.200+    1,100,000+  0 sub · 3/5       │
-  │▸ Investigate recovery                                   codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Session / Model                                       Profile              Est $        Tokens  Coverage          │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                      $123459.800+    1,100,000+                    │
+  │  claude-opus-5-5                                                    $123456.800             —                    │
+  │  gpt-6.1-sol                                                            $2.000+    1,100,000+  1 unreported      │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
+  │Orchestrators                                                             $2.000             —                    │
+  │  gpt-6.1-sol                                                             $2.000             —                    │
+  │Subtle subagents                                                         $1.500+             —                    │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │
@@ -1145,7 +1145,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │Total ? · last 24 clock hours · estimated API USD               │
   │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
-  │▸ Investigate recovery · 2 s…  codex              ?            —│
+  │  gpt-6.1-terra                              $1.000            —│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
   │  Refresh     Close                                             │
@@ -1153,7 +1153,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
 
-=== Usage narrow last session (70x22) ===
+=== Usage narrow last role (70x22) ===
 
 
   ╭ × Usage Dashboard ─────────────────────────────────────────────╮
@@ -1169,11 +1169,87 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │Total ? · last 24 clock hours · estimated API USD               │
   │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
-  │▸ Investigate recovery · 2 s…  codex              ?            —│
+  │  custom-model                                    ?            —│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
   │  Refresh     Close                                             │
   ╰────────────────────────────────────────────────────────────────╯
+
+
+
+=== Usage by role rows (120x36) ===
+
+
+  ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
+  │Provider All ▾                 Profile All ▾                                                                      │
+  │                                                                                                                  │
+  │☐ Include suspended sessions                                                                                      │
+  │                                                                                                                  │
+  │$50                                                                             ░░░                               │
+  │                                                                                ░░░ ▄▄▄                           │
+  │$25                                 ███ ▂▂▂                                 ▅▅▅ ░░░ ███                           │
+  │                                ▂▂▂ ███ ███ ▆▆▆                         ▃▃▃ ███ ░░░ ███ ███ ▁▁▁                   │
+  │ $0         ▂▂▂ ▆▆▆ ▄▄▄         ███ ███ ███ ███ ▇▇▇ ▃▃▃ ░░░         ▅▅▅ ███ ███ ░░░ ███ ███ ███ ▆▆▆               │
+  │    ────────────────────────────────────────────────────────────────────────────────────────────────              │
+  │    16  17  18  19  20  21  22  23  00  01  02  03  04  05  06  07  08  09  10  11  12  13  14  15                │
+  │                                                                                                                  │
+  │Total ? · last 24 clock hours · estimated API USD                                                                 │
+  │                                                                                                                  │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
+  │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
+  │                                                                                                                  │
+  │Session / Model                                       Profile              Est $        Tokens  Coverage          │
+  │▸ Write release notes                                 claude             $8.200+    1,100,000+  0 sub · 3/5       │
+  │▸ Investigate recovery                                codex                    ?             —  2 sub · 4/6       │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                      $123459.800+    1,100,000+                    │
+  │  claude-opus-5-5                                                    $123456.800             —                    │
+  │  gpt-6.1-sol                                                            $2.000+    1,100,000+  1 unreported      │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
+  │Orchestrators                                                             $2.000             —                    │
+  │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
+  │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
+  │  Refresh     Close                                                                                               │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+=== Usage by role rows narrow (72x36) ===
+
+
+  ╭ × Usage Dashboard ───────────────────────────────────────────────╮
+  │Provider All ▾                 Profile All ▾                      │
+  │                                                                  │
+  │☐ Include suspended sessions                                      │
+  │                                                                  │
+  │$50                                       ░                       │
+  │                                          ░ ▄                     │
+  │$25                 █ ▂                 ▅ ░ █                     │
+  │                  ▂ █ █ ▆             ▃ █ ░ █ █ ▁                 │
+  │ $0     ▂ ▆ ▄     █ █ █ █ ▇ ▃ ░     ▅ █ █ ░ █ █ █ ▆               │
+  │    ────────────────────────────────────────────────              │
+  │    16  18  20  22  00  02  04  06  08  10  12  14                │
+  │                                                                  │
+  │Total ? · last 24 clock hours · estimated API USD                 │
+  │                                                                  │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast / │
+  │▸ Anthropic                   47%         ?  $8.200+  slack · ~53%│
+  │▸ OpenAI                     140%         ?        ?  over pace   │
+  │                                                                  │
+  │Session / Model               Profile           Est $       Tokens│
+  │▸ Write release notes · 0 s…  claude          $8.200+   1,100,000+│
+  │▸ Investigate recovery · 2 …  codex                 ?            —│
+  │Usage by Role                                                     │
+  │Primary agents                           $123459.800+   1,100,000+│
+  │  claude-opus-5-5                         $123456.800            —│
+  │  gpt-6.1-sol · 1 unreported                  $2.000+   1,100,000+│
+  │  gpt-6.1-terra                                $1.000            —│
+  │Orchestrators                                  $2.000            —│
+  │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter│
+  │Sub-agents included · profile filters turns · + partial · ░ unpric│
+  │  Refresh     Close                                               │
+  ╰──────────────────────────────────────────────────────────────────╯
 
 
 
@@ -1199,15 +1275,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
-  │Session / Model                                          Profile           Est $        Tokens  Coverage          │
-  │▸ Write release notes                                    claude          $8.200+    1,100,000+  0 sub · 3/5       │
-  │▸ Investigate recovery                                   codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Session / Model                                       Profile              Est $        Tokens  Coverage          │
+  │▸ Write release notes                                 claude             $8.200+    1,100,000+  0 sub · 3/5       │
+  │▸ Investigate recovery                                codex                    ?             —  2 sub · 4/6       │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                      $123459.800+    1,100,000+                    │
+  │  claude-opus-5-5                                                    $123456.800             —                    │
+  │  gpt-6.1-sol                                                            $2.000+    1,100,000+  1 unreported      │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
+  │Orchestrators                                                             $2.000             —                    │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │
@@ -1276,14 +1352,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
   │▸ Investigate recovery                                   codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                            $1.000             —                    │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
+  │Orchestrators                                                             $1.000             —                    │
+  │  gpt-6.1-sol                                                             $1.000             —                    │
+  │Subtle subagents                                                         $1.000+             —                    │
+  │  gpt-6.1-sol                                                             $1.000             —                    │
+  │  deepseek-flash                                                         $0.000+             —  2 unreported      │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │
@@ -1314,14 +1390,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
   │▸ Investigate recovery                                   codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                            $1.000             —                    │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
+  │Orchestrators                                                             $1.000             —                    │
+  │  gpt-6.1-sol                                                             $1.000             —                    │
+  │Subtle subagents                                                         $1.000+             —                    │
+  │  gpt-6.1-sol                                                             $1.000             —                    │
+  │  deepseek-flash                                                         $0.000+             —  2 unreported      │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │
@@ -1352,14 +1428,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
   │▸ Investigate recovery                                   codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                            $1.000             —                    │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
+  │Orchestrators                                                             $1.000             —                    │
+  │  gpt-6.1-sol                                                             $1.000             —                    │
+  │Subtle subagents                                                         $1.000+             —                    │
+  │  gpt-6.1-sol                                                             $1.000             —                    │
+  │  deepseek-flash                                                         $0.000+             —  2 unreported      │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │
@@ -1390,14 +1466,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
   │▸ Investigate recovery                                   codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                            $1.000             —                    │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
+  │Orchestrators                                                             $1.000             —                    │
+  │  gpt-6.1-sol                                                             $1.000             —                    │
+  │Subtle subagents                                                         $1.000+             —                    │
+  │  gpt-6.1-sol                                                             $1.000             —                    │
+  │  deepseek-flash                                                         $0.000+             —  2 unreported      │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │
@@ -1466,14 +1542,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
   │▸ Investigate recovery [suspended]                       codex                 ?             —  2 sub · 4/6       │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
-  │                                                                                                                  │
+  │Usage by Role                                                                                                     │
+  │Primary agents                                                            $1.000             —                    │
+  │  gpt-6.1-terra                                                           $1.000             —                    │
+  │Orchestrators                                                             $1.000             —                    │
+  │  gpt-6.1-sol                                                             $1.000             —                    │
+  │Subtle subagents                                                         $1.000+             —                    │
+  │  gpt-6.1-sol                                                             $1.000             —                    │
+  │  deepseek-flash                                                         $0.000+             —  2 unreported      │
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
   │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
   │  Refresh     Close                                                                                               │

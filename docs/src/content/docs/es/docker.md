@@ -73,7 +73,7 @@ Las sesiones nuevas usan la imagen configurada.
 Elige **Actualizar el contenedor y reiniciar…** en el menú de la sesión, o la
 alternativa de actualización del cuadro de diálogo Reiniciar, para sustituir explícitamente un contenedor. La
 confirmación muestra la imagen actual y la de destino. Los montajes independientes existentes
-del espacio de trabajo y de la caché se vuelven a adjuntar; nunca se reconstruyen a partir de un
+del espacio de trabajo y de la caché se vuelven a montar; nunca se reconstruyen a partir de un
 punto de control. El estado de la capa con escritura del contenedor, incluidos los paquetes
 instalados a mano, puede perderse. Un punto de control no conserva todo el
 entorno. El diario privado del worker y el estado del harness se transfieren para que

@@ -311,6 +311,43 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 	}
 	group.Wait()
 
+	// Warm URL pins are checked alongside local pins before publishing the
+	// snapshot. Cold pins are still downloaded only when first needed.
+	type remotePin struct {
+		digest string
+		err    error
+	}
+	var remotePins []remotePin
+	for _, result := range resolved {
+		remote, ok := result.availability.(WorkerBinaryAvailabilityRemote)
+		if !ok || result.err != nil {
+			continue
+		}
+		digest := strings.ToLower(remote.SHA256)
+		seen := false
+		for _, pin := range remotePins {
+			if pin.digest == digest {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			remotePins = append(remotePins, remotePin{digest: digest})
+		}
+	}
+	for index := range remotePins {
+		group.Go(func() {
+			digest := remotePins[index].digest
+			path := remoteWorkerKey(cacheRoot, digest)
+			if ValidateWorkerSHA256(digest) == nil && isFile(path) {
+				remotePins[index].err = verifyCachedWorker(path, digest)
+				if remotePins[index].err == nil {
+					rememberVerifiedRemoteWorker(cacheRoot, digest)
+				}
+			}
+		})
+	}
+
 	var uniquePaths []string
 	for _, result := range resolved {
 		if local, ok := result.availability.(WorkerBinaryAvailabilityLocal); ok && result.err == nil &&
@@ -337,6 +374,10 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 		})
 	}
 	group.Wait()
+	remoteErrors := make(map[string]error, len(remotePins))
+	for _, pin := range remotePins {
+		remoteErrors[pin.digest] = pin.err
+	}
 	pinnedPaths := map[string]pin{}
 	for index, path := range uniquePaths {
 		pinnedPaths[path] = pins[index]
@@ -368,6 +409,10 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 			}
 		case WorkerBinaryAvailabilityRemote:
 			if result.err != nil {
+				break
+			}
+			if err := remoteErrors[strings.ToLower(availability.SHA256)]; err != nil {
+				pinned = WorkerBinarySourceResult{Error: err.Error()}
 				break
 			}
 			slog.Info("worker source selected", "triple", availability.Triple, "source", "MJ_WORKER_URL",
@@ -1067,10 +1112,7 @@ func syncDirectory(directory string) error {
 }
 
 func verifyCachedWorker(path, digest string) error {
-	if err := core.VerifyWorkerBuild(path); err != nil {
-		return err
-	}
-	actual, err := core.WorkerExecutableDigest(path)
+	actual, err := core.VerifiedWorkerBuildDigest(path)
 	if err != nil {
 		return err
 	}

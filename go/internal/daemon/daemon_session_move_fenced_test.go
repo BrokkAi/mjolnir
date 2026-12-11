@@ -1394,7 +1394,7 @@ func TestDormantFencedFailedMoveCancelSettlesCancelled(t *testing.T) {
 		}
 		// A successful cancellation may publish a cancellation notice, but it
 		// must not leave the Move's failure on the session.
-		if session.LastError != nil && strings.HasPrefix(*session.LastError, core.MoveFailurePrefix) {
+		if session.FailureKind() == core.SessionFailureMove {
 			t.Fatalf("the session carries the Move's failure: %q", *session.LastError)
 		}
 		fencedMustNoError(t, "shut the session manager down", channels.Shutdown.Shutdown(t.Context()))

@@ -1904,17 +1904,22 @@ func refuseAdoptionWith(connection *Connection, expected *core.SessionRecord, de
 	} else {
 		current.State = core.SessionStateLost
 	}
+	// The detail joins the recorded failure, which stays the kind it was.
+	kind := current.FailureKind()
 	lastError := detail
 	if current.LastError != nil {
 		lastError = *current.LastError + "\n" + detail
 	}
-	current.LastError = &lastError
+	current.SetLastFailure(kind, lastError)
 	current.UpdatedAt = updatedAt
 	if _, err := tx.Exec("UPDATE sessions SET state=?2, close_kind=NULL, last_error=?3, updated_at=?4 WHERE session_id=?1",
 		current.ID, current.State.AsStr(), current.LastError, current.UpdatedAt); err != nil {
 		return core.SessionRecord{}, err
 	}
 	if err := settleRecipientKeep(tx, current.ID); err != nil {
+		return core.SessionRecord{}, err
+	}
+	if err := saveFailureFact(tx, current); err != nil {
 		return core.SessionRecord{}, err
 	}
 	if err := recordSessionFaultTransition(tx, current, previousError); err != nil {

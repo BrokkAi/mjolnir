@@ -78,7 +78,7 @@ func TestLegacyResumingDestinationRunningCrashWindowFinishesForward(t *testing.T
 	if got := ClassifyLegacyMoveOwnership(&legacy, &stopped); got != MoveOwnershipSource {
 		t.Fatalf("ownership = %v, want source", got)
 	}
-	notice := LegacySourceRollbackNotice(legacy.OperationID)
+	notice := LegacySourceRollbackNotice(legacy.OperationID).English()
 	if !strings.Contains(notice, "mj move") {
 		t.Fatal(notice)
 	}

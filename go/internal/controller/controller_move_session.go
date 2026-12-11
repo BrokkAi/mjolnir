@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -279,43 +280,42 @@ func sourceStoppedWithVerifiedCheckpoint(record *core.SessionRecord) bool {
 //
 // Resume restores the retained checkpoint on the destination profile and
 // target the Move selected.
-func stoppedSourceRecovery(sessionID string, destinationProfile *string, destinationTarget *string) string {
+func stoppedSourceRecovery(sessionID string, destinationProfile *string, destinationTarget *string) l10n.Message {
 	flag := func(name string, value *string) string {
 		if value == nil || *value == "" {
 			return ""
 		}
 		return fmt.Sprintf(" --%s %s", name, *value)
 	}
-	return fmt.Sprintf("Source is stopped with a verified checkpoint. Bring it back with "+
-		"`mj resume --session %s%s%s --queue start`.",
+	command := fmt.Sprintf("mj resume --session %s%s%s --queue start",
 		sessionID,
 		flag("profile", destinationProfile),
 		flag("target", destinationTarget),
 	)
+	return l10n.Msg("Source is stopped with a verified checkpoint. Bring it back with `%s`.", command)
 }
 
 // The recovery guidance a failed or cancelled Move shows, from its persisted
 // state.
 //
 // Report the checkpoint and source owned by this Move.
-func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, hasGeneration bool) string {
+func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, hasGeneration bool) l10n.Message {
 	record := state.Sessions.GetShared(operation.Selection.SessionID)
 	if destination := operation.PreparedDestination; destination != nil {
 		if _, pending := destination.State.(core.PreparedDestinationStateCleanupPending); pending {
-			instance := "the recorded launch token"
 			if id, ok := destination.InstanceID(); ok {
-				instance = id
+				return l10n.Msg("Source and recovery data retained. Automatic EC2 cleanup is pending for %s; charges may continue until termination is confirmed.", id)
 			}
-			return fmt.Sprintf("Source and recovery data retained. Automatic EC2 cleanup is pending for %s; charges may continue until termination is confirmed.", instance)
+			return l10n.Msg("Source and recovery data retained. Automatic EC2 cleanup is pending for the recorded launch token; charges may continue until termination is confirmed.")
 		}
 	}
 	if operation.PreparedDestination != nil && record != nil &&
 		(record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected) &&
 		reflect.DeepEqual(record.Target, operation.SourceTarget) {
-		return "Source retained and still running. EC2 destination cleaned up; prepare Move again when ready."
+		return l10n.Msg("Source retained and still running. EC2 destination cleaned up; prepare Move again when ready.")
 	}
 	if operation.QueueAdmissionStarted {
-		return "Destination is live; retry queue admission on this same destination. Already accepted work may have effects."
+		return l10n.Msg("Destination is live; retry queue admission on this same destination. Already accepted work may have effects.")
 	}
 	sourceLive := record != nil &&
 		(record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected)
@@ -326,9 +326,9 @@ func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, h
 	}
 	if operation.InPlace && record != nil && record.Target != nil {
 		if sourceLive {
-			return "Source retained and still running. Retry Move when ready."
+			return l10n.Msg("Source retained and still running. Retry Move when ready.")
 		}
-		return "Environment and checkpoint retained. Retry Move on the same target; the checkout will not be recreated."
+		return l10n.Msg("Environment and checkpoint retained. Retry Move on the same target; the checkout will not be recreated.")
 	}
 	if record != nil && sourceStoppedWithVerifiedCheckpoint(record) {
 		return stoppedSourceRecovery(
@@ -337,14 +337,14 @@ func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, h
 			operation.Selection.TargetTemplateID,
 		)
 	}
-	return "Source or partial destination is retained. Retry move after resolving the reported error."
+	return l10n.Msg("Source or partial destination is retained. Retry move after resolving the reported error.")
 }
 
 // The guidance for a Move that holds its source environment but has lost the
 // checkpoint a retry would restore. Neither a retry nor Resume can bring the
 // conversation back, and Destroy removes the checkout, so the text says where
 // the files are first.
-func missingMoveCheckpointRecovery(state *core.StateState, sessionID string) string {
+func missingMoveCheckpointRecovery(state *core.StateState, sessionID string) l10n.Message {
 	var checkoutPath *string
 	if checkout, err := state.Checkout(sessionID); err == nil {
 		switch variant := checkout.(type) {
@@ -361,27 +361,26 @@ func missingMoveCheckpointRecovery(state *core.StateState, sessionID string) str
 		case core.CheckoutManagedWorkspace:
 		}
 	}
-	checkout := ""
 	if checkoutPath != nil {
-		checkout = fmt.Sprintf(" in %s", *checkoutPath)
+		return l10n.Msg("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout in %s are retained; copy out anything you need, then destroy the session.", *checkoutPath)
 	}
-	return fmt.Sprintf("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. "+
-		"The environment and checkout%s are retained; copy out anything you need, then destroy the session.", checkout)
+	return l10n.Msg("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained; copy out anything you need, then destroy the session.")
 }
 
-// The published message of a Move that did not finish. `phase` is where it
-// stopped, when that is known.
-func failedMoveMessage(phase *string, cancelled bool, recovery string, operationID string) string {
-	where := ""
-	if phase != nil {
-		where = fmt.Sprintf(" while %s", *phase)
+// The published message of a Move that did not finish, in pieces. `phase` is
+// where it stopped, when that is known.
+func failedMoveMessage(phase *l10n.Message, cancelled bool, recovery l10n.Message, operationID string) l10n.Message {
+	prefix := core.SessionFailureMove.PrefixWords()
+	switch {
+	case phase != nil && cancelled:
+		return l10n.Msg("%s while %s (cancelled). %s The daemon log records the reason under reference %s", prefix, *phase, recovery, operationID)
+	case phase != nil:
+		return l10n.Msg("%s while %s. %s The daemon log records the reason under reference %s", prefix, *phase, recovery, operationID)
+	case cancelled:
+		return l10n.Msg("%s (cancelled). %s The daemon log records the reason under reference %s", prefix, recovery, operationID)
+	default:
+		return l10n.Msg("%s. %s The daemon log records the reason under reference %s", prefix, recovery, operationID)
 	}
-	marker := ""
-	if cancelled {
-		marker = " (cancelled)"
-	}
-	return fmt.Sprintf("%s%s%s. %s The daemon log records the reason under reference %s",
-		core.MoveFailurePrefix, where, marker, recovery, operationID)
 }
 
 // Drop every archive reference whose file is gone from this Move record, and
@@ -452,12 +451,7 @@ func recordMissingMoveArchives(state *core.StateState, operations []core.MoveOpe
 			continue
 		}
 		record := state.Sessions.GetShared(operation.Selection.SessionID)
-		var published *string
-		if record != nil {
-			published = record.LastError
-		}
-		if operation.IsActive() ||
-			!(published != nil && strings.HasPrefix(*published, core.MoveFailurePrefix)) {
+		if operation.IsActive() || record == nil || record.FailureKind() != core.SessionFailureMove {
 			if err := store.SaveMoveOperation(&operation); err != nil {
 				return err
 			}
@@ -475,8 +469,7 @@ func RecordFinishedMoveRecovery(state *core.StateState, operation *core.MoveOper
 	record := state.Sessions.GetShared(operation.Selection.SessionID)
 	operation.UpdatedAt = now()
 	if !operation.IsActive() &&
-		record != nil && record.LastError != nil &&
-		strings.HasPrefix(*record.LastError, core.MoveFailurePrefix) {
+		record != nil && record.FailureKind() == core.SessionFailureMove {
 		generation, err := store.LoadSuspendGeneration(operation.Selection.SessionID)
 		if err != nil {
 			return err
@@ -487,7 +480,9 @@ func RecordFinishedMoveRecovery(state *core.StateState, operation *core.MoveOper
 			failedMoveRecovery(operation, state, generation != nil),
 			operation.OperationID,
 		)
-		_, err = store.SaveMoveOutcome(operation, &message, false)
+		published := core.SessionRecord{}
+		published.SetLastFailureWords(core.SessionFailureMove, message)
+		_, err = store.SaveMoveOutcome(operation, published.LastError, published.LastFailureFact(), false)
 		return err
 	}
 	return store.SaveMoveOperation(operation)

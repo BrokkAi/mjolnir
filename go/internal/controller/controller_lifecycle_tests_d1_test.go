@@ -36,6 +36,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -726,7 +727,7 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 		}
 
 		public := fmt.Sprintf("%s: %s Reference lifecycle-test.", core.CloseFailurePrefix, failure.String())
-		_, err := controller.RecordFailedClose(sessionID, public, &failure)
+		_, err := controller.RecordFailedClose(sessionID, core.SessionFailureClose, l10n.Msg("%s", public), &failure)
 		requireNoError(t, err)
 		retained, err := store.ReadDurableSessionRecord(sessionID)
 		requireNoError(t, err)

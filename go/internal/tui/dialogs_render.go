@@ -1431,7 +1431,7 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	fieldY := inner.Min.Y + text.Dy()
 	// The field starts one column after the label, however long the
 	// language makes it.
-	label := l10n.T("Source:")
+	label := l10n.Tc("repository origin", "Source:")
 	labelCells := chat.RawLine(label).Width() + 1
 	labelWidth := min(labelCells, inner.Dx())
 	frame.RenderWidget(dialogsTextParagraph(label), uv.Rect(inner.Min.X, fieldY, labelWidth, 1))

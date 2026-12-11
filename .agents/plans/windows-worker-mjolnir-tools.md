@@ -12,6 +12,32 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) The target-aware join now applies only to borrowed-child folders; all existing exported path helpers retain their prior behavior. Review pending.
+
+- [ ] (2026-12-11) Restored existing SSH project-path validation and used native absoluteness for child-folder validation; review pending.
+
+- [ ] (2026-12-11) Windows child-path resolution shares the existing component walker and PathBuf rules across hosts. Native comparison, rooted and drive-relative fixtures, Linux tests, Windows vet and lint pass; existing project helpers retain their prior POSIX and drive-path behavior. Review and live child cleanup remain pending.
+
+- [ ] (2026-12-11) Target-path validation and joining recognize Windows UNC and verbatim absolute paths; parent and prefix operations are covered alongside reviewer cwd staging.
+
+- [ ] (2026-12-11) Borrowed-child working directories are joined with target OS rules; the live reviewer exposed a doubled Windows absolute path. Review and live child cleanup remain pending.
+
+- [ ] (2026-12-11) Windows harness launch uses the account environment rather than the SSH process environment (#2043). Native and isolated Codex/Claude checks confirm Git Bash loads its hook, Git runs, and review-enabled launches retain MJ_REVIEW_GATE. The native fixture locates Git through the test process PATH but runs Bash with the account block; remaining integration gates await their live checks and review.
+
+- [ ] (2026-12-11) The target-aware setter writes the overriding spelling, so the Windows launch environment has canonical BASH_ENV names. Native coverage checks those values; Git Bash sourcing with inherited SSH variables remains a separate issue, and live integration acceptance is pending.
+
+- [ ] (2026-12-11) Audited environment-map writes after review: reviewer configuration, worker directives, Git setup and target references use the same OS-aware winner. Focused Linux tests, native Windows regressions, Linux and Windows vet and lint pass; live integration gates remain pending.
+
+- [ ] (2026-12-11) Speculative review fix uses one environment-key winner for staging and worker merges, and sorts the direct and supervised child environments. Native PATH security retest of the reviewed checkpoint passes; the check-in decision and live acceptance remain pending.
+
+- [ ] (2026-12-11) Target-aware environment access now covers execution-policy flags and credential exclusion as well as staging merges; Linux Windows-target security tests and Windows cross-vet pass, with native retest pending the test host.
+
+- [ ] (2026-12-11) Staging merges environment keys using the target OS, so a Windows profile override replaces the matching target key deterministically; POSIX keeps distinct spellings.
+
+- [ ] (2026-12-11) Windows Git launcher preserves an inherited mixed-case Path; native regression and a live isolated Codex git --version check cover the lost-PATH bug.
+
+- [ ] (2026-12-11) Windows worker launch fixtures stage a store and root executable, so launcher preparation reaches the assertions; full native worker validation is recorded with the CI fix.
+
 - [ ] (2026-12-11) Monitor discovery runs before mutation admission and is cancelled and joined during service shutdown; native tests cover blocked Git, checkpoint gate closure and process exit. Live acceptance remains pending.
 
 - [ ] (2026-12-11) After managed-harness M2, the monitor uses the shared session-PATH resolver; native tests cover large output, job termination, missing Git, session-only PATH and blocked resolution. Live acceptance remains pending.
@@ -83,6 +109,30 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (user, 2026-12-11): change only the sub-agent folder join, keeping JoinForSSH and all other exported path helper behavior on master.
+
+- Decision (user, 2026-12-11): retain the existing Windows SSH project-path acceptance rules; the child-folder fold uses the target-aware component join and the worker checks its own path with filepath.IsAbs. Windows network-path project support is tracked in #2046.
+
+- Decision (user, 2026-12-11): reuse the existing Windows component walker and PathBuf push for target-aware joins, with one cross-host Windows volume parser based on Go. Preserve textual `.` and `..`; spawn validation and staging share the resolver. Native Windows comparison protects the existing Windows-controller behavior, including drive-relative paths.
+
+- Decision (parent, 2026-12-11): recognize UNC and verbatim Windows absolute paths in the shared target-path owner, so validation, joining and staging agree on every controller.
+
+- Decision (tools implementer, 2026-12-11): apply the existing target-path join to borrowed-child cwd folding in worker_binary_launch.go. This line and its new staging test are not assigned to another plan; the parent was notified under the standing ownership rule.
+
+- Decision (parent, 2026-12-11): align Windows harness launch with the Unix account environment, using the existing non-inheriting Windows account environment rather than filtering SSH variables individually (#2043).
+
+- Decision (parent, 2026-12-11): the target-aware setter removes matching Windows spellings and writes the caller's spelling. Native Windows APIs compare names case-insensitively, while Git Bash and other exact-name readers need the canonical name Mjolnir writes.
+
+- Decision (parent, 2026-12-11): preserve user-supplied MCP server environment maps as raw harness configuration; Mjolnir does not inject or remove variables in those maps. Apply the target-aware winner wherever Mjolnir does change a launch or worker environment.
+
+- Decision (speculative parent recommendation, 2026-12-11): use the target-aware lookup to select each override layer's winner, including retained Windows supervisor environments. Apply base layers from empty to remove duplicates and sort child environment lists. This awaits the user check-in; the process-order correspondence here is for ASCII names such as PATH.
+
+- Decision (parent, 2026-12-11): use one target-aware environment owner for staging and runtime policy, including Muse sandbox flags and credentials. Narrow environment-only changes to the managed-harness preparation and raw launch record were approved and their implementers notified; surrounding logic remains unchanged. Other touched environment files were unassigned under the standing ownership rule.
+
+- Decision (parent, 2026-12-11): fold target-aware staging environment merging into the PATH fix; extend the managed-harness-owned core environment lookup with the target OS and notify that track.
+
+- Decision (parent, 2026-12-11): fix Windows environment-key casing as a separate reviewed change after the live monitor found Git missing. The worker runtime environment, ACP, Git setup and associated test files are otherwise unassigned and are included under the standing ownership rule.
 
 - Decision (speculative parent recommendation, 2026-12-11): never recover trash across seed operations; a crash can leave no live seed. A failed rename-in immediately restores only the current operation’s own aside, while abandoned trash cleanup is best effort. This awaits the user check-in.
 

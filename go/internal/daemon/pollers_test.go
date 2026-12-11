@@ -91,12 +91,12 @@ func TestStartupFinishesOnlyDestroysThatFailed(t *testing.T) {
 	failed := podmanController(core.SessionStateError)
 	id := "0123456789abcdef0123456789abcdef"
 	destruction := core.DestructionFailurePrefix + "; the daemon log records the reason"
-	failed.State.Sessions.GetMut(id).LastError = &destruction
+	failed.State.Sessions.GetMut(id).SetLastFailure(core.SessionFailureDestruction, destruction)
 	if got := len(InterruptedDestroySessionIDs(&failed)); got != 1 {
 		t.Fatalf("a failed destroy is finished at startup: %d", got)
 	}
 	closing := core.CloseFailurePrefix + "; the daemon log records the reason"
-	failed.State.Sessions.GetMut(id).LastError = &closing
+	failed.State.Sessions.GetMut(id).SetLastFailure(core.SessionFailureClose, closing)
 	if ids := InterruptedDestroySessionIDs(&failed); len(ids) != 0 {
 		t.Fatalf("a failed close is not destroyed on the person's behalf: %v", ids)
 	}

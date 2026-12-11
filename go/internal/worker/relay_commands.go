@@ -2651,32 +2651,33 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 		(prompt.StopReason == core.AwaitingInputStopReason || prompt.StopReason == core.InferredFinishedStopReason)
 	// Report confirmed changes in the conversation on every surface. The
 	// command identity makes retries of this append project only once.
-	var notice *string
+	var notice *l10n.Message
 	switch command := dispatch.Command.(type) {
 	case core.RelayCommandSetConfig:
 		if _, configured := outcome.(core.RelayCommandOutcomeConfigured); configured {
-			message := fmt.Sprintf("%s set to %s", command.Key, command.Value)
+			message := l10n.Msg("%s set to %s", command.Key, command.Value)
 			notice = &message
 		}
 	case core.RelayCommandRestoreExecutionMode:
 		if _, configured := outcome.(core.RelayCommandOutcomeConfigured); configured {
-			message := "Execution policy restored"
+			message := l10n.Msg("Execution policy restored")
 			notice = &message
 		}
 	case core.RelayCommandSetSessionMode:
 		if _, set := outcome.(core.RelayCommandOutcomeSessionModeSet); set {
-			message := "Session mode: " + command.ModeID
+			message := l10n.Msg("Session mode: %s", command.ModeID)
 			notice = &message
 		}
 	case core.RelayCommandGoalControl:
 		if _, controlled := outcome.(core.RelayCommandOutcomeGoalControlled); controlled {
-			message := "Goal: " + command.Action.AsStr()
+			message := l10n.Msg("Goal: %s", command.Action.AsStr())
 			notice = &message
 		}
 	default:
 	}
 	if notice != nil {
-		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationNotice{Message: *notice}); err != nil {
+		// The line carries its words, so each reader sees it in their language.
+		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationNotice{Message: notice.English(), Words: notice}); err != nil {
 			return 0, err
 		}
 	}

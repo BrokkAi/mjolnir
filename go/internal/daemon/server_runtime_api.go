@@ -139,7 +139,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error)
 	// (Rust provides a default body.)
-	PushNotice(sessionID string, message string)
+	PushNotice(sessionID string, message l10n.Message)
 	// PushNoticef is PushNotice for a notice each client's language words:
 	// format and args are what l10n.F takes.
 	PushNoticef(sessionID string, format l10n.Text, args ...any)
@@ -407,8 +407,8 @@ func (r *RuntimeState) CreateViewerBundle(ctx context.Context, source string, ex
 }
 
 // Rust: `ExportRuntime::push_notice`.
-func (r *RuntimeState) PushNotice(sessionID string, message string) {
-	r.pushNotice(sessionID, message)
+func (r *RuntimeState) PushNotice(sessionID string, message l10n.Message) {
+	r.pushNoticeMsg(sessionID, message)
 }
 
 // PushNoticef is PushNotice for a notice each client's language words.
@@ -5392,7 +5392,7 @@ func (a *ApiBackend) PushNoticef(sessionID string, format l10n.Text, args ...any
 	a.exports.PushNoticef(sessionID, format, args...)
 }
 
-func (a *ApiBackend) PushNotice(sessionID string, message string) {
+func (a *ApiBackend) PushNotice(sessionID string, message l10n.Message) {
 	a.exports.PushNotice(sessionID, message)
 }
 

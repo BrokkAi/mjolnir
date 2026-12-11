@@ -651,18 +651,19 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 		}
 		// An absolute path stands alone, so it still works after the
 		// parent's own directory was deleted or renamed.
-		resolved := args.WorkingDirectory
-		if !filepath.IsAbs(resolved) {
-			parent, err := os.Getwd()
+		targetOS := core.SshHostOsPosix
+		if runtime.GOOS == "windows" {
+			targetOS = core.SshHostOsWindows
+		}
+		parent := ""
+		if !filepath.IsAbs(args.WorkingDirectory) {
+			directory, err := os.Getwd()
 			if err != nil {
 				return nil, false, fmt.Errorf("the parent's working directory is gone; pass an absolute working_directory: %w", err)
 			}
-			if args.WorkingDirectory == "" {
-				resolved = parent
-			} else {
-				resolved = core.Join(parent, args.WorkingDirectory)
-			}
+			parent = directory
 		}
+		resolved := core.ResolveChildDirectoryForSSH(targetOS, parent, args.WorkingDirectory)
 		if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
 			return nil, false, fmt.Errorf("spawn working directory %s does not exist or is not a directory; pass an existing directory (relative paths resolve against the parent's working directory)", resolved)
 		}

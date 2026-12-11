@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -3086,7 +3087,7 @@ func (c *Controller) persistHarnessPreparationFailure(ctx context.Context, sessi
 // Publish a safe lifecycle failure even if a previous internal error exists.
 // Detailed diagnostics belong in logs; the stored outcome must be visible
 // on all control surfaces. Reports whether the session still exists.
-func (c *Controller) RecordFailedClose(sessionID string, cause string, reason *sessiontypes.LifecycleFailureReason) (bool, error) {
+func (c *Controller) RecordFailedClose(sessionID string, kind core.SessionFailureKind, cause l10n.Message, reason *sessiontypes.LifecycleFailureReason) (bool, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
 		return false, nil
@@ -3094,7 +3095,7 @@ func (c *Controller) RecordFailedClose(sessionID string, cause string, reason *s
 	// The supervisor logs the detailed failure. Always publish this safe
 	// outcome, including when an older raw error was already recorded.
 	record := *current
-	record.LastError = &cause
+	record.SetLastFailureWords(kind, cause)
 	record.UpdatedAt = now()
 	// The writer decides from the durable close owner in the same
 	// transaction as failure publication; admission may have been refused.
@@ -3518,7 +3519,7 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	if session == nil {
 		return false
 	}
-	if session.LastError == nil || !strings.HasPrefix(*session.LastError, "deferred target cleanup failed:") {
+	if session.FailureKind() != core.SessionFailureDeferredCleanup {
 		return false
 	}
 	failure := *session.LastError
@@ -3636,8 +3637,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			} else if strings.Contains(detail, "retained a non-Podman target after stopping") {
 				remedy = " Review the retained target placement before retrying cleanup."
 			}
-			text := "deferred target cleanup failed: " + detail + remedy
-			record.LastError = &text
+			record.SetLastFailure(core.SessionFailureDeferredCleanup, "deferred target cleanup failed: "+detail+remedy)
 			persisted := persistSessionRecordTransitionOrRestore(
 				&c.State,
 				sessionID,

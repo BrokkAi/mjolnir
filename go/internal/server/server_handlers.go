@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -466,7 +467,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	projected := make([]any, 0, len(emit))
 	interned := map[string]any{}
 	for _, row := range emit {
-		wire, err := WireRowOf(row)
+		wire, err := WireRowOf(row, requestLocalizer(ctx))
 		if err != nil {
 			return nil, err
 		}
@@ -518,7 +519,7 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 		response.Header.Set("Cache-Control", "no-store")
 		return response, nil
 	}
-	row, err := wireDetailRow(session)
+	row, err := wireDetailRow(session, requestLocalizer(ctx))
 	if err != nil {
 		slog.Error("could not project browser detail row", "error", err.Error(), "session_id", sessionID)
 		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
@@ -997,7 +998,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 		if err != nil {
 			slog.Warn("failed to queue selected primary model/effort after creating session",
 				"session_id", sessionID, "model", model, "effort", autoPrimarySelection.Effort, "error", err.Error())
-			state.subagent.PushNotice(sessionID, fmt.Sprintf(
+			state.subagent.PushNotice(sessionID, l10n.Msg(
 				"Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.",
 				autoPrimarySelection.ProfileID, model, err.Error()))
 		}

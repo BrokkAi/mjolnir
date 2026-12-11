@@ -56,8 +56,7 @@
     "decision option": {
       "Recommended": {
         "in": [
-          "web/src/features/elicitation/ElicitationField.tsx",
-          "web/src/features/notifications/DecisionCardItem.tsx"
+          "web/src/components/ActionCard.tsx"
         ]
       }
     },
@@ -556,8 +555,7 @@
     },
     "%d of %d": {
       "in": [
-        "web/src/features/elicitation/ElicitationDock.tsx",
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "%d of %d bundle": {
@@ -688,7 +686,7 @@
     },
     "%d unanswered": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ],
       "other": "%d unanswered"
     },
@@ -1286,24 +1284,20 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
-    "Answer": {
-      "in": [
-        "web/src/features/elicitation/ElicitationDock.tsx"
-      ]
-    },
     "Answer sent.": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
     "Answer the highlighted field before continuing.": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Answer the highlighted fields before submitting.": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Anyone who scans this can run your sessions. Do not share a screenshot of it.": {
@@ -1324,16 +1318,6 @@
     "Apply queued": {
       "in": [
         "web/src/features/conversation/turnControls.ts"
-      ]
-    },
-    "Approve": {
-      "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
-      ]
-    },
-    "Approve runs this tool call. Skip refuses this one call and leaves the turn running. Deny stops the turn.": {
-      "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Archived session": {
@@ -1464,7 +1448,7 @@
       "in": [
         "desktop/src/app/Pages.tsx",
         "web/src/components/shell/MobileHeader.tsx",
-        "web/src/features/elicitation/ElicitationSheet.tsx",
+        "web/src/features/elicitation/ElicitationCard.tsx",
         "web/src/features/settings/SettingsView.tsx"
       ]
     },
@@ -1630,7 +1614,7 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/LiveActivityBars.tsx",
-        "web/src/features/elicitation/ElicitationSheet.tsx",
+        "web/src/features/elicitation/ElicitationCard.tsx",
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx",
         "web/src/features/lifecycle/RenameDialog.tsx",
@@ -1830,6 +1814,16 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Choose an option and confirm. Cancel stops the turn.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Choose an option and confirm. Decline refuses this call once; Cancel stops the turn.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
     "Choose where the session runs.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -1874,11 +1868,6 @@
         "web/src/features/lifecycle/ModalFrame.tsx"
       ]
     },
-    "Close elicitation": {
-      "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
-      ]
-    },
     "Close panel": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -1912,7 +1901,7 @@
     },
     "Collapse preview": {
       "in": [
-        "web/src/features/elicitation/ElicitationField.tsx"
+        "web/src/components/ActionCard.tsx"
       ]
     },
     "Command Palette…": {
@@ -1950,6 +1939,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Confirm": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
     "Confirm move": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -1957,6 +1951,7 @@
     },
     "Confirm selection": {
       "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx",
         "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
@@ -2399,7 +2394,7 @@
     },
     "Decline": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Default candidate": {
@@ -2430,11 +2425,6 @@
     "Delivery may already have occurred; retrying can deliver it twice.": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
-      ]
-    },
-    "Deny": {
-      "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Derived from the project": {
@@ -2648,11 +2638,6 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
-    "Elicitation": {
-      "in": [
-        "web/src/features/notifications/InlineElicitationCard.tsx"
-      ]
-    },
     "Email": {
       "in": [
         "web/src/features/settings/GitIdentityCard.tsx"
@@ -2816,11 +2801,6 @@
         "desktop/electron/main.ts"
       ]
     },
-    "Expand": {
-      "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
-      ]
-    },
     "Expand %s": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
@@ -2833,7 +2813,7 @@
     },
     "Expand preview": {
       "in": [
-        "web/src/features/elicitation/ElicitationField.tsx"
+        "web/src/components/ActionCard.tsx"
       ]
     },
     "External / untracked": {
@@ -2897,6 +2877,16 @@
       ]
     },
     "Forecast / Models": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Forecast: ": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Forecast: none": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
       ]
@@ -3247,8 +3237,7 @@
     },
     "Input needed": {
       "in": [
-        "web/src/features/elicitation/ElicitationDock.tsx",
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Install Mjolnir": {
@@ -3889,7 +3878,7 @@
     },
     "Next": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Next session in the sidebar": {
@@ -4033,11 +4022,6 @@
     "No provider returned for %s.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "No providers over 100%": {
-      "in": [
-        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "No quota has been reported for this profile.": {
@@ -4388,8 +4372,8 @@
     },
     "Other / Custom answer": {
       "in": [
-        "web/src/features/elicitation/ElicitationField.tsx",
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx",
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "Other subagents": {
@@ -4398,11 +4382,6 @@
       ]
     },
     "Output": {
-      "in": [
-        "web/src/features/usage/UsageView.tsx"
-      ]
-    },
-    "Over 100%:": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
       ]
@@ -4437,11 +4416,6 @@
         "desktop/electron/main.ts"
       ]
     },
-    "Peek transcript": {
-      "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
-      ]
-    },
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"
@@ -4449,7 +4423,8 @@
     },
     "Permission": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
     "Phone": {
@@ -4672,10 +4647,15 @@
         "desktop/src/app/PhoneDialog.tsx"
       ]
     },
+    "Question": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
     "Question waiting": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/elicitation/ElicitationDock.tsx",
         "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
@@ -4850,7 +4830,7 @@
     },
     "Refuse this request once": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Relayed through the daemon stream": {
@@ -5219,6 +5199,11 @@
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
+    "Role / Model": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
     "Role changes on timeline": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
@@ -5382,7 +5367,7 @@
     },
     "Sending answer…": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Sending…": {
@@ -5640,7 +5625,6 @@
     },
     "Skip": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx",
         "web/src/features/move/MoveView.tsx"
       ]
     },
@@ -5774,7 +5758,7 @@
     },
     "Step %d of %d": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Stop": {
@@ -5821,6 +5805,11 @@
     "Stopping…": {
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Stops the current turn": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Storage": {
@@ -5899,11 +5888,6 @@
     "Sub-agents not handed back": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
-    "Submit": {
-      "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Subtle effort": {
@@ -6360,14 +6344,14 @@
         "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
-    "This request has no fields. Approve it to continue.": {
+    "This request has no fields. Confirm to continue.": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "This request offers no one-time rejection.": {
       "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "This resume converts a local checkout into an isolated workspace.": {
@@ -6646,17 +6630,7 @@
     },
     "Tool permission": {
       "in": [
-        "web/src/features/elicitation/ElicitationDock.tsx"
-      ]
-    },
-    "Tool permission request": {
-      "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
-      ]
-    },
-    "Tool permission requested": {
-      "in": [
-        "web/src/features/elicitation/ElicitationSheet.tsx"
+        "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
     "Tool running": {
@@ -6848,6 +6822,11 @@
       "in": [
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts",
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Usage by Role": {
+      "in": [
         "web/src/features/usage/UsageView.tsx"
       ]
     },
