@@ -145,6 +145,8 @@ type DeferredWorkerBinaryRefresh struct {
 }
 
 type WorkerLaunchRefreshPlan struct {
+	LocalPath       string
+	LocalBody       []byte
 	ExpectedSHA256  string
 	InstalledDigest core.CommandSpec
 	Replace         core.CommandPlan

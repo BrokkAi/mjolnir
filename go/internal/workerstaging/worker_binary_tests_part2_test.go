@@ -15,6 +15,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -304,7 +307,7 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 			Run()
 		return
 	}
-	body := []byte(strings.Repeat("x", 150_000))
+	body := []byte(strings.Repeat("x", 150_000) + strings.Replace(core.WorkerBuildStamp(), core.PackageVersion, "3.3.0", 1))
 	sum := sha256.Sum256(body)
 	digest := core.LowerHex(sum[:])
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -342,14 +345,96 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 	if serveErr := <-served; serveErr != nil {
 		t.Fatal(serveErr)
 	}
-	requireErrorContains(t, err, "missing worker build stamp")
+	requireErrorContains(t, err, "has build 3.3.0")
 	cached := filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), digest, "hel")
 	if fixtureExists(cached) {
 		t.Fatal("a stale download was cached")
 	}
 	writeFixture(t, cached, body)
-	_, err = DownloadWorker(url, digest, "x86_64-unknown-linux-musl")
-	requireErrorContains(t, err, "missing worker build stamp")
+	snapshot := WorkerBinarySourceSnapshotCapture(core.CurrentDataLayout().PinnedWorkersDir(), func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return WorkerBinaryAvailabilityRemote{URL: url, SHA256: digest, Triple: "x86_64-unknown-linux-musl"}, nil
+	})
+	_, err = snapshot.Resolve("x86_64", WorkerBinaryRequirementWindows)
+	requireErrorContains(t, err, "has build 3.3.0")
+}
+
+// A cancelled caller does not queue behind another same-digest download.
+// Its own HTTP request is still uncancellable, tracked separately by #2011.
+func TestCancelledCallerDoesNotWaitForAnotherWorkerDownload(t *testing.T) {
+	const child = "MJ_DOWNLOAD_NO_GATE_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).IsolatedStore(t.TempDir()).Env(child, "1").Run()
+		return
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "first" {
+			close(started)
+			<-release
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	first := make(chan error, 1)
+	digest := strings.Repeat("d", 64)
+	go func() { _, err := DownloadWorker(server.URL+"?first", digest, "test"); first <- err }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("first download did not start")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	second := make(chan error, 1)
+	go func() { <-ctx.Done(); _, err := DownloadWorker(server.URL+"?second", digest, "test"); second <- err }()
+	select {
+	case err := <-second:
+		if err == nil || !strings.Contains(err.Error(), "503") {
+			close(release)
+			if firstErr := <-first; firstErr == nil {
+				t.Error("first download unexpectedly succeeded")
+			}
+			t.Fatalf("second download: %v", err)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		if firstErr := <-first; firstErr == nil {
+			t.Error("first download unexpectedly succeeded")
+		}
+		t.Fatal("cancelled caller waited on first download")
+	}
+	close(release)
+	if firstErr := <-first; firstErr == nil || !strings.Contains(firstErr.Error(), "503") {
+		t.Fatalf("first download: %v", firstErr)
+	}
+}
+
+func TestWarmURLPinRejectsCorruptionWithValidStamp(t *testing.T) {
+	const child = "MJ_CORRUPT_URL_PIN_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).
+			IsolatedStore(t.TempDir()).Env(child, "1").Run()
+		return
+	}
+	original := []byte("original worker bytes" + core.WorkerBuildStamp())
+	sum := sha256.Sum256(original)
+	digest := core.LowerHex(sum[:])
+	cache := core.CurrentDataLayout().PinnedWorkersDir()
+	path := filepath.Join(cache, digest, "hel")
+	writeFixture(t, path, []byte("corrupted worker bytes"+core.WorkerBuildStamp()))
+	remote := WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/unused", SHA256: digest, Triple: "x86_64-pc-windows-msvc"}
+	snapshot := WorkerBinarySourceSnapshotCapture(cache, func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return remote, nil
+	})
+	_, err := snapshot.Resolve("x86_64", WorkerBinaryRequirementWindows)
+	requireErrorContains(t, err, "does not match")
+	if remoteWorkerVerified(cache, digest) {
+		t.Fatal("corrupted artifact was memoized as verified")
+	}
+	_, err = DownloadWorker(remote.URL, digest, remote.Triple)
+	requireErrorContains(t, err, "does not match")
 }
 
 // digestExecutor answers every command with installedLine, as a target's

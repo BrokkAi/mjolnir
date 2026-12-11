@@ -14,6 +14,22 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M5 round 7: the Windows runner exits itself after the observer verifies and acknowledges its child identities. The native venv test passes; disabling the runner job makes the suspended-child case fail as expected. Full pinned checks pass on Windows and Linux.
+- [x] (2026-12-11) M5 round 6: the Windows observer requires every recorded process to be verified and running before killing the runner; complete newline-terminated readiness records prevent partial reads. A deliberately early-exiting child is rejected natively.
+
+- [x] (2026-12-11) M5 round 5: the runner-kill observer records and verifies each PID's creation time before retaining a process handle. A native mismatch regression, both runner-kill cases and the full Windows/Linux checks pass.
+
+- [x] (2026-12-11) M5 round 4: the runner owns a non-inheritable kill-on-close Windows job before spawning children. A native observer confirms that killing only the runner stops both a suspended unassigned child and an already spawned grandchild.
+
+- [x] (2026-12-11) M5 round 3: only a zero-status normal shutdown counts; Windows failure cleanup waits until its job is empty and reports any test home it cannot remove. Native timeout fixture, pinned Windows check and Linux check pass.
+
+- [x] (2026-12-11) M5 review: CLI and bridge exit normally after stdin closes before refresh and credential assertions; the positive control follows the same shutdown. Native Windows and Linux checks pass.
+
+- [x] (2026-12-11) Milestone 5: the stripped-credentials check passes against pinned managed Claude and its ACP bridge on minastirith and on Linux, including its refresh-token positive control.
+- [x] (2026-12-11) M4 round 1: resume repair retains its Windows preparation skip; definite helper non-start cleans private staging, while transport loss and incomplete execution retain it.
+- [x] (2026-12-11) M2 Windows CI follow-up: two home-mapping fixtures use native target paths, matching the target-aware home calculation on Windows and POSIX.
+- [x] (2026-12-11) M4 upgrade preparation: Windows uses the prospective candidate to prepare its managed harness before replacement, and checkpoint-only launches skip preparation. Recovery preparation is split into its own #2015 change.
+
 - [x] (2026-12-11) M2 round 6: target parent and join preserve textual dot components; shared memory-path tests, POSIX symlink resolution and native Windows Muse home coverage pass.
 
 - [x] (2026-12-11) M2 round 5: Claude instruction exclusion uses the worker's home resolver over the merged launch environment, including Windows USERPROFILE precedence.
@@ -45,6 +61,9 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Surprises & Discoveries
+
+- The pinned Windows Claude executable honors the proxy for its refresh endpoint: the synthetic refresh-token control reaches the local refusing proxy. No real credentials are used.
+- On Windows SSH, loss of a helper's completion marker is ambiguous: the target process may still use its private files. The candidate and configuration remain registered for the daemon's lifetime so the existing sweep leaves them alone.
 
 - Master gained native Windows credential launchers (#1994). The merge keeps those launchers with M2's inherited-variable exclusions and local managed-cache fixture. A native comparison found Git Bash can bypass the launcher through PATH; #2018 tracks it. The cold-cache recovery review finding is deferred to M4 under #2015.
 
@@ -79,6 +98,14 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: test runner death with a verified-child handshake followed by the runner's own immediate exit, avoiding a Windows venv redirector's PID. EOF releases the fixture if the observer fails; the grandchild records the actual interpreter identity. Repository owner via M5 review check-in, 2026-12-11.
+- Decision: assign the Windows test runner itself to an unnamed kill-on-close job, with breakaway disabled, before the first child is created. Per-child jobs and explicit normal-shutdown checks remain in place. Repository owner via M5 review check-in, 2026-12-11.
+
+- Decision: on Windows, the stripped-credentials test uses a local refusing HTTP proxy for the token endpoint and verifies it with a synthetic refresh-token positive control. Child processes start suspended and enter a Windows job before resuming, so cleanup stops their whole tree before removing test homes. Milestone 5 implementation, 2026-12-11.
+- Decision: the caller distinguishes upgrade preparation from resume repair; Windows resume is currently refused before repair, and its preparation stays at baseline until the relevant resume or #2015 work explicitly changes it. A Windows helper's definite non-start cleans its candidate and config; uncertain completion retains both. Parent, M4 round 1, 2026-12-11.
+- Decision: keep the home-mapping tests platform-neutral by constructing native paths instead of expecting POSIX spellings from the local-platform helper. Windows CI run 48816447376, 2026-12-11.
+- Decision: ship Windows upgrade preparation independently of #2015 recovery preparation, which remains open. Keep checkpoint-only launches free of harness installation and defer Windows free-space measurements to #1967. An ambiguous SSH completion retains the private `hel.prepared-*` and `.store-harness-config` registration for the daemon's lifetime; the Windows sweep preserves registered names. Repository owner via M4 review check-in, 2026-12-11.
 
 - Decision: keep target paths textual through the shared SSH parent and join helpers so symlinks are resolved before `..` by the target filesystem. POSIX target text also keeps backslashes as filename characters on a Windows controller. Both Muse XDG roots derive from the same staged home. Parent, M2 round 5 review, 2026-12-11; the tools track's memory paths share these helpers.
 
@@ -260,6 +287,9 @@ The installer is designed to be rerun: a failed or cancelled install leaves no p
 
 
 ## Artifacts and Notes
+
+- The full stripped-credentials test passed on minastirith using managed Claude Code 2.1.326, its pinned ACP bridge and managed Node, and on Linux using the private network namespace. It checked no-refresh-token preservation, synthetic 401 and replacement behavior through both the CLI and long-lived bridge, and the refresh-token positive control. Logs: `m5-final-windows.log` and `m5-final-linux.log` in the agent report directory.
+- The upgrade-only split passed native Windows simulated no-space, checkpoint-only and lost-completion tests, plus the focused Linux checks, build and cross-platform vet. Logs are in the agent report directory under `m4-split-*`; the upgrade track's joint live proof follows after this change lands.
 
 - Windows artifact SHA-256: Kimi Code 2.6.3 zip `8bde198845d238c32b5e682cf1dac881f766b1aa8cafa60154b329682bdfad1f`; Grok 1.0.89 compressed executable `abe852a2771ed2dc51ec4517897696a2db116f85b592e11274565c38f56a1082`.
 

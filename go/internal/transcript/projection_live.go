@@ -112,7 +112,7 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 			Position:        beforeLatest,
 			CreatedAtMs:     shell.CreatedAtMs,
 			LastChangedAtMs: shell.CreatedAtMs,
-			Body:            core.TranscriptBodySystem{Text: userShellText(shell.Command, "queued", "", "", false, false)},
+			Body:            userShellBody(shell.Command, userShellQueued(), "", "", false, false),
 		})
 	}
 	historyUnavailable := l10n.Msg(

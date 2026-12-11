@@ -9,6 +9,7 @@ package core
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -208,5 +209,18 @@ func TestRejectsMissingTruncatedStaleAndConflictingStamps(t *testing.T) {
 	}
 	if err := VerifyWorkerBuild(path); err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkerBuildDigestStopsOnCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "worker")
+	data := append(bytes.Repeat([]byte("x"), 3*readBytes), []byte(WorkerBuildStamp())...)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	_, err := VerifiedWorkerBuildDigestCancelled(path, func() bool { checks++; return checks == 2 })
+	if !errors.Is(err, ErrOperationCancelled) || checks != 2 {
+		t.Fatalf("digest cancellation after %d checks: %v", checks, err)
 	}
 }
