@@ -2133,6 +2133,7 @@
     "%s": {
       "in": [
         "internal/controller/controller_resume_restore.go",
+        "internal/daemon/daemon_create.go",
         "internal/reviewhost/review_host_persist.go"
       ]
     },
@@ -2144,6 +2145,11 @@
     "%s  %s  (choices: %s)": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "%s %s": {
+      "in": [
+        "internal/daemon/daemon_views.go"
       ]
     },
     "%s %s free of %s%s": {

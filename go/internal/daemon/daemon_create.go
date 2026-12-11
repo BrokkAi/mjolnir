@@ -62,7 +62,7 @@ func copiedDrawPolicy(config *core.Config, requested *core.SubagentPolicy) *core
 func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults) (client.RegisteredSession, error) {
 	var primary *primarySelection
 	var providerReservation server.ReservationSlot
-	var placementNotices []string
+	var placementNotices []l10n.Message
 	if request.ProviderOfProfile != nil && (request.ProfileID != "" || request.Provider != nil) {
 		return client.RegisteredSession{}, core.RefusalUnusablef("provider_of_profile cannot be combined with profile_id or provider")
 	}
@@ -91,7 +91,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			if request.Subagents != nil && request.Subagents.Mode == core.SubagentPolicyNative {
 				if profile, enabled := config.EnabledProfile(request.ProfileID); enabled && !profile.Kind.HasNativeSubagents() {
 					request.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
-					placementNotices = append(placementNotices, l10n.F(
+					placementNotices = append(placementNotices, l10n.Msg(
 						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.",
 						request.ProfileID, profile.Kind.DisplayName()))
 				}
@@ -167,10 +167,12 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	// What creation changed is one notice: the dashboard shows the latest
 	// notice in one slot, so separate ones would hide all but the last.
 	if warning != nil {
-		placementNotices = append(placementNotices, *warning)
+		// The delegation and container-size warnings are still built as
+		// English sentences by the code that decides them.
+		placementNotices = append(placementNotices, l10n.Msg("%s", *warning))
 	}
 	if len(placementNotices) > 0 {
-		r.pushNotice(sessionID, strings.Join(placementNotices, " "))
+		r.pushNoticeMsg(sessionID, joinNotices(placementNotices))
 	}
 	return registered, nil
 }

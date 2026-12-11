@@ -1400,12 +1400,12 @@ func TestCopiedPlacementUsesCurrentProviderAndFallsBack(t *testing.T) {
 	}
 	write("google/a")
 	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
-	if err != nil || notice == nil || !strings.Contains(*notice, "Google") {
+	if err != nil || notice == nil || !strings.Contains(notice.English(), "Google") {
 		t.Fatalf("fallback: %v %v", notice, err)
 	}
 	selected.Reservation.Release()
 	selected, notice, err = ResolveCopiedSessionPlacement(t.Context(), backend, &config, "missing", nil, "")
-	if err != nil || notice == nil || !strings.Contains(*notice, "no longer configured") {
+	if err != nil || notice == nil || !strings.Contains(notice.English(), "no longer configured") {
 		t.Fatalf("missing: %v %v", notice, err)
 	}
 	selected.Reservation.Release()
@@ -1498,7 +1498,7 @@ func TestCopiedPlacementTreatsAnUnreadableProviderAsUnresolved(t *testing.T) {
 	sibling.Harness = core.HarnessKindCodex
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{sibling}}}
 	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "codex-broken", nil, "")
-	if err != nil || notice == nil || !strings.Contains(*notice, "provider of profile codex-broken could not be determined") {
+	if err != nil || notice == nil || !strings.Contains(notice.English(), "provider of profile codex-broken could not be determined") {
 		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
 	}
 	selected.Reservation.Release()
@@ -1531,7 +1531,7 @@ func TestCopiedPlacementLeavesOutProfilesTheTargetCannotLaunch(t *testing.T) {
 	// The source's own provider holds only the profile the target cannot
 	// launch, so the copy leaves the provider and says why.
 	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "antigravity", nil, "windows")
-	if err != nil || selected.ProfileID != "codex" || notice == nil || !strings.Contains(*notice, "not yet supported on Windows") {
+	if err != nil || selected.ProfileID != "codex" || notice == nil || !strings.Contains(notice.English(), "not yet supported on Windows") {
 		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
 	}
 	selected.Reservation.Release()
@@ -1553,7 +1553,7 @@ func TestCopiedOpenCodePlacementTreatsUnreadableProviderAsUnresolved(t *testing.
 	candidate.Harness = core.HarnessKindOpenCode
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{candidate}}}
 	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
-	if err != nil || selected.ProfileID != "sibling" || notice == nil || !strings.Contains(*notice, "provider of profile source could not be determined") {
+	if err != nil || selected.ProfileID != "sibling" || notice == nil || !strings.Contains(notice.English(), "provider of profile source could not be determined") {
 		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
 	}
 	selected.Reservation.Release()

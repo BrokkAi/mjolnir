@@ -688,6 +688,7 @@
     "%s": "%s",
     "%s\nRunning · %s": "%s\nEn cours · %s",
     "%s  %s  (choices: %s)": "%s  %s  (choix : %s)",
+    "%s %s": "%s %s",
     "%s %s free of %s%s": "%s %s libres sur %s%s",
     "%s %s is not bound": "%s %s n'est associé à aucune commande",
     "%s %s is not bound; %s opens the command palette": "%s %s n'est associé à aucune commande ; %s ouvre la palette de commandes",
