@@ -1,0 +1,112 @@
+package workerstaging
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// InstallWindowsMemorySeed is the creation-time Windows seed path. The
+// refresh and reload paths remain disabled until their Windows lifecycle
+// milestones arrange the seed outside their own critical sections.
+func InstallWindowsMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, source, seed, destination string) error {
+	windows, ok := targets.WindowsTargetOf(locator)
+	if !ok {
+		return errors.New("Windows project memory seed requires a Windows target")
+	}
+	stream, err := seedArchive(seed)
+	if err != nil {
+		return err
+	}
+	boot, err := seedBootID()
+	if err != nil {
+		return err
+	}
+	sequence := memorySeedStagingCounter.Add(1)
+	if windows.Local() {
+		logger := slog.With("session_id", sessionID)
+		if err := core.WindowsMemorySeedWithLogger("stage", destination, boot, sequence, bytes.NewReader(stream), logger); err != nil {
+			return err
+		}
+		if err := core.WindowsMemorySeedWithLogger("publish", destination, boot, sequence, nil, logger); err != nil {
+			if discardErr := core.WindowsMemorySeedWithLogger("discard", destination, boot, sequence, nil, logger); discardErr != nil {
+				slog.Warn("project memory seed cleanup failed", "error", discardErr)
+			}
+			return err
+		}
+		return nil
+	}
+	archive, err := os.CreateTemp("", "mj-memory-seed-*.tar")
+	if err != nil {
+		return fmt.Errorf("create project memory seed input: %w", err)
+	}
+	defer func() {
+		if removeErr := os.Remove(archive.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			slog.Warn("could not remove project memory seed input", "path", archive.Name(), "error", removeErr)
+		}
+	}()
+	_, writeErr := io.Copy(archive, bytes.NewReader(stream))
+	if closeErr := archive.Close(); writeErr != nil || closeErr != nil {
+		return fmt.Errorf("write project memory seed input: %w", errors.Join(writeErr, closeErr))
+	}
+	args := func(operation string) []string {
+		return []string{"windows-memory-seed", "--operation", operation, "--destination", destination, "--boot", boot, "--sequence", strconv.FormatUint(sequence, 10)}
+	}
+	var runner *WindowsStoreRunner
+	stageErr := func() error {
+		untimed := core.NewWithoutDeadline(executor)
+		defer untimed.End()
+		var err error
+		runner, err = NewWindowsStoreRunner(untimed, locator, source)
+		if err != nil {
+			return err
+		}
+		output, err := runner.RunWithInput(args("stage"), archive.Name())
+		return windowsMemorySeedResult("stage", sessionID, destination, output, err)
+	}()
+	if runner == nil {
+		return stageErr
+	}
+	runner.executor = executor
+	if stageErr == nil {
+		output, publishErr := runner.Run(args("publish"))
+		stageErr = windowsMemorySeedResult("publish", sessionID, destination, output, publishErr)
+	}
+	if stageErr != nil {
+		// Cleanup is read-only with respect to the store: never publish a
+		// helper or wait for its lock after the installation has failed.
+		runner.executor = windowsMemorySeedCleanupExecutor{CommandExecutor: executor}
+		output, discardErr := runner.run(args("discard"), false, false)
+		if discardErr = windowsMemorySeedResult("discard", sessionID, destination, output, discardErr); discardErr != nil {
+			slog.Warn("project memory seed cleanup failed", "error", discardErr)
+		}
+	}
+	return stageErr
+}
+
+type windowsMemorySeedCleanupExecutor struct{ core.CommandExecutor }
+
+func (e windowsMemorySeedCleanupExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.CommandExecutor.ExecuteCleanup(command)
+}
+
+func windowsMemorySeedResult(operation, sessionID, destination string, output core.CommandOutput, err error) error {
+	if err != nil {
+		return fmt.Errorf("%s Windows project memory seed: %w", operation, err)
+	}
+	if output.Status != 0 {
+		return fmt.Errorf("%s Windows project memory seed exited %d: %s", operation, output.Status, output.Stderr)
+	}
+	if warning := strings.TrimSpace(string(output.Stderr)); warning != "" {
+		slog.Warn("Windows project memory seed helper warning", "session_id", sessionID, "destination", destination, "operation", operation, "detail", warning)
+	}
+	return nil
+}

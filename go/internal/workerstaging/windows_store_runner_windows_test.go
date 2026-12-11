@@ -37,7 +37,9 @@ func TestWindowsStoreRunnerNativeHelper(t *testing.T) {
 		if _, err := io.Copy(hash, os.Stdin); err != nil {
 			os.Exit(2)
 		}
-		fmt.Fprintf(os.Stdout, "%x", hash.Sum(nil))
+		if _, err := fmt.Fprintf(os.Stdout, "%x", hash.Sum(nil)); err != nil {
+			os.Exit(2)
+		}
 		fmt.Fprintln(os.Stderr, "\nhel-run-exit: 0")
 		os.Exit(0)
 	}

@@ -12,6 +12,18 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Ported the real Git clone and linked-worktree sandbox target fixture to Windows; live harness enforcement remains pending.
+
+- [ ] (2026-12-11) Speculative check-in option removes cross-operation recovery: an interrupted swap may leave no seed; abandoned trash is never restored and is swept best-effort. A failed in-process publication restores only its own aside immediately. Awaiting the user decision.
+
+- [ ] (2026-12-11) Seed cleanup warnings are best effort before staging and after publication, and successful SSH helper warnings reach the daemon with session and destination. Live memory proof remains pending.
+
+- [ ] (2026-12-11) Speculative review fix: completed seed publication is reported as success when later stage or local input cleanup fails; native handle-contention test confirms the warning. Awaiting the memory-seed check-in decision; cross-boot fencing remains #1863.
+
+- [ ] (2026-12-11) Sequence publication is synced before the seed swap; native tests cover interruption after recording, moving aside, and renaming, with same-sequence retries, later attempts and torn-record recovery. Live memory proof remains pending.
+
+- [ ] (2026-12-11) Review fix preserves the previous seed beside the destination during publication, restores it on a failed rename. The speculative follow-up removes cross-operation recovery. Native handle-contention tests pass. The earlier runner fixture now checks its stdout write error, as Windows-target lint requires.
+- [ ] (2026-12-11) Prepared one native Windows seed operation for creation on local and SSH targets, with streaming, attempt ordering, truncation, cleanup and target-side locking tests. The SSH input is a private temporary file removed after the runner finishes; existing Windows memory opt-outs and integration gates remain in place. Live memory sync remains pending.
 - [ ] (2026-12-11) Ported the existing utility HTTP fetch, redirect, decoding and cache tests to native Windows and fixed least-recently-used ordering when clock readings tie; live tool checks remain pending.
 
 - [ ] (2026-12-11) Speculative launcher check-in option keeps Git configuration and identity under the login budget, then performs only recorded launcher store work in the cancellable deadline-free step. Awaiting the user’s decision.
@@ -67,6 +79,17 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Decision Log
 
+- Decision (speculative parent recommendation, 2026-12-11): never recover trash across seed operations; a crash can leave no live seed. A failed rename-in immediately restores only the current operation’s own aside, while abandoned trash cleanup is best effort. This awaits the user check-in.
+
+- Decision (parent, 2026-12-11): keep the Windows memory-seed publication sequence in its lock file, not in the consumed and retired seed. Append and sync the sequence before the directory swap; a crash may leave the recorded sequence ahead of the live seed, so older attempts fail closed while an equal or newer attempt can retry. Complete lock-file records survive torn appends.
+
+
+- Decision: use one core Windows seed operation directly on a local target and via an add-only hidden worker subcommand and the shared runner on an SSH target. Core avoids importing workerstaging into mj-worker, which the workerstore boundary now forbids. It retains the target lock, completion marker and boot/sequence ordering. The parent approved the shared workerbin dispatch additions.
+  The new core/project_memory_windows_seed.go, workerbin/windows_memory_seed_test.go and workerstaging/windows_memory_seed* files, and the creation seed call in workerlaunch/worker_launch.go, were otherwise unassigned and are used under the standing ownership rule.
+  Date/Author: 2026-12-11, tools implementer following parent instructions and the workerstore split.
+
+- Decision: session creation and borrowed-child creation may take the seed lock under their new session's worker permit, matching POSIX creation (#1991). The independently scheduled create does not prolong registration admission if the seed waits. Move and resume seed wiring wait for the milestones that lift their Windows refusals.
+  Date/Author: 2026-12-11, parent.
 - Decision (speculative parent recommendation, 2026-12-11): retain the login budget and private setup inputs for the Git identity probe and configuration. Record native launcher destinations during setup and link them in a separate cancellable, deadline-free store step, retaining ownership across cancellation. Subject to the open user check-in.
 
 - Decision (parent, 2026-12-11): launcher preparation has its own visible step. Windows store-lock queues have no deadline; cancelling preparation stops the store and Git identity subprocesses. POSIX launcher preparation retains its bounded step.

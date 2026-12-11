@@ -131,7 +131,7 @@ var memorySeedStagingCounter atomic.Uint64
 
 // seedCompleteMarker is the final entry of a complete seed stream. The target
 // scripts name the same file.
-const seedCompleteMarker = ".memory-seed-complete"
+const seedCompleteMarker = core.ProjectMemorySeedCompleteMarker
 
 // seedLockPrelude is the start of every target script: it derives `parent`
 // from the destination (`$1`) and takes the exclusive lock on
@@ -280,6 +280,9 @@ var seedBootID = sync.OnceValues(func() (string, error) {
 // publish, and publish never installs an overtaken attempt. A failed attempt
 // discards its own directory.
 func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, seed, destination string) error {
+	if _, windows := targets.WindowsTargetOf(locator); windows {
+		return errors.New("Windows project memory seed is not available for this preparation path")
+	}
 	stream, err := seedArchive(seed)
 	if err != nil {
 		return err
