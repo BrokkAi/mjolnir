@@ -31,6 +31,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from podman_cleanup import remove_isolated_podman_overlay
+
 
 # Waits are tuned for an idle host. On a loaded one a daemon or a session can
 # take several times longer to come up, so MJ_E2E_TIMEOUT_SCALE multiplies the
@@ -1371,6 +1373,11 @@ pull_policy = "never"
 
     def remove_runtime(self) -> None:
         if self.runtime_root.exists():
+            store = self.runtime_root / "home" / ".local" / "share" / "containers" / "storage"
+            if store.exists():
+                # The lab shares the host user's Podman runtime directory, so
+                # its pause process is the user's and stays.
+                remove_isolated_podman_overlay(store, self.environment(), private_runtime=False)
             shutil.rmtree(self.runtime_root)
 
     def integrity(self) -> None:
