@@ -1320,7 +1320,7 @@ func TestARefusedSetupChangeNamesTheSessionAndSettingByDisplayName(t *testing.T)
 		t.Fatal("setup change accepted")
 	}
 	text := err.Error()
-	want := `Setup would change the project "` + project + `", which 4 live sessions still use: "Fix the login page", 2 sub-agents of "Fix the login page", sub-agent "Deep review" of "Other work". Stop those sessions first, or save the new settings under a new name.`
+	want := `Setup would change the project "` + project + `", which 4 live sessions still use: "Fix the login page"; sub-agent "Deep review" of "Other work"; sub-agents "Check logs", "Collect evidence" of "Fix the login page". Stop those sessions first, or save the new settings under a new name.`
 	if text != want {
 		t.Fatalf("got  %s\nwant %s", text, want)
 	}

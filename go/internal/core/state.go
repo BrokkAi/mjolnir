@@ -5088,13 +5088,13 @@ func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 		usedBy = fmt.Sprintf("%d live sessions", len(blockers))
 	}
 	return fmt.Errorf("Setup would change the %s, which %s still use: %s. Stop those sessions first, or save the new settings under a new name.",
-		usedText, usedBy, strings.Join(s.setupBlockerNames(blockers, before), ", "))
+		usedText, usedBy, strings.Join(s.setupBlockerNames(blockers, before), "; "))
 }
 
 // setupBlockerNames names every blocking session by a route the user can
 // follow. Only top-level sessions are on the session lists, so sub-agents,
 // nested ones included, are named through the top-level session that owns
-// them, and several under one owner are counted rather than listed.
+// them, so the user can close exactly those and leave the others running.
 func (s *StateState) setupBlockerNames(blockers []*SessionRecord, config *Config) []string {
 	name := func(session *SessionRecord) string {
 		if session.IsNamedByID() {
@@ -5120,11 +5120,16 @@ func (s *StateState) setupBlockerNames(blockers []*SessionRecord, config *Config
 		if record := s.Sessions.GetShared(owner); record != nil {
 			ownerName = " of " + name(record)
 		}
-		if len(group) == 1 {
-			names = append(names, "sub-agent "+name(group[0])+ownerName)
-		} else {
-			names = append(names, fmt.Sprintf("%d sub-agents%s", len(group), ownerName))
+		childNames := make([]string, 0, len(group))
+		for _, child := range group {
+			childNames = append(childNames, name(child))
 		}
+		slices.Sort(childNames)
+		label := "sub-agent "
+		if len(group) > 1 {
+			label = "sub-agents "
+		}
+		names = append(names, label+strings.Join(childNames, ", ")+ownerName)
 	}
 	slices.Sort(names)
 	return names
