@@ -441,8 +441,8 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		}
 	}
 	active := dashboard.priorityActiveIndex(deck)
-	if pending := pane.priority.pendingPicks; len(pending) > 0 && (len(deck) == 0 || deck[active].key() != pending[0].key.card) {
-		pane.priority.pendingPicks = nil
+	if pending := pane.priority.loadingGuard; pending != nil && (len(deck) == 0 || deck[active].key() != pending.key.card) {
+		pane.priority.loadingGuard = nil
 	}
 	if len(deck) > 0 {
 		dashboard.syncNotificationSelection(&deck[active])

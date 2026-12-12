@@ -330,26 +330,38 @@ func (c *streamContext) notificationCardText(entry *NotificationEntry, active, i
 	if !dashboard.cardFormRequested(entry) || inlineForm {
 		return text
 	}
+	if status, after := c.formStatusText(sessionID, active, formOpen); after {
+		text += "\n" + status
+	} else {
+		text = status + "\n" + text
+	}
+	return text
+}
+
+// formStatusText says why a requested form is not drawn on this card, and
+// whether that goes after the card's message rather than before it.
+func (c *streamContext) formStatusText(sessionID string, active, formOpen bool) (string, bool) {
+	dashboard := c.dashboard
+	pane := &dashboard.notifications
 	switch {
 	case !active:
-		text += "\n" + l10n.T("Click this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session.")
+		return l10n.T("Click this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session."), true
 	case pane.formErrors[sessionID] != "":
-		text = l10n.F("Could not load form: %s. Use Go to Session to answer it there.", pane.formErrors[sessionID]) + "\n" + text
+		return l10n.F("Could not load form: %s. Use Go to Session to answer it there.", pane.formErrors[sessionID]), false
 	case c.activeChat == nil && dashboard.SessionFailed(sessionID):
 		// No attach will run for a failed session, so no attach error will
 		// arrive either; say why instead of loading forever.
-		text = l10n.F("Could not load form: %s", dashboard.sessionFailureText(sessionID)) + "\n" + text
+		return l10n.F("Could not load form: %s", dashboard.sessionFailureText(sessionID)), false
 	case c.activeChat == nil && dashboard.PaneSessionIsSuspended(sessionID):
-		text = l10n.T("Could not load form: the session is suspended.") + "\n" + text
+		return l10n.T("Could not load form: the session is suspended."), false
 	case formOpen:
 		// The question comes first: it is what a cramped card must keep.
-		text += "\n" + l10n.T("Enlarge this pane to answer here, or use Go to Session.")
+		return l10n.T("Enlarge this pane to answer here, or use Go to Session."), true
 	case c.activeChat == nil:
-		text = l10n.T("Loading form…") + "\n" + text
+		return l10n.T("Loading form…"), false
 	default:
-		text = l10n.T("Waiting for the session's form update…") + "\n" + text
+		return l10n.T("Waiting for the session's form update…"), false
 	}
-	return text
 }
 
 // addNotificationCard lays out an ordinary card: header, message (or the form
@@ -454,15 +466,8 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
 	formOpen := false
 	natural := 0
-	if state := &dashboard.notifications.priority; active && len(state.pendingPicks) > 0 {
-		pending := state.pendingPicks[0]
-		if pending.key.card != entry.key() || pending.key.requestID != requestID || pending.key.sessionID != sessionID {
-			state.pendingPicks = nil
-		} else if c.activeChat != nil && c.activeChat.HasLiveComposer() && dashboard.ChatInputAvailable(sessionID) {
-			state.drainPreviewPicks(c.activeChat)
-		}
-	}
-	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.HasLiveComposer() && c.activeChat.SelectElicitationRequest(requestID) {
+
+	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.HasLiveComposer() && dashboard.ChatInputAvailable(sessionID) && c.activeChat.SelectElicitationRequest(requestID) {
 		natural, formOpen = c.activeChat.ElicitationCardHeight(c.width)
 	}
 	permission := formOpen && c.activeChat.ElicitationIsToolPermission()
@@ -492,6 +497,22 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			}
 		}
 	}
+	if pending := dashboard.notifications.priority.loadingGuard; active && pending != nil {
+		if pending.key.card != entry.key() || pending.key.requestID != requestID || pending.key.sessionID != sessionID {
+			dashboard.notifications.priority.loadingGuard = nil
+		} else if formOpen {
+			request := previewRequest
+			if request == nil {
+				if preview := dashboard.notifications.priority.previews[pending.key]; preview != nil {
+					request = &preview.request
+				}
+			}
+			if request != nil {
+				c.activeChat.GuardElicitationPreviewClick(requestID, *request, pending.x, pending.y, pending.at)
+				dashboard.notifications.priority.loadingGuard = nil
+			}
+		}
+	}
 	// The request's title stays above its form while it is answered: the
 	// borderless form draws the field and message, not the request title.
 	height := 0
@@ -506,7 +527,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			height = min(max(natural, minimum), available)
 		}
 	}
-	showPreview := height == 0 && previewRequest != nil && (!active || c.activeChat == nil || !c.activeChat.HasLiveComposer())
+	showPreview := height == 0 && previewRequest != nil && (!active || !formOpen)
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		badge := " " + l10n.T("QUESTION") + " "
 		badgeStyle := chat.FocusControl()
@@ -550,9 +571,19 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			stream.previews = make(map[int]priorityPreviewKey)
 		}
 		stream.previews[index] = priorityPreviewKey{card: entry.key(), sessionID: sessionID, requestID: requestID}
-		for _, row := range c.cachedElicitationPreview(entry, sessionID, requestID, *previewRequest) {
+		rows := c.cachedElicitationPreview(entry, sessionID, requestID, *previewRequest)
+		if active {
+			// The active card's form is on its way: its status replaces the
+			// preview's "Click to answer" hint, the last row.
+			rows = rows[:len(rows)-1]
+		}
+		for _, row := range rows {
 			row.card = index
 			stream.appendRow(row)
+		}
+		if active {
+			status, _ := c.formStatusText(sessionID, true, formOpen)
+			c.addWrappedText(stream, index, sessionID, status)
 		}
 	} else {
 		c.addWrappedText(stream, index, entry.sessionID, c.notificationCardText(entry, active, false, formOpen, false))

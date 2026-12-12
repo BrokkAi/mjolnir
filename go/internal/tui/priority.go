@@ -102,7 +102,7 @@ type priorityState struct {
 	tab          PriorityTab
 	tabs         [2]priorityTabState
 	previews     map[priorityPreviewKey]*priorityPreview
-	pendingPicks []*priorityPreviewPick
+	loadingGuard *priorityPreviewGuard
 	previewPress *priorityPreviewPress
 }
 
@@ -114,34 +114,10 @@ type priorityPreviewPress struct {
 	at   time.Time
 }
 
-type priorityPreviewPick struct {
-	key     priorityPreviewKey
-	request core.ElicitationRequest
-	option  *chat.ElicitationPreviewOption
-	x, y    int
-	at      time.Time
-}
-
-func (p *priorityPreviewPick) apply(active *chat.ActiveChat) {
-	if p.option == nil {
-		active.GuardElicitationPreviewClick(p.key.requestID, p.request, p.x, p.y, p.at)
-		return
-	}
-	active.PickElicitationPreviewOption(p.key.requestID, p.request, *p.option, p.x, p.y, p.at)
-}
-
-// drainPreviewPicks applies the queued clicks in order once the live form
-// holds their request; until then they wait. A click that no longer fits the
-// live form (its request or option changed) is stale and is dropped rather
-// than blocking the clicks after it.
-func (s *priorityState) drainPreviewPicks(active *chat.ActiveChat) {
-	if len(s.pendingPicks) == 0 || !active.SelectElicitationRequest(s.pendingPicks[0].key.requestID) {
-		return
-	}
-	for _, pick := range s.pendingPicks {
-		pick.apply(active)
-	}
-	s.pendingPicks = nil
+type priorityPreviewGuard struct {
+	key  priorityPreviewKey
+	x, y int
+	at   time.Time
 }
 
 func (d *DashboardState) handoffPreview(control SurfaceControlPriority, option *chat.ElicitationPreviewOption, mouse tea.Mouse) {
@@ -156,14 +132,19 @@ func (d *DashboardState) handoffPreview(control SurfaceControlPriority, option *
 			at = press.at
 		}
 		state.previewPress = nil
-		pick := &priorityPreviewPick{key: k, request: preview.request, option: option, x: mouse.X, y: mouse.Y, at: at}
-		if len(state.pendingPicks) > 0 && state.pendingPicks[0].key != k {
-			state.pendingPicks = nil
+		if preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(k.sessionID) && preview.active.SelectElicitationRequest(k.requestID) {
+			applied := false
+			if option == nil {
+				applied = preview.active.GuardElicitationPreviewClick(k.requestID, preview.request, mouse.X, mouse.Y, at)
+			} else {
+				applied = preview.active.PickElicitationPreviewOption(k.requestID, preview.request, *option, mouse.X, mouse.Y, at)
+			}
+			if applied {
+				state.loadingGuard = nil
+				return
+			}
 		}
-		state.pendingPicks = append(state.pendingPicks, pick)
-		if preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(k.sessionID) {
-			state.drainPreviewPicks(preview.active)
-		}
+		state.loadingGuard = &priorityPreviewGuard{key: k, x: mouse.X, y: mouse.Y, at: at}
 		return
 	}
 }

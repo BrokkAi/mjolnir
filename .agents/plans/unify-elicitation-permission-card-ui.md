@@ -88,6 +88,9 @@ Concretely, a user sees:
 - Decision: Terminal prompts have no double-click confirmation. A click picks (repeat clicks on the same option within the double-click interval count once), and only Enter or an activation of Confirm/Next sends; the shared choice list's mouse activation is consumed as a pick. A quick second click near the first that lands on an action button reflowed under the pointer is absorbed.
   Rationale: Double-click-to-confirm drew review findings in Milestone 2 rounds 3, 5, 8 and 12, each a way to confirm or approve something the user did not choose (reflow, drift, a reflowed Confirm, clear-then-re-pick on one row). The mouse still picks and confirms with a click on Confirm.
   Date/Author: 2026-12-11 / User decision (`dec_8abc0411ce86bee8d210bdf610dc6907`, `drop_double_click`).
+- Decision: A Decisions preview whose conversation is not loaded yet does not replay clicks into the form once it loads. A click there makes the card active and visibly starts loading it. Picks happen once the live form appears. Only one record of the latest click carries over, its position and original press time, so a quick second click that lands on a reflowed Confirm/Decline after loading is still absorbed.
+  Rationale: Review rounds 8 and 9 found bugs only in the loading-time click queue: a second click replaced the first, a double-click was replayed as two toggles, and moving to another card dropped queued picks. Every one came from carrying input across the attach boundary, so removing the carry-over removes the category. Cost: an option clicked during the short load has to be clicked again. Rejected: editing a dashboard-owned offline draft, which would make a second owner of drafts with its own double-click and navigation rules.
+  Date/Author: 2026-12-12 / User decision (`dec_ebed1139b15410e1b36c28417c8d609b`, `drop_loading_picks`).
 
 ## Outcomes & Retrospective
 

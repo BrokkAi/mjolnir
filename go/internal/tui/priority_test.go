@@ -3822,7 +3822,7 @@ func TestDecisionsPreviewShowsCompleteMessageWithNoOptions(t *testing.T) {
 	}
 }
 
-func TestDecisionsPreviewPickWaitsForConversation(t *testing.T) {
+func TestDecisionsPreviewPickDoesNotReplayAfterLoading(t *testing.T) {
 	d, chats := expandedDecisionFixture()
 	request := mutableSessionDetail(d, "q2").pendingElicitations[0]
 	delete(chats, "q2")
@@ -3832,11 +3832,20 @@ func TestDecisionsPreviewPickWaitsForConversation(t *testing.T) {
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
 		d.HandleMouse(mouseAt(kind, at))
 	}
-	terminal.drawPriority(d, chats)
+	lines = terminal.drawPriority(d, chats)
+	if d.notifications.priority.current().active == nil || d.notifications.priority.current().active.sessionID != "q2" || !anyLineContains(lines, "Loading form…") {
+		t.Fatalf("clicked card did not show loading: %s", strings.Join(lines, "\n"))
+	}
 	chats["q2"], _ = formChat("q2", request)
 	lines = terminal.drawPriority(d, chats)
-	if !anyLineContains(lines, "Confirm option 2") {
-		t.Fatalf("pick did not survive conversation startup: %s", strings.Join(lines, "\n"))
+	if anyLineContains(lines, "Confirm option 2") {
+		t.Fatalf("loading-time pick replayed: %s", strings.Join(lines, "\n"))
+	}
+	if _, routed := d.HandleNotificationFormEvent(chats, altKey('2')); !routed {
+		t.Fatal("live form did not receive option pick")
+	}
+	if lines = terminal.drawPriority(d, chats); !anyLineContains(lines, "Confirm option 2") {
+		t.Fatal("live option was not picked")
 	}
 }
 
@@ -4129,7 +4138,7 @@ func TestSelectedLoadingPreviewClickKeepsOriginalHandoffTime(t *testing.T) {
 	message := point(lines, "Choose an option for q1")
 	at := uv.Pos(18, -1)
 	for y := message.Y; y < len(lines); y++ {
-		if strings.Contains(lines[y], "Click to answer") {
+		if strings.Contains(lines[y], "Loading form…") {
 			at.Y = y
 			break
 		}
@@ -4154,8 +4163,8 @@ func TestSelectedLoadingPreviewClickKeepsOriginalHandoffTime(t *testing.T) {
 		t.Fatal("preview hint did not click")
 	}
 	d.HandleMouse(mouseAtCell(leftButtonDown, click.Column, click.Row))
-	pending := d.notifications.priority.pendingPicks
-	if len(pending) != 1 || !pending[0].at.Equal(original) {
+	pending := d.notifications.priority.loadingGuard
+	if pending == nil || !pending.at.Equal(original) {
 		t.Fatal("loading handoff did not retain the original press time")
 	}
 	chats["q1"], _ = formChat("q1", req)
@@ -4367,52 +4376,59 @@ func TestPriorityHandoffGuardLeavesNearbyOptionPicksActionable(t *testing.T) {
 	}
 }
 
-func TestLoadingPreviewQueuesMultiSelectPicksAndFinalGuard(t *testing.T) {
+func TestLoadingPreviewHandoffGuardsReflowedButton(t *testing.T) {
 	d, chats := expandedDecisionFixture()
 	req := mutableSessionDetail(d, "q2").pendingElicitations[0]
-	options := req.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect).Options
-	req.Fields[0].Kind = core.ElicitationFieldKindMultiSelect{Options: options}
+	title := "UNIQUE TITLE"
+	req.Title = &title
+	req.Message = "unique message line\n"
 	mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{req}
 	delete(chats, "q2")
-	terminal := newRatatuiTestTerminal(120, 44)
+	terminal := newRatatuiTestTerminal(120, 27)
+	d.focusPriorityCard(priorityCardKey{sessionID: "q2"})
 	lines := terminal.drawPriority(d, chats)
-	for _, label := range []string{"1  First", "2  Second"} {
-		at := point(lines, label)
-		for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
-			d.HandleMouse(mouseAt(kind, at))
-		}
-		lines = terminal.drawPriority(d, chats)
-	}
-	at := point(lines, "Click to answer")
+	at := point(lines, "Loading form…")
+	at.X = 18
 	selection := chat.NewSelectionState()
 	down := mouseAt(leftButtonDown, at)
-	if d.RouteQuestionPress(&selection, false, down) != nil {
-		t.Fatal("preview hint unexpectedly owns pointer")
-	}
+	d.RouteQuestionPress(&selection, false, down)
 	surfaces := cloneFrameSurfaces(d.FrameSurfaces())
 	selection.OnMouseDown(at.X, at.Y, surfaces)
-	clicked, ok := selection.OnMouseUp(at.X, at.Y, surfaces).(chat.SelectionActionClick)
+	click, ok := selection.OnMouseUp(at.X, at.Y, surfaces).(chat.SelectionActionClick)
 	if !ok {
-		t.Fatal("hint did not click")
+		t.Fatal("preview did not click")
 	}
-	d.HandleMouse(mouseAtCell(leftButtonDown, clicked.Column, clicked.Row))
-	if len(d.notifications.priority.pendingPicks) != 3 {
-		t.Fatalf("queued %d clicks, want 3", len(d.notifications.priority.pendingPicks))
+	d.HandleMouse(mouseAtCell(leftButtonDown, click.Column, click.Row))
+	lines = terminal.drawPriority(d, chats)
+	if d.notifications.priority.current().active == nil || d.notifications.priority.current().active.sessionID != "q2" || !anyLineContains(lines, "Loading form…") {
+		t.Fatalf("clicked card did not show loading: %s", strings.Join(lines, "\n"))
 	}
 	var answers *async.Unbounded[historyAnswer]
 	chats["q2"], answers = formChat("q2", req)
 	lines = terminal.drawPriority(d, chats)
-	text := strings.Join(lines, "\n")
-	for _, want := range []string{chat.CheckboxMarker(true) + " 1  First", chat.CheckboxMarker(true) + " 2  Second"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing selected option %q:\n%s", want, text)
+	if !strings.Contains(lines[at.Y], "Decline") {
+		t.Fatalf("live button did not reflow under click: %s", strings.Join(lines, "\n"))
+	}
+	route := func(kind tea.MouseMsg) {
+		event := mouseAt(kind, at)
+		if d.AbsorbsPriorityHandoffClick(chats, event) {
+			d.CancelComponentPointer()
+			return
+		}
+		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
+			d.HandleMouse(event)
 		}
 	}
-	if len(d.notifications.priority.pendingPicks) != 0 {
-		t.Fatal("applied clicks remain queued")
-	}
-	if !chats["q2"].AbsorbsPriorityHandoffClick(at.X, at.Y, time.Now()) {
-		t.Fatal("last hint click did not arm the guard")
-	}
+	route(leftButtonDown)
+	route(leftButtonUp)
 	noAnswer(t, answers)
+	if !chats["q2"].HasElicitation() {
+		t.Fatal("quick click answered the form")
+	}
+	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	route(leftButtonDown)
+	route(leftButtonUp)
+	if answer := recvAnswer(t, answers); answer.id != req.ID {
+		t.Fatalf("answered %q", answer.id)
+	}
 }
