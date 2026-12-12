@@ -315,7 +315,8 @@ func TestSuspendPreflightAndCaptureAlignSessionKeepDirShownConsent(t *testing.T)
 	if len(preflight.Untracked) != 0 {
 		t.Fatalf("keep files must not be duplicated in untracked: %v", preflight.Untracked)
 	}
-	_, err = controller.PreflightOriginDeltaSuspension(sessionID, &core.SuspendConsent{}, core.ProcessExecutor{})
+	admission := store.SessionAdmission(sessionID)
+	_, err = controller.PreflightOriginDeltaSuspension(t.Context(), &admission, sessionID, &core.SuspendConsent{}, core.ProcessExecutor{})
 	preflightRefused := lifecycleCError(t, err, "preflight_origin_delta_suspension must refuse unconsented keep files")
 	preflightRefusedText := lifecycleCLossyChain(preflightRefused)
 	if !(strings.Contains(preflightRefusedText, ".mj/keep/legacy.txt") &&
@@ -558,7 +559,8 @@ func TestSuspendRefusalIncludesPathsForGroupedExternalWorktrees(t *testing.T) {
 	controller := lifecycleCController(core.DefaultConfig(), name, session)
 	PersistControllerFixture(&controller)
 
-	_, err = controller.PreflightOriginDeltaSuspension(name, &core.SuspendConsent{}, core.ProcessExecutor{})
+	admission := store.SessionAdmission(name)
+	_, err = controller.PreflightOriginDeltaSuspension(t.Context(), &admission, name, &core.SuspendConsent{}, core.ProcessExecutor{})
 	refusal := lifecycleCError(t, err, "the preflight accepted grouped external worktrees")
 	message := lifecycleCLossyChain(refusal)
 	if !strings.Contains(message, "Cannot suspend until these blockers are resolved:") {

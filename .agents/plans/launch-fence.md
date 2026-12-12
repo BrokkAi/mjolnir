@@ -60,6 +60,10 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
   Rationale: the implementing child found that an older Unix worker rolls a pending committed reload forward before it reads its settings (`runWorker` in `workerbin/main.go` calls `RollForwardPendingReloadIfAny`, which rewrites `launch.json` from the candidate in `worker_runtime_reload_commit.go`). Moving `launch.json` alone would let a late older worker recreate it and run an agent. Finishing the reload during the cutover keeps the committed work, which discarding the marker would lose, and does exactly what the next worker start would have done. Each of the three steps is safe to repeat, so a crash anywhere is recovered by running the cutover again.
   Date/Author: 2026-12-12, parent, after the implementing child's finding.
 
+- Decision: publication finishes any pending committed reload, under the lock, before it snapshots the settings into the launch's boot inputs; a fenced worker's startup never rolls a reload forward. The cutover is the first publication on a root, plus moving the settings out of `launch.json`.
+  Rationale: the implementing child found that a fenced worker that dies after committing a reload and before applying it would otherwise leave publication snapshotting the old settings, while the accepted successor rolled the reload forward and booted from that stale snapshot. Only a running, accepted worker can commit a reload, and it holds the lock, so after a publication nothing can be pending until the next accepted worker commits one; the startup roll-forward has nothing to do. #1981's rule that a rejected launch must change nothing applies to workers accepting a launch, not to the daemon's publication, which is the authoritative step under the lock and does exactly what the next worker would otherwise have done. A crash during roll-forward is recovered by the existing roll-forward; a crash after it and before the launch state is written is recovered by publishing again with the same ID, which snapshots again.
+  Date/Author: 2026-12-12, parent, after the implementing child's finding.
+
 - Decision: the daemon-to-worker control contract (`stop`, `liveness`, `holder`) stays frozen. `liveness` still reports dead when the lock is free; decisions that act on "dead" learn about a pending launch from the launch record, not from a changed `liveness`.
   Rationale: `AGENTS.md`; stopping an older worker must never need the daemon's new build. The compatibility tests in `go/internal/worker/worker_control_contract_windows_test.go` and `go/internal/workerstaging/worker_binary_tests_unix_test.go` keep guarding it.
   Date/Author: 2026-12-12, parent.
@@ -186,6 +190,8 @@ Windows sub-agents (`.agents/plans/target-operations-owner.md`, Milestone 1b) ne
 
 
 Revision note (2026-12-12): first version, written by the parent from the reconnaissance report, the oracle's design review and the owner's choice of a one-time wait for workers started by the previous build.
+
+Revision note (2026-12-12): every publication, not only the cutover, now finishes a pending committed reload before snapshotting the settings, and fenced worker startup no longer rolls reloads forward, after the implementing child found a fenced worker could otherwise boot from stale settings.
 
 Revision note (2026-12-12): the cutover now finishes a pending committed reload under the lock before moving the settings, and fenced workers rename every file an older build acts on, after the implementing child showed that a late older Unix worker would otherwise recreate `launch.json` from a pending reload.
 
