@@ -2227,7 +2227,7 @@ func renderElicitationAt(frame *Frame, dialog *elicitationDialog, surfaces *Fram
 		frame.RenderWidget(NewParagraph(TextFrom(header)), uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 1))
 		inner.Min.Y++
 	}
-	renderElicitationBody(frame, dialog, surfaces, inner, focused, focus, focusedField, false)
+	renderElicitationBody(frame, dialog, surfaces, inner, focused, focus, focusedField, nil)
 }
 
 // rectUnion is ratatui's Rect::union: the smallest rectangle holding both,
@@ -2304,7 +2304,8 @@ func (d *elicitationDialog) cardMinimum(width int) int {
 	}
 }
 
-func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *FrameSurfaces, inner uv.Rectangle, focused bool, focus focusContent, focusedField int, inert bool) {
+func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *FrameSurfaces, inner uv.Rectangle, focused bool, focus focusContent, focusedField int, preview *ElicitationPreviewRender) {
+	inert := preview != nil
 	naturalFocusHeight := focus.wrappedHeight(inner.Dx())
 	prompt := dialog.promptText()
 	naturalMessageHeight := max(min(NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16), 1)
@@ -2321,6 +2322,13 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 		minimumAnswer := min(naturalFocusHeight, 2)
 		messageHeight = min(naturalMessageHeight, max(max(bodyHeight-minimumAnswer, 0), bodyHeight/2), max(bodyHeight-1, 0))
 		focusHeight = max(bodyHeight-messageHeight, 0)
+	}
+	if inert {
+		messageHeight = naturalMessageHeight
+		focusHeight = naturalFocusHeight
+		if dialog.confirmingUnanswered || len(dialog.displayFields) == 0 {
+			focusHeight = 0
+		}
 	}
 	var chunks []uv.Rectangle
 	if inner.Dy() == 1 {
@@ -2403,6 +2411,25 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 		focusScroll = min(max(targetRow-max(focusArea.Dy()-1, 0), 0), focusMaxScroll)
 	}
 	dialog.view.focusScroll = focusScroll
+	if inert && !dialog.confirmingUnanswered && focusedField < len(dialog.displayFields) {
+		display := dialog.displayFields[focusedField]
+		count, selectable := selectOptionCount(&dialog.req.Fields[display.field])
+		if selectable {
+			row := -focusScroll
+			for i, line := range focus.lines {
+				height := NewParagraph(TextFrom(line)).WithWrap(Wrap{Trim: false}).LineCount(focusArea.Dx())
+				if i < len(focus.optionRows) && focus.optionRows[i] != nil && *focus.optionRows[i] < count {
+					for n := range height {
+						y := focusArea.Min.Y + row + n
+						if y >= focusArea.Min.Y && y < focusArea.Max.Y {
+							preview.Options[y] = ElicitationPreviewOption{Field: display.field, Option: *focus.optionRows[i]}
+						}
+					}
+				}
+				row += height
+			}
+		}
+	}
 	if !dialog.confirmingUnanswered && focusedField < len(dialog.displayFields) {
 		display := dialog.displayFields[focusedField]
 		id := elicitationControlField(fieldIndex)

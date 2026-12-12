@@ -222,6 +222,9 @@ func (d *DashboardState) handleSurfaceMouse(mouse tea.MouseMsg) (DashboardAction
 	}
 	if activate, ok := result.Action.(chat.InteractionActivate[SurfaceControl]); ok {
 		d.lastRowClick = nil
+		if control, ok := activate.ID.(SurfaceControlPriority); ok {
+			return d.activatePriorityControl(control, position), true
+		}
 		return d.activateSurfaceControl(activate.ID), true
 	}
 	if result.Consumed {
@@ -255,7 +258,7 @@ func (d *DashboardState) activateSurfaceControl(control SurfaceControl) Dashboar
 		}
 		return DashboardActionNone{}
 	case SurfaceControlPriority:
-		return d.activatePriorityControl(control)
+		return d.activatePriorityControl(control, tea.Mouse{})
 	case SurfaceControlPaneTitleMenu:
 		d.beginSupportPaneMenu(SupportPane(control))
 		return DashboardActionNone{}

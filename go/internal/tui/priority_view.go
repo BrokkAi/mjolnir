@@ -64,7 +64,8 @@ type streamRow struct {
 	// paint draws the row into the one-row rectangle of the stream's text
 	// column. It runs only for a row in view, so the controls it registers are
 	// the controls on screen.
-	paint func(frame *chat.Frame, row uv.Rectangle)
+	paint         func(frame *chat.Frame, row uv.Rectangle)
+	previewOption *SurfaceControlPriority
 }
 
 // streamSpan is where one card sits in the stream.
@@ -417,7 +418,25 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	focused := dashboard.focus == FocusNotifications
 
 	deck := dashboard.priorityDeck()
+	// Discard preview renderings as soon as their request leaves the deck.
+	if len(pane.priority.previews) > 0 {
+		present := make(map[priorityPreviewKey]struct{}, len(deck))
+		for i := range deck {
+			entry := &deck[i]
+			if id, ok := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published); ok {
+				present[priorityPreviewKey{card: entry.key(), requestID: id, sessionID: dashboard.notificationFormDestination(entry)}] = struct{}{}
+			}
+		}
+		for key := range pane.priority.previews {
+			if _, ok := present[key]; !ok {
+				delete(pane.priority.previews, key)
+			}
+		}
+	}
 	active := dashboard.priorityActiveIndex(deck)
+	if pending := pane.priority.pendingPick; pending != nil && (len(deck) == 0 || deck[active].key() != pending.key.card) {
+		pane.priority.pendingPick = nil
+	}
 	if len(deck) > 0 {
 		dashboard.syncNotificationSelection(&deck[active])
 	} else {
@@ -575,8 +594,28 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			continue
 		}
 		if row.paint != nil {
-			row.paint(frame, uv.Rect(textX, y, context.width, 1))
+			area := uv.Rect(textX, y, context.width, 1)
+			row.paint(frame, area)
 		}
+	}
+	// One control covers every wrapped row of an option. Registering each
+	// separately would replace its previous hitbox.
+	for offset := 0; offset < min(height, total-top); {
+		control := stream.rows[top+offset].previewOption
+		if control == nil {
+			offset++
+			continue
+		}
+		end := offset + 1
+		for end < min(height, total-top) {
+			next := stream.rows[top+end].previewOption
+			if next == nil || *next != *control {
+				break
+			}
+			end++
+		}
+		dashboard.surfaceForm.Register(*control, chat.ControlKindButton{}, uv.Rect(textX, streamArea.Min.Y+offset, context.width, end-offset), true)
+		offset = end
 	}
 
 }

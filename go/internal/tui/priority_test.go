@@ -17,6 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -3665,26 +3666,114 @@ func TestDecisionsNarrowSuspendedCardKeepsGoToSession(t *testing.T) {
 
 func TestDecisionsPreviewBecomesLiveOnClick(t *testing.T) {
 	d, chats := expandedDecisionFixture()
+	req := mutableSessionDetail(d, "q2").pendingElicitations[0]
+	var answers = func() *async.Unbounded[historyAnswer] {
+		var a *async.Unbounded[historyAnswer]
+		chats["q2"], a = formChat("q2", req)
+		return a
+	}()
 	terminal := newRatatuiTestTerminal(120, 44)
 	terminal.drawPriority(d, chats)
 	if _, routed := d.HandleNotificationFormEvent(chats, altKey('1')); !routed {
 		t.Fatal("active question did not receive Alt+1")
 	}
 	lines := terminal.drawPriority(d, chats)
-	at := point(lines, "Choose an option for q2")
+	var cached *priorityPreview
+	for _, item := range d.notifications.priority.previews {
+		cached = item
+	}
+	if cached == nil {
+		t.Fatal("no cached preview")
+	}
+	foundPrompt, foundOption := false, false
+	for _, row := range cached.rows {
+		foundPrompt = foundPrompt || strings.Contains(row.text, "Choose an option for q2")
+		foundOption = foundOption || strings.Contains(row.text, "2  Second")
+	}
+	if !foundPrompt || !foundOption {
+		t.Fatal("preview stream rows omit prompt or option text")
+	}
+	terminal.drawPriority(d, chats)
+	for _, item := range d.notifications.priority.previews {
+		if item != cached {
+			t.Fatal("unchanged preview rebuilt")
+		}
+	}
+	at := point(lines, "2  Second")
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		event := mouseAt(kind, at)
+		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
+			d.HandleMouse(event)
+		}
+	}
+	lines = terminal.drawPriority(d, chats)
+	if d.notifications.formArea == nil || !anyLineContains(lines, "Confirm option 2") {
+		t.Fatalf("preview click did not pick option 2 in live form:\n%s", strings.Join(lines, "\n"))
+	}
+	noAnswer(t, answers)
+	q1 := point(lines, "Choose an option for q1")
+	if q1.Y+1 >= len(lines) || !strings.Contains(lines[q1.Y+1], "›  1  First") {
+		t.Fatalf("previous pick is not visible: %s", strings.Join(lines, "\n"))
+	}
+	// Repeated clicks at the original option position remain in the pick burst.
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		event := mouseAt(kind, at)
+		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
+			d.HandleMouse(event)
+		}
+	}
+	noAnswer(t, answers)
+	lines = terminal.drawPriority(d, chats)
+	if !anyLineContains(lines, "Confirm option 2") || d.notifications.priority.current().active == nil || d.notifications.priority.current().active.sessionID != "q2" {
+		t.Fatal("repeat click escaped the option burst")
+	}
+
+	// The preview's action row only selects its card; it cannot answer.
+	d, chats = expandedDecisionFixture()
+	req = mutableSessionDetail(d, "q2").pendingElicitations[0]
+	chats["q2"], answers = formChat("q2", req)
+	lines = terminal.drawPriority(d, chats)
+	at = point(lines, "Confirm")
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		d.HandleMouse(mouseAt(kind, at))
+	}
+	lines = terminal.drawPriority(d, chats)
+	if d.notifications.formArea == nil || d.notifications.priority.current().active == nil || d.notifications.priority.current().active.sessionID != "q2" || !anyLineContains(lines, "Cancel turn") {
+		t.Fatalf("preview action did not select permission: %s", strings.Join(lines, "\n"))
+	}
+	noAnswer(t, answers)
+}
+
+func TestDecisionsPreviewShowsCompleteMessageWithNoOptions(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	detail := mutableSessionDetail(d, "q2")
+	req := detail.pendingElicitations[0]
+	req.Message = "First message line\nSecond message line\nThird message line"
+	req.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{}
+	detail.pendingElicitations = []core.ElicitationRequest{req}
+	chats["q2"], _ = formChat("q2", req)
+	lines := newRatatuiTestTerminal(120, 44).drawPriority(d, chats)
+	for _, want := range []string{"First message line", "Second message line", "Third message line"} {
+		if !anyLineContains(lines, want) {
+			t.Fatalf("missing %q: %s", want, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+func TestDecisionsPreviewPickWaitsForConversation(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	request := mutableSessionDetail(d, "q2").pendingElicitations[0]
+	delete(chats, "q2")
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawPriority(d, chats)
+	at := point(lines, "2  Second")
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
 		d.HandleMouse(mouseAt(kind, at))
 	}
 	terminal.drawPriority(d, chats)
-	if d.notifications.formArea == nil {
-		t.Fatal("clicked preview did not become live")
-	}
-	if _, routed := d.HandleNotificationFormEvent(chats, altKey('1')); !routed {
-		t.Fatal("new active form did not receive Alt+1")
-	}
+	chats["q2"], _ = formChat("q2", request)
 	lines = terminal.drawPriority(d, chats)
-	q1 := point(lines, "Choose an option for q1")
-	if q1.Y+1 >= len(lines) || !strings.Contains(lines[q1.Y+1], "›  1  First") || !anyLineContains(lines, "Confirm option 1") {
-		t.Fatalf("previous pick is not visible: %s", strings.Join(lines, "\n"))
+	if !anyLineContains(lines, "Confirm option 2") {
+		t.Fatalf("pick did not survive conversation startup: %s", strings.Join(lines, "\n"))
 	}
 }

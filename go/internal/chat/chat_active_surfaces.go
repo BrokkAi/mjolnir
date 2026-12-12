@@ -227,7 +227,7 @@ func (c *ActiveChat) DrawElicitationCardIn(frame *Frame, area uv.Rectangle, focu
 		rendered := area
 		d.view.renderedArea = &rendered
 		d.view.form.BeginFrame()
-		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion, false)
+		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion, nil)
 		d.finishSurface()
 	}
 	return surfaces
@@ -288,23 +288,70 @@ func (c *ActiveChat) AutoscrollSelection(surface SurfaceId, direction int) {
 	}
 }
 
-// ElicitationPreview renders a private snapshot of a request without controls.
-func ElicitationPreview(request core.ElicitationRequest, active *ActiveChat, requestID string, width int) *uv.Buffer {
+// ElicitationPreviewOption names an option in the request, independently of layout.
+type ElicitationPreviewOption struct{ Field, Option int }
+
+// ElicitationPreviewRender holds the private rendering and its option rows.
+type ElicitationPreviewRender struct {
+	Buffer  *uv.Buffer
+	Options map[int]ElicitationPreviewOption
+}
+
+// ElicitationPreviewDraft snapshots the matching current dialog without changing it.
+func ElicitationPreviewDraft(request core.ElicitationRequest, active *ActiveChat, requestID string) *ElicitationDraft {
+	if active == nil || active.elicitation == nil {
+		return nil
+	}
+	current := active.elicitation
+	role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
+	matches := current.req.ID == requestID || (reviewer && current.req.ID == inner && (!active.elicitationIsReviewers || active.elicitationRole != nil && *active.elicitationRole == role))
+	if !matches || !current.req.Equal(&request) {
+		return nil
+	}
+	draft := current.draft()
+	return &draft
+}
+
+// ElicitationPreview renders a private snapshot without interactive controls.
+func ElicitationPreview(request core.ElicitationRequest, draft *ElicitationDraft, width int) *ElicitationPreviewRender {
 	d := newElicitationDialog(request)
-	if active != nil && active.elicitation != nil {
-		current := active.elicitation
-		role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
-		matches := current.req.ID == requestID || (reviewer && current.req.ID == inner && (!active.elicitationIsReviewers || active.elicitationRole != nil && *active.elicitationRole == role))
-		if matches && current.req.Equal(&request) {
-			draft := current.draft()
-			if restored := elicitationDialogFromDraft(request, draft); restored != nil {
-				d = restored
-			}
+	if draft != nil {
+		if restored := elicitationDialogFromDraft(request, *draft); restored != nil {
+			d = restored
 		}
 	}
-	height := max(d.naturalHeight(width+2)-2, 0)
-	buffer := uv.NewBuffer(width, height)
+	focusHeight := elicitationFocusContent(d).wrappedHeight(width)
+	if d.confirmingUnanswered || len(d.displayFields) == 0 {
+		focusHeight = 0
+	}
+	messageHeight := max(NewParagraph(RawText(d.promptText())).WithWrap(Wrap{Trim: true}).LineCount(width), 1)
+	height := messageHeight + focusHeight + len(d.actionRows(width)) + 1
+	result := &ElicitationPreviewRender{Buffer: uv.NewBuffer(width, height), Options: make(map[int]ElicitationPreviewOption)}
 	surfaces := NewFrameSurfaces()
-	renderElicitationBody(NewFrame(buffer), d, &surfaces, uv.Rect(0, 0, width, height), false, elicitationFocusContent(d), d.currentQuestion, true)
-	return buffer
+	renderElicitationBody(NewFrame(result.Buffer), d, &surfaces, uv.Rect(0, 0, width, height), false, elicitationFocusContent(d), d.currentQuestion, result)
+	return result
+}
+
+// PickElicitationPreviewOption applies an option from the preview's request.
+func (c *ActiveChat) PickElicitationPreviewOption(requestID string, request core.ElicitationRequest, option ElicitationPreviewOption, x, y int, now time.Time) bool {
+	if !c.SelectElicitationRequest(requestID) {
+		return false
+	}
+	d := c.elicitation
+	if !d.req.Equal(&request) {
+		return false
+	}
+	for index, display := range d.displayFields {
+		count, selectable := selectOptionCount(&d.req.Fields[display.field])
+		if display.field != option.Field || !selectable || option.Option < 0 || option.Option >= count {
+			continue
+		}
+		d.selectSurface(ElicitationSurfaceNotification)
+		d.focusControl(index)
+		d.selectOption(option.Option)
+		d.pickOption(display, option.Option)
+		d.view.lastOptionClick = &optionClick{field: index, option: option.Option, column: x, row: y, at: now}
+		return true
+	}
+	return false
 }

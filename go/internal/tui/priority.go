@@ -18,7 +18,11 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"time"
 
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -95,11 +99,21 @@ type priorityScrollAnchor struct {
 // priorityState is the Priority view's own state. It survives a trip to a
 // session: leaving Priority changes only [DashboardState.mainView].
 type priorityState struct {
-	tab  PriorityTab
-	tabs [2]priorityTabState
+	tab         PriorityTab
+	tabs        [2]priorityTabState
+	previews    map[priorityPreviewKey]*priorityPreview
+	pendingPick *priorityPreviewPick
 }
 
 func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
+
+type priorityPreviewPick struct {
+	key     priorityPreviewKey
+	request core.ElicitationRequest
+	option  chat.ElicitationPreviewOption
+	x, y    int
+	at      time.Time
+}
 
 // prioritySnapshot is one frame's shared Priority work: the candidates,
 // displayable entries, tab decks, counts and sidebar summary, each built
@@ -152,6 +166,8 @@ type SurfaceControlPriority struct {
 	// Index is priorityCardHeader or priorityCardReply.
 	SessionID  string
 	DecisionID string
+	RequestID  string
+	Field      int
 	// Index is the filter for priorityControlFilter.
 	Index int
 }
@@ -167,6 +183,7 @@ const (
 const (
 	// priorityControlCard selects the named card.
 	priorityControlCard priorityControlKind = iota
+	priorityControlPreviewOption
 	// priorityControlFilter shows the tab PriorityTab(Index).
 	priorityControlFilter
 	// priorityControlStep moves the active card by Index (-1 or 1).
@@ -626,7 +643,7 @@ func (d *DashboardState) togglePriorityTab() DashboardAction {
 }
 
 // activatePriorityControl runs a click on the deck's own controls.
-func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority) DashboardAction {
+func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority, mouse tea.Mouse) DashboardAction {
 	switch control.Kind {
 	case priorityControlCard:
 		// A card that resolved before the release is gone, and nothing
@@ -637,6 +654,24 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 			// A click in the Quick reply is about to type there.
 			state.revealInput = control.Index == priorityCardReply
 			d.focus = FocusNotifications
+		}
+	case priorityControlPreviewOption:
+		key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}
+		if d.focusPriorityCard(key) {
+			state := d.notifications.priority.current()
+			state.reveal = true
+			d.focus = FocusNotifications
+			for k, preview := range d.notifications.priority.previews {
+				if k.card == key && k.requestID == control.RequestID && d.ChatInputAvailable(k.sessionID) {
+					pick := &priorityPreviewPick{key: k, request: preview.request, option: chat.ElicitationPreviewOption{Field: control.Field, Option: control.Index}, x: mouse.X, y: mouse.Y, at: time.Now()}
+					stateOwner := &d.notifications.priority
+					stateOwner.pendingPick = pick
+					if preview.active != nil && preview.active.HasLiveComposer() && preview.active.PickElicitationPreviewOption(k.requestID, pick.request, pick.option, pick.x, pick.y, pick.at) {
+						stateOwner.pendingPick = nil
+					}
+					break
+				}
+			}
 		}
 	case priorityControlStep:
 		d.movePriorityCard(control.Index)

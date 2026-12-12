@@ -254,7 +254,6 @@ Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u w
 ││ Choose an option for q2                                                                                             │
 ││   1  First  recommended                                                                                             │
 ││   2  Second                                                                                                         │
-││                                                                                                                     │
 ││   Confirm     Decline     Cancel turn                                                                               │
 ││ Click to answer                                                                                                     │
 ││  Go to Session   Skip                                                                                               │
@@ -270,6 +269,7 @@ Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u w
 │┃   Confirm     Decline     Cancel                                                                                    │
 │┃ Alt+1-9 or Space choose option · Enter confirms                                                                     │
 │┃  Go to Session   Skip                                                                                               │
+│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

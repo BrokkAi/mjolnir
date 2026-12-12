@@ -17,6 +17,56 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
+type priorityPreviewKey struct {
+	card                 priorityCardKey
+	sessionID, requestID string
+}
+
+type priorityPreview struct {
+	request  core.ElicitationRequest
+	draft    *chat.ElicitationDraft
+	width    int
+	theme    core.UiTheme
+	ascii    bool
+	language l10n.Localizer
+	active   *chat.ActiveChat
+	rows     []streamRow
+}
+
+func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessionID, requestID string, request core.ElicitationRequest) []streamRow {
+	state := &c.dashboard.notifications.priority
+	if state.previews == nil {
+		state.previews = make(map[priorityPreviewKey]*priorityPreview)
+	}
+	key := priorityPreviewKey{card: entry.key(), sessionID: sessionID, requestID: requestID}
+	active := c.chats[sessionID]
+	draft := chat.ElicitationPreviewDraft(request, active, requestID)
+	cached := state.previews[key]
+	sameDraft := cached != nil && ((cached.draft == nil && draft == nil) || (cached.draft != nil && draft != nil && cached.draft.Equal(draft)))
+	if cached != nil && cached.width == c.width && cached.theme == chat.Current() && cached.ascii == chat.ASCII() && cached.language == l10n.Current() && cached.request.Equal(&request) && sameDraft {
+		cached.active = active
+		return cached.rows
+	}
+	rendered := chat.ElicitationPreview(request, draft, c.width)
+	lines := chat.BufferLines(rendered.Buffer)
+	cached = &priorityPreview{request: request, draft: draft, width: c.width, theme: chat.Current(), ascii: chat.ASCII(), language: l10n.Current(), active: active}
+	for y, line := range lines {
+		row := streamRow{text: line, paint: func(frame *chat.Frame, area uv.Rectangle) {
+			for x := range area.Dx() {
+				if cell := rendered.Buffer.CellAt(x, y); cell != nil {
+					frame.Buffer().SetCell(area.Min.X+x, area.Min.Y, cell)
+				}
+			}
+		}}
+		if option, ok := rendered.Options[y]; ok {
+			row.previewOption = &SurfaceControlPriority{Kind: priorityControlPreviewOption, SessionID: entry.sessionID, DecisionID: entry.decisionID(), RequestID: requestID, Field: option.Field, Index: option.Option}
+		}
+		cached.rows = append(cached.rows, row)
+	}
+	state.previews[key] = cached
+	return cached.rows
+}
+
 // quickReplyLabel is the label in front of a card's Quick reply input, and the
 // columns it takes, which are the input's left edge.
 func quickReplyLabel() (string, int) {
@@ -369,6 +419,14 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
 	formOpen := false
 	natural := 0
+	if pending := dashboard.notifications.priority.pendingPick; pending != nil && active {
+		dashboard.notifications.priority.pendingPick = nil
+		if pending.key.card == entry.key() && pending.key.requestID == requestID && pending.key.sessionID == sessionID && c.activeChat != nil && c.activeChat.HasLiveComposer() && dashboard.ChatInputAvailable(sessionID) {
+			c.activeChat.PickElicitationPreviewOption(requestID, pending.request, pending.option, pending.x, pending.y, pending.at)
+		} else if pending.key.card == entry.key() && (c.activeChat == nil || !c.activeChat.HasLiveComposer()) {
+			dashboard.notifications.priority.pendingPick = pending
+		}
+	}
 	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.SelectElicitationRequest(requestID) {
 		natural, formOpen = c.activeChat.ElicitationCardHeight(c.width)
 	}
@@ -454,15 +512,9 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			stream.previews = make(map[int]*NotificationEntry)
 		}
 		stream.previews[index] = entry
-		preview := chat.ElicitationPreview(*previewRequest, c.chats[sessionID], requestID, c.width)
-		for y := range preview.Bounds().Dy() {
-			stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-				for x := range row.Dx() {
-					if cell := preview.CellAt(x, y); cell != nil {
-						frame.Buffer().SetCell(row.Min.X+x, row.Min.Y, cell)
-					}
-				}
-			})
+		for _, row := range c.cachedElicitationPreview(entry, sessionID, requestID, *previewRequest) {
+			row.card = index
+			stream.appendRow(row)
 		}
 	} else {
 		c.addWrappedText(stream, index, entry.sessionID, c.notificationCardText(entry, active, false, formOpen, false))
