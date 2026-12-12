@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"testing"
@@ -30,8 +31,11 @@ func TestCrashHelper(t *testing.T) {
 	case "nil":
 		var p *int
 		*p = 1
-	case "deadlock":
-		select {}
+	case "overflow":
+		// A throw that fires under the race detector too, where a deadlock
+		// is not reported.
+		debug.SetMaxStack(1 << 20)
+		recurse(0)
 	case "signal":
 		if err := os.WriteFile(path+".ready", []byte("ready"), 0600); err != nil {
 			t.Fatal(err)
@@ -49,8 +53,15 @@ func TestCrashHelper(t *testing.T) {
 	}
 }
 
+// recurse grows the stack until the runtime stops the process.
+func recurse(depth int) int {
+	var frame [256]byte
+	frame[0] = byte(depth)
+	return recurse(depth+1) + int(frame[0]) //nolint:staticcheck // The recursion is the point: it overflows the stack.
+}
+
 func TestCrashFiles(t *testing.T) {
-	cases := []struct{ mode, category string }{{"panic", "panic"}, {"nil", "runtime_error/nil_pointer"}, {"deadlock", "fatal/no_heading"}}
+	cases := []struct{ mode, category string }{{"panic", "panic"}, {"nil", "runtime_error/nil_pointer"}, {"overflow", "fatal/no_heading"}}
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
 		cases = append(cases, struct{ mode, category string }{"signal", "signal/SIGQUIT"}, struct{ mode, category string }{"reexec", "panic"})
 	}
@@ -104,8 +115,8 @@ func TestCrashFiles(t *testing.T) {
 			}
 			category, hasCrash := CrashCategory(data)
 			expected := category == tc.category
-			if tc.mode == "deadlock" {
-				expected = expected || category == "fatal/deadlock"
+			if tc.mode == "overflow" {
+				expected = expected || category == "fatal/stack_overflow"
 			}
 			if !hasCrash || !expected {
 				t.Fatalf("category=%q hasCrash=%v output=%s crash=%s", category, hasCrash, output.String(), data)
@@ -113,7 +124,7 @@ func TestCrashFiles(t *testing.T) {
 			if bytes.Count(data, []byte("mj-crash ")) != 1 {
 				t.Fatal("expected exactly one header")
 			}
-			if tc.mode == "deadlock" {
+			if tc.mode == "overflow" {
 				t.Logf("fatal heading present: %v", bytes.Contains(data, []byte("fatal error: ")))
 			}
 		})

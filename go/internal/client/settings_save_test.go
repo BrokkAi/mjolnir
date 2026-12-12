@@ -27,7 +27,7 @@ func TestCapabilityAwareSaveRefusesOrphansButAllowsSelectionRemovalOrAnotherProv
 		}},
 	}
 	capabilities := core.ProfileCapabilitiesSnapshot{Profiles: map[string]core.ProfileCapabilities{
-		before.Profiles["grok1"].CapabilitiesKey("grok1"): entry,
+		testProfileKey("grok1", before.Profiles["grok1"]): entry,
 	}}
 	if err := before.SaveTo(path); err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestCapabilityAwareSaveRefusesOrphansButAllowsSelectionRemovalOrAnotherProv
 		t.Fatal(err)
 	}
 	other := core.NewHarnessProfile(core.HarnessKindGrok, filepath.Join(directory, "other"))
-	capabilities.Profiles[other.CapabilitiesKey("other")] = entry
+	capabilities.Profiles[testProfileKey("other", other)] = entry
 	before.Profiles["other"] = other
 	if err := before.SaveTo(path); err != nil {
 		t.Fatal(err)

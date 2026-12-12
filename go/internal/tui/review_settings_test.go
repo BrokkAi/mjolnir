@@ -44,7 +44,7 @@ func reviewTestCatalog(config *core.Config, models []string) core.ProfileCapabil
 			offered = append(offered, reviewTestChoice(name))
 			efforts[name] = reviewTestReady(reviewTestChoice("medium"), reviewTestChoice("high"), reviewTestChoice("xhigh"))
 		}
-		profiles[profile.CapabilitiesKey(id)] = core.ProfileCapabilities{
+		profiles[testProfileKey(id, profile)] = core.ProfileCapabilities{
 			Choices: core.CapabilityState[core.ProfileConfig]{
 				Kind: core.CapabilityStateReady,
 				Value: core.ProfileConfig{
@@ -118,7 +118,7 @@ func TestAutoconfigureButtonFillsRowsWithOfferedEfforts(t *testing.T) {
 		t.Fatal("Autoconfigure is disabled before the catalog arrives")
 	}
 	catalog := reviewTestCatalog(&config, []string{"gpt-6-terra", "gpt-6-sol"})
-	dialog.updateChoices(&config, &catalog, map[string]struct{}{})
+	dialog.updateChoices(&config, &catalog, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if len(dialog.review.Reviewers) != 0 {
 		t.Fatalf("reviewers = %v, want none", dialog.review.Reviewers)
 	}
@@ -133,7 +133,7 @@ func TestAutoconfigureButtonFillsRowsWithOfferedEfforts(t *testing.T) {
 		t.Fatal("Autoconfigure is enabled once a suggestion exists")
 	}
 	catalog = reviewTestCatalog(&config, []string{"gpt-6-terra", "gpt-6-sol"})
-	dialog.updateChoices(&config, &catalog, map[string]struct{}{})
+	dialog.updateChoices(&config, &catalog, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if len(dialog.review.Reviewers) != 0 {
 		t.Fatalf("reviewers = %v, want none", dialog.review.Reviewers)
 	}
@@ -152,7 +152,7 @@ func TestAutoconfigureSkipsModelsOnlyUsagePricedProfilesOffer(t *testing.T) {
 	// billing tier keeps the subscription models.
 	apiEntry := reviewTestFirstEntry(reviewTestCatalog(&config, api))
 	for _, id := range []string{"codex-1", "codex-2"} {
-		snapshot.Profiles[config.Profiles[id].CapabilitiesKey(id)] = reviewTestCloneCapabilities(apiEntry)
+		snapshot.Profiles[testProfileKey(id, config.Profiles[id])] = reviewTestCloneCapabilities(apiEntry)
 	}
 	suggested := func(usagePriced []string) []string {
 		dialog := newReviewSettingsDialog(&config)
@@ -160,7 +160,7 @@ func TestAutoconfigureSkipsModelsOnlyUsagePricedProfilesOffer(t *testing.T) {
 		for _, id := range usagePriced {
 			priced[id] = struct{}{}
 		}
-		dialog.updateChoices(&config, &snapshot, priced)
+		dialog.updateChoices(&config, &snapshot, priced, core.DaemonCapabilityKeys(&config))
 		return reviewTestModels(reviewTestSuggested(t, dialog))
 	}
 	if got := suggested([]string{"codex-1", "codex-2"}); !slices.Equal(got, []string{"gpt-6.1-terra", "gpt-6.1-sol"}) {
@@ -186,7 +186,7 @@ func reviewTestBillingSnapshot(config *core.Config, api []string) core.ProfileCa
 	snapshot := reviewTestCatalog(config, reviewTestSubscriptionModels)
 	apiEntry := reviewTestFirstEntry(reviewTestCatalog(config, reviewTestAPIModels))
 	for _, id := range api {
-		snapshot.Profiles[config.Profiles[id].CapabilitiesKey(id)] = reviewTestCloneCapabilities(apiEntry)
+		snapshot.Profiles[testProfileKey(id, config.Profiles[id])] = reviewTestCloneCapabilities(apiEntry)
 	}
 	return snapshot
 }
@@ -221,13 +221,22 @@ func reviewTestSetupModels(t *testing.T, dashboard *DashboardState) []string {
 
 func reviewTestPressAutoconfigure(t *testing.T, dashboard *DashboardState) {
 	t.Helper()
+	if request, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities); ok {
+		dashboard.ApplyProfileHydration(request.Generation, core.DaemonCapabilityKeys(dashboard.config.Get()), nil)
+	}
 	reviewTestEditor(t, dashboard).form.Focus(ReviewSettingsFocusAutoconfigure{})
-	dashboard.HandleKey(key(tea.KeyEnter))
+	action := dashboard.HandleKey(key(tea.KeyEnter))
+	if request, ok := action.(DashboardActionDraftProfileCapabilities); ok {
+		dashboard.ApplyProfileHydration(request.Generation, core.DaemonCapabilityKeys(dashboard.config.Get()), nil)
+	}
 }
 
 func reviewTestSetupDashboard(config core.Config) *DashboardState {
 	dashboard := NewDashboardState(config, core.StateState{}, map[string]wiretypes.ProfileQuota{})
 	dashboard.BeginSetup()
+	if action, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities); ok {
+		dashboard.ApplyProfileHydration(action.Generation, core.DaemonCapabilityKeys(dashboard.config.Get()), nil)
+	}
 	dashboard.beginSetupReview()
 	return dashboard
 }
@@ -281,6 +290,9 @@ func TestAnOpencodeProfileWithoutAReportIsUsagePriced(t *testing.T) {
 		t.Fatalf("usage-priced profiles = %v, want [openrouter]", slices.Sorted(maps.Keys(got)))
 	}
 	dashboard.BeginSetup()
+	if action, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities); ok {
+		dashboard.ApplyProfileHydration(action.Generation, core.DaemonCapabilityKeys(dashboard.config.Get()), nil)
+	}
 	dashboard.beginSetupReview()
 	dashboard.SetProfileCapabilities(reviewTestBillingSnapshot(dashboard.config.Get(), []string{"openrouter"}))
 	reviewTestPressAutoconfigure(t, dashboard)
@@ -295,7 +307,7 @@ func TestOpeningWithReviewersPreservesThemWhenCatalogArrives(t *testing.T) {
 	config.Review.Reviewers = []core.SubagentChoice{{Model: "custom-model", Effort: &effort}}
 	dialog := newReviewSettingsDialog(&config)
 	catalog := reviewTestCatalog(&config, []string{"gpt-6-terra", "gpt-6-sol"})
-	dialog.updateChoices(&config, &catalog, map[string]struct{}{})
+	dialog.updateChoices(&config, &catalog, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if !subagentChoicesEqual(dialog.review.Reviewers, config.Review.Reviewers) {
 		t.Fatalf("reviewers = %v, want %v", dialog.review.Reviewers, config.Review.Reviewers)
 	}
@@ -305,7 +317,7 @@ func TestAutoconfigureDisabledWithoutAdvertisedModels(t *testing.T) {
 	config := config()
 	dialog := newReviewSettingsDialog(&config)
 	catalog := reviewTestCatalog(&config, nil)
-	dialog.updateChoices(&config, &catalog, map[string]struct{}{})
+	dialog.updateChoices(&config, &catalog, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if len(dialog.review.Reviewers) != 0 {
 		t.Fatalf("reviewers = %v, want none", dialog.review.Reviewers)
 	}
@@ -325,9 +337,9 @@ func TestEffortChoicesFollowTheSelectedModel(t *testing.T) {
 		efforts["gpt-6-sol"] = reviewTestReady(reviewTestChoice("medium"))
 	})
 	dialog := newReviewSettingsDialog(&config)
-	dialog.updateChoices(&config, &catalog, map[string]struct{}{})
+	dialog.updateChoices(&config, &catalog, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	dialog.review.Reviewers = reviewTestSuggested(t, dialog)
-	dialog.updateChoices(&config, &catalog, map[string]struct{}{})
+	dialog.updateChoices(&config, &catalog, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if values, _ := dialog.choices(ReviewSettingsFocusEffort(0)); !slices.Equal(values, []string{"Default", "xhigh"}) {
 		t.Fatalf("first reviewer efforts = %v", values)
 	}
@@ -343,7 +355,7 @@ func TestReviewerRowsCanBeAddedRemovedAndReconfigured(t *testing.T) {
 	config := *dashboard.config.Get()
 	editor := reviewTestEditor(t, dashboard)
 	editor.review.Reviewers = reviewTestSuggested(t, editor)
-	editor.updateChoices(&config, &snapshot, map[string]struct{}{})
+	editor.updateChoices(&config, &snapshot, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if got := len(editor.review.Reviewers); got != 2 {
 		t.Fatalf("reviewers = %d, want 2", got)
 	}
@@ -372,7 +384,7 @@ func TestReviewerRowsCanBeAddedRemovedAndReconfigured(t *testing.T) {
 	dashboard.HandleKey(key(tea.KeyTab))
 	reviewTestEditor(t, dashboard).form.Focus(ReviewSettingsFocusAutoconfigure{})
 	drawn(dashboard, 100, 30)
-	dashboard.HandleKey(key(tea.KeyEnter))
+	reviewTestPressAutoconfigure(t, dashboard)
 	if model := reviewTestEditor(t, dashboard).review.Reviewers[0].Model; model != "gpt-6-terra" {
 		t.Fatalf("first reviewer = %q, want gpt-6-terra", model)
 	}
@@ -415,7 +427,7 @@ func TestKnownEffortChoicesGateSaveButPendingChoicesDoNot(t *testing.T) {
 	reviewTestEditEfforts(&catalog, func(efforts map[string]core.CapabilityState[[]core.SessionConfigChoice]) {
 		efforts["gpt-6-terra"] = reviewTestReady()
 	})
-	dialog.updateChoices(&config, &catalog, map[string]struct{}{})
+	dialog.updateChoices(&config, &catalog, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if dialog.canSave() {
 		t.Fatal("an effort the model does not offer cannot be saved")
 	}
@@ -431,7 +443,7 @@ func TestKnownEffortChoicesGateSaveButPendingChoicesDoNot(t *testing.T) {
 	reviewTestEditEfforts(&catalog, func(efforts map[string]core.CapabilityState[[]core.SessionConfigChoice]) {
 		efforts["gpt-6-terra"] = core.CapabilityState[[]core.SessionConfigChoice]{Kind: core.CapabilityStatePending}
 	})
-	dialog.updateChoices(&config, &catalog, map[string]struct{}{})
+	dialog.updateChoices(&config, &catalog, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if !dialog.canSave() {
 		t.Fatal("pending effort choices do not gate save")
 	}
@@ -444,7 +456,7 @@ func TestReviewerFocusFollowsModelEffortRemoveOrder(t *testing.T) {
 	config := *dashboard.config.Get()
 	editor := reviewTestEditor(t, dashboard)
 	editor.review.Reviewers = reviewTestSuggested(t, editor)
-	editor.updateChoices(&config, &snapshot, map[string]struct{}{})
+	editor.updateChoices(&config, &snapshot, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	editor.form.Focus(ReviewSettingsFocusModel(0))
 	drawn(dashboard, 100, 30)
 	for _, expected := range []ReviewSettingsFocus{
@@ -495,7 +507,7 @@ func TestAutoconfigureWaitsForEffortsThenUsesHarnessDefaultForUnsupportedEffort(
 	dashboard.SetProfileCapabilities(reviewTestCloneSnapshot(snapshot))
 	reviewTestEditor(t, dashboard).form.Focus(ReviewSettingsFocusAutoconfigure{})
 	action := dashboard.HandleKey(key(tea.KeyEnter))
-	if _, ok := action.(DashboardActionWarmProfileCapabilities); !ok {
+	if _, ok := action.(DashboardActionDraftProfileCapabilities); !ok {
 		t.Fatalf("action = %#v, want a capability warm-up", action)
 	}
 	editor := reviewTestEditor(t, dashboard)
@@ -514,7 +526,7 @@ func TestAutoconfigureWaitsForEffortsThenUsesHarnessDefaultForUnsupportedEffort(
 	})
 	dashboard.SetProfileCapabilities(reviewTestCloneSnapshot(snapshot))
 	editor = reviewTestEditor(t, dashboard)
-	editor.updateChoices(dashboard.config.Get(), &snapshot, map[string]struct{}{})
+	editor.updateChoices(dashboard.config.Get(), &snapshot, map[string]struct{}{}, core.DaemonCapabilityKeys(dashboard.config.Get()))
 	if editor.pendingAutoconfigure != nil {
 		t.Fatal("the wait should be over")
 	}
@@ -586,7 +598,7 @@ func TestFailedEffortDiscoveryIsReportedWhenAutoconfigureTimesOut(t *testing.T) 
 		choices: []core.SubagentChoice{{Model: "gpt-6-terra", Effort: &high}},
 		started: time.Now().Add(-21 * time.Second),
 	}
-	dialog.updateChoices(&config, &snapshot, map[string]struct{}{})
+	dialog.updateChoices(&config, &snapshot, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if effort := dialog.review.Reviewers[0].Effort; effort != nil {
 		t.Fatalf("effort = %q, want the harness default", *effort)
 	}
@@ -605,7 +617,7 @@ func TestPartialDiscoveryDoesNotRejectConfiguredReviewerOnSave(t *testing.T) {
 		snapshot.Profiles[key] = entry
 	}
 	dialog := newReviewSettingsDialog(&config)
-	dialog.updateChoices(&config, &snapshot, map[string]struct{}{})
+	dialog.updateChoices(&config, &snapshot, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if !dialog.canSave() {
 		t.Fatal("partial discovery must not reject the configured reviewer")
 	}
@@ -632,7 +644,7 @@ func TestAutoconfigureWarmsNewlySelectedModelWithinExistingWait(t *testing.T) {
 	if !reviewTestEditor(t, dashboard).checkingEfforts() {
 		t.Fatal("the wait should continue for the newly selected models")
 	}
-	if action, ok := dashboard.takeProfileHydration().(DashboardActionWarmProfileCapabilities); !ok {
+	if action, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities); !ok {
 		t.Fatalf("action = %#v, want a capability warm-up", action)
 	}
 }
@@ -647,13 +659,21 @@ func TestLegacyDraftAutoconfigureWarmsTheRecomputedModels(t *testing.T) {
 		choices: []core.SubagentChoice{{Model: "claude-sonnet-5-5", Effort: &xhigh}},
 		started: time.Now(),
 	}
+	waiting := reviewTestCatalog(dashboard.config.Get(), []string{"claude-sonnet-5-5"})
+	reviewTestEditEfforts(&waiting, func(efforts map[string]core.CapabilityState[[]core.SessionConfigChoice]) { clear(efforts) })
+	dashboard.SetProfileCapabilities(waiting)
+	initial, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities)
+	if !ok {
+		t.Fatal("pending autoconfigure request missing")
+	}
+	dashboard.ApplyProfileHydration(initial.Generation, core.DaemonCapabilityKeys(dashboard.config.Get()), nil)
 	revised := reviewTestCatalog(dashboard.config.Get(), []string{"gpt-6-terra", "gpt-6-sol"})
 	reviewTestEditEfforts(&revised, func(efforts map[string]core.CapabilityState[[]core.SessionConfigChoice]) {
 		delete(efforts, "gpt-6-terra")
 		delete(efforts, "gpt-6-sol")
 	})
 	dashboard.SetProfileCapabilities(revised)
-	warm, ok := dashboard.takeProfileHydration().(DashboardActionWarmProfileCapabilities)
+	warm, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities)
 	if !ok {
 		t.Fatal("expected a warm request")
 	}
@@ -683,7 +703,7 @@ func TestAutoconfigureIgnoresAFailedProfileThatDoesNotOfferTheModel(t *testing.T
 	failed := config.Profiles[id]
 	failed.Home = "/profiles/failed"
 	failedID := id + "-failed"
-	snapshot.Profiles[failed.CapabilitiesKey(failedID)] = core.ProfileCapabilities{
+	snapshot.Profiles[testProfileKey(failedID, failed)] = core.ProfileCapabilities{
 		Choices: core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateFailed, Error: "login expired"},
 		Efforts: map[string]core.CapabilityState[[]core.SessionConfigChoice]{},
 	}
@@ -691,7 +711,7 @@ func TestAutoconfigureIgnoresAFailedProfileThatDoesNotOfferTheModel(t *testing.T
 	config.Profiles[failedID] = failed
 	dialog := newReviewSettingsDialog(&config)
 	dialog.pendingAutoconfigure = &pendingAutoconfigure{choices: []core.SubagentChoice{}, started: time.Now()}
-	dialog.updateChoices(&config, &snapshot, map[string]struct{}{})
+	dialog.updateChoices(&config, &snapshot, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	if dialog.pendingAutoconfigure != nil {
 		t.Fatal("the wait should be over")
 	}

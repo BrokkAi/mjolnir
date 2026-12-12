@@ -32,10 +32,12 @@ import (
 type NotificationsPane struct {
 	scrollbar chat.ScrollbarDrag
 	// priority is the tabs, and each tab's active card and scroll.
-	priority priorityState
-	skipped  []SkippedCard
-	errors   map[string]string
-	gesture  *NotificationGesture
+	priority          priorityState
+	previewTextCards  []priorityPreviewTextCard
+	priorityCardAreas []priorityCardArea
+	skipped           []SkippedCard
+	errors            map[string]string
+	gesture           *NotificationGesture
 	// controls are the gestures of the buttons the last frame drew, on every
 	// card in view.
 	controls    []NotificationGesture
@@ -85,7 +87,9 @@ type wrappedTextEntry struct {
 	text    string
 	width   int
 	logical []string
-	lines   [][]chat.Line
+	parts   []chat.SelectableText
+	hashes  []uint64
+	rows    int
 }
 
 // cardItem is the message of a stacked card that is shown, found again across
@@ -1080,11 +1084,16 @@ func (d *DashboardState) wrappedNotificationText(sessionID, text string, width i
 		return entry
 	}
 	logical := strings.Split(text, "\n")
-	lines := make([][]chat.Line, 0, len(logical))
+	parts := make([]chat.SelectableText, 0, len(logical))
+	hashes := make([]uint64, 0, len(logical))
+	rows := 0
 	for _, line := range logical {
-		lines = append(lines, wrappedRows(line, width))
+		part := chat.NewSelectableText(line, width)
+		rows += len(part.Rows())
+		parts = append(parts, part)
+		hashes = append(hashes, priorityTextHash(line))
 	}
-	entry := wrappedTextEntry{text: text, width: width, logical: logical, lines: lines}
+	entry := wrappedTextEntry{text: text, width: width, logical: logical, parts: parts, hashes: hashes, rows: rows}
 	pane.wrappedCache[sessionID] = entry
 	return entry
 }
@@ -1390,6 +1399,25 @@ func (d *DashboardState) ConversationPointerSession(chats map[string]*chat.Activ
 	return "", false
 }
 
+// AbsorbsLiveFormBurstClick applies the live dialog's burst rule before dashboard controls.
+func (d *DashboardState) AbsorbsLiveFormBurstClick(chats map[string]*chat.ActiveChat, mouse tea.MouseMsg) bool {
+	if d.ModalOpen() || !d.ViewingPriority() {
+		return false
+	}
+	_, press := mouse.(tea.MouseClickMsg)
+	_, release := mouse.(tea.MouseReleaseMsg)
+	at := mouse.Mouse()
+	if (!press && !release) || at.Button != tea.MouseLeft {
+		return false
+	}
+	session, ok := d.NotificationFormSession()
+	if !ok || !d.ChatInputAvailable(session) {
+		return false
+	}
+	active := chats[session]
+	return active != nil && active.HasLiveComposer() && active.AbsorbsLiveFormBurstClick(at.X, at.Y, time.Now())
+}
+
 // NotificationFormMouseOwnership reports (owned, true) when this
 // presentation decides the pointer, and ok false (Rust's None) when it does
 // not. owned false is message/chrome in this presentation: another
@@ -1415,23 +1443,9 @@ func (d *DashboardState) NotificationFormMouseOwnership(chats map[string]*chat.A
 	}
 	position := mouse.Mouse()
 	if area == nil || !rectContains(*area, position.X, position.Y) {
-		_, press := mouse.(tea.MouseClickMsg)
-		_, release := mouse.(tea.MouseReleaseMsg)
-		if (press || release) && position.Button == tea.MouseLeft && d.ChatInputAvailable(session) && active.HasLiveComposer() &&
-			active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
-			return true, true
-		}
 		return false, false
 	}
-	// The selection engine must not take a message cell that reflowed under
-	// an option click before the dialog can apply its burst guard.
-	_, press := mouse.(tea.MouseClickMsg)
-	_, release := mouse.(tea.MouseReleaseMsg)
-	if (press || release) && position.Button == tea.MouseLeft && d.ChatInputAvailable(session) && active.HasLiveComposer() &&
-		!active.ElicitationComponentHandlesMouseIn(chat.ElicitationSurfaceNotification, position) &&
-		active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
-		return true, true
-	}
+
 	// A notch the form cannot scroll belongs to the stream behind it.
 	if wheel, isWheel := mouse.(tea.MouseWheelMsg); isWheel {
 		return active.ElicitationHandlesWheelIn(chat.ElicitationSurfaceNotification, wheel), true
@@ -1474,16 +1488,7 @@ func (d *DashboardState) HandleNotificationFormEvent(
 	if !active.HasElicitation() {
 		return none, false
 	}
-	if mouseEvent, isMouse := event.(tea.MouseMsg); isMouse {
-		position := mouseEvent.Mouse()
-		_, press := mouseEvent.(tea.MouseClickMsg)
-		_, release := mouseEvent.(tea.MouseReleaseMsg)
-		outside := d.notifications.formArea == nil || !rectContains(*d.notifications.formArea, position.X, position.Y)
-		if outside && (press || release) && position.Button == tea.MouseLeft &&
-			active.AbsorbsElicitationCardClick(position.X, position.Y, time.Now()) {
-			return chat.EventResultHandled[chat.ChatEventOutcome](), true
-		}
-	}
+
 	if mouse && d.ComponentPointerCaptured() {
 		return none, false
 	}
@@ -1686,7 +1691,11 @@ func (d *DashboardState) WantedNotificationMessage() *NotificationReadRequest {
 		return nil
 	}
 	active := d.priorityActiveIndex(deck)
-	d.syncNotificationSelection(&deck[active])
+	if d.notifications.priority.current().collapsed {
+		d.syncNotificationSelection(nil)
+	} else {
+		d.syncNotificationSelection(&deck[active])
+	}
 	// What a card remembers outlives a visit to the other tab, which lists
 	// only some of the cards: it is kept for every card that can be shown.
 	every := d.displayableNotificationEntries()

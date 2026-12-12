@@ -509,8 +509,12 @@ func decisionFailureText(err error) string {
 // decisionRow is one drawn row of a card's body. The control is on the
 // first row of an item only, because a control has one hitbox.
 type decisionRow struct {
-	line    chat.Line
-	control *SurfaceControlDecision
+	line         chat.Line
+	control      *SurfaceControlDecision
+	selectable   *chat.SelectableText
+	text         string
+	textHash     uint64
+	continuation bool
 }
 
 type decisionRows struct {
@@ -521,10 +525,15 @@ type decisionRows struct {
 func (r *decisionRows) blank() { r.rows = append(r.rows, decisionRow{}) }
 
 func (r *decisionRows) add(spans []chat.Span, indent int, control *SurfaceControlDecision) {
-	for index, row := range chat.WrapStyledLine(chat.LineFrom(spans...), max(r.width, 1), indent) {
-		item := decisionRow{line: row}
+	line := chat.LineFrom(spans...)
+	selectable := chat.NewSelectableStyledText(line, r.width, indent)
+	for index, row := range selectable.Rows() {
+		item := decisionRow{line: row, continuation: index > 0}
 		if index == 0 {
 			item.control = control
+			item.selectable = &selectable
+			item.text = line.String()
+			item.textHash = priorityTextHash(item.text)
 		}
 		r.rows = append(r.rows, item)
 	}
@@ -833,6 +842,15 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 			if qa.Citation != "" {
 				rows.add([]chat.Span{chat.StyledSpan("    — "+qa.Citation, chat.Muted())}, 6, nil)
 			}
+		}
+	}
+	for index := range rows.rows {
+		row := &rows.rows[index]
+		if !row.continuation && row.selectable == nil {
+			part := chat.NewSelectableLine(row.line, width)
+			row.selectable = &part
+			row.text = row.line.String()
+			row.textHash = priorityTextHash(row.text)
 		}
 	}
 	return rows.rows

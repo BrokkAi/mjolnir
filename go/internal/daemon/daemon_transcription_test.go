@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,18 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
+
+// observedWaitContext reports when ensure has joined an attempt and is waiting.
+type observedWaitContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *observedWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
 
 // codexProfileFixture is a Codex profile home with the given login file and
 // `config.toml`, either of which may be absent.
@@ -133,8 +146,17 @@ func TestSpeechInstallerSharesOneInstallationAndTriesAgainAfterAFailure(t *testi
 	}
 
 	impatient, giveUp := context.WithCancel(context.Background())
-	first, second, third := wait(context.Background()), wait(context.Background()), wait(impatient)
+	firstCtx := &observedWaitContext{Context: context.Background(), waiting: make(chan struct{})}
+	secondCtx := &observedWaitContext{Context: context.Background(), waiting: make(chan struct{})}
+	first, second, third := wait(firstCtx), wait(secondCtx), wait(impatient)
 	awaitCondition(t, "the installation to start", func() bool { return started.Load() == 1 && installer.installing() })
+	for _, waiting := range []<-chan struct{}{firstCtx.waiting, secondCtx.waiting} {
+		select {
+		case <-waiting:
+		case <-time.After(30 * time.Second):
+			t.Fatal("a request did not join the installation")
+		}
+	}
 	giveUp()
 	if result := within(third); !errors.Is(result.err, context.Canceled) {
 		t.Fatalf("the request that gave up ended with %v", result.err)

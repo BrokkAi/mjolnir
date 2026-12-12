@@ -1240,7 +1240,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		// Review progress and project-tool installation notices use the
 		// existing text wire shape so workers can receive them without
 		// replacing their relay during an active turn.
-		if event.Source == "review" || event.Source == "project-tools" {
+		if event.Source == "review" || event.Source == "project-tools" || event.Source == "mjolnir" {
 			header = b.Text
 			transcriptLine = shortFirstLine(b.Text, 120)
 		} else {

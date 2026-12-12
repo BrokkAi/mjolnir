@@ -18,6 +18,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -62,6 +63,8 @@ type priorityCardKey struct {
 type priorityTabState struct {
 	// active is the card the keyboard is on; nil while the stream's last card is.
 	active *priorityCardKey
+	// collapsed keeps the last active position without selecting a card.
+	collapsed bool
 	// scroll is the first virtual row of the stream the viewport shows.
 	scroll int
 	// reveal asks the next frame to bring the active card into view, once.
@@ -69,6 +72,11 @@ type priorityTabState struct {
 	// revealInput asks the same frame to keep the card's Quick Reply row in
 	// view when the card is taller than the viewport.
 	revealInput bool
+	// previewed is the active card when the last frame drew it as a preview.
+	// When that card's live form replaces the preview (its conversation
+	// attached, or the pane grew), the frame reveals it once, so the form
+	// is not left half out of view where it cannot be answered.
+	previewed *priorityCardKey
 	// anchor is the card at the top of the viewport and how far into it the
 	// viewport starts, so that a card above that grows, shrinks or resolves
 	// moves the window with it instead of leaving it over other content. Nil
@@ -95,11 +103,33 @@ type priorityScrollAnchor struct {
 // priorityState is the Priority view's own state. It survives a trip to a
 // session: leaving Priority changes only [DashboardState.mainView].
 type priorityState struct {
-	tab  PriorityTab
-	tabs [2]priorityTabState
+	tab            PriorityTab
+	tabs           [2]priorityTabState
+	previews       map[priorityPreviewKey]*priorityPreview
+	previewGesture *priorityPreviewGesture
+	previewClick   *priorityPreviewClick
 }
 
 func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
+
+// priorityPreviewGesture owns a press until its release, even if the card reflows.
+type priorityPreviewGesture struct {
+	key          priorityPreviewKey
+	inactive     bool
+	transitioned bool
+	ignored      bool
+	moved        bool
+	x, y         int
+}
+
+// priorityPreviewClick is the latest completed preview click. Its follow-up
+// window belongs to the card, not the request the preview showed: whatever
+// live form replaces that preview, a new question's included, is guarded.
+type priorityPreviewClick struct {
+	card         priorityCardKey
+	completed    time.Time
+	transitioned bool
+}
 
 // prioritySnapshot is one frame's shared Priority work: the candidates,
 // displayable entries, tab decks, counts and sidebar summary, each built
@@ -562,6 +592,9 @@ func (d *DashboardState) priorityActiveIndex(deck []NotificationEntry) int {
 // one owner.
 func (d *DashboardState) notificationEntries() []NotificationEntry {
 	deck := d.priorityDeck()
+	if d.notifications.priority.current().collapsed {
+		return nil
+	}
 	if active := d.priorityActiveIndex(deck); active > 0 {
 		head := deck[active]
 		copy(deck[1:active+1], deck[:active])
@@ -582,6 +615,7 @@ func (d *DashboardState) focusPriorityCard(key priorityCardKey) bool {
 		d.notifications.decisions.qaArmed = false
 	}
 	state.active = &key
+	state.collapsed = false
 	return true
 }
 
@@ -603,12 +637,18 @@ func (d *DashboardState) movePriorityCard(delta int) {
 func (d *DashboardState) clearPriorityActive() {
 	state := d.notifications.priority.current()
 	state.active = nil
+	state.collapsed = false
 	state.reveal = true
 }
 
 func (d *DashboardState) priorityNavigationAvailable(delta int) Availability {
 	deck := d.priorityDeck()
 	index := d.priorityActiveIndex(deck) + delta
+	// With nothing selected, either direction selects a card again; at an
+	// end of the stream it selects the collapsed card itself.
+	if len(deck) > 0 && d.notifications.priority.current().collapsed {
+		return AvailabilityReady{}
+	}
 	if len(deck) == 0 || index < 0 || index >= len(deck) {
 		return AvailabilityHidden{}
 	}
@@ -629,12 +669,23 @@ func (d *DashboardState) togglePriorityTab() DashboardAction {
 func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority) DashboardAction {
 	switch control.Kind {
 	case priorityControlCard:
-		// A card that resolved before the release is gone, and nothing
-		// takes its place under the pointer.
-		if d.focusPriorityCard(priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}) {
+		key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}
+		state := d.notifications.priority.current()
+		deck := d.priorityDeck()
+		if d.PriorityTab() == PriorityTabActivity && control.Index == priorityCardHeader && !state.collapsed && len(deck) > 0 && deck[d.priorityActiveIndex(deck)].key() == key {
+			state.active = &key
+			state.collapsed = true
+			state.reveal, state.revealInput = false, false
+			// Deselecting ends whatever the card's keys had started, like
+			// moving to another card does.
+			d.notifications.decisions.qaArmed = false
+			d.syncNotificationSelection(nil)
+			d.focus = FocusNotifications
+			return DashboardActionNone{}
+		}
+		if d.focusPriorityCard(key) {
 			state := d.notifications.priority.current()
 			state.reveal = true
-			// A click in the Quick reply is about to type there.
 			state.revealInput = control.Index == priorityCardReply
 			d.focus = FocusNotifications
 		}

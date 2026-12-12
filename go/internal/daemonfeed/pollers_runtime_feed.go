@@ -48,8 +48,9 @@ type RemoteDashboardWorkerPoller struct {
 // RuntimeLaunchConfig is the configuration and launch verdicts from the
 // same capture.
 type RuntimeLaunchConfig struct {
-	Config       core.Config
-	Availability core.SharedSnapshot[wiretypes.RuntimeAvailability]
+	ProfileCapabilityKeys map[string]string
+	Config                core.Config
+	Availability          core.SharedSnapshot[wiretypes.RuntimeAvailability]
 }
 
 // RuntimeStateUpdate carries records and lifecycle ownership, which must

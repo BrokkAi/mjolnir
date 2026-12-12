@@ -7,6 +7,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -112,6 +113,60 @@ func (s ProfileCapabilitiesSnapshot) MarshalJSON() ([]byte, error) {
 	return json.Marshal(value)
 }
 
+// ProfileCapabilitiesView binds a snapshot to the keys of the config it describes.
+type ProfileCapabilitiesView struct {
+	Snapshot *ProfileCapabilitiesSnapshot
+	Config   *Config
+	Keys     map[string]string
+}
+
+// Entry resolves a profile only through an explicitly bound key.
+func (v ProfileCapabilitiesView) Entry(id string) (ProfileCapabilities, bool) {
+	key, ok := v.Keys[id]
+	if !ok || key == "" || v.Snapshot == nil {
+		return ProfileCapabilities{}, false
+	}
+	entry, ok := v.Snapshot.Profiles[key]
+	return entry, ok
+}
+
+// DaemonCapabilityKeys mints profile keys from a daemon-resolved config.
+func DaemonCapabilityKeys(config *Config) map[string]string {
+	keys := make(map[string]string)
+	for id, profile := range config.EnabledProfiles() {
+		keys[id] = profile.CapabilitiesKey(id)
+	}
+	return keys
+}
+
+// CarryCapabilityKeys retains keys whose saved discovery inputs still match.
+// Inherited names belong to the daemon's environment, not the draft.
+func CarryCapabilityKeys(from *Config, keys map[string]string, to *Config) map[string]string {
+	carried := make(map[string]string)
+	if from == nil || to == nil {
+		return carried
+	}
+	for id, next := range to.EnabledProfiles() {
+		previous, ok := from.EnabledProfile(id)
+		key := keys[id]
+		if !ok || key == "" {
+			continue
+		}
+		oldInputs, newInputs := previous.DiscoveryInputs(), next.DiscoveryInputs()
+		oldInputs.InheritedEnvironment = nil
+		newInputs.InheritedEnvironment = nil
+		if reflect.DeepEqual(oldInputs, newInputs) {
+			carried[id] = key
+		}
+	}
+	return carried
+}
+
+// DaemonCapabilitiesView binds a daemon-resolved configuration to its keys.
+func DaemonCapabilitiesView(snapshot *ProfileCapabilitiesSnapshot, config *Config) ProfileCapabilitiesView {
+	return ProfileCapabilitiesView{Snapshot: snapshot, Config: config, Keys: DaemonCapabilityKeys(config)}
+}
+
 // ProfileChangeKind is the profile edit that withdrew a configured model or
 // effort.
 type ProfileChangeKind int
@@ -213,10 +268,10 @@ func modelOffersEqual(left, right ModelOffer) bool {
 	return slices.Equal(left.Models, right.Models) && slices.Equal(left.ExcludedScopes, right.ExcludedScopes)
 }
 
-// OrphanedModelUses proves that a profile edit withdraws a configured
-// selection. Unknown discovery never proves absence, and unrelated edits
-// never run this check.
-func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) []OrphanedModelUse {
+// OrphanedModelUses proves a profile edit withdraws a configured selection.
+// Unknown discovery never proves absence.
+func OrphanedModelUses(beforeView, afterView ProfileCapabilitiesView) []OrphanedModelUse {
+	before, after := beforeView.Config, afterView.Config
 	type changedProfile struct {
 		id      string
 		profile HarnessProfile
@@ -254,12 +309,7 @@ func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) [
 				continue
 			}
 		}
-		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
-		if !ok {
-			if previous, found := before.EnabledProfile(id); found && !slices.Equal(previous.Models, profile.Models) {
-				entry, ok = s.Profiles[previous.CapabilitiesKey(id)]
-			}
-		}
+		entry, ok := afterView.Entry(id)
 		if !ok {
 			remaining = append(remaining, nil)
 			continue
@@ -285,7 +335,7 @@ func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) [
 	}
 	var beforeModels []SessionConfigChoice
 	for id, profile := range before.EnabledProfiles() {
-		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
+		entry, ok := beforeView.Entry(id)
 		if !ok || entry.Choices.Kind != CapabilityStateReady {
 			continue
 		}
@@ -359,7 +409,7 @@ func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) [
 		beforeIdentity := ModelID(beforeModels, choice.Model)
 		var profiles []ProfileChange
 		for _, change := range changed {
-			entry, ok := s.Profiles[change.profile.CapabilitiesKey(change.id)]
+			entry, ok := beforeView.Entry(change.id)
 			if !ok || entry.Choices.Kind != CapabilityStateReady {
 				continue
 			}
@@ -460,18 +510,17 @@ func (o *SubagentOptions) Note(b DiscoveryBlocker) {
 	}
 }
 
-// Options: completed profiles contribute choices while pending profiles
-// remain unknown. Nil means no profile has completed discovery yet.
-func (s *ProfileCapabilitiesSnapshot) Options(config *Config, model *string) *SubagentOptions {
+// Options reports choices for the view's bound profile keys.
+func (v ProfileCapabilitiesView) Options(model *string) *SubagentOptions {
 	var identity *string
 	if model != nil {
-		id := s.ModelID(config, *model)
+		id := v.ModelID(*model)
 		identity = &id
 	}
 	options := SubagentOptions{Models: []SessionConfigChoice{}, Efforts: []SessionConfigChoice{}, Unavailable: []string{}}
 	completed := false
-	for id, profile := range config.EnabledProfiles() {
-		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
+	for id := range v.Config.EnabledProfiles() {
+		entry, ok := v.Entry(id)
 		if !ok {
 			options.Note(DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerPending})
 			continue
@@ -517,10 +566,10 @@ func (s *ProfileCapabilitiesSnapshot) Options(config *Config, model *string) *Su
 
 // ModelOffers is the models completed enabled profiles offer, one offer per
 // value, with usagePriced saying which profiles are billed per use.
-func (s *ProfileCapabilitiesSnapshot) ModelOffers(config *Config, usagePriced func(string) bool) []AutoconfigureModelOffer {
+func (v ProfileCapabilitiesView) ModelOffers(usagePriced func(string) bool) []AutoconfigureModelOffer {
 	ready := []AutoconfigureProfileModels{}
-	for id, profile := range config.EnabledProfiles() {
-		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
+	for id := range v.Config.EnabledProfiles() {
+		entry, ok := v.Entry(id)
 		if !ok || entry.Choices.Kind != CapabilityStateReady {
 			continue
 		}
@@ -533,11 +582,11 @@ func (s *ProfileCapabilitiesSnapshot) ModelOffers(config *Config, usagePriced fu
 // has not finished discovery (it may offer the model), or one that offers the
 // model whose effort discovery is pending or failed. A profile whose own
 // discovery failed is not listed: nothing shows that it offers the model.
-func (s *ProfileCapabilitiesSnapshot) EffortBlockers(config *Config, model string) []DiscoveryBlocker {
-	identity := s.ModelID(config, model)
+func (v ProfileCapabilitiesView) EffortBlockers(model string) []DiscoveryBlocker {
+	identity := v.ModelID(model)
 	blockers := []DiscoveryBlocker{}
-	for id, profile := range config.EnabledProfiles() {
-		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
+	for id := range v.Config.EnabledProfiles() {
+		entry, ok := v.Entry(id)
 		if !ok {
 			blockers = append(blockers, DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerPending})
 			continue
@@ -564,10 +613,10 @@ func (s *ProfileCapabilitiesSnapshot) EffortBlockers(config *Config, model strin
 }
 
 // ModelID resolves once over the ready enabled profiles in this publication.
-func (s *ProfileCapabilitiesSnapshot) ModelID(config *Config, wanted string) string {
+func (v ProfileCapabilitiesView) ModelID(wanted string) string {
 	models := []SessionConfigChoice{}
-	for id, profile := range config.EnabledProfiles() {
-		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
+	for id := range v.Config.EnabledProfiles() {
+		entry, ok := v.Entry(id)
 		if ok && entry.Choices.Kind == CapabilityStateReady {
 			models = append(models, entry.Choices.Value.Models...)
 		}
@@ -578,11 +627,11 @@ func (s *ProfileCapabilitiesSnapshot) ModelID(config *Config, wanted string) str
 // ForConfig limits a public projection to saved enabled profiles. Draft
 // identities are controller-private; environment sources are never
 // published.
-func (s *ProfileCapabilitiesSnapshot) ForConfig(config *Config) ProfileCapabilitiesSnapshot {
+func (v ProfileCapabilitiesView) ForConfig() ProfileCapabilitiesSnapshot {
 	profiles := map[string]ProfileCapabilities{}
-	for id, profile := range config.EnabledProfiles() {
-		key := profile.CapabilitiesKey(id)
-		if entry, ok := s.Profiles[key]; ok {
+	for id := range v.Config.EnabledProfiles() {
+		key := v.Keys[id]
+		if entry, ok := v.Entry(id); ok {
 			profiles[key] = entry
 		}
 	}
@@ -591,13 +640,13 @@ func (s *ProfileCapabilitiesSnapshot) ForConfig(config *Config) ProfileCapabilit
 
 // Covers reports whether every enabled profile in config has ready model
 // choices and every model config selects on it has ready effort choices.
-func (s *ProfileCapabilitiesSnapshot) Covers(config *Config) bool {
-	for id, profile := range config.EnabledProfiles() {
-		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
+func (v ProfileCapabilitiesView) Covers() bool {
+	for id := range v.Config.EnabledProfiles() {
+		entry, ok := v.Entry(id)
 		if !ok || entry.Choices.Kind != CapabilityStateReady {
 			return false
 		}
-		for _, wanted := range config.SelectedModels(id) {
+		for _, wanted := range v.Config.SelectedModels(id) {
 			offer, ok := ModelCatalogResolve(entry.Choices.Value.Models, wanted)
 			if !ok {
 				continue

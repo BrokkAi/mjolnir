@@ -1322,13 +1322,17 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 		}
 	}
 	if len(rejected) != 0 {
-		return nil, fmt.Errorf("no worker matching controller worker inputs %s for %s; rejected sources:\n%s\nInstall the worker from the same mj release, or rebuild it from the current workspace inputs with `cargo build --target %s -p brokk-mj-worker --bin mj-worker` and set MJ_WORKER_BINARY to that file (local native: `cargo build -p brokk-mj-worker --bin mj-worker`).",
-			core.WorkerBuildID(), triple, strings.Join(rejected, "\n"), triple)
+		return nil, fmt.Errorf("no worker matching controller worker inputs %s for %s; rejected sources:\n%s\nInstall the worker from the same mj release, or run scripts/install.sh in the checkout this mj was built from.",
+			core.WorkerBuildID(), triple, strings.Join(rejected, "\n"))
 	}
 	// Telling someone to install a worker beside a binary that is no longer
 	// there sends them looking in the wrong place.
 	if controllerReplaced {
 		return nil, fmt.Errorf("the running mj binary was replaced or removed on disk (%s); restart the Mjolnir daemon so it runs the current build, then retry", DisplayPath(current))
 	}
-	return nil, fmt.Errorf("no worker for %s; install mj-worker-%s beside mj, set MJ_WORKER_DIR/MJ_WORKER_BINARY, or configure MJ_WORKER_URL and MJ_WORKER_SHA256", triple, triple)
+	name := "mj-worker-" + triple
+	if strings.HasSuffix(triple, "-pc-windows-msvc") {
+		name += ".exe"
+	}
+	return nil, fmt.Errorf("no worker for %s; install %s beside mj, set MJ_WORKER_DIR/MJ_WORKER_BINARY, or configure MJ_WORKER_URL and MJ_WORKER_SHA256", triple, name)
 }

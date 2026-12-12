@@ -31,6 +31,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from podman_cleanup import remove_isolated_podman_overlay
+
 
 # Waits are tuned for an idle host. On a loaded one a daemon or a session can
 # take several times longer to come up, so MJ_E2E_TIMEOUT_SCALE multiplies the
@@ -1370,8 +1372,29 @@ pull_policy = "never"
                         break
 
     def remove_runtime(self) -> None:
-        if self.runtime_root.exists():
+        if not self.runtime_root.exists():
+            return
+        try:
+            # Stop first, remove second: a process that outlived cleanup may
+            # still use these files, Podman layers included. Keep them, since
+            # they help explain the leak, and fail the run on it.
+            if leaks := self.leak_report():
+                raise ScenarioFailure(f"kept {self.runtime_root}: {leaks}")
+            store = self.runtime_root / "home" / ".local" / "share" / "containers" / "storage"
+            if store.exists():
+                # The lab shares the host user's Podman runtime directory, so
+                # its pause process is the user's and stays.
+                remove_isolated_podman_overlay(store, self.environment(), private_runtime=False)
             shutil.rmtree(self.runtime_root)
+        except Exception as error:
+            # A run may already have saved "passed". A failed teardown fails
+            # it, recorded apart from any failure or abandonment saved first,
+            # as ssh_docker_acceptance records its cleanup errors.
+            if self.trace.get("outcome") not in ("failed", "abandoned"):
+                self.trace["outcome"] = "failed"
+            self.trace["cleanup_error"] = str(error)
+            self.write_trace()
+            raise
 
     def integrity(self) -> None:
         database = self.data / "mj.sqlite3"

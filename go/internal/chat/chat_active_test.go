@@ -4610,3 +4610,52 @@ func TestAcknowledgedElicitationStaysClosedUntilProjectionRemovesIt(t *testing.T
 		t.Fatal("stale child sync must not reopen acknowledged reviewer permission")
 	}
 }
+
+func TestElicitationPreviewFindsDeferredDraft(t *testing.T) {
+	first := core.ElicitationRequest{ID: "first", Message: "First request", Fields: []core.ElicitationField{
+		{ID: "choice", Title: "Pick", Kind: core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "one", Title: "One"}, {Value: "two", Title: "Two"}}}},
+		{ID: "text", Title: "Details", Kind: core.ElicitationFieldKindText{}},
+	}}
+	second := core.ElicitationRequest{ID: "second", Message: "Second request", Fields: []core.ElicitationField{{ID: "answer", Title: "Answer", Kind: core.ElicitationFieldKindText{}}}}
+	state := activeTestSnapshotChat()
+	state.syncElicitation([]core.ElicitationRequest{first, second})
+	active := &ActiveChat{ChatState: state}
+	if !active.SelectElicitationRequest(first.ID) {
+		t.Fatal("first request did not open")
+	}
+	dialog := active.elicitation
+	dialog.pickOption(dialog.displayFields[0], 1)
+	dialog.focusControl(1)
+	dialog.values[1].(*fieldValueText).Input.SetValue("saved details")
+	if !active.SelectElicitationRequest(second.ID) {
+		t.Fatal("second request did not open")
+	}
+	draft := ElicitationPreviewDraft(first, active, first.ID)
+	if draft == nil {
+		t.Fatal("deferred draft was not found")
+	}
+	preview := ElicitationPreview(first, draft, 80)
+	focusText := func(preview *ElicitationPreviewRender) string {
+		var lines []string
+		for _, line := range preview.Focus {
+			lines = append(lines, line.String())
+		}
+		return strings.Join(lines, "\n")
+	}
+	if !strings.Contains(focusText(preview), "saved details") {
+		t.Fatal("preview lost deferred text")
+	}
+	choice := 0
+	draft.currentQuestion = &choice
+	draft.focus = 0
+	preview = ElicitationPreview(first, draft, 80)
+	if !strings.Contains(focusText(preview), "›  2  Two") {
+		t.Fatalf("preview lost deferred option: %s", focusText(preview))
+	}
+	if active.elicitation.request().ID != second.ID {
+		t.Fatal("preview changed the open dialog")
+	}
+	if !active.SelectElicitationRequest(first.ID) || active.elicitation.currentQuestion != 1 || active.elicitation.values[1].(*fieldValueText).Input.Value() != "saved details" {
+		t.Fatal("preview changed the stored draft")
+	}
+}

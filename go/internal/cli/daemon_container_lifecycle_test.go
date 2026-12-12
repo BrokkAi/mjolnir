@@ -410,10 +410,9 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 		releaseGuard := sync.OnceFunc(startup.release)
 		t.Cleanup(releaseGuard)
 		wait := readinessPeer(t, listener, identity)
-		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
-		t.Cleanup(cancel)
-		opened, err := connectOrStartHolding(bounded, startup)
-		cancel()
+		// Startup invokes the engine repeatedly; bound the test with go test's
+		// deadline, not a wall-clock budget shared by all those processes.
+		opened, err := connectOrStartHolding(ctx, startup)
 		check(t, err)
 		t.Cleanup(func() { opened.Close() })
 		wait(10 * time.Second)

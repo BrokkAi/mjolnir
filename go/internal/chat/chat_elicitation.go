@@ -664,6 +664,47 @@ func (v *elicitationView) absorbsNearbyAction(x, y int, now time.Time) bool {
 	return true
 }
 
+type burstClickDecision uint8
+
+const (
+	burstClickPass burstClickDecision = iota
+	burstClickRepeatOption
+	burstClickAbsorb
+)
+
+// burstClick classifies a click against the displayed form before dispatch.
+// Editors, companion rows and option picks remain actionable; the dialog
+// coalesces a repeated option when its release arrives.
+func (d *elicitationDialog) burstClick(surface ElicitationSurface, x, y int, now time.Time) burstClickDecision {
+	view := d.viewFor(surface)
+	first := view.lastOptionClick
+	if first == nil || now.Sub(first.at) > DoubleClickInterval {
+		return burstClickPass
+	}
+	if hit, ok := view.form.core.hit(x, y); ok && hit.kind == pointerHitControl {
+		if id, ok := hit.id.(elicitationControl); ok && id.kind == elicitationControlKindField && id.field >= 0 && id.field < len(d.displayFields) {
+			if control := view.form.core.control(hit.id); control != nil && control.enabled {
+				if pointIn(x, y, control.editorArea) || controlKindIsField(control.kind) {
+					return burstClickPass
+				}
+				display := d.displayFields[id.field]
+				count, selectable := selectOptionCount(&d.req.Fields[display.field])
+				row := max(y-control.area.Min.Y, 0) + control.listOffset
+				if option, mapped := control.rowItem(row); selectable && mapped && control.rowIsEnabled(row) {
+					if option < count && id.field == first.field && option == first.option {
+						return burstClickRepeatOption
+					}
+					return burstClickPass
+				}
+			}
+		}
+	}
+	if view.absorbsNearbyAction(x, y, now) {
+		return burstClickAbsorb
+	}
+	return burstClickPass
+}
+
 func (v *elicitationView) viewport(page elicitationPage) elicitationViewport {
 	// An inactive presentation can still describe the previous page. Its
 	// geometry would be reset on selection; its saved viewport must follow
@@ -1137,10 +1178,14 @@ func (d *elicitationDialog) handleMouseAt(mouse tea.MouseMsg, now time.Time) *co
 }
 
 func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time) *core.ElicitationResponse {
-	result := d.view.form.HandleAt(mouse, now)
 	event := mouse.Mouse()
 	_, release := mouse.(tea.MouseReleaseMsg)
 	click := release && event.Button == tea.MouseLeft
+	decision := burstClickPass
+	if click {
+		decision = d.burstClick(d.surface, event.X, event.Y, now)
+	}
+	result := d.view.form.HandleAt(mouse, now)
 	_, wheel := mouse.(tea.MouseWheelMsg)
 	if wheel {
 		d.view.lastOptionClick = nil
@@ -1169,22 +1214,21 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 		option = selectable && clickedRow < count
 	}
 	if click && d.view.lastOptionClick != nil {
-		first := d.view.lastOptionClick
-		if now.Sub(first.at) <= DoubleClickInterval {
-			if option && clickedIndex == first.field && clickedRow == first.option {
-				first.at = now
-				return nil
+		switch decision {
+		case burstClickRepeatOption:
+			// Only a click the form completed renews the window; a press it
+			// cancelled (dragged off and back) is no click.
+			if clicked {
+				d.view.lastOptionClick.at = now
 			}
-			// Option picks and companion text remain actionable; everything
-			// else at the reflowed cell belongs to the original click burst.
-			_, editing := result.Action.(InteractionEdit[elicitationControl])
-			companion := clicked && !option
-			if !option && !companion && !editing && d.view.absorbsNearbyAction(event.X, event.Y, now) {
-				return nil
-			}
+			return nil
+		case burstClickAbsorb:
+			return nil
+		case burstClickPass:
+			d.view.lastOptionClick = nil
 		}
-		d.view.lastOptionClick = nil
 	}
+
 	if result.Action != nil {
 		interaction := result.Action
 		if clicked && clickedIndex < len(d.displayFields) {
@@ -2227,7 +2271,7 @@ func renderElicitationAt(frame *Frame, dialog *elicitationDialog, surfaces *Fram
 		frame.RenderWidget(NewParagraph(TextFrom(header)), uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 1))
 		inner.Min.Y++
 	}
-	renderElicitationBody(frame, dialog, surfaces, inner, focused, focus, focusedField)
+	renderElicitationBody(frame, dialog, surfaces, inner, focused, focus, focusedField, nil)
 }
 
 // rectUnion is ratatui's Rect::union: the smallest rectangle holding both,
@@ -2304,10 +2348,18 @@ func (d *elicitationDialog) cardMinimum(width int) int {
 	}
 }
 
-func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *FrameSurfaces, inner uv.Rectangle, focused bool, focus focusContent, focusedField int) {
-	naturalFocusHeight := focus.wrappedHeight(inner.Dx())
-	prompt := dialog.promptText()
-	naturalMessageHeight := max(min(NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16), 1)
+func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *FrameSurfaces, inner uv.Rectangle, focused bool, focus focusContent, focusedField int, preview *ElicitationPreviewRender) {
+	inert := preview != nil
+	naturalFocusHeight := 0
+	if !inert {
+		naturalFocusHeight = focus.wrappedHeight(inner.Dx())
+	}
+	prompt := ""
+	naturalMessageHeight := 0
+	if !inert {
+		prompt = dialog.promptText()
+		naturalMessageHeight = max(min(NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16), 1)
+	}
 	rows := dialog.actionRows(inner.Dx())
 	bodyHeight, buttonsHeight, footerHeight := dialog.bodyPartition(inner.Dy(), inner.Dx())
 	var messageHeight, focusHeight int
@@ -2322,8 +2374,14 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 		messageHeight = min(naturalMessageHeight, max(max(bodyHeight-minimumAnswer, 0), bodyHeight/2), max(bodyHeight-1, 0))
 		focusHeight = max(bodyHeight-messageHeight, 0)
 	}
+	if inert {
+		messageHeight = 0
+		focusHeight = 0
+		buttonsHeight = len(rows)
+		footerHeight = 1
+	}
 	var chunks []uv.Rectangle
-	if inner.Dy() == 1 {
+	if inner.Dy() == 1 && !inert {
 		// A single row still needs both the request and its answer. Put the
 		// independently scrolling message beside the control/action row.
 		columns := HorizontalLayout(ConstraintFill(1), ConstraintFill(1)).Split(inner)
@@ -2341,109 +2399,145 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 			ConstraintLength(footerHeight),
 		).Split(inner)
 	}
-	message := NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true})
-	totalLines := min(message.LineCount(chunks[0].Dx()), math.MaxUint16)
-	maximumScroll := max(totalLines-chunks[0].Dy(), 0)
-	messageScroll := dialog.view.messageScroll
-	if dialog.view.messageAnchorWidth != chunks[0].Dx() && dialog.view.messageAnchor != nil {
-		line, row := dialog.view.messageAnchor[0], dialog.view.messageAnchor[1]
-		source := ""
-		if lines := strings.Split(prompt, "\n"); line < len(lines) {
-			source = lines[line]
+	var totalLines, maximumScroll, messageScroll int
+	if !inert {
+		message := NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true})
+		totalLines = min(message.LineCount(chunks[0].Dx()), math.MaxUint16)
+		maximumScroll = max(totalLines-chunks[0].Dy(), 0)
+		messageScroll = dialog.view.messageScroll
+		if dialog.view.messageAnchorWidth != chunks[0].Dx() && dialog.view.messageAnchor != nil {
+			line, row := dialog.view.messageAnchor[0], dialog.view.messageAnchor[1]
+			source := ""
+			if lines := strings.Split(prompt, "\n"); line < len(lines) {
+				source = lines[line]
+			}
+			messageScroll = min(wrappedPrefixRows(prompt, chunks[0].Dx(), line)+
+				min(wrappedRowForGraphemeOffset(source, chunks[0].Dx(), row), math.MaxUint16), math.MaxUint16)
 		}
-		messageScroll = min(wrappedPrefixRows(prompt, chunks[0].Dx(), line)+
-			min(wrappedRowForGraphemeOffset(source, chunks[0].Dx(), row), math.MaxUint16), math.MaxUint16)
-	}
-	messageScroll = min(messageScroll, maximumScroll)
-	dialog.view.messageScroll = messageScroll
-	if dialog.view.messageAnchor == nil {
-		line, offset := messagePositionAtRow(prompt, chunks[0].Dx(), messageScroll)
-		dialog.view.messageAnchor = &[2]int{line, offset}
-	}
-	dialog.view.messageAnchorWidth = chunks[0].Dx()
-	dialog.view.messagePageHeight = chunks[0].Dy()
-	dialog.view.messageMaxScroll = maximumScroll
-	messageArea := chunks[0]
-	dialog.view.messageArea = &messageArea
-	frame.RenderWidget(message.WithScroll(messageScroll, 0), chunks[0])
-	// The message pane scrolls its own rows, so it registers in content
-	// space: a drag can reach the plan text above and below the viewport.
-	surfaces.Push(SurfaceFrameScrollable(SurfaceIdElicitationMessage{}, chunks[0], messageScroll, totalLines))
-	surfaces.Push(SurfaceFrameFixed(SurfaceIdModalBody{}, chunks[1]))
-	// The field title stays outside the scrolled field body, so scrolling to
-	// a control or a distant option can never hide the question it answers.
-	// A single remaining row belongs to the control itself.
-	focusArea := chunks[1]
-	if focus.title != nil && chunks[1].Dy() >= 2 {
-		frame.RenderWidget(NewParagraph(TextFrom(*focus.title)), uv.Rect(chunks[1].Min.X, chunks[1].Min.Y, chunks[1].Dx(), 1))
-		focusArea = uv.Rect(chunks[1].Min.X, chunks[1].Min.Y+1, chunks[1].Dx(), max(chunks[1].Dy()-1, 0))
-	}
-	fieldIndex := min(focusedField, max(len(dialog.displayFields)-1, 0))
-	form := dialog.view.form
-	if !dialog.confirmingUnanswered && focusedField < len(dialog.displayFields) {
-		display := dialog.displayFields[focusedField]
-		form.Register(elicitationControlField(focusedField),
-			displayControlKind(&dialog.req, dialog.values, dialog.optionCursors, display), focusArea, true)
+		messageScroll = min(messageScroll, maximumScroll)
+		dialog.view.messageScroll = messageScroll
+		if dialog.view.messageAnchor == nil {
+			line, offset := messagePositionAtRow(prompt, chunks[0].Dx(), messageScroll)
+			dialog.view.messageAnchor = &[2]int{line, offset}
+		}
+		dialog.view.messageAnchorWidth = chunks[0].Dx()
+		dialog.view.messagePageHeight = chunks[0].Dy()
+		dialog.view.messageMaxScroll = maximumScroll
+		messageArea := chunks[0]
+		dialog.view.messageArea = &messageArea
+		frame.RenderWidget(message.WithScroll(messageScroll, 0), chunks[0])
+		// The message pane scrolls its own rows, so it registers in content
+		// space: a drag can reach the plan text above and below the viewport.
+		surfaces.Push(SurfaceFrameScrollable(SurfaceIdElicitationMessage{}, chunks[0], messageScroll, totalLines))
+		surfaces.Push(SurfaceFrameFixed(SurfaceIdModalBody{}, chunks[1]))
 	}
 
-	focusRows := max(min(paragraphLineCount(focus.lines, focusArea.Dx()), math.MaxUint16), 1)
-	focusMaxScroll := max(focusRows-focusArea.Dy(), 0)
-	targetRow := 0
-	if focus.focusedRow != nil {
-		line := *focus.focusedRow
-		targetRow = paragraphLineCount(focus.lines[:line], focusArea.Dx()) + focusCursorRow(&focus, line, focusArea.Dx())
-	}
-	focusScroll := min(dialog.view.focusScroll, focusMaxScroll)
-	targetRow = min(targetRow, math.MaxUint16)
-	if targetRow < focusScroll {
-		focusScroll = targetRow
-	} else if targetRow >= focusScroll+focusArea.Dy() {
-		focusScroll = min(max(targetRow-max(focusArea.Dy()-1, 0), 0), focusMaxScroll)
-	}
-	dialog.view.focusScroll = focusScroll
-	if !dialog.confirmingUnanswered && focusedField < len(dialog.displayFields) {
-		display := dialog.displayFields[focusedField]
-		id := elicitationControlField(fieldIndex)
-		_, isSelect := selectOptionCount(&dialog.req.Fields[display.field])
-		if isSelect {
-			ChoiceListRenderWrapped(frame, focusArea, focus.lines, focus.optionRows,
-				dialog.optionCursors[display.field], focusScroll, form, id)
-		} else {
-			renderFocus(frame, focusArea, &focus, focusScroll, focused && form.IsFocused(id))
-		}
-		if focus.textCursor != nil {
-			prefix := paragraphLineCount(focus.lines[:focus.textCursor.line], focusArea.Dx())
-			// The editor is a single row; scrolling belongs to the field,
-			// while the surrounding option descriptions keep their wrapping.
-			row := max(prefix-focusScroll, 0)
-			if row < focusArea.Dy() {
-				field := display.field
-				if _, text := dialog.values[display.field].(*fieldValueText); !text {
-					if display.custom == nil {
-						panic("inline text belongs to a custom answer")
+	form := dialog.view.form
+	if inert {
+		if !dialog.confirmingUnanswered && focusedField < len(dialog.displayFields) {
+			if focus.title != nil {
+				title := NewParagraph(TextFrom(*focus.title)).clippedStyledRow(inner.Dx())
+				preview.Focus = append(preview.Focus, title)
+				preview.FocusText = append(preview.FocusText, title.String())
+				preview.FocusContinuation = append(preview.FocusContinuation, false)
+			}
+			for _, line := range focus.lines {
+				for _, line := range splitFocusLines(line) {
+					wrapped := WrapStyledLine(line, max(inner.Dx(), 1), 0)
+					for rowIndex, row := range wrapped {
+						preview.Focus = append(preview.Focus, row)
+						text := ""
+						if rowIndex == 0 {
+							text = line.String()
+						}
+						preview.FocusText = append(preview.FocusText, text)
+						preview.FocusContinuation = append(preview.FocusContinuation, rowIndex > 0)
 					}
-					field = *display.custom
-				}
-				if input, ok := dialog.values[field].(*fieldValueText); ok {
-					area := uv.Rect(focusArea.Min.X+2, focusArea.Min.Y+row, max(focusArea.Dx()-2, 0), 1)
-					if !isSelect {
-						form.Register(id, ControlKindTextField{}, area, true)
-					}
-					TextFieldRenderInline(frame, area, &input.Input, dialog.req.Fields[field].Secret, focused, form, id)
 				}
 			}
-		} else if _, boolean := dialog.values[display.field].(*fieldValueBoolean); boolean {
-			// The title and description label this boolean too: clicking any
-			// of them toggles the same control as clicking its mark.
-			area := rectUnion(chunks[0], chunks[1])
-			if dialog.isPlanReview() {
-				area = chunks[1]
+			if len(focus.lines) == 0 {
+				preview.Focus = append(preview.Focus, Line{})
+				preview.FocusText = append(preview.FocusText, "")
+				preview.FocusContinuation = append(preview.FocusContinuation, false)
 			}
-			form.Register(id, ControlKindCheckbox{}, area, true)
 		}
 	} else {
-		renderFocus(frame, focusArea, &focus, focusScroll, focused)
+		// The field title stays outside the scrolled field body, so scrolling to
+		// a control or a distant option can never hide the question it answers.
+		// A single remaining row belongs to the control itself.
+		focusArea := chunks[1]
+		if focus.title != nil && chunks[1].Dy() >= 2 {
+			frame.RenderWidget(NewParagraph(TextFrom(*focus.title)), uv.Rect(chunks[1].Min.X, chunks[1].Min.Y, chunks[1].Dx(), 1))
+			focusArea = uv.Rect(chunks[1].Min.X, chunks[1].Min.Y+1, chunks[1].Dx(), max(chunks[1].Dy()-1, 0))
+		}
+		fieldIndex := min(focusedField, max(len(dialog.displayFields)-1, 0))
+		if !dialog.confirmingUnanswered && focusedField < len(dialog.displayFields) {
+			display := dialog.displayFields[focusedField]
+			form.Register(elicitationControlField(focusedField),
+				displayControlKind(&dialog.req, dialog.values, dialog.optionCursors, display), focusArea, true)
+		}
+
+		focusRows := max(min(paragraphLineCount(focus.lines, focusArea.Dx()), math.MaxUint16), 1)
+		focusMaxScroll := max(focusRows-focusArea.Dy(), 0)
+		targetRow := 0
+		if focus.focusedRow != nil {
+			line := *focus.focusedRow
+			targetRow = paragraphLineCount(focus.lines[:line], focusArea.Dx()) + focusCursorRow(&focus, line, focusArea.Dx())
+		}
+		focusScroll := min(dialog.view.focusScroll, focusMaxScroll)
+		targetRow = min(targetRow, math.MaxUint16)
+		if targetRow < focusScroll {
+			focusScroll = targetRow
+		} else if targetRow >= focusScroll+focusArea.Dy() {
+			focusScroll = min(max(targetRow-max(focusArea.Dy()-1, 0), 0), focusMaxScroll)
+		}
+		dialog.view.focusScroll = focusScroll
+
+		if !dialog.confirmingUnanswered && focusedField < len(dialog.displayFields) {
+			display := dialog.displayFields[focusedField]
+			id := elicitationControlField(fieldIndex)
+			_, isSelect := selectOptionCount(&dialog.req.Fields[display.field])
+			if isSelect {
+				ChoiceListRenderWrapped(frame, focusArea, focus.lines, focus.optionRows,
+					dialog.optionCursors[display.field], focusScroll, form, id)
+			} else {
+				renderFocus(frame, focusArea, &focus, focusScroll, focused && form.IsFocused(id))
+			}
+			if focus.textCursor != nil {
+				prefix := paragraphLineCount(focus.lines[:focus.textCursor.line], focusArea.Dx())
+				// The editor is a single row; scrolling belongs to the field,
+				// while the surrounding option descriptions keep their wrapping.
+				row := max(prefix-focusScroll, 0)
+				if row < focusArea.Dy() {
+					field := display.field
+					if _, text := dialog.values[display.field].(*fieldValueText); !text {
+						if display.custom == nil {
+							panic("inline text belongs to a custom answer")
+						}
+						field = *display.custom
+					}
+					if input, ok := dialog.values[field].(*fieldValueText); ok {
+						area := uv.Rect(focusArea.Min.X+2, focusArea.Min.Y+row, max(focusArea.Dx()-2, 0), 1)
+						if !isSelect {
+							form.Register(id, ControlKindTextField{}, area, true)
+						}
+						TextFieldRenderInline(frame, area, &input.Input, dialog.req.Fields[field].Secret, focused, form, id)
+					}
+				}
+			} else if _, boolean := dialog.values[display.field].(*fieldValueBoolean); boolean {
+				// The title and description label this boolean too: clicking any
+				// of them toggles the same control as clicking its mark.
+				area := rectUnion(chunks[0], chunks[1])
+				if dialog.isPlanReview() {
+					area = chunks[1]
+				}
+				form.Register(id, ControlKindCheckbox{}, area, true)
+			}
+		} else {
+			renderFocus(frame, focusArea, &focus, focusScroll, focused)
+		}
 	}
+
 	// A compact form without an action bar must not leave invisible buttons
 	// in the Tab order; Enter and Esc answer or cancel directly.
 	if buttonsHeight > 0 {
@@ -2464,10 +2558,20 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 			if row >= firstRow && row < firstRow+buttonsHeight {
 				area = uv.Rect(chunks[2].Min.X, chunks[2].Min.Y+row-firstRow, chunks[2].Dx(), 1)
 			}
-			ButtonRowRender(frame, area, buttons, form)
+			if inert {
+				labels := make([]string, len(buttons))
+				for i, button := range buttons {
+					labels[i] = button.Label
+				}
+				ButtonRowRenderInert(frame, area, labels)
+			} else {
+				ButtonRowRender(frame, area, buttons, form)
+			}
 		}
 	}
-	if dialog.confirmingUnanswered {
+	if inert {
+		// The preview has no controls to finish.
+	} else if dialog.confirmingUnanswered {
 		form.EndFrame(elicitationControlPrevious)
 	} else {
 		form.EndFrame(elicitationControlField(dialog.currentQuestion))
@@ -2663,10 +2767,10 @@ func elicitationFocusContent(dialog *elicitationDialog) focusContent {
 			lines = append(lines, LineFrom(StyledSpan(marker, labelStyle), StyledSpan(fmt.Sprintf("%d  ", index+1), numberStyle), StyledSpan(label, labelStyle), StyledSpan(suffix, Muted())))
 			if atCursor {
 				if option.Description != nil {
-					lines = append(lines, StyledLine("    "+*option.Description, Style{}.Foreground(ThemePalette().Text)))
+					lines = appendFocusText(lines, "    "+*option.Description, Style{}.Foreground(ThemePalette().Text))
 				}
 				if option.Preview != nil {
-					lines = append(lines, StyledLine("    "+*option.Preview, Style{}.Foreground(ThemePalette().Muted)))
+					lines = appendFocusText(lines, "    "+*option.Preview, Style{}.Foreground(ThemePalette().Muted))
 				}
 				if display.customOption != nil && *display.customOption == index && display.custom != nil {
 					lines, cursor = renderCustomText(lines, cursor, dialog, *display.custom)
@@ -2801,6 +2905,28 @@ func renderCustomAnswer(lines []Line, cursor *textCursor, dialog *elicitationDia
 	return lines, cursor
 }
 
+// splitFocusLines preserves styles across hard line breaks.
+func splitFocusLines(line Line) []Line {
+	result := []Line{{Style: line.Style, Alignment: line.Alignment}}
+	for _, span := range line.Spans {
+		for i, part := range strings.Split(span.Content, "\n") {
+			if i > 0 {
+				result = append(result, Line{Style: line.Style, Alignment: line.Alignment})
+			}
+			result[len(result)-1].Spans = append(result[len(result)-1].Spans, StyledSpan(part, span.Style))
+		}
+	}
+	return result
+}
+
+// appendFocusText preserves hard lines before the shared layout wraps them.
+func appendFocusText(lines []Line, text string, style Style) []Line {
+	for _, line := range strings.Split(text, "\n") {
+		lines = append(lines, StyledLine(line, style))
+	}
+	return lines
+}
+
 func renderCustomText(lines []Line, cursor *textCursor, dialog *elicitationDialog, customIndex int) ([]Line, *textCursor) {
 	custom := &dialog.req.Fields[customIndex]
 	value, ok := dialog.values[customIndex].(*fieldValueText)
@@ -2808,7 +2934,7 @@ func renderCustomText(lines []Line, cursor *textCursor, dialog *elicitationDialo
 		panic("custom answer fields contain text values")
 	}
 	if custom.Description != nil {
-		lines = append(lines, StyledLine("    "+*custom.Description, Style{}.Foreground(ThemePalette().Text)))
+		lines = appendFocusText(lines, "    "+*custom.Description, Style{}.Foreground(ThemePalette().Text))
 	}
 	shown := value.Input.String()
 	if custom.Secret {

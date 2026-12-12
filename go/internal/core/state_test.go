@@ -1292,6 +1292,27 @@ func TestARefusedSetupChangeNamesTheSessionAndSettingByDisplayName(t *testing.T)
 	session := state.Sessions.FirstValueMut()
 	session.SessionTitleOverride = stateStr("Fix the login page")
 	project := session.ProjectName(&before)
+	// Sub-agents are on no session list, so they are named through the
+	// top-level session that owns them, a nested one included, and all of
+	// them are reported in the same refusal as their owner.
+	addSession := func(id, title string, sessionState SessionState, parent *SessionRecord, kind SubagentKind) *SessionRecord {
+		record := stateSampleSession()
+		record.ID = id
+		record.Title = title
+		record.ACPSessionTitle = nil
+		record.State = sessionState
+		state.Sessions.Insert(record.ID, record)
+		state.EnvironmentOwners.Insert(record.ID, record.ID)
+		if parent != nil {
+			state.Subagents.Insert(record.ID, stateSubagent(kind, &record, parent, title, "request-"+id))
+		}
+		return state.Sessions.Index(id)
+	}
+	addSession("child-a", "Collect evidence", SessionStateParked, session, SubagentKindWorker)
+	addSession("child-b", "Check logs", SessionStateRunning, session, SubagentKindWorker)
+	other := addSession("other", "Other work", SessionStateStopped, nil, SubagentKindWorker)
+	middle := addSession("middle", "Middle", SessionStateStopped, other, SubagentKindWorker)
+	addSession("deep", "Deep review", SessionStateParked, middle, SubagentKindReviewer)
 	after := stateCloneConfig(before)
 	delete(after.Bundles, "hel")
 	err := state.ValidateSetupUpdate(&before, &after)
@@ -1299,10 +1320,11 @@ func TestARefusedSetupChangeNamesTheSessionAndSettingByDisplayName(t *testing.T)
 		t.Fatal("setup change accepted")
 	}
 	text := err.Error()
-	if !strings.Contains(text, `"Fix the login page"`) || !strings.Contains(text, `project "`+project+`"`) {
-		t.Fatal(text)
+	want := `Setup would change the project "` + project + `", which 4 live sessions still use. Stop those sessions first, or save the new settings under a new name. Sessions using it, each after the sessions you open to reach it: "Fix the login page"; "Fix the login page" › "Check logs"; "Fix the login page" › "Collect evidence"; "Other work" › "Middle" › "Deep review".`
+	if text != want {
+		t.Fatalf("got  %s\nwant %s", text, want)
 	}
-	for _, internal := range []string{"0123456789abcdef", "codex-1", "podman"} {
+	for _, internal := range []string{"0123456789abcdef", "child-a", "deep", "codex-1", "podman"} {
 		if strings.Contains(text, internal) {
 			t.Fatal(text)
 		}
@@ -1349,7 +1371,7 @@ func TestSetupProtectsActiveDependenciesButAllowsAdditionsRepairsAndDefaults(t *
 		default:
 			delete(after.Targets, session.TargetTemplateID)
 		}
-		if err := state.ValidateSetupUpdate(&before, &after); err == nil || !strings.Contains(err.Error(), "running session") {
+		if err := state.ValidateSetupUpdate(&before, &after); err == nil || !strings.Contains(err.Error(), "live session") {
 			t.Fatalf("%s: %v", section, err)
 		}
 		// Restoring a removed entry is always permitted.

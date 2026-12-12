@@ -219,6 +219,9 @@ func (s SettingsText) Scrub(message string, secrets []string) string {
 	return message
 }
 
+// HasHidden reports whether value holds a hidden value that Restore puts back.
+func HasHidden(value any) bool { return containsMarker(value) }
+
 func containsMarker(value any) bool {
 	if IsMarker(value) {
 		return true

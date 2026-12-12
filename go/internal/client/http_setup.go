@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -140,6 +141,15 @@ func (v *WarmProfileCapabilitiesRequest) UnmarshalJSON(data []byte) error {
 	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
+// DraftProfileCapabilitiesRequest carries the exact settings draft to resolve.
+type DraftProfileCapabilitiesRequest struct {
+	Draft json.RawMessage `json:"draft"`
+}
+
+type DraftProfileCapabilitiesResponse struct {
+	Keys map[string]string `json:"keys"`
+}
+
 type RenameProfileRequest struct {
 	OldID string `json:"old_id"`
 	NewID string `json:"new_id"`
@@ -270,6 +280,11 @@ func (c *HttpDaemonClient) WarmProfileCapabilities(ctx context.Context, config c
 	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/terminal/profile-capabilities/warm",
 		WarmProfileCapabilitiesRequest{Config: config})
 	return err
+}
+
+func (c *HttpDaemonClient) DraftProfileCapabilities(ctx context.Context, draft json.RawMessage) (DraftProfileCapabilitiesResponse, error) {
+	body, err := HttpPostJSON[daemonBody[DraftProfileCapabilitiesResponse]](ctx, c, "/api/v1/terminal/profile-capabilities/draft", DraftProfileCapabilitiesRequest{Draft: draft})
+	return body.value, err
 }
 
 func (c *HttpDaemonClient) RenameProfile(ctx context.Context, oldID, newID string) error {

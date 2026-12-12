@@ -65,7 +65,7 @@ func TestOneClickOpensAPageAndARealDropdown(t *testing.T) {
 			choice := core.SessionConfigChoice{Value: "opus", Name: "opus"}
 			profiles := map[string]core.ProfileCapabilities{}
 			for id, profile := range dashboard.config.Get().EnabledProfiles() {
-				profiles[profile.CapabilitiesKey(id)] = core.ProfileCapabilities{
+				profiles[testProfileKey(id, profile)] = core.ProfileCapabilities{
 					Choices: core.CapabilityState[core.ProfileConfig]{
 						Kind: core.CapabilityStateReady,
 						Value: core.ProfileConfig{
@@ -82,6 +82,9 @@ func TestOneClickOpensAPageAndARealDropdown(t *testing.T) {
 			dashboard.config.Mut().Subagents.Straightforward = []core.SubagentChoice{{Model: "opus"}}
 		}
 		dashboard.beginSettingsSection(test.section, nil)
+		if test.section == "subagents" {
+			resolveDraftKeysForTest(t, dashboard)
+		}
 		for _, child := range test.openChildren {
 			setupChoose(t, dashboard, child)
 		}
@@ -332,7 +335,7 @@ func TestRuntimesPageJumpsToMachinesKeepingTheDraft(t *testing.T) {
 	dashboard.beginSettingsSection("targets", nil)
 	dialog := setupDialog(t, dashboard)
 	// An unsaved edit anywhere in the draft must survive the jump.
-	dialog.togglePath([]string{"profiles", "codex-1", "enabled"}, &dashboard.profileCapabilities)
+	dialog.togglePath([]string{"profiles", "codex-1", "enabled"}, &dashboard.profileCapabilities, core.DaemonCapabilityKeys(dashboard.config.Get()))
 	if !dialog.isDirty() {
 		t.Fatal("the toggle is an edit")
 	}
@@ -511,7 +514,7 @@ func TestDisablingASelectedModelsProfileWarnsAndDefersRefusalToMergedSave(t *tes
 		if id == "grok1" {
 			models = []core.SessionConfigChoice{{Value: "grok-4.7", Name: "Grok"}}
 		}
-		profiles[profile.CapabilitiesKey(id)] = core.ProfileCapabilities{
+		profiles[testProfileKey(id, profile)] = core.ProfileCapabilities{
 			Choices: core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateReady, Value: core.ProfileConfig{
 				Models:  models,
 				Efforts: []core.SessionConfigChoice{},
@@ -522,7 +525,7 @@ func TestDisablingASelectedModelsProfileWarnsAndDefersRefusalToMergedSave(t *tes
 	dashboard.SetProfileCapabilities(core.DeepClone(capabilities))
 	dashboard.beginSettingsSection("profiles", nil)
 	dialog := setupDialog(t, dashboard)
-	dialog.togglePath([]string{"profiles", "grok1", "enabled"}, &capabilities)
+	dialog.togglePath([]string{"profiles", "grok1", "enabled"}, &capabilities, core.DaemonCapabilityKeys(dashboard.config.Get()))
 	if dialog.notice == nil || *dialog.notice != "Disabled profile \"grok1\". Remove \"grok-4.7\" from Sub-agents › Straightforward before saving." {
 		t.Fatalf("notice %v", dialog.notice)
 	}
