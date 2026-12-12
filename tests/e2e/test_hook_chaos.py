@@ -418,13 +418,7 @@ def run_hook(lab: Lab, hook: str) -> None:
                 and item.get("capabilities", {}).get("suspend"),
                 "cancelled suspend to finish",
             )
-            status, result = lab.request("POST", "/api/v1/actions", {
-                "action": "suspend", "session_id": session_id,
-                "discard_untracked": "None", "abort_operations": "None",
-                "without_checkpoint": False,
-            })
-            if status != 202:
-                raise ScenarioFailure(f"retry suspend returned {status}: {result!r}")
+            lab.suspend_when_quiet(session_id)
         else:
             crash_and_restart_daemon(lab, hook, port, 1)
         wait_session(lab, title, {"suspended"})
@@ -520,13 +514,7 @@ def finish(lab: Lab) -> None:
             continue
         session_id = str(session["id"])
         # A hook can leave a turn in flight; this teardown stops it regardless.
-        status, value = lab.request(
-            "POST",
-            "/api/v1/actions",
-            {"action": "suspend", "session_id": session_id, "interrupt": True},
-        )
-        if status != 202:
-            raise ScenarioFailure(f"close action for {session_id} returned {status}: {value!r}")
+        lab.suspend_when_quiet(session_id, interrupt=True)
         lab.wait_snapshot(
             lambda value, selected=session_id: (lab.session(value, selected) or {}).get("state")
             == "suspended",
