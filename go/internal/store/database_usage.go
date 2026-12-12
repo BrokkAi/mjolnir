@@ -378,12 +378,7 @@ func LoadSubagentCategory(childSessionID string) (*string, error) {
 	}
 	defer connection.Close()
 	var category *string
-	err = connection.QueryRow(`SELECT COALESCE(
-                 (SELECT category FROM subagent_accounting WHERE child_session_id=?1),
-                 (SELECT category FROM session_turn_selections
-                  WHERE session_id=?1 AND category IS NOT NULL
-                  ORDER BY rowid DESC LIMIT 1)
-             )`, childSessionID).Scan(&category)
+	err = connection.QueryRow(`SELECT `+storedSubagentCategorySQL+` FROM (SELECT ?1 AS child_session_id) c`, childSessionID).Scan(&category)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
