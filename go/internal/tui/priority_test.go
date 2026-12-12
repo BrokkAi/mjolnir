@@ -4034,6 +4034,50 @@ func TestShortDecisionPreviewOptionClick(t *testing.T) {
 	}
 }
 
+func TestShortPreviewPickAfterLoadingClickIsNotARepeat(t *testing.T) {
+	d := priorityDashboard()
+	req := question("q1")
+	req.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "a", Title: "Alpha"}, {Value: "b", Title: "Beta"}}}
+	mutableSessionDetail(d, "q1").pendingElicitations = []core.ElicitationRequest{req}
+	serveFormCard(d, "q1", nil, &req)
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.ShowPriority()
+	chats := map[string]*chat.ActiveChat{}
+	terminal := newRatatuiTestTerminal(120, 11)
+	lines := terminal.drawPriority(d, chats)
+	if !anyLineContains(lines, "Beta") {
+		d.scrollNotification(3)
+		lines = terminal.drawPriority(d, chats)
+	}
+	at := point(lines, "Beta")
+	selection := chat.NewSelectionState()
+	click := func() {
+		for _, event := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+			if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(event, at), chats, &selection); !handled {
+				t.Fatal("preview click escaped")
+			}
+		}
+	}
+	// The click while the conversation loads picks nothing, so the first
+	// click after it attaches must pick, even within the double-click interval.
+	click()
+	active, answers := formChat("q1", req)
+	chats["q1"] = active
+	lines = terminal.drawPriority(d, chats)
+	if d.notifications.formArea != nil {
+		t.Fatal("live form fits unexpectedly")
+	}
+	if at != point(lines, "Beta") {
+		t.Fatalf("option moved on attach:\n%s", strings.Join(lines, "\n"))
+	}
+	click()
+	lines = terminal.drawPriority(d, chats)
+	if !anyLineContains(lines, "›  2  Beta") {
+		t.Fatalf("first actionable click did not pick:\n%s", strings.Join(lines, "\n"))
+	}
+	noAnswer(t, answers)
+}
+
 func TestDecisionsPreviewIndentedWideWordSelection(t *testing.T) {
 	d, chats := expandedDecisionFixture()
 	terminal := newRatatuiTestTerminal(100, 44)
@@ -4179,6 +4223,49 @@ func TestLoadingPreviewOptionPressDoesNotPickAfterAttachment(t *testing.T) {
 		t.Fatalf("loading press picked an option after attachment: %s", strings.Join(lines, "\n"))
 	}
 	noAnswer(t, answers)
+}
+
+func TestCancelledPreviewPressReleaseDoesNothing(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawPriority(d, chats)
+	prompt := point(lines, "Choose an option for q2")
+	at := uv.Pos(-1, -1)
+	for y := prompt.Y + 1; y < len(lines); y++ {
+		if strings.Contains(lines[y], "2  Second") {
+			at = uv.Pos(cellColumn(lines[y], "2  Second"), y)
+			break
+		}
+	}
+	if at.X < 0 {
+		t.Fatal("preview option missing")
+	}
+	activeCard := func() priorityCardKey {
+		if active := d.notifications.priority.current().active; active != nil {
+			return *active
+		}
+		return priorityCardKey{}
+	}
+	before := activeCard()
+	selection := chat.NewSelectionState()
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), chats, &selection); !handled {
+		t.Fatal("preview press escaped")
+	}
+	// Focus loss (like a shortcut opening a dialog) cancels pointers mid-press.
+	d.HandleEventResult(tea.BlurMsg{})
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, at), chats, &selection); !handled {
+		t.Fatal("cancelled preview release reached another control")
+	}
+	if selection.OwnsPointer() {
+		t.Fatal("cancelled press kept its selection")
+	}
+	if activeCard() != before {
+		t.Fatal("cancelled press changed the active card")
+	}
+	lines = terminal.drawPriority(d, chats)
+	if anyLineContains(lines, "›  2  Second") || anyLineContains(lines, "Confirm option 2") {
+		t.Fatalf("cancelled press picked an option:\n%s", strings.Join(lines, "\n"))
+	}
 }
 
 func TestOpeningLiveDecisionWithoutPreviewRespondsImmediately(t *testing.T) {

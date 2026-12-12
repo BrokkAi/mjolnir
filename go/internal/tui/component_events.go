@@ -81,6 +81,7 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, chats map[st
 		}
 		state.previewGesture = nil
 		if gesture.ignored {
+			selection.Clear()
 			return true, nil
 		}
 		moved := gesture.moved || mouse.X != gesture.x || mouse.Y != gesture.y
@@ -108,18 +109,22 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, chats map[st
 		last := state.previewClick
 		burst := last != nil && last.key == gesture.key && now.Sub(last.completed) <= chat.DoubleClickInterval
 		repeat := burst && gesture.option != nil && last.option != nil && *last.option == *gesture.option
+		var picked *chat.ElicitationPreviewOption
 		if gesture.ready && gesture.option != nil && !repeat {
-			if active := chats[gesture.key.sessionID]; active != nil && active.HasLiveComposer() && d.ChatInputAvailable(gesture.key.sessionID) {
-				active.PickElicitationPreviewOption(gesture.key.requestID, gesture.request, *gesture.option)
+			if active := chats[gesture.key.sessionID]; active != nil && active.HasLiveComposer() && d.ChatInputAvailable(gesture.key.sessionID) &&
+				active.PickElicitationPreviewOption(gesture.key.requestID, gesture.request, *gesture.option) {
+				picked = gesture.option
 			}
 		}
+		// Only a pick that happened can be repeated; a skipped one (while
+		// loading) leaves the next click on that option actionable.
 		if burst {
 			last.transitioned = last.transitioned || gesture.transitioned
-			if gesture.option != nil {
-				last.option = gesture.option
+			if picked != nil {
+				last.option = picked
 			}
 		} else {
-			state.previewClick = &priorityPreviewClick{key: gesture.key, completed: now, transitioned: gesture.transitioned, option: gesture.option}
+			state.previewClick = &priorityPreviewClick{key: gesture.key, completed: now, transitioned: gesture.transitioned, option: picked}
 		}
 		return true, nil
 	}
@@ -303,6 +308,12 @@ func (d *DashboardState) CancelComponentPointer() bool {
 	}
 	changed := d.surfaceForm.CapturesPointer()
 	d.surfaceForm.CancelPointer()
+	// A cancelled preview press keeps its release, which then does nothing:
+	// no pick, copy or focus change, and it reaches no other control.
+	if gesture := d.notifications.priority.previewGesture; gesture != nil && !gesture.ignored {
+		gesture.ignored = true
+		changed = true
+	}
 	changed = changed || workspaceDragging || priorityDragging
 	if modal := d.activeModalMut(); modal != nil {
 		changed = modal.cancelPointer() || changed

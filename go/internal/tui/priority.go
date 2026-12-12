@@ -122,7 +122,7 @@ type priorityPreviewClick struct {
 	key          priorityPreviewKey
 	completed    time.Time
 	transitioned bool
-	// option is the burst's latest picked preview option, if any.
+	// option is the burst's latest preview option that was actually picked.
 	option *chat.ElicitationPreviewOption
 }
 
