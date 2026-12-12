@@ -1733,10 +1733,20 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		}
 		return n
 	}
-	if cellWidth(name)+needed(0) > area.Dx() {
+	// Shorter forms first, then the updates count goes, so a waiting
+	// decision stays visible as long as its count fits at all.
+	fits := func(index int) bool { return cellWidth(name)+needed(index) <= area.Dx() }
+	if !fits(0) {
 		form = 1
 	}
-	if cellWidth(name)+needed(form) <= area.Dx() {
+	if !fits(form) && len(parts) > 1 {
+		parts = parts[:1]
+		form = 0
+		if !fits(0) {
+			form = 1
+		}
+	}
+	if fits(form) {
 		draw("  ", bandStyle)
 		for i, part := range parts {
 			if i > 0 {

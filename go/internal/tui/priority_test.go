@@ -2144,6 +2144,14 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	if rows := dashboard.prioritySidebarHeight(); rows != 1 {
 		t.Fatalf("minimized rows = %d", rows)
 	}
+	// Too narrow for both counts even as bare numbers: the updates count
+	// goes first, so a waiting decision still shows.
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000)})
+	buffer := uv.NewBuffer(14, 1)
+	renderPriorityRow(chat.NewFrame(buffer), uv.Rect(0, 0, 14, 1), dashboard)
+	if row := strings.TrimRight(bufferLines(buffer)[0], " "); row != "Priority  1" {
+		t.Fatalf("narrow band %q, want the decision count kept", row)
+	}
 }
 
 // When Sessions is squeezed to a short pane where a project heading plus one
