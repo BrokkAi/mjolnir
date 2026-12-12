@@ -5083,56 +5083,48 @@ func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 	}
 	// Live covers parked sessions too: their worker is stopped, but they
 	// come back on the next message, so they still hold their settings.
-	usedBy := "a live session"
+	usedBy := "a live session still uses"
 	if len(blockers) > 1 {
-		usedBy = fmt.Sprintf("%d live sessions", len(blockers))
+		usedBy = fmt.Sprintf("%d live sessions still use", len(blockers))
 	}
-	return fmt.Errorf("Setup would change the %s, which %s still use: %s. Stop those sessions first, or save the new settings under a new name.",
-		usedText, usedBy, strings.Join(s.setupBlockerNames(blockers, before), "; "))
+	paths, nested := s.setupBlockerPaths(blockers, before)
+	listed := "Sessions using it"
+	if nested {
+		listed = "Sessions using it, each after the sessions you open to reach it"
+	}
+	// The action comes first: the terminal notice cuts off what does not
+	// fit its height, and a long list must not hide what to do.
+	return fmt.Errorf("Setup would change the %s, which %s. Stop those sessions first, or save the new settings under a new name. %s: %s.",
+		usedText, usedBy, listed, strings.Join(paths, "; "))
 }
 
-// setupBlockerNames names every blocking session by a route the user can
-// follow. Only top-level sessions are on the session lists, so sub-agents,
-// nested ones included, are named through the top-level session that owns
-// them, so the user can close exactly those and leave the others running.
-func (s *StateState) setupBlockerNames(blockers []*SessionRecord, config *Config) []string {
+// setupBlockerPaths names every blocking session by the path the user
+// follows to reach it. Only top-level sessions are on the session lists,
+// and a session's sub-agent view lists only its direct children, so a
+// sub-agent is named after each of its parents, starting at the top-level
+// one. nested reports whether any path has more than one session.
+func (s *StateState) setupBlockerPaths(blockers []*SessionRecord, config *Config) (paths []string, nested bool) {
 	name := func(session *SessionRecord) string {
 		if session.IsNamedByID() {
 			return "a session in project " + debugString(session.ProjectName(config))
 		}
 		return debugString(session.ListedTitle())
 	}
-	var names []string
-	children := map[string][]*SessionRecord{}
 	for _, session := range blockers {
-		if !s.Subagents.ContainsKey(session.ID) {
-			names = append(names, name(session))
-			continue
+		path := []string{name(session)}
+		for relation := s.Subagents.GetShared(session.ID); relation != nil; relation = s.Subagents.GetShared(relation.ParentSessionID) {
+			parent := s.Sessions.GetShared(relation.ParentSessionID)
+			if parent == nil {
+				break
+			}
+			path = append(path, name(parent))
 		}
-		owner := session.ID
-		for relation := s.Subagents.GetShared(owner); relation != nil; relation = s.Subagents.GetShared(owner) {
-			owner = relation.ParentSessionID
-		}
-		children[owner] = append(children[owner], session)
+		slices.Reverse(path)
+		nested = nested || len(path) > 1
+		paths = append(paths, strings.Join(path, " › "))
 	}
-	for owner, group := range children {
-		ownerName := ""
-		if record := s.Sessions.GetShared(owner); record != nil {
-			ownerName = " of " + name(record)
-		}
-		childNames := make([]string, 0, len(group))
-		for _, child := range group {
-			childNames = append(childNames, name(child))
-		}
-		slices.Sort(childNames)
-		label := "sub-agent "
-		if len(group) > 1 {
-			label = "sub-agents "
-		}
-		names = append(names, label+strings.Join(childNames, ", ")+ownerName)
-	}
-	slices.Sort(names)
-	return names
+	slices.Sort(paths)
+	return paths, nested
 }
 
 func appendUnique(items []string, item string) []string {
