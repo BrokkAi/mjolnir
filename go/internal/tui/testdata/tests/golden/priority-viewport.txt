@@ -395,7 +395,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then
 │OPENAI                                                                                            │
 │ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · : / ? palette
+Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · : / ? palette
 === Activity: decision preview (100x45) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
 │ default ?3                         ≡ ││ Activity (4)   Decisions (1)                             │

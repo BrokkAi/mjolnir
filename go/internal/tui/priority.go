@@ -644,6 +644,11 @@ func (d *DashboardState) clearPriorityActive() {
 func (d *DashboardState) priorityNavigationAvailable(delta int) Availability {
 	deck := d.priorityDeck()
 	index := d.priorityActiveIndex(deck) + delta
+	// With nothing selected, either direction selects a card again; at an
+	// end of the stream it selects the collapsed card itself.
+	if len(deck) > 0 && d.notifications.priority.current().collapsed {
+		return AvailabilityReady{}
+	}
 	if len(deck) == 0 || index < 0 || index >= len(deck) {
 		return AvailabilityHidden{}
 	}

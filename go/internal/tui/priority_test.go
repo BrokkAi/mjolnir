@@ -4439,18 +4439,23 @@ func TestPriorityClickDeselect(t *testing.T) {
 	d.focus = FocusNotifications
 	first := d.priorityDeck()[0].sessionID
 	d.focusPriorityCard(priorityCardKey{sessionID: first})
-	click := func(session string) {
+	clickCard := func(key priorityCardKey) {
 		t.Helper()
 		drawn(d, 140, 80)
-		control := SurfaceControlPriority{Kind: priorityControlCard, SessionID: session}
-		if d.PriorityTab() == PriorityTabDecisions {
-			control.DecisionID = "dec_1"
-		}
+		control := SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID}
 		header, ok := d.surfaceForm.ControlArea(control)
 		if !ok {
-			t.Fatalf("no header for %s", session)
+			t.Fatalf("no header for %v", key)
 		}
 		paneControlsClick(d, uv.Pos(header.Min.X+2, header.Min.Y))
+	}
+	click := func(session string) {
+		t.Helper()
+		key := priorityCardKey{sessionID: session}
+		if d.PriorityTab() == PriorityTabDecisions {
+			key.decisionID = "dec_1"
+		}
+		clickCard(key)
 	}
 	click(first)
 	if !d.notifications.priority.current().collapsed || len(d.notificationEntries()) != 0 {
@@ -4466,6 +4471,42 @@ func TestPriorityClickDeselect(t *testing.T) {
 	d.HandleKey(altKey(']'))
 	if d.notifications.priority.current().collapsed || d.notificationEntries()[0].key() != next {
 		t.Fatal("Alt+] did not select next card")
+	}
+	// With no card beyond the collapsed one (a lone card, or the last), the
+	// keyboard still selects it again.
+	last := deck[len(deck)-1].key()
+	d.focusPriorityCard(last)
+	click(last.sessionID)
+	if !d.notifications.priority.current().collapsed {
+		t.Fatal("click did not deselect the last card")
+	}
+	// The footer and palette offer what is available: reselecting at the end
+	// of the stream, and scrolling, which moves the whole stream.
+	offered := available(d, nil)
+	if !slices.Contains(offered, CommandIdPriorityNextCard) {
+		t.Fatal("Alt+] is not offered with nothing selected at the end of the stream")
+	}
+	if !slices.Contains(offered, CommandIdNotificationScrollDown) {
+		t.Fatal("Alt+Down is not offered with nothing selected")
+	}
+	d.HandleKey(altKey(']'))
+	if d.notifications.priority.current().collapsed || d.notificationEntries()[0].key() != last {
+		t.Fatal("Alt+] did not reselect the last card")
+	}
+	// A deselected card that leaves the stream leaves nothing selected.
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("gone", "d1", 1)})
+	gone := priorityCardKey{sessionID: "d1", decisionID: "gone"}
+	if !d.focusPriorityCard(gone) {
+		t.Fatal("decision card is not on Activity")
+	}
+	clickCard(gone)
+	if !d.notifications.priority.current().collapsed {
+		t.Fatal("click did not deselect the decision card")
+	}
+	d.SetDecisionCards(nil)
+	drawn(d, 140, 80)
+	if !d.notifications.priority.current().collapsed || len(d.notificationEntries()) != 0 {
+		t.Fatal("a card was selected when the deselected one left")
 	}
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40)})
 	d.SetPriorityTab(PriorityTabDecisions)
