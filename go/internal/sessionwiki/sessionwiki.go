@@ -1316,7 +1316,7 @@ func (w WikiIndexer) Watch() *async.WatchCell[WikiSyncState] { return w.inner.up
 
 // WatchAfter waits for the next publication, or answers immediately for
 // another epoch.
-func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64) (WikiSyncState, error) {
+func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64, recordWait func(time.Duration)) (WikiSyncState, error) {
 	for {
 		changed, stop := w.inner.updates.Subscribe()
 		state := w.inner.updates.Borrow()
@@ -1324,10 +1324,13 @@ func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64)
 			stop()
 			return state, nil
 		}
+		waitStarted := time.Now()
 		select {
 		case <-changed:
+			recordWait(time.Since(waitStarted))
 			stop()
 		case <-ctx.Done():
+			recordWait(time.Since(waitStarted))
 			stop()
 			return WikiSyncState{}, ctx.Err()
 		}

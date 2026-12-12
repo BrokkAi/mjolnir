@@ -373,8 +373,10 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 		if hold == nil {
 			hold = state.heldPrompts.hold(sessionID)
 		}
+		waitStarted := time.Now()
 		select {
 		case <-snapshotRx.ChangedReady():
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			if err := snapshotRx.Changed(ctx); err != nil {
 				if errors.Is(err, async.ErrChannelClosed) {
 					return 0, ApiFailureUnavailablef("the daemon is shutting down")
@@ -382,12 +384,15 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 				return 0, err
 			}
 		case <-deadline.C:
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			return 0, ApiFailureConflictf(
 				"this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again",
 				int(promptReadinessWait/time.Second))
 		case <-hold.withdrawnReady():
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			return 0, withdrawnPrompt()
 		case <-ctx.Done():
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			return 0, ctx.Err()
 		}
 	}

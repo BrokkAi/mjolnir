@@ -32,8 +32,9 @@ type idleParkedCandidate struct {
 }
 type idleParkedKey struct{ id, episode string }
 type idleParkedRetry struct {
-	next  time.Time
-	delay time.Duration
+	next      time.Time
+	delay     time.Duration
+	errorText string
 }
 type idleParkedSuspender struct {
 	state    *RuntimeState
@@ -250,6 +251,8 @@ func (s *idleParkedSuspender) backoff(key idleParkedKey, now time.Time, err erro
 		s.retries = make(map[idleParkedKey]idleParkedRetry)
 	}
 	entry := s.retries[key]
+	report := entry.errorText != err.Error()
+	entry.errorText = err.Error()
 	if entry.delay == 0 {
 		entry.delay = idleParkedInitialBackoff
 	} else {
@@ -261,7 +264,9 @@ func (s *idleParkedSuspender) backoff(key idleParkedKey, now time.Time, err erro
 	entry.next = now.Add(entry.delay)
 	s.retries[key] = entry
 	s.mu.Unlock()
-	slog.Warn("could not auto-suspend idle parked orchestrator; will retry after backoff", "session_id", key.id, "next_retry_at", entry.next, "error", err)
+	if report {
+		slog.Warn("could not auto-suspend idle parked orchestrator; will retry after backoff", "session_id", key.id, "next_retry_at", entry.next, "error", err)
+	}
 }
 
 func (s *idleParkedSuspender) notifyParent(ctx context.Context, c idleParkedCandidate, key, reason string, now time.Time) (store.IdleAutoSuspendNoticeResult, error) {
