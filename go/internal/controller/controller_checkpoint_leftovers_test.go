@@ -445,3 +445,20 @@ func TestAPathSpecificRemovalFailureOnAReachableHostDoesNotStarveItsOtherRows(t 
 		t.Fatalf("rows = %v", got)
 	}
 }
+
+func TestHostSweepFailureIsReportedOncePerError(t *testing.T) {
+	clearHostSweepBackoffForTest()
+	t.Cleanup(clearHostSweepBackoffForTest)
+	now := time.Now()
+	key := "test-host-transition"
+	if !recordHostSweepFailure(key, now, "unreachable") || recordHostSweepFailure(key, now, "unreachable") {
+		t.Fatal("failure must be reported once")
+	}
+	if !recordHostSweepFailure(key, now, "different") {
+		t.Fatal("a different error must be reported")
+	}
+	clearHostSweepBackoff(key)
+	if !recordHostSweepFailure(key, now, "different") {
+		t.Fatal("success must reset reporting")
+	}
+}

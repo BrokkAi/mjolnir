@@ -5,6 +5,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"testing"
 )
@@ -249,25 +253,47 @@ func (m noticeModel) NextState(s noticeState, action noticeAction) (noticeState,
 	return n, true
 }
 
-func (m noticeModel) Properties() []ModelProperty[noticeState] {
-	props := []ModelProperty[noticeState]{
-		ModelAlwaysProperty("every_failed_request_is_reported", func(s noticeState) bool {
-			if !modelIsTerminal(m, s) {
-				return true
+func (s noticeState) Clone() noticeState { return s }
+func (s noticeState) Key() string {
+	return fmt.Sprintf("faults=%v\nfailed=%v\nreported=%v\nrevision=%v\ndaemonUp=%v\nworkerUp=%v\nobservedRevision=%v\nobservedFailed=%v\nhandled=%v\nqueryReply=%v\nfailReply=%v\nfailRetry=%v\nreportReply=%v\n", s.faults, s.failed, s.reported, s.revision, s.daemonUp, s.workerUp, s.observedRevision, s.observedFailed, s.handled, s.queryReply, s.failReply, s.failRetry, s.reportReply)
+}
+func (m noticeModel) Name() string { return "notice" }
+func (m noticeModel) Moves(s noticeState) iter.Seq2[string, noticeState] {
+	return func(yield func(string, noticeState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("action %v", action), next) {
+				return
 			}
-			for _, id := range []uint8{1, 2} {
-				if !s.failed.contains(id) {
-					continue
-				}
-				if !slices.ContainsFunc(s.reported[:], func(reported hbOptU8) bool {
-					return reported.some && reported.value == id
-				}) {
-					return false
-				}
-			}
-			return true
-		}),
+		}
 	}
+}
+func (m noticeModel) terminal(s noticeState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m noticeModel) system() (*modelcheck.System[noticeState], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	var faults []string
+
+	hbInvariant(sys, "every_failed_request_is_reported", func(s noticeState) bool {
+		if !m.terminal(s) {
+			return true
+		}
+		for _, id := range []uint8{1, 2} {
+			if !s.failed.contains(id) {
+				continue
+			}
+			if !slices.ContainsFunc(s.reported[:], func(reported hbOptU8) bool {
+				return reported.some && reported.value == id
+			}) {
+				return false
+			}
+		}
+		return true
+	})
 	var seen uint64
 	for _, entry := range noticeActions {
 		for _, fault := range entry.faults {
@@ -277,53 +303,53 @@ func (m noticeModel) Properties() []ModelProperty[noticeState] {
 			seen |= fault.bit()
 			switch fault {
 			case hbFaultDaemonCrash:
-				props = append(props, ModelSometimesProperty("daemon_crash_reachable", func(s noticeState) bool {
+				faults = append(faults, "daemon_crash_reachable")
+				sys.Reachable("daemon_crash_reachable", func(s noticeState) bool {
 					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
+				})
 			case hbFaultWorkerCrash:
-				props = append(props, ModelSometimesProperty("worker_crash_reachable", func(s noticeState) bool {
+				faults = append(faults, "worker_crash_reachable")
+				sys.Reachable("worker_crash_reachable", func(s noticeState) bool {
 					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
+				})
 			case hbFaultSnapshotRead:
-				props = append(props, ModelSometimesProperty("query_reply_loss_reachable", func(s noticeState) bool {
+				faults = append(faults, "query_reply_loss_reachable")
+				sys.Reachable("query_reply_loss_reachable", func(s noticeState) bool {
 					return s.faults.hasFired(hbFaultSnapshotRead)
-				}))
+				})
 			case hbFaultFailureWrite:
-				props = append(props, ModelSometimesProperty("failure_write_reply_loss_reachable", func(s noticeState) bool {
+				faults = append(faults, "failure_write_reply_loss_reachable")
+				sys.Reachable("failure_write_reply_loss_reachable", func(s noticeState) bool {
 					return s.faults.hasFired(hbFaultFailureWrite)
-				}))
+				})
 			case hbFaultNoticeWrite:
-				props = append(props, ModelSometimesProperty("notice_write_reply_loss_reachable", func(s noticeState) bool {
+				faults = append(faults, "notice_write_reply_loss_reachable")
+				sys.Reachable("notice_write_reply_loss_reachable", func(s noticeState) bool {
 					return s.faults.hasFired(hbFaultNoticeWrite)
-				}))
+				})
 			default:
 				panic("fault is not used in failed-notice scenario")
 			}
 		}
 	}
-	return props
+	return sys, faults
 }
-
-func (m noticeModel) Key(s noticeState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m noticeModel) ValueKey(s noticeState) any { return s }
 
 func TestFailedDeliveryNoticesSurviveOutOfOrderFailures(t *testing.T) {
 	t.Parallel()
 	model := noticeModel{foldByChild: false}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := (model).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 func TestFailedMessagesShareChildMarkerMutant(t *testing.T) {
 	t.Parallel()
-	checker := modelCheck(noticeModel{foldByChild: true}, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "every_failed_request_is_reported").IntoActions())
+	sys, faults := (noticeModel{foldByChild: true}).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, "every_failed_request_is_reported")
 }

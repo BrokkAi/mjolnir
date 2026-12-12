@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -2152,14 +2153,16 @@ func (s *QuotaTelemetryStore) refreshProjectionsAndReservesWithLoaders(
 			maxDelta = schedulerMax(maxDelta, math.Abs(reservedPct(plan.Pools, pool)-reservedPct(previous.Pools, pool)))
 		}
 	}
-	if maxDelta >= 2.0 || len(plan.ConnectedShortfallsUsd) > 0 {
+	// Build the record only when its level is logged: a quiet refresh runs
+	// on every quota update.
+	if level := reserveRefreshLevel(maxDelta, plan.ConnectedShortfallsUsd, previous.ConnectedShortfallsUsd); slog.Default().Enabled(context.Background(), level) {
 		var reserved []string
 		for _, pool := range slices.SortedFunc(maps.Keys(plan.Pools), PoolIdentity.Compare) {
 			if allocation := plan.Pools[pool]; allocation.TotalReservedPct > 0.0 {
 				reserved = append(reserved, fmt.Sprintf("(%q, %v, %v)", pool.AccountKey, reserveScopeDebug(pool.Scope()), allocation.TotalReservedPct))
 			}
 		}
-		slog.Info("weekly cross-role reserve refreshed",
+		slog.Log(context.Background(), level, "weekly cross-role reserve refreshed",
 			"status", fmt.Sprintf("%+v", plan.Status),
 			"safety_factor_k", plan.SafetyFactorK,
 			"changed_by_pct", maxDelta,
@@ -2175,6 +2178,27 @@ func (s *QuotaTelemetryStore) refreshProjectionsAndReservesWithLoaders(
 	s.inner.projections = projections
 	s.inner.weeklyReserves = &plan
 	return nil
+}
+
+// shortfallGroups is the groups in shortfall, without their amounts; nil
+// when there is none.
+func shortfallGroups(shortfalls []ConnectedShortfall) [][]ProtectedGroupKey {
+	var groups [][]ProtectedGroupKey
+	for _, shortfall := range shortfalls {
+		groups = append(groups, shortfall.Groups)
+	}
+	return groups
+}
+
+// reserveRefreshLevel reports a refresh at INFO only when its state changed:
+// a reserve moved by the 2.0 points the refresh has always treated as a
+// meaningful change, or the set of groups in a shortfall changed. The
+// shortfall amounts move on every refresh and are not a change on their own.
+func reserveRefreshLevel(delta float64, current, previous []ConnectedShortfall) slog.Level {
+	if delta >= 2.0 || !reflect.DeepEqual(shortfallGroups(current), shortfallGroups(previous)) {
+		return slog.LevelInfo
+	}
+	return slog.LevelDebug
 }
 
 // reserveScopeDebug is Rust's Debug of an Option<String> scope.

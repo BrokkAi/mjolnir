@@ -103,6 +103,7 @@ type ActorCommandSync struct {
 
 // ActorCommandFinalLiveSync runs a final live sync.
 type ActorCommandFinalLiveSync struct {
+	Context      context.Context
 	Trigger      string
 	Repositories *[]core.SyncRepository
 	HistoryOnly  bool

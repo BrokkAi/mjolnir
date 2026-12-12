@@ -8,6 +8,9 @@ package core
 import (
 	"errors"
 	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"testing"
 )
 
@@ -481,108 +484,106 @@ func (m cutModel) NextState(s cutState, action cutAction) (cutState, bool) {
 	return n, true
 }
 
-func (m cutModel) Properties() []ModelProperty[cutState] {
-	all := []ModelProperty[cutState]{
-		ModelAlwaysProperty("dead cancelled stop settles", func(s cutState) bool {
-			return s.phase != cutPhaseRecoveryRefused || s.source || !s.cancelUsed
-		}),
-		ModelSometimesProperty("disconnected worker drains recorded stop", func(s cutState) bool {
-			return !s.relayConnected && s.source && s.requestRecorded && s.phase == cutPhaseReceipt
-		}),
-		ModelAlwaysProperty("recorded stop settles", func(s cutState) bool {
-			return s.phase != cutPhaseRecoveryRefused || !(s.requestRecorded || s.receipt)
-		}),
-		ModelSometimesProperty("settle after unconfirmed closure", func(s cutState) bool {
-			return s.phase == cutPhaseReceipt && s.crashUsed && s.barrierOpen && s.requestRecorded
-		}),
-		ModelAlwaysProperty("no restore while stopping", func(s cutState) bool {
-			return s.phase != cutPhaseRestoredRunning ||
-				(!s.barrierOpen && !s.requestRecorded && !s.receipt && !s.checkpointOnly)
-		}),
-		ModelAlwaysProperty("unconfirmed stop cannot capture", func(s cutState) bool {
-			if !s.unconfirmedStop {
-				return true
+func (s cutState) Clone() cutState { return s }
+func (s cutState) Key() string {
+	return fmt.Sprintf("phase=%#v\nquota=%#v\ncut=%#v\nwork=%#v\nsource=%#v\nrelayConnected=%#v\nrequestRecorded=%#v\nreceipt=%#v\nreceiptError=%#v\nbadReceiptRecovery=%#v\nbarrierOpen=%#v\ncheckpointOnly=%#v\nsyncSlot=%#v\npublished=%#v\ncurrent=%#v\nfinalGen=%#v\npinned=%#v\nverified=%#v\nrollback=%#v\nchildren=%#v\ndestroyed=%#v\nbadStop=%#v\nunconfirmedStop=%#v\ncrashUsed=%#v\ncancelUsed=%#v\npublishUsed=%#v\nworkUsed=%#v\nlossUsed=%#v\n", s.phase, s.quota, s.cut, s.work, s.source, s.relayConnected, s.requestRecorded, s.receipt, s.receiptError, s.badReceiptRecovery, s.barrierOpen, s.checkpointOnly, s.syncSlot, s.published, s.current, s.finalGen, s.pinned, s.verified, s.rollback, s.children, s.destroyed, s.badStop, s.unconfirmedStop, s.crashUsed, s.cancelUsed, s.publishUsed, s.workUsed, s.lossUsed)
+}
+func (m cutModel) Name() string { return "cutModel" }
+func (m cutModel) Moves(s cutState) iter.Seq2[string, cutState] {
+	return func(yield func(string, cutState) bool) {
+		for _, action := range m.Actions(s) {
+			if next, ok := m.NextState(s, action); ok && !yield(action.String(), next) {
+				return
 			}
-			switch s.phase {
-			case cutPhaseCapture, cutPhaseSync, cutPhasePin, cutPhaseVerify, cutPhaseChildren, cutPhaseSeal:
-				return false
-			default:
+		}
+	}
+}
+func cutModelTerminal(m cutModel, s cutState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m cutModel) system() *modelcheck.System[cutState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	add := func(name string, condition func(cutState) bool) {
+		sys.Invariant(name, func(s cutState) error {
+			if !condition(s) {
+				return fmt.Errorf("%s", name)
 			}
-			return !s.destroyed
-		}),
-		ModelAlwaysProperty("receipt recovery", func(s cutState) bool { return !s.badReceiptRecovery }),
-		ModelAlwaysProperty("continuous exclusion", func(s cutState) bool {
-			switch s.phase {
-			case cutPhaseSync, cutPhasePin, cutPhaseVerify, cutPhaseChildren, cutPhaseSeal:
-				return s.syncSlot
-			default:
-			}
+			return nil
+		})
+	}
+	add("dead cancelled stop settles", func(s cutState) bool {
+		return s.phase != cutPhaseRecoveryRefused || s.source || !s.cancelUsed
+	})
+	sys.Reachable("disconnected worker drains recorded stop", func(s cutState) bool {
+		return !s.relayConnected && s.source && s.requestRecorded && s.phase == cutPhaseReceipt
+	})
+	add("recorded stop settles", func(s cutState) bool {
+		return s.phase != cutPhaseRecoveryRefused || !(s.requestRecorded || s.receipt)
+	})
+	sys.Reachable("settle after unconfirmed closure", func(s cutState) bool {
+		return s.phase == cutPhaseReceipt && s.crashUsed && s.barrierOpen && s.requestRecorded
+	})
+	add("no restore while stopping", func(s cutState) bool {
+		return s.phase != cutPhaseRestoredRunning ||
+			(!s.barrierOpen && !s.requestRecorded && !s.receipt && !s.checkpointOnly)
+	})
+	add("unconfirmed stop cannot capture", func(s cutState) bool {
+		if !s.unconfirmedStop {
 			return true
-		}),
-		ModelAlwaysProperty("quiescence cut", func(s cutState) bool { return !s.badStop }),
-		ModelAlwaysProperty("children after verification", func(s cutState) bool { return !s.children || s.verified }),
-		ModelAlwaysProperty("verified cleanup", func(s cutState) bool { return !s.destroyed || s.verified }),
-		ModelAlwaysProperty("rollback intent", func(s cutState) bool { return !(s.rollback && s.destroyed) }),
-		ModelAlwaysProperty("published capture", func(s cutState) bool { return !s.pinned || s.published }),
-		ModelAlwaysProperty("no stale generation accepted", func(s cutState) bool { return !s.pinned || s.current == s.finalGen }),
-		ModelAlwaysProperty("pin released", func(s cutState) bool { return s.phase != cutPhaseDone || !s.pinned }),
-		ModelSometimesProperty("checkpoint-only recovery", func(s cutState) bool {
-			return s.phase == cutPhaseRecoverStop && s.checkpointOnly
-		}),
-		ModelSometimesProperty("recovery before receipt", func(s cutState) bool {
-			return s.phase == cutPhaseRecover && s.requestRecorded && !s.receipt
-		}),
-		ModelAlwaysProperty("settles", func(s cutState) bool {
-			if !modelIsTerminal(m, s) {
-				return true
-			}
-			switch s.phase {
-			case cutPhaseDone, cutPhaseRecoverable, cutPhaseRecoveryRefused, cutPhaseRestoredRunning:
-				return true
-			default:
-			}
+		}
+		switch s.phase {
+		case cutPhaseCapture, cutPhaseSync, cutPhasePin, cutPhaseVerify, cutPhaseChildren, cutPhaseSeal:
 			return false
-		}),
-	}
-	var target string
-	switch m.mutant {
-	case cutMutantNone:
-		return all
-	case cutMutantRequireRequestForReceipt, cutMutantIgnoreReceiptError:
-		target = "receipt recovery"
-	case cutMutantRefuseDeadCancelled:
-		target = "dead cancelled stop settles"
-	case cutMutantFailWhenStopRecordedWithUnconfirmedBarrier:
-		target = "recorded stop settles"
-	case cutMutantRestoreWithOpenBarrier, cutMutantRestoreWithRecordedStop:
-		target = "no restore while stopping"
-	case cutMutantReleaseSlot:
-		target = "continuous exclusion"
-	case cutMutantUncheckedStop:
-		target = "quiescence cut"
-	case cutMutantChildrenEarly:
-		target = "children after verification"
-	case cutMutantUnverifiedCleanup:
-		target = "verified cleanup"
-	case cutMutantIgnoreRollback:
-		target = "rollback intent"
-	case cutMutantUnpublished:
-		target = "published capture"
-	case cutMutantStalePin:
-		target = "no stale generation accepted"
-	case cutMutantIgnoreSuspendPending, cutMutantIgnoreDeferredStop, cutMutantIgnoreUnrequestedQuotaStop:
-		target = "unconfirmed stop cannot capture"
-	}
-	return modelKeepNamed(all, target)
+		default:
+		}
+		return !s.destroyed
+	})
+	add("receipt recovery", func(s cutState) bool { return !s.badReceiptRecovery })
+	add("continuous exclusion", func(s cutState) bool {
+		switch s.phase {
+		case cutPhaseSync, cutPhasePin, cutPhaseVerify, cutPhaseChildren, cutPhaseSeal:
+			return s.syncSlot
+		default:
+		}
+		return true
+	})
+	add("quiescence cut", func(s cutState) bool { return !s.badStop })
+	add("children after verification", func(s cutState) bool { return !s.children || s.verified })
+	add("verified cleanup", func(s cutState) bool { return !s.destroyed || s.verified })
+	add("rollback intent", func(s cutState) bool { return !(s.rollback && s.destroyed) })
+	add("published capture", func(s cutState) bool { return !s.pinned || s.published })
+	add("no stale generation accepted", func(s cutState) bool { return !s.pinned || s.current == s.finalGen })
+	add("pin released", func(s cutState) bool { return s.phase != cutPhaseDone || !s.pinned })
+	sys.Reachable("checkpoint-only recovery", func(s cutState) bool {
+		return s.phase == cutPhaseRecoverStop && s.checkpointOnly
+	})
+	sys.Reachable("recovery before receipt", func(s cutState) bool {
+		return s.phase == cutPhaseRecover && s.requestRecorded && !s.receipt
+	})
+	add("settles", func(s cutState) bool {
+		if !cutModelTerminal(m, s) {
+			return true
+		}
+		switch s.phase {
+		case cutPhaseDone, cutPhaseRecoverable, cutPhaseRecoveryRefused, cutPhaseRestoredRunning:
+			return true
+		default:
+		}
+		return false
+	})
+	return sys
 }
 
 func TestSourceCutMachineModel(t *testing.T) {
 	t.Parallel()
 	model := cutModel{mutant: cutMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	checker.AssertProperties(t)
-	t.Logf("states: %d total, %d unique", checker.StateCount(), checker.UniqueStateCount())
+	res := model.system().Acyclic("acyclic").Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 func TestSourceCutMachineMutants(t *testing.T) {
@@ -608,8 +609,12 @@ func TestSourceCutMachineMutants(t *testing.T) {
 		{cutMutantIgnoreDeferredStop, "unconfirmed stop cannot capture"},
 		{cutMutantIgnoreUnrequestedQuotaStop, "unconfirmed stop cannot capture"},
 	} {
-		checker := modelCheck(cutModel{mutant: tc.mutant}, 0)
-		t.Logf("%v: %v", tc.mutant, checker.AssertAnyDiscovery(t, tc.property))
+		res := (cutModel{mutant: tc.mutant}).system().Explore(modelcheck.Options{StopOnProperty: tc.property})
+		if v, ok := res.Violation(tc.property); !ok {
+			t.Errorf("%v: no violation of %s", tc.mutant, tc.property)
+		} else {
+			t.Log(modelcheck.FormatViolation(v))
+		}
 	}
 }
 
@@ -742,42 +747,61 @@ func (m reconcileModel) NextState(s reconcileState, action reconcileAction) (rec
 	return n, true
 }
 
-func (m reconcileModel) Properties() []ModelProperty[reconcileState] {
-	properties := []ModelProperty[reconcileState]{
-		ModelSometimesProperty("dead cancelled stop restarts", func(s reconcileState) bool {
-			return s.phase == reconcilePhaseRestart && s.workerDead && s.cancelled && !s.recorded
-		}),
-		ModelSometimesProperty("dead cancelled stop resolves", func(s reconcileState) bool {
-			return s.phase == reconcilePhaseTerminal && s.workerDead && s.cancelled && s.restored
-		}),
-		ModelAlwaysProperty("terminal only after source restored", func(s reconcileState) bool {
-			return s.phase != reconcilePhaseTerminal || s.restored
-		}),
-		ModelAlwaysProperty("failure does not resume move", func(s reconcileState) bool {
-			return s.phase != reconcilePhaseContinued || (!s.error && !s.cancelled)
-		}),
-		ModelAlwaysProperty("settles", func(s reconcileState) bool {
-			return !modelIsTerminal(m, s) || s.phase == reconcilePhaseTerminal || s.phase == reconcilePhaseContinued
-		}),
+func (s reconcileState) Clone() reconcileState { return s }
+func (s reconcileState) Key() string {
+	return fmt.Sprintf("phase=%#v\nrecorded=%#v\nworkerDead=%#v\ncancelled=%#v\nhandoff=%#v\nerror=%#v\nrestored=%#v\n", s.phase, s.recorded, s.workerDead, s.cancelled, s.handoff, s.error, s.restored)
+}
+func (m reconcileModel) Name() string { return "reconcileModel" }
+func (m reconcileModel) Moves(s reconcileState) iter.Seq2[string, reconcileState] {
+	return func(yield func(string, reconcileState) bool) {
+		for _, action := range m.Actions(s) {
+			if next, ok := m.NextState(s, action); ok && !yield(action.String(), next) {
+				return
+			}
+		}
 	}
-	switch m.mutant {
-	case reconcileMutantNone:
-		return properties
-	case reconcileMutantTerminalBeforeReconcile:
-		return modelKeepNamed(properties, "terminal only after source restored")
-	case reconcileMutantContinueAfterFailure, reconcileMutantResumeFailedAfterCrash:
-		return modelKeepNamed(properties, "failure does not resume move")
+}
+func reconcileModelTerminal(m reconcileModel, s reconcileState) bool {
+	for range m.Moves(s) {
+		return false
 	}
-	panic(fmt.Sprintf("unclassified reconcile mutant %v", m.mutant))
+	return true
+}
+func (m reconcileModel) system() *modelcheck.System[reconcileState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	add := func(name string, condition func(reconcileState) bool) {
+		sys.Invariant(name, func(s reconcileState) error {
+			if !condition(s) {
+				return fmt.Errorf("%s", name)
+			}
+			return nil
+		})
+	}
+	sys.Reachable("dead cancelled stop restarts", func(s reconcileState) bool {
+		return s.phase == reconcilePhaseRestart && s.workerDead && s.cancelled && !s.recorded
+	})
+	sys.Reachable("dead cancelled stop resolves", func(s reconcileState) bool {
+		return s.phase == reconcilePhaseTerminal && s.workerDead && s.cancelled && s.restored
+	})
+	add("terminal only after source restored", func(s reconcileState) bool {
+		return s.phase != reconcilePhaseTerminal || s.restored
+	})
+	add("failure does not resume move", func(s reconcileState) bool {
+		return s.phase != reconcilePhaseContinued || (!s.error && !s.cancelled)
+	})
+	add("settles", func(s reconcileState) bool {
+		return !reconcileModelTerminal(m, s) || s.phase == reconcilePhaseTerminal || s.phase == reconcilePhaseContinued
+	})
+	return sys
 }
 
 func TestSourceCutMachineReconciliationModel(t *testing.T) {
 	t.Parallel()
 	model := reconcileModel{mutant: reconcileMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	checker.AssertProperties(t)
-	t.Logf("reconciliation: %d total, %d unique", checker.StateCount(), checker.UniqueStateCount())
+	res := model.system().Acyclic("acyclic").Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 	for _, tc := range []struct {
 		mutant   reconcileMutant
 		property string
@@ -786,19 +810,11 @@ func TestSourceCutMachineReconciliationModel(t *testing.T) {
 		{reconcileMutantContinueAfterFailure, "failure does not resume move"},
 		{reconcileMutantResumeFailedAfterCrash, "failure does not resume move"},
 	} {
-		checker := modelCheck(reconcileModel{mutant: tc.mutant}, 0)
-		t.Logf("%v: %v", tc.mutant, checker.AssertAnyDiscovery(t, tc.property))
+		res := (reconcileModel{mutant: tc.mutant}).system().Explore(modelcheck.Options{StopOnProperty: tc.property})
+		if v, ok := res.Violation(tc.property); !ok {
+			t.Errorf("%v: no violation of %s", tc.mutant, tc.property)
+		} else {
+			t.Log(modelcheck.FormatViolation(v))
+		}
 	}
 }
-
-func (m cutModel) Key(s cutState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m cutModel) ValueKey(s cutState) any { return s }
-
-func (m reconcileModel) Key(s reconcileState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m reconcileModel) ValueKey(s reconcileState) any { return s }

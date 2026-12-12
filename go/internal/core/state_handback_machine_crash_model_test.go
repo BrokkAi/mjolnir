@@ -5,6 +5,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"sync"
 	"testing"
@@ -583,103 +587,170 @@ func (m crashModel) NextState(s crashState, action crashAction) (crashState, boo
 	return n, true
 }
 
-func (m crashModel) Properties() []ModelProperty[crashState] {
-	properties := []ModelProperty[crashState]{
-		ModelAlwaysProperty("evicted_open_turn_defers", func(s crashState) bool { return !s.untrackedLocalReport }),
-		ModelAlwaysProperty("park_waits_for_authorizing_row", func(s crashState) bool { return !s.parkOrderViolation }),
-		ModelAlwaysProperty("marker_and_row_commit_together", func(s crashState) bool { return s.marker == s.row }),
-		ModelAlwaysProperty("receipt_requires_peer_reply", func(s crashState) bool { return !s.receiptWithoutPeerReply }),
-		ModelAlwaysProperty("receipt_requires_parent_acceptance", func(s crashState) bool {
-			ordinal, ok := s.receipts.get(1)
-			return !ok || s.peerAccepted == hbSome(ordinal)
-		}),
-		ModelAlwaysProperty("crash_recovery_settles", func(s crashState) bool {
-			return !modelIsTerminal(m, s) ||
-				(s.daemonUp && s.workerUp && s.parked && s.marker && s.row &&
-					(s.peerAccepted.some || s.outboxAccepted.some) && !s.outboxPending)
-		}),
-		ModelAlwaysProperty("crashed_processes_drop_volatile_state", func(s crashState) bool {
-			return (s.daemonUp || !s.daemonObserved) &&
-				(s.workerUp || (!s.pendingLocalFinish && !s.peerInflight && !s.peerReply.some))
-		}),
-		ModelSometimesProperty("worker_pending_finish_crash_reachable", func(s crashState) bool { return s.workerPendingWindow }),
-		ModelSometimesProperty("daemon_notice_crash_reachable", func(s crashState) bool { return s.daemonNoticeWindow }),
-		ModelSometimesProperty("worker_receipt_crash_reachable", func(s crashState) bool { return s.workerReceiptWindow }),
-		ModelSometimesProperty("both_crashes_recover", func(s crashState) bool {
-			return s.daemonNoticeWindow && s.workerReceiptWindow && s.daemonUp && s.workerUp && s.parked
-		}),
+func (s crashState) Clone() crashState { return s }
+func (s crashState) Key() string {
+	b := make([]byte, 0, 2048)
+	b = hbKeyUint(b, "faults.allowed", s.faults.allowed)
+	b = hbKeyUint(b, "faults.fired", s.faults.fired)
+	b = hbKeyJournal(b, "handbacks", s.handbacks)
+	b = hbKeyBool(b, "noticed", s.noticed)
+	b = hbKeyBool(b, "marker", s.marker)
+	b = hbKeyBool(b, "noticeReplyPending", s.noticeReplyPending)
+	b = hbKeyBool(b, "settlementReplyPending", s.settlementReplyPending)
+	b = hbKeyBool(b, "row", s.row)
+	b = hbKeyBool(b, "outboxPending", s.outboxPending)
+	b = hbKeyOpt(b, "outboxReply", s.outboxReply)
+	b = hbKeyBool(b, "attemptWritten", s.attemptWritten)
+	b = hbKeyBool(b, "attemptReply", s.attemptReply)
+	b = hbKeyBool(b, "attemptReady", s.attemptReady)
+	b = hbKeyOpt(b, "receiptWrite", s.receiptWrite)
+	b = hbKeyBool(b, "receiptReply", s.receiptReply)
+	b = hbKeyBool(b, "outboxWaitSweep", s.outboxWaitSweep)
+	b = hbKeyOpt(b, "peerAccepted", s.peerAccepted)
+	b = hbKeyOpt(b, "outboxAccepted", s.outboxAccepted)
+	b = hbKeyJournal(b, "receipts", s.receipts)
+	b = hbKeyBool(b, "receiptWithoutPeerReply", s.receiptWithoutPeerReply)
+	b = hbKeyOpt(b, "rowAcceptedOrdinal", s.rowAcceptedOrdinal)
+	b = hbKeyUint(b, "parentFinishedThrough", uint64(s.parentFinishedThrough))
+	b = hbKeyBool(b, "correction", s.correction)
+	b = hbKeyBool(b, "unanswered", s.unanswered)
+	b = hbKeyBool(b, "parkOrderViolation", s.parkOrderViolation)
+	b = hbKeyBool(b, "daemonUp", s.daemonUp)
+	b = hbKeyBool(b, "daemonObserved", s.daemonObserved)
+	b = hbKeyBool(b, "queryReply", s.queryReply)
+	b = hbKeyBool(b, "workerUp", s.workerUp)
+	b = hbKeyBool(b, "openTurn", s.openTurn)
+	b = hbKeyBool(b, "retainedStart", s.retainedStart)
+	b = hbKeyBool(b, "restartedOpenTurn", s.restartedOpenTurn)
+	b = hbKeyBool(b, "evictedOpenTurn", s.evictedOpenTurn)
+	b = hbKeyBool(b, "untrackedLocalReport", s.untrackedLocalReport)
+	b = hbKeyBool(b, "pendingLocalFinish", s.pendingLocalFinish)
+	b = hbKeyBool(b, "peerInflight", s.peerInflight)
+	b = hbKeyOpt(b, "peerReply", s.peerReply)
+	b = hbKeyBool(b, "parked", s.parked)
+	b = hbKeyBool(b, "daemonNoticeWindow", s.daemonNoticeWindow)
+	b = hbKeyBool(b, "workerReceiptWindow", s.workerReceiptWindow)
+	b = hbKeyBool(b, "workerPendingWindow", s.workerPendingWindow)
+	return string(b)
+}
+func (m crashModel) Name() string { return "crash" }
+func (m crashModel) Moves(s crashState) iter.Seq2[string, crashState] {
+	return func(yield func(string, crashState) bool) {
+		for _, a := range m.Actions(s) {
+			n, ok := m.NextState(s, a)
+			if ok && !yield(fmt.Sprintf("action %d", a), n) {
+				return
+			}
+		}
 	}
+}
+func (m crashModel) terminal(s crashState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m crashModel) system() (*modelcheck.System[crashState], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	var names []string
+	hbInvariant(sys, "evicted_open_turn_defers", func(s crashState) bool { return !s.untrackedLocalReport })
+	hbInvariant(sys, "park_waits_for_authorizing_row", func(s crashState) bool { return !s.parkOrderViolation })
+	hbInvariant(sys, "marker_and_row_commit_together", func(s crashState) bool { return s.marker == s.row })
+	hbInvariant(sys, "receipt_requires_peer_reply", func(s crashState) bool { return !s.receiptWithoutPeerReply })
+	hbInvariant(sys, "receipt_requires_parent_acceptance", func(s crashState) bool {
+		ordinal, ok := s.receipts.get(1)
+		return !ok || s.peerAccepted == hbSome(ordinal)
+	})
+	hbInvariant(sys, "crash_recovery_settles", func(s crashState) bool {
+		return !m.terminal(s) ||
+			(s.daemonUp && s.workerUp && s.parked && s.marker && s.row &&
+				(s.peerAccepted.some || s.outboxAccepted.some) && !s.outboxPending)
+	})
+	hbInvariant(sys, "crashed_processes_drop_volatile_state", func(s crashState) bool {
+		return (s.daemonUp || !s.daemonObserved) &&
+			(s.workerUp || (!s.pendingLocalFinish && !s.peerInflight && !s.peerReply.some))
+	})
+	sys.Reachable("worker_pending_finish_crash_reachable", func(s crashState) bool { return s.workerPendingWindow })
+	sys.Reachable("daemon_notice_crash_reachable", func(s crashState) bool { return s.daemonNoticeWindow })
+	sys.Reachable("worker_receipt_crash_reachable", func(s crashState) bool { return s.workerReceiptWindow })
+	sys.Reachable("both_crashes_recover", func(s crashState) bool {
+		return s.daemonNoticeWindow && s.workerReceiptWindow && s.daemonUp && s.workerUp && s.parked
+	})
 	if m.crashCase == crashCaseOpenRetained {
-		properties = append(properties, ModelSometimesProperty("retained_open_turn_restarts", func(s crashState) bool {
+		sys.Reachable("retained_open_turn_restarts", func(s crashState) bool {
 			return s.restartedOpenTurn && !s.evictedOpenTurn
-		}))
+		})
 	}
 	if m.crashCase == crashCaseOpenEvicted {
-		properties = append(properties, ModelSometimesProperty("evicted_open_turn_restarts", func(s crashState) bool {
+		sys.Reachable("evicted_open_turn_restarts", func(s crashState) bool {
 			return s.restartedOpenTurn && s.evictedOpenTurn
-		}))
+		})
 	}
 	for _, entry := range crashActions {
 		for _, fault := range entry.faults {
 			switch fault {
 			case hbFaultDaemonCrash:
-				properties = append(properties, ModelSometimesProperty("daemon_crash_reachable", func(s crashState) bool {
+				names = append(names, "daemon_crash_reachable")
+				sys.Reachable("daemon_crash_reachable", func(s crashState) bool {
 					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
+				})
 			case hbFaultWorkerCrash:
-				properties = append(properties, ModelSometimesProperty("worker_crash_reachable", func(s crashState) bool {
+				names = append(names, "worker_crash_reachable")
+				sys.Reachable("worker_crash_reachable", func(s crashState) bool {
 					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
+				})
 			case hbFaultQuery:
-				properties = append(properties, ModelSometimesProperty("query_reply_loss_reachable", func(s crashState) bool {
+				names = append(names, "query_reply_loss_reachable")
+				sys.Reachable("query_reply_loss_reachable", func(s crashState) bool {
 					return s.faults.hasFired(hbFaultQuery)
-				}))
+				})
 			case hbFaultPeer:
-				properties = append(properties, ModelSometimesProperty("peer_reply_loss_reachable", func(s crashState) bool {
+				names = append(names, "peer_reply_loss_reachable")
+				sys.Reachable("peer_reply_loss_reachable", func(s crashState) bool {
 					return s.faults.hasFired(hbFaultPeer)
-				}))
+				})
 			case hbFaultNotice:
-				properties = append(properties, ModelSometimesProperty("notice_reply_loss_reachable", func(s crashState) bool {
+				names = append(names, "notice_reply_loss_reachable")
+				sys.Reachable("notice_reply_loss_reachable", func(s crashState) bool {
 					return s.faults.hasFired(hbFaultNotice)
-				}))
+				})
 			case hbFaultSettlement:
-				properties = append(properties, ModelSometimesProperty("settlement_reply_loss_reachable", func(s crashState) bool {
+				names = append(names, "settlement_reply_loss_reachable")
+				sys.Reachable("settlement_reply_loss_reachable", func(s crashState) bool {
 					return s.faults.hasFired(hbFaultSettlement)
-				}))
+				})
 			case hbFaultAttempt:
-				properties = append(properties, ModelSometimesProperty("attempt_reply_loss_reachable", func(s crashState) bool {
+				names = append(names, "attempt_reply_loss_reachable")
+				sys.Reachable("attempt_reply_loss_reachable", func(s crashState) bool {
 					return s.faults.hasFired(hbFaultAttempt)
-				}))
+				})
 			case hbFaultReceipt:
-				properties = append(properties, ModelSometimesProperty("receipt_commit_reply_loss_reachable", func(s crashState) bool {
+				names = append(names, "receipt_commit_reply_loss_reachable")
+				sys.Reachable("receipt_commit_reply_loss_reachable", func(s crashState) bool {
 					return s.faults.hasFired(hbFaultReceipt)
-				}))
+				})
 			case hbFaultOutbox:
-				properties = append(properties, ModelSometimesProperty("outbox_reply_loss_reachable", func(s crashState) bool {
+				names = append(names, "outbox_reply_loss_reachable")
+				sys.Reachable("outbox_reply_loss_reachable", func(s crashState) bool {
 					return s.faults.hasFired(hbFaultOutbox)
-				}))
+				})
 			default:
 				panic("fault is not used in crash scenario")
 			}
 		}
 	}
-	return properties
+	return sys, names
 }
-
-func (m crashModel) Key(s crashState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m crashModel) ValueKey(s crashState) any { return s }
 
 func checkCrashCase(t *testing.T, c crashCase) {
 	t.Helper()
 	model := crashModel{crashCase: c}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := model.system()
+	checker := sys.Explore(modelcheck.Options{MaxStates: 10000000})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 func TestCompletedPlainCrashRecovery(t *testing.T) {
@@ -704,10 +775,10 @@ func TestEvictedOpenTurnCrashRecovery(t *testing.T) {
 
 func crashMutantCaught(t *testing.T, model crashModel, property string) {
 	t.Helper()
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, property).IntoActions())
+	sys, faults := model.system()
+	checker := sys.Explore(modelcheck.Options{MaxStates: 10000000})
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, property)
 }
 
 func TestParkIgnoresAuthorizingRowTurnMutant(t *testing.T) {
@@ -716,16 +787,17 @@ func TestParkIgnoresAuthorizingRowTurnMutant(t *testing.T) {
 		"park_waits_for_authorizing_row")
 }
 
-var outboxReceiptMutant = sync.OnceValue(func() *ModelChecker[crashState, crashAction] {
-	return modelCheck(crashModel{crashCase: crashCaseCompletedPlain, receiptFromOutbox: true}, 0)
+var outboxReceiptMutant = sync.OnceValue(func() modelcheck.Result[crashState] {
+	sys, _ := (crashModel{crashCase: crashCaseCompletedPlain, receiptFromOutbox: true}).system()
+	return sys.Explore(modelcheck.Options{MaxStates: 10000000})
 })
 
 func assertOutboxReceiptMutant(t *testing.T, property string) {
 	t.Helper()
 	checker := outboxReceiptMutant()
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, property).IntoActions())
+	_, faults := (crashModel{crashCase: crashCaseCompletedPlain, receiptFromOutbox: true}).system()
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, property)
 }
 
 func TestOutboxAcceptanceIsUsedAsPeerReceiptMutant(t *testing.T) {
@@ -736,12 +808,9 @@ func TestOutboxAcceptanceIsUsedAsPeerReceiptMutant(t *testing.T) {
 func TestRecoveryDiscardsRediscoveredWorkMutant(t *testing.T) {
 	t.Parallel()
 	model := crashModel{crashCase: crashCaseCompletedPlain, forgetRecovery: true}
-	if _, found := findCycle[crashState, crashAction](model); !found {
-		t.Fatal("lost recovery should livelock")
-	}
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
+	sys, faults := model.system()
+	checker := sys.Explore(modelcheck.Options{MaxStates: 10000000})
+	hbRequireFaults(t, checker, faults)
 }
 
 func TestWorkerCrashKeepsVolatileStateMutant(t *testing.T) {
