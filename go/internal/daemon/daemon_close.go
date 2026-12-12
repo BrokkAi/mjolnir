@@ -1536,13 +1536,19 @@ func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *co
 				return struct{}{}, nil
 			}
 			if durable.State == core.SessionStateClosing && reflect.DeepEqual(durable.Target, accepted.Target) && reflect.DeepEqual(durable.Checkpoint, accepted.Checkpoint) {
-				if accepted.State == core.SessionStateParked && closeKind == core.CloseKindSuspend {
+				if (accepted.State == core.SessionStateParked || accepted.State == core.SessionStateClosing) && closeKind == core.CloseKindSuspend {
 					snapshot, e := store.ActorSubmissionCheck(sessionID, nil)
 					if e != nil {
 						return struct{}{}, e
 					}
 					if snapshot.AutoSuspended {
-						return struct{}{}, store.RollbackAutoSuspendedClosing(&accepted)
+						restoredRecord := accepted
+						restoredRecord.State = core.SessionStateParked
+						if rbErr := store.RollbackAutoSuspendedClosing(&restoredRecord); rbErr == nil {
+							return struct{}{}, nil
+						} else if accepted.State == core.SessionStateParked {
+							return struct{}{}, rbErr
+						}
 					}
 				}
 				durable.State = accepted.State

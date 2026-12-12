@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -381,6 +382,72 @@ func (EnqueuedAlreadyQueued) Inserted() bool { return false }
 func (EnqueuedTargetGone) Inserted() bool    { return false }
 func (EnqueuedFailed) Inserted() bool        { return false }
 
+type IdleAutoSuspendNoticeResult int
+
+const (
+	IdleAutoSuspendNoticeEnqueued IdleAutoSuspendNoticeResult = iota
+	IdleAutoSuspendNoticeAlreadyNotified
+	IdleAutoSuspendNoticeStale
+	IdleAutoSuspendNoticeParentSuspended
+	IdleAutoSuspendNoticeParentClosed
+)
+
+func EnqueueIdleAutoSuspendBlockedNotice(childSessionID, parentSessionID, episode, eventKey, eventJSON string) (IdleAutoSuspendNoticeResult, error) {
+	return submitDatabaseWrite("enqueue idle auto-suspend notice", func(conn *Connection) (IdleAutoSuspendNoticeResult, error) {
+		tx, err := conn.BeginWith(TransactionImmediate)
+		if err != nil {
+			return IdleAutoSuspendNoticeStale, err
+		}
+		defer tx.Rollback()
+		committed := false
+		defer trackTxMailboxTargets(tx)(&committed)
+		eligible, err := verifyIdleParkedEpisodeWith(tx, childSessionID, episode, &parentSessionID)
+		if err != nil {
+			return IdleAutoSuspendNoticeStale, err
+		}
+		if !eligible {
+			return IdleAutoSuspendNoticeStale, nil
+		}
+		var exists bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", eventKey).Scan(&exists); err != nil {
+			return IdleAutoSuspendNoticeStale, err
+		}
+		if exists {
+			return IdleAutoSuspendNoticeAlreadyNotified, nil
+		}
+		disposition, _, _, err := recipientDispositionWith(tx, parentSessionID)
+		if err != nil {
+			return IdleAutoSuspendNoticeStale, err
+		}
+		switch disposition {
+		case core.RecipientDispositionLive:
+		case core.RecipientDispositionResumable:
+			return IdleAutoSuspendNoticeParentSuspended, nil
+		case core.RecipientDispositionClosedForGood:
+			return IdleAutoSuspendNoticeParentClosed, nil
+		}
+		result, err := enqueueMailboxEventWithAttempt(tx, eventKey, parentSessionID, eventJSON, true, false, nil)
+		if err != nil {
+			return IdleAutoSuspendNoticeStale, err
+		}
+		if err := tx.Commit(); err != nil {
+			return IdleAutoSuspendNoticeStale, err
+		}
+		committed = true
+		switch v := result.(type) {
+		case EnqueuedInserted:
+			return IdleAutoSuspendNoticeEnqueued, nil
+		case EnqueuedAlreadyQueued:
+			return IdleAutoSuspendNoticeAlreadyNotified, nil
+		case EnqueuedTargetGone:
+			return IdleAutoSuspendNoticeParentClosed, nil
+		case EnqueuedFailed:
+			return IdleAutoSuspendNoticeStale, core.RefusalPrecondition(v.Value)
+		}
+		return IdleAutoSuspendNoticeStale, fmt.Errorf("unknown enqueue result %T", result)
+	})
+}
+
 // EnqueueMailboxEvent inserts one event once. Reusing a key for a different
 // target or payload is a producer error; silently treating it as the
 // original event could deliver the wrong message to the wrong session.
@@ -478,14 +545,14 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 					core.SessionStateCheckpointing, core.SessionStateParked:
 				}
 			}
-			if reason != "" && !isSession && unpark && state != nil {
+			if reason != "" && unpark && state != nil && (!isSession || strings.HasPrefix(eventKey, "subagent-question-")) {
 				var kind *string
 				var auto bool
 				err := conn.QueryRow(`SELECT s.close_kind, `+safeAutoSuspendedSQL+` FROM sessions s LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id WHERE s.session_id=?1`, targetSessionID).Scan(&kind, &auto)
 				if err != nil {
 					return nil, err
 				}
-				if auto && ((*state == core.SessionStateStopped && kind != nil && *kind == "suspend") || (*state == core.SessionStateClosing && (kind == nil || *kind != "close")) || (*state == core.SessionStateDestroying && kind != nil && *kind == "suspend")) {
+				if auto && canReceiveChildWork(*state, kind, auto) {
 					reason = ""
 				}
 			}
@@ -1520,6 +1587,25 @@ func pruneStoppedChildrenWith(tx Queryer) (int, error) {
 	return removed, nil
 }
 
+func sessionCanReceiveChildWorkWith(conn Queryer, sessionID string, state core.SessionState) (bool, error) {
+	var stored *string
+	var auto bool
+	if err := conn.QueryRow(`SELECT s.close_kind, `+safeAutoSuspendedSQL+` FROM sessions s LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id WHERE s.session_id=?1`, sessionID).Scan(&stored, &auto); err != nil {
+		return false, err
+	}
+	return canReceiveChildWork(state, stored, auto), nil
+}
+
+func canReceiveChildWork(state core.SessionState, stored *string, auto bool) bool {
+	var kind *core.CloseKind
+	if stored != nil {
+		if parsed, ok := core.CloseKindFromStored(*stored); ok {
+			kind = &parsed
+		}
+	}
+	return core.CanReceiveChildWorkWithAutoSuspend(&core.SessionRecord{State: state}, kind, auto)
+}
+
 // pruneChildMailboxAfterStateWith runs in the state transition transaction.
 func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) error {
 	var parentID string
@@ -1530,12 +1616,16 @@ func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) er
 	if !found {
 		return nil
 	}
-	if session.State == core.SessionStateStopped {
+	receivable, err := sessionCanReceiveChildWorkWith(tx, session.ID, session.State)
+	if err != nil {
+		return err
+	}
+	if session.State == core.SessionStateStopped && !receivable {
 		if _, err := settleRecipientMailboxWith(tx, session.ID, "recipient stopped before delivery was confirmed", core.UnattemptedDispositionPrune); err != nil {
 			return err
 		}
 	}
-	if !session.State.CanReceiveChildWork() {
+	if !receivable {
 		if _, err := pruneStaleSubagentQuestionsForChildWith(tx, &session.ID, &parentID); err != nil {
 			return err
 		}
@@ -1566,13 +1656,16 @@ func pruneStaleSubagentQuestionsForChildWith(conn Queryer, child, parent *string
 	type question struct {
 		key   string
 		state *string
+		kind  *string
+		auto  bool
 		row   core.OutboxRow
 	}
-	query := `SELECT mailbox_outbox.event_key, sessions.state, mailbox_outbox.accepted_at IS NOT NULL, mailbox_outbox.failure, mailbox_outbox.accepted_command_id, mailbox_outbox.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason
+	query := `SELECT mailbox_outbox.event_key, sessions.state, sessions.close_kind, COALESCE(CASE WHEN json_valid(sa.record_json) THEN json_extract(sa.record_json, '$.auto_suspended') END, 0), mailbox_outbox.accepted_at IS NOT NULL, mailbox_outbox.failure, mailbox_outbox.accepted_command_id, mailbox_outbox.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason
                  FROM mailbox_outbox
                  LEFT JOIN mailbox_delivery_attempts a ON a.event_key=mailbox_outbox.event_key
                  LEFT JOIN sessions
                    ON sessions.session_id = ` + safeSubagentFromIDSQL + `
+                 LEFT JOIN subagent_sessions sa ON sa.child_session_id=sessions.session_id
                  WHERE mailbox_outbox.accepted_at IS NULL
                    AND mailbox_outbox.event_key LIKE 'subagent-question-%'
 `
@@ -1588,7 +1681,7 @@ func pruneStaleSubagentQuestionsForChildWith(conn Queryer, child, parent *string
 	questions, err := valuesQueryMap(conn, query, args,
 		func(rows *sql.Rows) (question, error) {
 			var row question
-			err := rows.Scan(append([]any{&row.key, &row.state}, outboxRowDests(&row.row)...)...)
+			err := rows.Scan(append([]any{&row.key, &row.state, &row.kind, &row.auto}, outboxRowDests(&row.row)...)...)
 			return row, err
 		})
 	if err != nil {
@@ -1600,7 +1693,7 @@ func pruneStaleSubagentQuestionsForChildWith(conn Queryer, child, parent *string
 		receivable := false
 		if row.state != nil {
 			if state, ok := core.SessionStateFromStored(*row.state); ok {
-				receivable = state.CanReceiveChildWork()
+				receivable = canReceiveChildWork(state, row.kind, row.auto)
 			}
 		}
 		if receivable {

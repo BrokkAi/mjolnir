@@ -2848,3 +2848,129 @@ func TestAutoSuspendAtomicEligibilityAndRollback(t *testing.T) {
 		t.Fatalf("lost park episode: %+v", loaded)
 	}
 }
+
+func TestEnqueueIdleAutoSuspendBlockedNotice(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestEnqueueIdleAutoSuspendBlockedNotice", "MJ_TEST_IDLE_NOTICE") {
+		return
+	}
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSession(&parent))
+	child := session("child", "project")
+	child.State = core.SessionStateParked
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/child")}
+	relation := testSubagent(parent.ID, child.ID)
+	relation.Orchestrator = true
+	mailboxTestMust(t, SaveSubagentSession(&child, &relation))
+	episode := child.UpdatedAt
+	mailboxTestMust(t, SaveParkedSubagentSession(&child, episode))
+	conn := mailboxTestOpenDefault(t)
+	mailboxTestExec(t, conn, `INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) SELECT 'auto-env','child','active',placement_json FROM environments WHERE owner_session_id='parent' LIMIT 1`)
+	mailboxTestExec(t, conn, `UPDATE environment_bindings SET environment_id='auto-env' WHERE session_id='child'`)
+	check := func(key string, want IdleAutoSuspendNoticeResult) {
+		t.Helper()
+		event := core.MailboxEvent{Key: key, Source: "mjolnir", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: key}}
+		got, err := EnqueueIdleAutoSuspendBlockedNotice(child.ID, parent.ID, episode, key, mailboxTestEventJSON(t, event))
+		if err != nil || got != want {
+			t.Fatalf("%s: got %v err %v, want %v", key, got, err, want)
+		}
+	}
+	check("notice", IdleAutoSuspendNoticeEnqueued)
+	event := core.MailboxEvent{Key: "notice", Source: "mjolnir", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: "changed"}}
+	got, err := EnqueueIdleAutoSuspendBlockedNotice(child.ID, parent.ID, episode, "notice", mailboxTestEventJSON(t, event))
+	if err != nil || got != IdleAutoSuspendNoticeAlreadyNotified {
+		t.Fatalf("duplicate: %v %v", got, err)
+	}
+	for _, state := range []string{"running", "stopped"} {
+		mailboxTestExec(t, conn, `UPDATE sessions SET state=?1 WHERE session_id='child'`, state)
+		check("stale-"+state, IdleAutoSuspendNoticeStale)
+	}
+	mailboxTestExec(t, conn, `UPDATE sessions SET state='parked' WHERE session_id='child'`)
+	mailboxTestExec(t, conn, `UPDATE subagent_sessions SET record_json=json_set(record_json,'$.parked_at','2020-01-01T00:00:00Z') WHERE child_session_id='child'`)
+	check("reparked", IdleAutoSuspendNoticeStale)
+	mailboxTestExec(t, conn, `UPDATE subagent_sessions SET record_json=json_set(record_json,'$.parked_at',?1) WHERE child_session_id='child'`, episode)
+	mailboxTestExec(t, conn, `UPDATE sessions SET state='stopped', close_kind='suspend' WHERE session_id='parent'`)
+	check("resume", IdleAutoSuspendNoticeParentSuspended)
+	mailboxTestExec(t, conn, `UPDATE sessions SET state='running', close_kind=NULL WHERE session_id='parent'`)
+	check("resume", IdleAutoSuspendNoticeEnqueued)
+	var count int
+	mailboxTestMust(t, conn.QueryRow(`SELECT count(*) FROM mailbox_outbox WHERE event_key IN ('notice','resume','stale-running','stale-stopped','reparked')`).Scan(&count))
+	if count != 2 {
+		t.Fatalf("notice count %d", count)
+	}
+}
+
+func TestAutoSuspendPreservesUnansweredChildQuestionsUntilPermanentClose(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestAutoSuspendPreservesUnansweredChildQuestionsUntilPermanentClose", "MJ_TEST_AUTO_QUESTION") {
+		return
+	}
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSession(&parent))
+	conn := mailboxTestOpenDefault(t)
+	for _, id := range []string{"child1", "child2"} {
+		child := session(id, "project")
+		child.State = core.SessionStateParked
+		child.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/" + id)}
+		relation := testSubagent(parent.ID, id)
+		relation.Orchestrator = true
+		mailboxTestMust(t, SaveSubagentSession(&child, &relation))
+		episode := child.UpdatedAt
+		mailboxTestMust(t, SaveParkedSubagentSession(&child, episode))
+		mailboxTestExec(t, conn, `INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) SELECT ?1,?2,'active',placement_json FROM environments WHERE owner_session_id='parent' LIMIT 1`, "env-"+id, id)
+		mailboxTestExec(t, conn, `UPDATE environment_bindings SET environment_id=?1 WHERE session_id=?2`, "env-"+id, id)
+		question := "subagent-question-" + id + "-1"
+		message := "subagent-message-" + id
+		mailboxTestEnqueueQuestion(t, conn, parent.ID, id, question)
+		_, err := SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, episode, func() error { return nil })
+		mailboxTestMust(t, err)
+		assertCount := func(want int) {
+			t.Helper()
+			var count int
+			mailboxTestMust(t, conn.QueryRow(`SELECT count(*) FROM mailbox_outbox WHERE event_key IN (?1,?2)`, question, message).Scan(&count))
+			if count != want {
+				t.Fatalf("%s: got %d rows, want %d", id, count, want)
+			}
+		}
+		assertCount(1)
+		event := core.MailboxEvent{Key: message, Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "hello"}}
+		_, err = EnqueueMailboxEventWith(conn, message, id, mailboxTestEventJSON(t, event), true, true)
+		mailboxTestMust(t, err)
+		child.State = core.SessionStateStopped
+		mailboxTestMust(t, SaveSuspendedSessionWithCloseKind(&child, core.CloseKindSuspend))
+		assertCount(2)
+		if id == "child1" {
+			request := core.ElicitationRequest{ID: "pending", Message: "Choose", Fields: []core.ElicitationField{}}
+			mat := core.MaterializedSessionEmpty(id)
+			mat.PendingElicitations = []core.ElicitationRequest{request}
+			mailboxTestMust(t, SaveMaterializedSession(&mat))
+			tx, err := conn.Begin()
+			mailboxTestMust(t, err)
+			mailboxTestMust(t, insertAPIEvent(tx, id, 122, core.ApiEventDataInputRequired{Request: nil}))
+			mailboxTestMust(t, insertAPIEvent(tx, id, 123, core.ApiEventDataInputRequired{Request: &request}))
+			mailboxTestMust(t, tx.Commit())
+			var forwarded int
+			mailboxTestMust(t, conn.QueryRow(`SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'subagent-question-child1-%' AND event_key<>?1`, question).Scan(&forwarded))
+			if forwarded != 1 {
+				t.Fatalf("forwarded %d questions on auto-suspended child, want 1", forwarded)
+			}
+			mailboxTestExec(t, conn, `DELETE FROM mailbox_outbox WHERE event_key LIKE 'subagent-question-child1-%' AND event_key<>?1`, question)
+			n, err := ReconcilePendingSubagentQuestions()
+			mailboxTestMust(t, err)
+			if n != 1 {
+				t.Fatalf("reconciled %d questions", n)
+			}
+			mailboxTestExec(t, conn, `DELETE FROM mailbox_outbox WHERE event_key LIKE 'subagent-question-child1-%' AND event_key<>?1`, question)
+		}
+		_, err = PruneStaleSubagentQuestions()
+		mailboxTestMust(t, err)
+		assertCount(2)
+		if id == "child1" {
+			_, _, err = SaveSuspensionIntentWithOriginsWithCommitPromoted(&child, nil, nil, nil, false, nil, core.CloseKindClose, func() error { return nil })
+		} else {
+			_, err = RecordPermanentChildCloseIntentWithCommit(id, func() error { return nil })
+		}
+		mailboxTestMust(t, err)
+		assertCount(0)
+	}
+}

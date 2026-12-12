@@ -79,16 +79,27 @@ func TestIdleParkedNoticeRetriesAfterParentResumes(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
-	parent := runtimeTestSession("parent", "default", core.SessionStateStopped)
+	parent := runtimeTestSession("parent", "default", core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("child", "default", core.SessionStateParked)
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(child.ID)}
+	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
+	if err := store.SaveParkedSubagentSession(&child, child.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	parent.State = core.SessionStateStopped
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	sweeper := idleParkedSuspender{state: state}
-	c := idleParkedCandidate{id: "child", parentID: parent.ID, taskName: "task", episode: "episode"}
+	c := idleParkedCandidate{id: "child", parentID: parent.ID, taskName: "task", episode: child.UpdatedAt}
 	key := core.SubagentAutoSuspendBlockedKey(c.parentID, c.id, c.episode)
 	disposition, err := sweeper.notifyParent(t.Context(), c, key, "untracked file", time.Now())
-	if err != nil || disposition != core.RecipientDispositionResumable {
+	if err != nil || disposition != store.IdleAutoSuspendNoticeParentSuspended {
 		t.Fatalf("suspended parent: %v, %v", disposition, err)
 	}
 	exists, err := store.MailboxEventExists(key)
@@ -100,7 +111,7 @@ func TestIdleParkedNoticeRetriesAfterParentResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	disposition, err = sweeper.notifyParent(t.Context(), c, key, "untracked file", time.Now())
-	if err != nil || disposition != core.RecipientDispositionLive {
+	if err != nil || disposition != store.IdleAutoSuspendNoticeEnqueued {
 		t.Fatalf("resumed parent: %v, %v", disposition, err)
 	}
 	exists, err = store.MailboxEventExists(key)
@@ -1231,5 +1242,186 @@ func TestAutoSuspendMailboxWakeDoesNotGateOnSiblingSlotCap(t *testing.T) {
 	err = state.resumeAutoSuspendedChild(t.Context(), targetID)
 	if err != nil && strings.Contains(strings.ToLower(errorChainText(err)), "limit") {
 		t.Fatalf("mailbox wake unexpectedly gated on slot limit: %v", err)
+	}
+}
+
+func TestIdleParkedRecoveredRefusalRestoresParkedEpisode(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Idle untracked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const parentID = "11111111111111111111111111111111"
+	const childID = "22222222222222222222222222222222"
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(core.CurrentDataLayout().Root(), "profile"))
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	root := core.ShortTempDir(t)
+	origin := filepath.Join(root, "origin.git")
+	seed := filepath.Join(root, "seed")
+	clone := filepath.Join(origin, ".mj", "clones", childID)
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
+		out, e := core.Capture(t.Context(), cmd)
+		if e != nil || !out.Status.Success() {
+			t.Fatalf("git %v: %v %s", args, e, out.Stderr)
+		}
+	}
+	git("init", "--bare", "--initial-branch=main", origin)
+	git("init", "--initial-branch=main", seed)
+	if err := os.WriteFile(filepath.Join(seed, "tracked"), []byte("tracked"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("-C", seed, "add", "tracked")
+	git("-C", seed, "commit", "-m", "initial")
+	git("-C", seed, "remote", "add", "origin", origin)
+	git("-C", seed, "push", "origin", "main")
+	if err := os.MkdirAll(filepath.Dir(clone), 0700); err != nil {
+		t.Fatal(err)
+	}
+	git("clone", origin, clone)
+	if err := os.WriteFile(filepath.Join(clone, "untracked"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerRoot := filepath.Join(root, childID)
+	if err := os.Mkdir(workerRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession(childID, workspace.ID, core.SessionStateParked)
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	child.ProjectDirectory = &clone
+	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	base := "0123456789abcdef0123456789abcdef01234567"
+	child.ManagedWorktree = &core.ManagedWorktree{Kind: core.ManagedCheckoutKindClone, SourceProjectDirectory: origin, SourceRepository: origin, WorktreeRoot: clone, Branch: "main", Target: core.ManagedWorktreeTargetLocal{}, BaseCommit: &base}
+	relation := runtimeTestSubagent(childID, parentID)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, &child, relation, true)
+	if err := store.SaveParkedSubagentSession(&child, child.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.SaveIdleParkedSuspensionIntentWithCommit(&child, &core.SuspendConsent{}, nil, child.UpdatedAt, func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	if err := state.recoverSuspension(t.Context(), childID); err == nil {
+		t.Fatal("expected untracked file refusal")
+	}
+	snapshot, err := store.ActorSubmissionCheck(childID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.State == nil || *snapshot.State != core.SessionStateParked || snapshot.AutoSuspended || snapshot.CloseKind != nil {
+		t.Fatalf("recovered refusal = %+v", snapshot)
+	}
+	durable := resumeDurableRecord(t, childID)
+	stored, err := store.LoadSubagent(childID)
+	if err != nil || stored == nil {
+		t.Fatalf("load child: %v", err)
+	}
+	_, episode, ok := core.ParkedSince(durable, stored.ParkedAt)
+	if !ok || episode != child.UpdatedAt {
+		t.Fatalf("park episode = %s, want %s", episode, child.UpdatedAt)
+	}
+}
+
+func TestAutoSuspendMailboxWakeDoesNotBlockUnrelatedDeliveryOrReconcile(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("cold wake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("parent-1", workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("wake-a", workspace.ID, core.SessionStateParked)
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(child.ID)}
+	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
+	if err := store.SaveParkedSubagentSession(&child, child.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveIdleParkedSuspensionIntentWithCommit(&child, &core.SuspendConsent{}, nil, child.UpdatedAt, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	child.State = core.SessionStateStopped
+	child.Target = nil
+	if err := store.SaveSuspendedSessionWithCloseKind(&child, core.CloseKindSuspend); err != nil {
+		t.Fatal(err)
+	}
+	live := runtimeTestSession("live-b", "default", core.SessionStateRunning)
+	resumeSaveSession(t, &live)
+	state, manager, _ := storeRuntimeWithManager(t, "live-b")
+	mailboxBatchConnected(t, manager, "live-b")
+	if _, life, _, found := state.ChildParkSnapshot(child.ID); !found || life != core.ChildLifeAutoSuspended {
+		t.Fatalf("child life = %v, found=%v", life, found)
+	}
+	gate := state.workspaceResumeGate(workspace.ID)
+	gate.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			gate.Unlock()
+		}
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	wakes := newMailboxWakeRunner(ctx, time.Now)
+	defer func() { cancel(); wakes.wait() }()
+	retries := map[string]core.RecipientDelivery{}
+	sweep := func() <-chan error {
+		done := make(chan error, 1)
+		go func() { done <- processPending(ctx, state, manager.control, ctx, retries, nil, true, wakes) }()
+		return done
+	}
+	await := func(done <-chan error) {
+		t.Helper()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("work blocked by unrelated wake")
+		}
+	}
+	mailboxBatchEnqueue(t, child.ID)
+	await(sweep())
+	mailboxBatchEnqueue(t, live.ID)
+	done := sweep()
+	mailboxBatchAccept(t, manager, live.ID)
+	await(done)
+	await(sweep())
+	wakes.mu.Lock()
+	_, active := wakes.inFlight[child.ID]
+	count := len(wakes.inFlight)
+	wakes.mu.Unlock()
+	if !active || count != 1 {
+		t.Fatalf("wake jobs = %d, child active=%v", count, active)
+	}
+	backend := NewApiBackend(client.NewSessionControl(parkingViewControl{id: parent.ID, view: continuationTestView(parent.ID, false)}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, reconcileTestExports{delegationExports{RuntimeState: state}})
+	reconciled := make(chan error, 1)
+	go func() { _, err := backend.reconcileExamined(ctx, parent.ID, []string{child.ID}); reconciled <- err }()
+	await(reconciled)
+	gate.Unlock()
+	locked = false
+	cancel()
+	finished := make(chan struct{})
+	go func() { wakes.wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wake did not shut down")
 	}
 }

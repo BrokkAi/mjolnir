@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sort"
 	"sync"
@@ -207,28 +206,21 @@ func (s *idleParkedSuspender) processCandidate(ctx context.Context, c idleParked
 		return
 	}
 	if isIdleSuspendRefusal(err) {
-		exists, checkErr := blocking(ctx, func() (bool, error) { return store.MailboxEventExists(blockedKey) })
-		if checkErr != nil {
-			s.backoff(key, now, checkErr)
-			return
-		}
-		if exists {
-			s.setRetry(key, idleParkedRetry{next: now.Add(idleParkedBlockedRecheckInterval)})
-			slog.Debug("idle parked orchestrator still refused auto-suspend; parent already notified", "session_id", c.id, "parent_session_id", c.parentID)
-			return
-		}
 		disposition, notifyErr := s.notifyParent(ctx, c, blockedKey, errorChainText(err), now)
 		if notifyErr != nil {
 			s.backoff(key, now, notifyErr)
 			return
 		}
 		switch disposition {
-		case core.RecipientDispositionLive:
+		case store.IdleAutoSuspendNoticeStale:
+			s.clearRetry(key)
+			slog.Debug("idle parked suspend notice stale", "session_id", c.id)
+		case store.IdleAutoSuspendNoticeEnqueued, store.IdleAutoSuspendNoticeAlreadyNotified:
 			s.setRetry(key, idleParkedRetry{next: now.Add(idleParkedBlockedRecheckInterval)})
-		case core.RecipientDispositionResumable:
+		case store.IdleAutoSuspendNoticeParentSuspended:
 			s.setRetry(key, idleParkedRetry{next: now.Add(idleParkedSuspendedParentBackoff)})
 			slog.Debug("idle parked suspend notice deferred until parent resumes", "session_id", c.id, "parent_session_id", c.parentID)
-		case core.RecipientDispositionClosedForGood:
+		case store.IdleAutoSuspendNoticeParentClosed:
 			s.setRetry(key, idleParkedRetry{next: now.Add(idleParkedBlockedRecheckInterval)})
 			slog.Debug("idle parked suspend notice skipped for closed parent", "session_id", c.id, "parent_session_id", c.parentID)
 		}
@@ -272,33 +264,13 @@ func (s *idleParkedSuspender) backoff(key idleParkedKey, now time.Time, err erro
 	slog.Warn("could not auto-suspend idle parked orchestrator; will retry after backoff", "session_id", key.id, "next_retry_at", entry.next, "error", err)
 }
 
-func (s *idleParkedSuspender) notifyParent(ctx context.Context, c idleParkedCandidate, key, reason string, now time.Time) (core.RecipientDisposition, error) {
-	snapshot, err := blocking(ctx, func() (store.ActorSubmissionSnapshot, error) { return store.ActorSubmissionCheck(c.parentID, nil) })
-	if err != nil {
-		return core.RecipientDispositionResumable, err
-	}
-	disposition := core.RecipientDispositionOf(snapshot.State, snapshot.CloseKind, nil, snapshot.Archived, snapshot.IsSubagent, snapshot.ResumeWithParent)
-	if disposition != core.RecipientDispositionLive {
-		return disposition, nil
-	}
+func (s *idleParkedSuspender) notifyParent(ctx context.Context, c idleParkedCandidate, key, reason string, now time.Time) (store.IdleAutoSuspendNoticeResult, error) {
 	event := core.MailboxEvent{Key: key, Source: "mjolnir", Wake: true, CreatedAtMs: uint64(now.UnixMilli()), Body: core.MailboxEventBodyPlainText{Text: core.SubagentAutoSuspendBlockedMessage(c.taskName, c.id, reason)}}
 	encoded, err := core.SerdeJSON(event)
 	if err != nil {
-		return disposition, err
+		return store.IdleAutoSuspendNoticeStale, err
 	}
-	enqueued, err := blocking(ctx, func() (store.Enqueued, error) {
-		return store.EnqueueMailboxEvent(key, c.parentID, string(encoded), true, false)
+	return blocking(ctx, func() (store.IdleAutoSuspendNoticeResult, error) {
+		return store.EnqueueIdleAutoSuspendBlockedNotice(c.id, c.parentID, c.episode, key, string(encoded))
 	})
-	if err != nil {
-		return disposition, err
-	}
-	switch v := enqueued.(type) {
-	case store.EnqueuedInserted, store.EnqueuedAlreadyQueued:
-	case store.EnqueuedTargetGone:
-		return core.RecipientDispositionClosedForGood, nil
-	case store.EnqueuedFailed:
-		return disposition, fmt.Errorf("enqueue parent notice: %s", v.Value)
-	}
-	slog.Info("notified parent that idle parked orchestrator could not auto-suspend", "session_id", c.id, "parent_session_id", c.parentID)
-	return disposition, nil
 }

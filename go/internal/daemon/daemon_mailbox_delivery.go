@@ -316,6 +316,99 @@ type mailboxRecipients interface {
 	UnparkSubagent(ctx context.Context, sessionID string) error
 }
 
+type mailboxWakeBackoff struct {
+	next     time.Time
+	failures uint32
+}
+
+type mailboxWakeRunner struct {
+	ctx      context.Context
+	now      func() time.Time
+	mu       sync.Mutex
+	inFlight map[string]struct{}
+	backoff  map[string]mailboxWakeBackoff
+	wg       sync.WaitGroup
+}
+
+func newMailboxWakeRunner(ctx context.Context, now func() time.Time) *mailboxWakeRunner {
+	return &mailboxWakeRunner{ctx: ctx, now: now, inFlight: make(map[string]struct{}), backoff: make(map[string]mailboxWakeBackoff)}
+}
+
+func (w *mailboxWakeRunner) schedule(sessionID string, state mailboxRecipients) (string, bool) {
+	w.mu.Lock()
+	if _, ok := w.inFlight[sessionID]; ok {
+		w.mu.Unlock()
+		return "recipient wake is already in progress", false
+	}
+	if b, ok := w.backoff[sessionID]; ok && w.now().Before(b.next) {
+		w.mu.Unlock()
+		return "recipient wake is backing off after failure", false
+	}
+	w.inFlight[sessionID] = struct{}{}
+	w.wg.Add(1)
+	w.mu.Unlock()
+	go func() {
+		defer w.wg.Done()
+		notify := false
+		defer func() {
+			w.mu.Lock()
+			delete(w.inFlight, sessionID)
+			w.mu.Unlock()
+			if notify {
+				store.NotifyMailboxDeliveryTargetChanged(sessionID)
+			}
+		}()
+		err := state.UnparkSubagent(w.ctx, sessionID)
+		if w.ctx.Err() != nil {
+			return
+		}
+		_, life, _, found := state.ChildParkSnapshot(sessionID)
+		done := err == nil || !found || !life.WantsWake()
+		w.mu.Lock()
+		if done {
+			delete(w.backoff, sessionID)
+		} else if w.ctx.Err() == nil {
+			b := w.backoff[sessionID]
+			b.failures++
+			b.next = w.now().Add(core.BackoffDelay(workerSweep, parentRetryCeiling, b.failures))
+			w.backoff[sessionID] = b
+			slog.Debug("mailbox recipient wake failed; retrying", "session_id", sessionID, "next_retry_at", b.next, "error", err)
+		}
+		w.mu.Unlock()
+		notify = done
+	}()
+	return "waking recipient session", true
+}
+
+func (w *mailboxWakeRunner) clearBackoff(sessionID string) {
+	w.mu.Lock()
+	delete(w.backoff, sessionID)
+	w.mu.Unlock()
+}
+
+func (w *mailboxWakeRunner) prune(targets []string, bySession map[string][]store.MailboxOutboxEntry) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	prune := func(id string) {
+		if _, pending := bySession[id]; !pending {
+			if _, active := w.inFlight[id]; !active {
+				delete(w.backoff, id)
+			}
+		}
+	}
+	if targets == nil {
+		for id := range w.backoff {
+			prune(id)
+		}
+	} else {
+		for _, id := range targets {
+			prune(id)
+		}
+	}
+}
+
+func (w *mailboxWakeRunner) wait() { w.wg.Wait() }
+
 // The event each session's delivery last stopped at, and why. This only
 // keeps a held event from being logged on every sweep; a new daemon logs
 // each waiting event once more.
@@ -438,6 +531,12 @@ func (s *sweepInterval) fired() {
 // attach. This service holds no upgrade admission: every accepted command has
 // a stable id and stays pending until the worker acknowledges it.
 func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context) error {
+	wakeCtx, wakeCancel := context.WithCancel(ctx)
+	stopWake := context.AfterFunc(stop, wakeCancel)
+	wakes := newMailboxWakeRunner(wakeCtx, time.Now)
+	defer wakes.wait()
+	defer wakeCancel()
+	defer stopWake()
 	retries := map[string]core.RecipientDelivery{}
 	sweep := newSweepInterval(workerSweep)
 	_ = store.DrainChangedMailboxTargets()
@@ -451,7 +550,7 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 		}
 	}
 	startup()
-	lastProcessErr := processPending(ctx, state, sessions, stop, retries, nil, true)
+	lastProcessErr := processPending(ctx, state, sessions, stop, retries, nil, true, wakes)
 	if lastProcessErr != nil {
 		slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", lastProcessErr)
 	}
@@ -547,7 +646,7 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 			sweep.fired()
 		}
 		if queryTargets, runFull, shouldRun := nextDeliveryQuery(delivery, fullDelivery, lastProcessErr != nil, deliveryTargets, retries); shouldRun {
-			if err := processPending(ctx, state, sessions, stop, retries, queryTargets, delivery); err != nil {
+			if err := processPending(ctx, state, sessions, stop, retries, queryTargets, delivery, wakes); err != nil {
 				lastProcessErr = err
 				slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", err)
 			} else if runFull {
@@ -728,7 +827,7 @@ func reconcileDurableState(ctx context.Context, state *RuntimeState, stop contex
 	return nil
 }
 
-func processPending(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context, retries map[string]core.RecipientDelivery, targets []string, sweep bool) error {
+func processPending(ctx context.Context, state mailboxRecipients, sessions sessionruntime.SessionManagerControl, stop context.Context, retries map[string]core.RecipientDelivery, targets []string, sweep bool, wakes *mailboxWakeRunner) error {
 	entries, workErr, taskErr := mailboxBlocking(ctx, func() ([]store.MailboxOutboxEntry, error) {
 		if targets == nil {
 			return store.DeliverableMailboxEvents(pendingBatchPerSession)
@@ -766,6 +865,10 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 		}
 	}
 
+	if wakes != nil {
+		wakes.prune(targets, bySession)
+	}
+
 	type sessionDelivery struct {
 		sessionID string
 		machine   core.RecipientDelivery
@@ -796,7 +899,7 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 				}
 			}
 			active.Spawn(ctx, func(taskCtx context.Context) sessionDelivery {
-				pending, hasPending := deliverSessionEventsWithMachine(taskCtx, state, sessions, stop, sessionID, events, &machine)
+				pending, hasPending := deliverSessionEventsWithWakeRunner(taskCtx, state, sessions, stop, sessionID, events, &machine, wakes)
 				delivery := sessionDelivery{sessionID: sessionID, machine: machine}
 				if hasPending {
 					delivery.pending = &pending
@@ -843,6 +946,10 @@ func lastEffect(effects []core.DeliveryEffect) core.DeliveryEffect {
 }
 
 func deliverSessionEventsWithMachine(ctx context.Context, state mailboxRecipients, sessions sessionruntime.SessionManagerControl, stop context.Context, sessionID string, events []store.MailboxOutboxEntry, machine *core.RecipientDelivery) (string, bool) {
+	return deliverSessionEventsWithWakeRunner(ctx, state, sessions, stop, sessionID, events, machine, nil)
+}
+
+func deliverSessionEventsWithWakeRunner(ctx context.Context, state mailboxRecipients, sessions sessionruntime.SessionManagerControl, stop context.Context, sessionID string, events []store.MailboxOutboxEntry, machine *core.RecipientDelivery, wakes *mailboxWakeRunner) (string, bool) {
 	for _, entry := range events {
 		if stop.Err() != nil {
 			return "", false
@@ -871,11 +978,11 @@ func deliverSessionEventsWithMachine(ctx context.Context, state mailboxRecipient
 			continue
 		}
 		createdAtMs := event.CreatedAtMs
-		delivery, deliveryErr := deliverMailboxEventWithMachine(ctx, state, &sessions, sessionID, event, entry.Unpark, machine,
+		delivery, deliveryErr := deliverMailboxEventWithWakeRunner(ctx, state, &sessions, sessionID, event, entry.Unpark, machine,
 			struct {
 				V0 string
 				V1 string
-			}{commandID, attemptID})
+			}{commandID, attemptID}, wakes)
 		if deliveryErr != nil {
 			text := errorChainText(deliveryErr)
 			slog.Debug("mailbox delivery is pending and will retry with the same command id",
@@ -1035,6 +1142,13 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	V0 string
 	V1 string
 }) (sweepDelivery, error) {
+	return deliverMailboxEventWithWakeRunner(ctx, state, sessions, sessionID, event, unparkParked, machine, commandIDAttemptID, nil)
+}
+
+func deliverMailboxEventWithWakeRunner(ctx context.Context, state mailboxRecipients, sessions *sessionruntime.SessionManagerControl, sessionID string, event core.MailboxEvent, unparkParked bool, machine *core.RecipientDelivery, commandIDAttemptID struct {
+	V0 string
+	V1 string
+}, wakes *mailboxWakeRunner) (sweepDelivery, error) {
 	commandID, attemptID := commandIDAttemptID.V0, commandIDAttemptID.V1
 	moving := false
 	switch event.Body.(type) {
@@ -1064,6 +1178,9 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	if life == core.ChildLifeAutoSuspending {
 		return sweepOf(mailboxDeliveryPending("the session is finishing idle auto-suspend")), nil
 	}
+	if wakes != nil && !life.WantsWake() {
+		wakes.clearBackoff(sessionID)
+	}
 	observation := core.DeliveryEventRecipientObserved{
 		Moving: moving,
 		Parked: life.WantsWake(),
@@ -1080,6 +1197,10 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	case core.DeliveryEffectHoldParked:
 		return sweepOf(mailboxDeliveryPending("the session is parked")), nil
 	case core.DeliveryEffectUnpark:
+		if wakes != nil {
+			reason, _ := wakes.schedule(sessionID, state)
+			return sweepOf(mailboxDeliveryPending(reason)), nil
+		}
 		wake = state.UnparkSubagent(ctx, sessionID)
 		refreshed, found := state.SessionRecord(sessionID)
 		if !found {
