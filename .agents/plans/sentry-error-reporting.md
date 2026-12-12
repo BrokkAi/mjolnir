@@ -21,7 +21,7 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
 - [x] (2026-12-11 20:30Z) Oracle review of the second draft (telemetry: rework privacy and crash consumption); applied.
 - [x] (2026-12-11 21:00Z) Oracle review of the third draft: approve with one required change (upload consent across an opt-out cycle); applied with a consent generation.
 - [x] (2026-12-11 23:30Z) Milestone 1: every ERROR call that runs in the daemon follows the logging policy (d6ad51594, 3a11149b2). Decisions per site are in `.agents/docs/error-audit-2026-12.md`. Sites that repeat because of a retry or panic-restart loop keep their level; each loop has its own issue, #2070 through #2081, named in the audit row. Worker and dashboard sites are in #2069. Lifecycle outcome lines were settled by #1989.
-- [ ] Milestone 2: daemon and worker crashes are written to files with a Mjolnir header, found once, and logged once; release and install builds use `-trimpath`.
+- [x] (2026-12-12 05:00Z) Milestone 2: daemon and worker crashes are written to files with a Mjolnir header, found once, and logged once; release and install builds use `-trimpath` (aa45aea93 through the commit that records this). The daemon's crash file and scan are in `go/internal/daemon/daemon_crash.go`; the worker's in `go/internal/worker/worker_crash.go`; recovery logs a worker crash once the dead worker's fate is decided (`go/internal/sessionruntime/session_manager_recovery.go`). The Windows `crash-file` test and the macOS run of the helper tests wait for the nightly lanes.
 - [ ] Milestone 3: the daemon writes events in the fixed schema to a local spool (no network).
 - [ ] Milestone 4: pilot on the owner's install, local only, and count a day of events (needs the owner's approval).
 - [ ] Milestone 5: the daemon uploads spooled events to Sentry (needs the DSN, the default decision and approval of the first upload).
@@ -59,6 +59,12 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
 
 - Observation: no per-attempt worker identity exists; session ID, PID and build ID do not tell retries apart. The existing Windows exit-record reader uses PowerShell, which new Windows target operations must not use; the Windows worker binary is `<worker root>\hel.exe`.
   Evidence: `go/internal/core/worker_launch.go:287-314`, `go/internal/targets/targets_windows_worker.go:165-182`, `go/internal/workerstaging/worker_binary_windows_host.go:10-11`.
+
+- Observation (confirmed in Milestone 2): when the runtime itself stops the process (concurrent map writes, all goroutines asleep), the crash file holds no `fatal error: ...` heading. It starts with a blank line and then `goroutine `, so these crashes all get the category `fatal/no_heading`; the `fatal/<slug>` rows of the table match only if a later Go version writes the heading to the file. Panics keep their `panic: ` line, and SIGQUIT dumps keep their `SIGQUIT: quit` line.
+  Evidence: `TestCrashFiles` in `go/internal/telemetry/crash_test.go` (cases `map` and `deadlock`), Linux, Go 1.27.4.
+
+- Observation: a test binary has no version-control build data, so `NewCrashHeader` in a test gives an empty revision; the helper-program tests write their own header.
+  Evidence: `go/internal/telemetry/crash_test.go`.
 
 
 ## Decision Log
@@ -130,6 +136,22 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
 - Decision: release and install builds use `-trimpath`.
   Rationale: without it local crash files and logs carry the absolute path of the build checkout, under the user's home directory for `scripts/install.sh`. Nothing in an event depends on it.
   Date/Author: 2026-12-11, planning session.
+
+- Decision: `-trimpath` goes on every optimized build in `go/scripts/build.sh` (release builds and `scripts/install.sh` build optimized) and on the voice helper's release and install builds; the fast development build is unchanged. It does not change the worker compatibility ID, which hashes committed Git objects.
+  Rationale: one switch covers both build kinds the decision names. Evidence for the worker ID: `go/scripts/worker_build_inputs.py`, `go/internal/core/worker_build.go`, `go/internal/buildid/buildid.go`.
+  Date/Author: 2026-12-11, Milestone 2.
+
+- Decision: `OpenCrashFile` has two modes, a new file (exclusive creation with a header) and append after a re-exec; there is no truncate mode. A worker at a fresh start renames a `worker-crash.txt` that holds a crash to `worker-crash.previous.txt` and deletes one that holds only a header, then creates a new file.
+  Rationale: one creation rule for the daemon and the worker; a rename is simpler than copying and truncating and leaves the same evidence.
+  Date/Author: 2026-12-11, Milestone 2.
+
+- Decision: `telemetry.DoNotReport()`, and the worker's reading of `MJ_TELEMETRY_CAPTURE` and `MJ_TELEMETRY_CONSENT`, move to Milestone 3. Until then every crash header says `capture: off` with an empty consent.
+  Rationale: each arrives with the code that uses it: the handler that skips marked records, and the daemon that sets the variables.
+  Date/Author: 2026-12-11, Milestone 2.
+
+- Decision: the daemon prunes `.crash.handled` files to `client.RetainedLogs`, the count the shared log pruner keeps, exported for this; the daemon's crash file is named from the launch key it reads from its own log file name.
+  Rationale: one owner for the retention count and for the launch key.
+  Date/Author: 2026-12-11, Milestone 2.
 
 
 ## Outcomes & Retrospective

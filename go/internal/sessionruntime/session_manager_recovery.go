@@ -137,9 +137,11 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	return record.HarnessFailedToOpen(), nil
 }
 
-func readWorkerCrash(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (string, bool, bool) {
+// readWorkerCrash samples the dead worker's crash file. It reads only, and a
+// failed read is a WARN that never changes the recovery result.
+func readWorkerCrash(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (category string, crashed bool) {
 	if plan.CrashRead == nil {
-		return "", false, false
+		return "", false
 	}
 	id := ""
 	if sessionID != nil {
@@ -148,18 +150,17 @@ func readWorkerCrash(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, e
 	output, err := executor.Execute(plan.CrashRead)
 	if err != nil {
 		slog.Warn("could not read session worker crash file", "session_id", id, "error", err)
-		return "", false, false
+		return "", false
 	}
 	if output.Status != 0 {
 		slog.Warn("could not read session worker crash file", "session_id", id, "status", output.Status)
-		return "", false, false
+		return "", false
 	}
-	category, crashed := telemetry.CrashCategory(output.Stdout)
-	return category, crashed, true
+	return telemetry.CrashCategory(output.Stdout)
 }
 
-func reportWorkerCrash(sessionID *string, category string, crashed, ok bool) {
-	if !ok || !crashed {
+func reportWorkerCrash(sessionID *string, category string, crashed bool) {
+	if !crashed {
 		return
 	}
 	id := ""
@@ -563,23 +564,26 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 					return *outcome, nil
 				}
 			}
-			category, crashed, ok := readWorkerCrash(&plan, sessionID, executor)
-			reportWorkerCrash(sessionID, category, crashed, ok)
+			category, crashed := readWorkerCrash(&plan, sessionID, executor)
+			reportWorkerCrash(sessionID, category, crashed)
 			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindHarnessStartupFailed}, nil
 		}
 		if missing, err := workspaceMissing(executor, &plan); err != nil {
 			return WorkerRecoveryOutcome{}, err
 		} else if missing != nil {
-			category, crashed, ok := readWorkerCrash(&plan, sessionID, executor)
-			reportWorkerCrash(sessionID, category, crashed, ok)
+			category, crashed := readWorkerCrash(&plan, sessionID, executor)
+			reportWorkerCrash(sessionID, category, crashed)
 			return *missing, nil
 		}
-		// If restart starts a replacement but reports failure, rotation can lose this report; the previous file remains on the target.
-		category, crashed, ok := readWorkerCrash(&plan, sessionID, executor)
+		// The crash is logged only after a successful restart, so a retried
+		// restart does not log it again. A restart that starts the replacement
+		// and still reports an error loses the line; the replacement keeps the
+		// crash on the target as worker-crash.previous.txt.
+		category, crashed := readWorkerCrash(&plan, sessionID, executor)
 		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, true, state, staged); err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
-		reportWorkerCrash(sessionID, category, crashed, ok)
+		reportWorkerCrash(sessionID, category, crashed)
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead}, nil
 	case core.WorkerRestartMachineRecoveryUnknown:
 		return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
