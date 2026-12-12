@@ -1292,17 +1292,27 @@ func TestARefusedSetupChangeNamesTheSessionAndSettingByDisplayName(t *testing.T)
 	session := state.Sessions.FirstValueMut()
 	session.SessionTitleOverride = stateStr("Fix the login page")
 	project := session.ProjectName(&before)
-	// A parked sub-agent is on no session list, so it is named with the
-	// parent it is reached through, and it is reported in the same refusal
-	// as the parent rather than after the parent is stopped.
-	child := stateSampleSession()
-	child.ID = "child-session"
-	child.Title = "Collect evidence"
-	child.ACPSessionTitle = nil
-	child.State = SessionStateParked
-	state.Sessions.Insert(child.ID, child)
-	state.EnvironmentOwners.Insert(child.ID, child.ID)
-	state.Subagents.Insert(child.ID, stateSubagent(SubagentKindWorker, &child, session, "Collect evidence", "request-1"))
+	// Sub-agents are on no session list, so they are named through the
+	// top-level session that owns them, a nested one included, and all of
+	// them are reported in the same refusal as their owner.
+	addSession := func(id, title string, sessionState SessionState, parent *SessionRecord, kind SubagentKind) *SessionRecord {
+		record := stateSampleSession()
+		record.ID = id
+		record.Title = title
+		record.ACPSessionTitle = nil
+		record.State = sessionState
+		state.Sessions.Insert(record.ID, record)
+		state.EnvironmentOwners.Insert(record.ID, record.ID)
+		if parent != nil {
+			state.Subagents.Insert(record.ID, stateSubagent(kind, &record, parent, title, "request-"+id))
+		}
+		return state.Sessions.Index(id)
+	}
+	addSession("child-a", "Collect evidence", SessionStateParked, session, SubagentKindWorker)
+	addSession("child-b", "Check logs", SessionStateRunning, session, SubagentKindWorker)
+	other := addSession("other", "Other work", SessionStateStopped, nil, SubagentKindWorker)
+	middle := addSession("middle", "Middle", SessionStateStopped, other, SubagentKindWorker)
+	addSession("deep", "Deep review", SessionStateParked, middle, SubagentKindReviewer)
 	after := stateCloneConfig(before)
 	delete(after.Bundles, "hel")
 	err := state.ValidateSetupUpdate(&before, &after)
@@ -1310,11 +1320,11 @@ func TestARefusedSetupChangeNamesTheSessionAndSettingByDisplayName(t *testing.T)
 		t.Fatal("setup change accepted")
 	}
 	text := err.Error()
-	want := `Setup would change the project "` + project + `", which 2 live sessions still use: "Fix the login page", sub-agent "Collect evidence" of "Fix the login page". Stop those sessions first, or save the new settings under a new name.`
+	want := `Setup would change the project "` + project + `", which 4 live sessions still use: "Fix the login page", 2 sub-agents of "Fix the login page", sub-agent "Deep review" of "Other work". Stop those sessions first, or save the new settings under a new name.`
 	if text != want {
 		t.Fatalf("got  %s\nwant %s", text, want)
 	}
-	for _, internal := range []string{"0123456789abcdef", "child-session", "codex-1", "podman"} {
+	for _, internal := range []string{"0123456789abcdef", "child-a", "deep", "codex-1", "podman"} {
 		if strings.Contains(text, internal) {
 			t.Fatal(text)
 		}

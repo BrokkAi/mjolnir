@@ -5019,7 +5019,8 @@ func (s *StateState) BundleRemovalRefusal(bundleID string) (string, bool) {
 func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 	// Every blocking session is gathered first, so one refusal names them
 	// all instead of the user meeting them one save at a time.
-	var used, blockers []string
+	var used []string
+	var blockers []*SessionRecord
 	for session := range s.Sessions.Values() {
 		if !session.State.IsActive() {
 			continue
@@ -5071,46 +5072,62 @@ func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 		if targetChanged {
 			used = appendUnique(used, "runtime "+debugString(session.TargetTemplateID))
 		}
-		blockers = append(blockers, s.setupBlockerName(session, before))
+		blockers = append(blockers, session)
 	}
 	if len(blockers) == 0 {
 		return nil
 	}
-	slices.Sort(blockers)
 	usedText := used[0]
 	if len(used) > 1 {
 		usedText = strings.Join(used[:len(used)-1], ", ") + " and " + used[len(used)-1]
 	}
 	// Live covers parked sessions too: their worker is stopped, but they
 	// come back on the next message, so they still hold their settings.
-	const listed = 3
-	names := strings.Join(blockers[:min(listed, len(blockers))], ", ")
-	if len(blockers) > listed {
-		names += fmt.Sprintf(" and %d more", len(blockers)-listed)
-	}
 	usedBy := "a live session"
 	if len(blockers) > 1 {
 		usedBy = fmt.Sprintf("%d live sessions", len(blockers))
 	}
-	return fmt.Errorf("Setup would change the %s, which %s still use: %s. Stop those sessions first, or save the new settings under a new name.", usedText, usedBy, names)
+	return fmt.Errorf("Setup would change the %s, which %s still use: %s. Stop those sessions first, or save the new settings under a new name.",
+		usedText, usedBy, strings.Join(s.setupBlockerNames(blockers, before), ", "))
 }
 
-// setupBlockerName names a session the way the screen does. A sub-agent is
-// not on the session lists, so it is named with the parent it is reached
-// through.
-func (s *StateState) setupBlockerName(session *SessionRecord, config *Config) string {
-	name := debugString(session.ListedTitle())
-	if session.IsNamedByID() {
-		name = "a session in project " + debugString(session.ProjectName(config))
+// setupBlockerNames names every blocking session by a route the user can
+// follow. Only top-level sessions are on the session lists, so sub-agents,
+// nested ones included, are named through the top-level session that owns
+// them, and several under one owner are counted rather than listed.
+func (s *StateState) setupBlockerNames(blockers []*SessionRecord, config *Config) []string {
+	name := func(session *SessionRecord) string {
+		if session.IsNamedByID() {
+			return "a session in project " + debugString(session.ProjectName(config))
+		}
+		return debugString(session.ListedTitle())
 	}
-	relation := s.Subagents.GetShared(session.ID)
-	if relation == nil {
-		return name
+	var names []string
+	children := map[string][]*SessionRecord{}
+	for _, session := range blockers {
+		if !s.Subagents.ContainsKey(session.ID) {
+			names = append(names, name(session))
+			continue
+		}
+		owner := session.ID
+		for relation := s.Subagents.GetShared(owner); relation != nil; relation = s.Subagents.GetShared(owner) {
+			owner = relation.ParentSessionID
+		}
+		children[owner] = append(children[owner], session)
 	}
-	if parent := s.Sessions.GetShared(relation.ParentSessionID); parent != nil && !parent.IsNamedByID() {
-		return "sub-agent " + name + " of " + debugString(parent.ListedTitle())
+	for owner, group := range children {
+		ownerName := ""
+		if record := s.Sessions.GetShared(owner); record != nil {
+			ownerName = " of " + name(record)
+		}
+		if len(group) == 1 {
+			names = append(names, "sub-agent "+name(group[0])+ownerName)
+		} else {
+			names = append(names, fmt.Sprintf("%d sub-agents%s", len(group), ownerName))
+		}
 	}
-	return "sub-agent " + name
+	slices.Sort(names)
+	return names
 }
 
 func appendUnique(items []string, item string) []string {
