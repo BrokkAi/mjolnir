@@ -24,12 +24,17 @@ import (
 
 type parkDeferred struct{}
 
+type idleAutoSuspendDeferred struct{}
+
+func (*idleAutoSuspendDeferred) Error() string { return "idle parked auto-suspend deferred" }
+
 // Rust: `Display::fmt`.
 func (p *parkDeferred) Error() string {
 	return "worker lifecycle is busy"
 }
 
 type lifecycleStart struct {
+	idleAutoSuspend   bool
 	origin            core.LifecycleOrigin
 	resumeWorkspaceID *string
 	requestKey        *string
@@ -316,6 +321,12 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 		if err := owner.ensureAvailable(); err != nil {
 			return err
 		}
+		if start.idleAutoSuspend {
+			active := owner.lifecycle[sessionID]
+			if owner.inputRouting[sessionID] > 0 || len(owner.lifecycleIntents[sessionID]) > 0 || (active != nil && active.isRunning()) {
+				return &idleAutoSuspendDeferred{}
+			}
+		}
 		if start.origin == core.LifecycleOriginAutomatic {
 			_, intended := owner.lifecycleIntents[sessionID]
 			if mode == admissionModeHousekeepingPark {
@@ -364,6 +375,12 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 			first := false
 			if queue := owner.lifecycleIntents[sessionID]; len(queue) > 0 {
 				first = queue[0] == ticket
+			}
+			if start.idleAutoSuspend {
+				active := owner.lifecycle[sessionID]
+				if !first || owner.inputRouting[sessionID] > 0 || (active != nil && active.isRunning()) {
+					return admissionStep{}, &idleAutoSuspendDeferred{}
+				}
 			}
 			childClose := kind == lifecycleKindSuspend && owner.controller().State.Subagents.ContainsKey(sessionID)
 			if active, ok := owner.lifecycle[sessionID]; ok && active.isRunning() {
@@ -573,7 +590,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	existing := lifecycle[sessionID]
 	completedOtherRequest := existing != nil && core.CompletedReceiptIsSuperseded(
 		existing.isRunning(),
-		mode == admissionModeFreshRequest,
+		mode == admissionModeFreshRequest || start.idleAutoSuspend || (existing != nil && existing.idleAutoSuspend),
 		existing.kind == kind,
 		optionalStringsEqual(existing.requestKey, requestKey) && (!permanentClose || existing.permanentClose),
 		kind == lifecycleKindUnpark || kind == lifecycleKindUpgradeContainer,
@@ -787,6 +804,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		closeHold = r.sessionGate().AcquireCloseKind(sessionID, core.CloseKindClose)
 	}
 	lifecycle[sessionID] = &activeLifecycle{
+		idleAutoSuspend:       start.idleAutoSuspend,
 		closeHold:             closeHold,
 		permanentClose:        permanentClose,
 		origin:                origin,
@@ -1540,6 +1558,28 @@ func (r *RuntimeState) removeCompletedLifecycle(channel lifecycleWatch) {
 		}
 		return struct{}{}
 	})
+}
+
+// CancelOrWaitIdleAutoSuspend lets input observe the state after housekeeping.
+func (r *RuntimeState) CancelOrWaitIdleAutoSuspend(ctx context.Context, sessionID string) {
+	pending, ok := withOwner2(r, func(owner *runtimeStateOwner) (lifecycleWatch, bool) {
+		active := owner.lifecycle[sessionID]
+		if active == nil || !active.isRunning() || !active.idleAutoSuspend {
+			return nil, false
+		}
+		if !active.control.isCommitted() {
+			active.requestCancel(sessionID, "parent input cancelled idle auto-suspend")
+		}
+		return active.result.Clone(), true
+	})
+	if !ok {
+		return
+	}
+	defer pending.Close()
+	_, _ = runtimeStateWaitLifecycleResult(ctx, pending)
+	if ctx.Err() == nil {
+		r.removeCompletedLifecycle(pending)
+	}
 }
 
 // Names a lifecycle's hold on the upgrade gate. It reads the session, kind and

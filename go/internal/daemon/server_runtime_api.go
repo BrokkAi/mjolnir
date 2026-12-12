@@ -225,6 +225,7 @@ type ExportRuntime interface {
 	// any wake until the input is in its outbox or worker; call the result
 	// to release. A backend without a daemon parks nothing.
 	HoldChildInput(sessionID string) func()
+	CancelOrWaitIdleAutoSuspend(ctx context.Context, sessionID string)
 	// Refresh the daemon's shared workspace feed before a new workspace is
 	// returned to callers. Test backends without a daemon have no feed.
 	// (Rust provides a default body.)
@@ -819,6 +820,13 @@ type childLifecycleObservation struct {
 	record         *core.SessionRecord
 	life           *core.ChildLife
 	closeRequested bool
+}
+
+func (o childLifecycleObservation) isAutoSuspended() bool {
+	return o.life != nil && (*o.life == core.ChildLifeAutoSuspended || *o.life == core.ChildLifeAutoSuspending)
+}
+func (o childLifecycleObservation) isTransparentlyParked() bool {
+	return o.life != nil && o.life.IsTransparentlyParked()
 }
 
 type notificationChildSnapshot struct {
@@ -1729,10 +1737,14 @@ func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, err
 	}
 	if err := a.exports.UnparkSubagent(ctx, childID); err != nil {
 		detail := "could not start the parked sub-agent again"
-		if record, found := a.exports.SessionRecord(childID); found {
+		if record, life, _, found := a.exports.ChildParkSnapshot(childID); found {
 			switch record.State {
 			case core.SessionStateParked:
 				detail = "could not start the parked sub-agent again; it is still parked, so you can retry"
+			case core.SessionStateStopped:
+				if life == core.ChildLifeAutoSuspended {
+					detail = "could not resume the auto-suspended sub-agent; it is still suspended, so you can retry"
+				}
 			case core.SessionStateRunning:
 				detail = "could not finish starting the sub-agent; an accepted wake remains recoverable"
 			default:
@@ -3118,6 +3130,9 @@ func (a *ApiBackend) requireLiveTarget(sessionID string) error {
 		return server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}
 	}
 	if record.Target == nil {
+		if _, life, _, found := a.exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
+			return server.ExportErrorRefused{Message: fmt.Sprintf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)}
+		}
 		return server.ExportErrorRefused{Message: fmt.Sprintf("session %s has no live target; resume it first", sessionID)}
 	}
 	return nil
@@ -3366,7 +3381,7 @@ func finishIdentity(state string, output *string, progress *childProgress) core.
 
 // subagentStatus classifies a child session and chooses the output its parent
 // reads; the rule is `core.SubagentStatusFor`.
-func subagentStatus(record *core.SessionRecord, summary *core.MaterializedSessionSummary, start sessionruntime.StartStatus, finishedTurnMessage *string, closing bool, progress *childProgress) (string, *string, bool) {
+func subagentStatus(record *core.SessionRecord, summary *core.MaterializedSessionSummary, start sessionruntime.StartStatus, finishedTurnMessage *string, closing bool, progress *childProgress, auto ...bool) (string, *string, bool) {
 	var statusStart core.Start
 	switch start := start.(type) {
 	case sessionruntime.StartStatusPending:
@@ -3377,7 +3392,8 @@ func subagentStatus(record *core.SessionRecord, summary *core.MaterializedSessio
 		statusStart = core.StartFailed{Message: start.Message}
 	}
 	status := statusProgress(progress)
-	result := core.SubagentStatusFor(record, summary, statusStart, finishedTurnMessage, closing, &status)
+	isAuto := len(auto) > 0 && auto[0]
+	result := core.SubagentStatusForObserved(record, summary, statusStart, finishedTurnMessage, closing, &status, isAuto)
 	return result.State, result.Output, result.Done
 }
 
@@ -4102,7 +4118,7 @@ func markParked(entry any, record *core.SessionRecord) {
 // registered reads stopping without also carrying parked, and a
 // child merely parking (record still running) is not parked yet.
 func markParkedObserved(entry any, observation childLifecycleObservation) {
-	if observation.record != nil && observation.record.State == core.SessionStateParked && !observation.closeRequested {
+	if observation.record != nil && (observation.isTransparentlyParked() || observation.record.State == core.SessionStateParked) && !observation.closeRequested {
 		jsonObjectSet(entry, "parked", true)
 	}
 }
@@ -4113,7 +4129,7 @@ func markParkedObserved(entry any, observation childLifecycleObservation) {
 // delivery, so this statement and a later `send_message` cannot disagree. A
 // child whose login the provider refused is repaired first, so it is not
 // marked.
-func markPromptable(entry any, state string, progress *childProgress, record *core.SessionRecord) {
+func markPromptable(entry any, state string, progress *childProgress, record *core.SessionRecord, auto ...bool) {
 	if state != "failed" && state != "interrupted" {
 		return
 	}
@@ -4122,7 +4138,7 @@ func markPromptable(entry any, state string, progress *childProgress, record *co
 	default:
 		return
 	}
-	if record != nil && record.State.CanReceiveChildWork() {
+	if record != nil && (record.State.CanReceiveChildWork() || (len(auto) > 0 && auto[0])) {
 		jsonObjectSet(entry, "promptable", true)
 	}
 }

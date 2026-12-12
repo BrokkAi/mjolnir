@@ -47,6 +47,7 @@ type ActorSubmissionSnapshot struct {
 	Archived         bool
 	IsSubagent       bool
 	ResumeWithParent bool
+	AutoSuspended    bool
 	Mailbox          MailboxSubmissionState
 }
 
@@ -86,7 +87,7 @@ func ActorSubmissionCheck(sessionID string, mailboxEventKey *string) (ActorSubmi
 		}
 	}
 	var resume bool
-	isSubagent, err := valuesOptional(tx.QueryRow("SELECT COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) FROM subagent_sessions WHERE child_session_id=?1", sessionID).Scan(&resume))
+	isSubagent, err := valuesOptional(tx.QueryRow("SELECT COALESCE(json_extract(record_json, '$.resume_with_parent'), 0), COALESCE(json_extract(record_json, '$.auto_suspended'), 0) FROM subagent_sessions WHERE child_session_id=?1", sessionID).Scan(&resume, &snapshot.AutoSuspended))
 	if err != nil {
 		return snapshot, err
 	}
@@ -477,6 +478,17 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 					core.SessionStateCheckpointing, core.SessionStateParked:
 				}
 			}
+			if reason != "" && !isSession && unpark && state != nil {
+				var kind *string
+				var auto bool
+				err := conn.QueryRow(`SELECT s.close_kind, `+safeAutoSuspendedSQL+` FROM sessions s LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id WHERE s.session_id=?1`, targetSessionID).Scan(&kind, &auto)
+				if err != nil {
+					return nil, err
+				}
+				if auto && ((*state == core.SessionStateStopped && kind != nil && *kind == "suspend") || (*state == core.SessionStateClosing && (kind == nil || *kind != "close")) || (*state == core.SessionStateDestroying && kind != nil && *kind == "suspend")) {
+					reason = ""
+				}
+			}
 			if reason != "" {
 				return nil, core.RefusalPrecondition(reason)
 			}
@@ -625,6 +637,7 @@ func PendingMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
 
 const (
 	safeOutboxBodyTypeSQL   = `CASE WHEN typeof(o.event_json)='text' AND json_valid(o.event_json) AND json_type(o.event_json, '$.body.type')='text' THEN json_extract(o.event_json, '$.body.type') END`
+	safeAutoSuspendedSQL    = `CASE WHEN typeof(a.record_json)='text' AND json_valid(a.record_json) AND json_type(a.record_json, '$.auto_suspended') IN ('true', 'integer') THEN json_extract(a.record_json, '$.auto_suspended') <> 0 ELSE 0 END`
 	safeResumeWithParentSQL = `CASE WHEN typeof(a.record_json)='text' AND json_valid(a.record_json) AND json_type(a.record_json, '$.resume_with_parent') IN ('true', 'integer') THEN json_extract(a.record_json, '$.resume_with_parent') <> 0 ELSE 0 END`
 	// Only extract body.type for unpark=0 rows whose recipient can be closed for
 	// good; live and resumable rows ignore body.type, and CASE guards malformed JSON.
@@ -685,12 +698,13 @@ func deliverableMailboxEventsWith(connection Queryer, targets []string, limit in
 	// out refusable rows, then keep core.RecipientDispositionOf and
 	// SessionState.HasLiveWorker as the authoritative check in Go.
 	rows, err := connection.Query(`SELECT event_key, target_session_id, event_json, unpark,
-            state, close_kind, archived, is_subagent, resume_with_parent, body_type
+            state, close_kind, archived, is_subagent, resume_with_parent, auto_suspended, body_type
         FROM (
             SELECT o.event_key, o.target_session_id, o.event_json, o.unpark, o.created_at,
                 s.state, s.close_kind, COALESCE(s.archived, 0) AS archived,
                 a.child_session_id IS NOT NULL AS is_subagent,
                 `+safeResumeWithParentSQL+` AS resume_with_parent,
+                `+safeAutoSuspendedSQL+` AS auto_suspended,
                 `+closedCandidateOutboxBodyTypeSQL+` AS body_type,
                 ROW_NUMBER() OVER (PARTITION BY o.target_session_id ORDER BY o.created_at, o.event_key) AS position
             FROM mailbox_outbox o
@@ -704,12 +718,15 @@ func deliverableMailboxEventsWith(connection Queryer, targets []string, limit in
                    (s.state='error' AND COALESCE(s.archived, 0)=0 AND (s.close_kind IS NULL OR s.close_kind='suspend'))
                    OR (s.state='parked' AND o.unpark=0 AND (s.close_kind IS NULL OR s.close_kind='suspend'))
                    OR (s.state='stopped' AND (s.close_kind IS NULL OR s.close_kind='suspend')
-                       AND NOT (s.close_kind IS NULL AND a.child_session_id IS NOT NULL AND `+safeResumeWithParentSQL+`=0))
+                       AND NOT (s.close_kind IS NULL AND a.child_session_id IS NOT NULL AND `+safeResumeWithParentSQL+`=0)
+                       AND NOT (o.unpark <> 0 AND s.close_kind='suspend' AND `+safeAutoSuspendedSQL+`=1))
+                   OR (s.state IN ('closing', 'destroying') AND COALESCE(s.close_kind, '') <> 'close' AND `+safeAutoSuspendedSQL+`=1)
                  )))
                 OR (
                   o.unpark = 0
                   AND COALESCE(`+closedCandidateOutboxBodyTypeSQL+`, '') NOT IN ('parent_message', 'session_message')
                   AND s.state IS NOT NULL
+                  AND NOT (s.state IN ('closing','destroying') AND COALESCE(s.close_kind,'') <> 'close' AND `+safeAutoSuspendedSQL+`=1)
                   AND COALESCE(s.close_kind, '') <> 'close'
                   AND s.state NOT IN ('stopped', 'parked', 'error', 'destroyed-with-data-loss', 'lost')
                   AND NOT (s.state='destroying' AND COALESCE(s.close_kind, '') <> 'suspend')
@@ -726,9 +743,9 @@ func deliverableMailboxEventsWith(connection Queryer, targets []string, limit in
 	for rows.Next() {
 		var entry MailboxOutboxEntry
 		var storedState, storedKind, bodyType *string
-		var archived, isSubagent, resumeWithParent bool
+		var archived, isSubagent, resumeWithParent, autoSuspended bool
 		if err := rows.Scan(&entry.EventKey, &entry.TargetSessionID, &entry.EventJSON, &entry.Unpark,
-			&storedState, &storedKind, &archived, &isSubagent, &resumeWithParent, &bodyType); err != nil {
+			&storedState, &storedKind, &archived, &isSubagent, &resumeWithParent, &autoSuspended, &bodyType); err != nil {
 			return nil, err
 		}
 		var statePtr *core.SessionState
@@ -753,7 +770,14 @@ func deliverableMailboxEventsWith(connection Queryer, targets []string, limit in
 		if disposition == core.RecipientDispositionClosedForGood {
 			actionable = refuseClosed
 		} else if statePtr != nil {
-			actionable = statePtr.HasLiveWorker() || (*statePtr == core.SessionStateParked && entry.Unpark)
+			record := &core.SessionRecord{State: *statePtr}
+			if core.IsAutoSuspendingChild(record, kindPtr, autoSuspended) {
+				actionable = false
+			} else if core.IsAutoSuspendedChild(record, kindPtr, autoSuspended) {
+				actionable = entry.Unpark
+			} else {
+				actionable = statePtr.HasLiveWorker() || (*statePtr == core.SessionStateParked && entry.Unpark)
+			}
 		}
 		if !actionable {
 			continue

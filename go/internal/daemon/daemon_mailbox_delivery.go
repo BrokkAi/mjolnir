@@ -1061,6 +1061,9 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	if !known {
 		return sweepOf(mailboxDeliveryPending("the daemon has no record of the session")), nil
 	}
+	if life == core.ChildLifeAutoSuspending {
+		return sweepOf(mailboxDeliveryPending("the session is finishing idle auto-suspend")), nil
+	}
 	observation := core.DeliveryEventRecipientObserved{
 		Moving: moving,
 		Parked: life.WantsWake(),
@@ -1096,6 +1099,15 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	}
 	if workErr != nil {
 		return nil, workErr
+	}
+	if wake != nil {
+		effectiveRecord := record
+		if snapshot.State != nil {
+			effectiveRecord.State = *snapshot.State
+		}
+		if core.IsAutoSuspendedChild(&effectiveRecord, snapshot.CloseKind, snapshot.AutoSuspended) {
+			return nil, wake
+		}
 	}
 	var disposition core.RecipientDisposition
 	if snapshot.State != nil {

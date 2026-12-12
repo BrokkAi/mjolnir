@@ -81,6 +81,13 @@ func subagentInputDeliveryVia(self subagentInputDelivery) string {
 	panic(fmt.Sprintf("unhandled sub-agent input delivery %T", self))
 }
 
+func ensureSubagentChildCanReceiveWorkObserved(record *core.SessionRecord, life core.ChildLife, work string) error {
+	if life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending {
+		return nil
+	}
+	return ensureSubagentChildCanReceiveWork(record, work)
+}
+
 func ensureSubagentChildCanReceiveWork(record *core.SessionRecord, work string) error {
 	if record.State.CanReceiveChildWork() {
 		return nil
@@ -777,11 +784,15 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 	// the child this delivery may wake for it.
 	release := a.exports.HoldChildInput(child)
 	defer release()
-	record, found := a.exports.SessionRecord(child)
+	a.exports.CancelOrWaitIdleAutoSuspend(ctx, child)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	record, life, _, found := a.exports.ChildParkSnapshot(child)
 	if !found {
 		return nil, errors.New("child session no longer exists")
 	}
-	if a.exports.CloseIsRequested(child) {
+	if life == core.ChildLifeClosing {
 		return nil, errors.New("child session is closing; queued message was not delivered")
 	}
 	status, err := a.exports.StartupStatus(ctx, child)
@@ -791,7 +802,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 	if failed, isFailed := status.(sessionruntime.StartStatusFailed); isFailed {
 		return nil, fmt.Errorf("child startup failed: %s", failed.Message)
 	}
-	if err := ensureSubagentChildCanReceiveWork(&record, "message"); err != nil {
+	if err := ensureSubagentChildCanReceiveWorkObserved(&record, life, "message"); err != nil {
 		return nil, parentUnsealedMoveGuidance(ctx, child, err)
 	}
 
@@ -846,10 +857,11 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if a.exports.CloseIsRequested(child) {
+		a.exports.CancelOrWaitIdleAutoSuspend(ctx, child)
+		record, life, _, found := a.exports.ChildParkSnapshot(child)
+		if life == core.ChildLifeClosing {
 			return nil, errors.New("child session is closing; queued message was not delivered")
 		}
-		record, life, _, found := a.exports.ChildParkSnapshot(child)
 		if !found {
 			return nil, errors.New("child session no longer exists")
 		}
@@ -862,7 +874,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		if failed, isFailed := start.(sessionruntime.StartStatusFailed); isFailed {
 			return nil, fmt.Errorf("child startup failed: %s", failed.Message)
 		}
-		if err := ensureSubagentChildCanReceiveWork(&record, "message"); err != nil {
+		if err := ensureSubagentChildCanReceiveWorkObserved(&record, life, "message"); err != nil {
 			return nil, parentUnsealedMoveGuidance(ctx, child, err)
 		}
 		if !time.Now().Before(deadline) {
@@ -874,6 +886,10 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		}
 		if core.UpgradeIsDraining() {
 			sleepUnlessDone(ctx, 250*time.Millisecond)
+			continue
+		}
+		if life == core.ChildLifeAutoSuspending {
+			sleepUnlessDone(ctx, inputPoll)
 			continue
 		}
 		if life.WantsWake() {
@@ -1522,8 +1538,9 @@ func (i *inputProgress) Status(child string, record *core.SessionRecord, current
 	V0 string
 	V1 *string
 	V2 bool
-}) (string, *string, bool) {
-	status := core.InputStatus(record, core.ChildStatus{State: current.V0, Output: current.V1, Done: current.V2}, len(i.pending[child]) > 0)
+}, auto ...bool) (string, *string, bool) {
+	isAuto := len(auto) > 0 && auto[0]
+	status := core.InputStatusObserved(record, core.ChildStatus{State: current.V0, Output: current.V1, Done: current.V2}, len(i.pending[child]) > 0, isAuto)
 	return status.State, status.Output, status.Done
 }
 

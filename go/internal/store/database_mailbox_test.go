@@ -2748,3 +2748,90 @@ func TestFinishedPinMirrorCutRestoresExactToken(t *testing.T) {
 		t.Fatalf("T1 settlement = %v: %v", settled, err)
 	}
 }
+
+func TestAutoSuspendMailboxHoldsDuringTeardownAndWakesAfterward(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	for _, id := range []string{"parent", "child"} {
+		r := session(id, "project")
+		if err := SaveSessionTo(path, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	mailboxTestExec(t, conn, `INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','child','{"auto_suspended":true}')`)
+	mailboxTestExec(t, conn, `UPDATE sessions SET state='closing',close_kind=NULL WHERE session_id='child'`)
+	event := mailboxTestParentEvent("subagent-message-autosuspend")
+	if _, err := EnqueueMailboxEventWith(conn, event.Key, "child", mailboxTestEventJSON(t, event), true, true); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := deliverableMailboxEventsWith(conn, nil, 10)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("closing: %v %v", entries, err)
+	}
+	mailboxTestExec(t, conn, `UPDATE sessions SET state='stopped',close_kind='suspend' WHERE session_id='child'`)
+	entries, err = deliverableMailboxEventsWith(conn, nil, 10)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("stopped: %v %v", entries, err)
+	}
+	mailboxTestExec(t, conn, `UPDATE mailbox_outbox SET unpark=0`)
+	entries, err = deliverableMailboxEventsWith(conn, nil, 10)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("no unpark: %v %v", entries, err)
+	}
+	mailboxTestExec(t, conn, `UPDATE sessions SET close_kind='close' WHERE session_id='child'`)
+	entries, err = deliverableMailboxEventsWith(conn, nil, 10)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("permanent close: %v %v", entries, err)
+	}
+}
+
+func TestAutoSuspendAtomicEligibilityAndRollback(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestAutoSuspendAtomicEligibilityAndRollback", "MJ_TEST_AUTO_SUSPEND_GUARD") {
+		return
+	}
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSession(&parent))
+	child := session("child", "project")
+	child.State = core.SessionStateParked
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/child")}
+	relation := testSubagent("parent", "child")
+	mailboxTestMust(t, SaveSubagentSession(&child, &relation))
+	episode := child.UpdatedAt
+	mailboxTestMust(t, SaveParkedSubagentSession(&child, episode))
+	_, err := SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, "different", func() error { return nil })
+	if !errors.Is(err, ErrIdleParkedNotEligible) {
+		t.Fatalf("stale episode: %v", err)
+	}
+	conn := mailboxTestOpenDefault(t)
+	mailboxTestExec(t, conn, `INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) SELECT 'auto-env','child','active',placement_json FROM environments WHERE owner_session_id='parent' LIMIT 1`)
+	mailboxTestExec(t, conn, `UPDATE environment_bindings SET environment_id='auto-env' WHERE session_id='child'`)
+	mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('queued','child','{}',1,1,'now')`)
+	_, err = SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, episode, func() error { return nil })
+	if !errors.Is(err, ErrIdleParkedNotEligible) {
+		t.Fatalf("pending message: %v", err)
+	}
+	mailboxTestExec(t, conn, `DELETE FROM mailbox_outbox WHERE event_key='queued'`)
+	previous, err := SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, episode, func() error { return nil })
+	mailboxTestMust(t, err)
+	snap, err := ActorSubmissionCheck(child.ID, nil)
+	mailboxTestMust(t, err)
+	if !snap.AutoSuspended || snap.State == nil || *snap.State != core.SessionStateClosing {
+		t.Fatalf("intent: %+v", snap)
+	}
+	mailboxTestMust(t, RollbackAutoSuspendedClosing(&previous))
+	snap, err = ActorSubmissionCheck(child.ID, nil)
+	mailboxTestMust(t, err)
+	if snap.AutoSuspended || snap.State == nil || *snap.State != core.SessionStateParked {
+		t.Fatalf("rollback: %+v", snap)
+	}
+	loaded, err := LoadSubagent(child.ID)
+	mailboxTestMust(t, err)
+	if loaded.ParkedAt == nil || *loaded.ParkedAt != episode {
+		t.Fatalf("lost park episode: %+v", loaded)
+	}
+}

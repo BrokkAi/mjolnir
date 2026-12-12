@@ -292,7 +292,13 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 			}
 			record.NativeSessionID = &nativeSessionID
 		}
-		if err := store.SaveLifecycleSession(&record); err != nil {
+		var saveErr error
+		if failure == nil {
+			saveErr = store.SaveParkedSubagentSession(&record, record.UpdatedAt)
+		} else {
+			saveErr = store.SaveLifecycleSession(&record)
+		}
+		if err := saveErr; err != nil {
 			return ParkOutcomeNotRunning, fmt.Errorf("record the stopped sub-agent: %w", err)
 		}
 		if !waitForManagerToDrop(ctx, manager, sessionID) {
