@@ -115,8 +115,11 @@ type priorityPreviewGesture struct {
 	x, y         int
 }
 
+// priorityPreviewClick is the latest completed preview click. Its follow-up
+// window belongs to the card, not the request the preview showed: whatever
+// live form replaces that preview, a new question's included, is guarded.
 type priorityPreviewClick struct {
-	key          priorityPreviewKey
+	card         priorityCardKey
 	completed    time.Time
 	transitioned bool
 }

@@ -31,7 +31,7 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 		point := uv.Pos(mouse.X, mouse.Y)
 		if last := state.previewClick; last != nil && last.transitioned && time.Since(last.completed) <= chat.DoubleClickInterval {
 			for _, card := range d.notifications.priorityCardAreas {
-				if card.key == last.key.card && point.In(card.area) {
+				if card.key == last.card && point.In(card.area) {
 					state.previewGesture = &priorityPreviewGesture{ignored: true}
 					selection.Clear()
 					return true, nil
@@ -104,10 +104,10 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 			d.focus = FocusNotifications
 		}
 		now := time.Now()
-		if click := state.previewClick; click != nil && click.key == gesture.key && now.Sub(click.completed) <= chat.DoubleClickInterval {
+		if click := state.previewClick; click != nil && click.card == gesture.key.card && now.Sub(click.completed) <= chat.DoubleClickInterval {
 			click.transitioned = click.transitioned || gesture.transitioned
 		} else {
-			state.previewClick = &priorityPreviewClick{key: gesture.key, completed: now, transitioned: gesture.transitioned}
+			state.previewClick = &priorityPreviewClick{card: gesture.key.card, completed: now, transitioned: gesture.transitioned}
 		}
 		return true, nil
 	}

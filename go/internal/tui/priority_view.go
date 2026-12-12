@@ -446,7 +446,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		}
 	}
 	active := dashboard.priorityActiveIndex(deck)
-	if last := pane.priority.previewClick; last != nil && (len(deck) == 0 || deck[active].key() != last.key.card) {
+	if last := pane.priority.previewClick; last != nil && (len(deck) == 0 || deck[active].key() != last.card) {
 		pane.priority.previewClick = nil
 	}
 	if len(deck) > 0 {

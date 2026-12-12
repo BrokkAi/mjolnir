@@ -4157,6 +4157,16 @@ func TestCancelledPreviewPressReleaseDoesNothing(t *testing.T) {
 }
 
 func TestActiveLoadingPreviewClickGuardsTheLiveForm(t *testing.T) {
+	// The window belongs to the card: a live form for a question that
+	// replaced the clicked one is guarded too.
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%v", replaced), func(t *testing.T) {
+			activeLoadingPreviewClickGuardsTheLiveForm(t, replaced)
+		})
+	}
+}
+
+func activeLoadingPreviewClickGuardsTheLiveForm(t *testing.T, replaced bool) {
 	d, chats := expandedDecisionFixture()
 	req := mutableSessionDetail(d, "q1").pendingElicitations[0]
 	delete(chats, "q1")
@@ -4176,6 +4186,11 @@ func TestActiveLoadingPreviewClickGuardsTheLiveForm(t *testing.T) {
 		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(kind, press), &selection); !handled {
 			t.Fatal("loading preview click escaped")
 		}
+	}
+	if replaced {
+		req.ID += "-next"
+		mutableSessionDetail(d, "q1").pendingElicitations = []core.ElicitationRequest{req}
+		serveFormCard(d, "q1", nil, &req)
 	}
 	// The conversation attaches before the second click of a double-click.
 	var answers *async.Unbounded[historyAnswer]

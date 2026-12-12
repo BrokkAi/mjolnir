@@ -631,13 +631,13 @@ func (c *streamContext) addCardFormBlock(stream *priorityStream, index int, entr
 		}
 		var surfaces chat.FrameSurfaces
 		if borderless {
-			requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
-			key := priorityPreviewKey{card: entry.key(), sessionID: sessionID, requestID: requestID}
+			// The card's live form replaced its preview, whichever question it
+			// now shows.
 			state := &dashboard.notifications.priority
-			if state.previewGesture != nil && state.previewGesture.key == key {
+			if state.previewGesture != nil && state.previewGesture.key.card == entry.key() {
 				state.previewGesture.transitioned = true
 			}
-			if state.previewClick != nil && state.previewClick.key == key {
+			if state.previewClick != nil && state.previewClick.card == entry.key() {
 				state.previewClick.transitioned = true
 			}
 			surfaces = activeChat.DrawElicitationCardIn(frame, body, c.focused && !dashboard.ModalOpen())
