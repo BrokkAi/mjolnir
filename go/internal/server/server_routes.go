@@ -236,23 +236,24 @@ func requestTraceLayer(_ *serverState, r *http.Request, next Next) (*Response, e
 const slowRequest = 250 * time.Millisecond
 
 // logRequest is the one line a request leaves in the daemon log: method, path,
-// status and the time to the response (to its headers, for a streamed body).
+// status and active time to the response (to its headers, for a streamed body).
+// wall_duration_ms includes time deliberately spent waiting for changes.
 // The path holds identifiers only; the query and body, which can carry
 // prompts and file text, are not logged. The viewer and the terminal poll this
 // API continuously, so every request is logged at Debug and only a slow one at
 // Info. A handler that fails internally is already logged at Warn
 // (logInternalFailure).
 func logRequest(trace *requestTrace, status int, took time.Duration) {
-	attributes := []any{"method", trace.method, "path", trace.path, "status", status, "duration_ms", took.Milliseconds()}
+	wall := took
+	attributes := []any{"method", trace.method, "path", trace.path, "status", status}
 	trace.mu.Lock()
 	if trace.sessionID != nil {
 		attributes = append(attributes, "session_id", *trace.sessionID)
 	}
 	waited := trace.waited
 	trace.mu.Unlock()
-	if status < http.StatusBadRequest {
-		took -= waited
-	}
+	took -= waited
+	attributes = append(attributes, "duration_ms", took.Milliseconds(), "wall_duration_ms", wall.Milliseconds())
 	if took >= slowRequest {
 		slog.Info("slow HTTP API request", attributes...)
 	} else {
@@ -260,8 +261,8 @@ func logRequest(trace *requestTrace, status int, took time.Duration) {
 	}
 }
 
-// RecordRuntimeWait records time spent waiting for a runtime update.
-func RecordRuntimeWait(ctx context.Context, duration time.Duration) {
+// RecordRequestWait records time spent waiting for an expected change.
+func RecordRequestWait(ctx context.Context, duration time.Duration) {
 	trace, ok := ctx.Value(requestTraceKey{}).(*requestTrace)
 	if !ok {
 		return

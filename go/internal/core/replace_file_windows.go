@@ -39,7 +39,11 @@ func renameWithPOSIXSemantics(from, to string) error {
 	if err != nil {
 		return err
 	}
-	source, err := windows.UTF16PtrFromString(from)
+	sourcePath, err := ExtendedLengthPath(from)
+	if err != nil {
+		return err
+	}
+	source, err := windows.UTF16PtrFromString(sourcePath)
 	if err != nil {
 		return err
 	}
