@@ -158,49 +158,108 @@ func (s *Spool) Prune(cutoff time.Time) error {
 	return s.removeFiles([]string{DestinationLocal, "sent", "rejected"}, &cutoff)
 }
 
-// DiscardPending removes unsent events after collection is disabled.
+// DiscardPending removes pending events of every generation but the
+// spool's own (all of them when it has none). It goes through confined
+// directory handles, so a link in the spool is removed itself and never
+// followed.
 func (s *Spool) DiscardPending() error {
-	entries, err := os.ReadDir(filepath.Join(s.root, DestinationPending))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	pending, err := s.openSubdirectory(DestinationPending)
+	if err != nil || pending == nil {
+		return err
 	}
+	defer pending.Close() //nolint:errcheck // directory handle
+	entries, err := pending.Entries()
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if s.consent != "" && entry.Name() == s.consent && entry.IsDir() {
+		if entry.Kind != core.EntryKindDirectory {
+			if err := pending.RemoveFile(entry.Name); err != nil {
+				return err
+			}
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(s.root, DestinationPending, entry.Name())); err != nil {
+		if s.consent != "" && entry.Name == s.consent {
+			continue
+		}
+		generation, err := pending.OpenDir(entry.Name)
+		if err != nil {
+			return err
+		}
+		if generation != nil {
+			files, err := generation.Entries()
+			if err == nil {
+				for _, file := range files {
+					if file.Kind == core.EntryKindFile {
+						if err = generation.RemoveFile(file.Name); err != nil {
+							break
+						}
+					}
+				}
+			}
+			generation.Close() //nolint:errcheck // directory handle
+			if err != nil {
+				return err
+			}
+		}
+		if err := pending.RemoveDir(entry.Name); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// openSubdirectory opens one spool directory without following links; nil
+// when the spool or the directory does not exist.
+func (s *Spool) openSubdirectory(name string) (*core.ConfinedDir, error) {
+	root, err := core.ConfinedDirOpenRoot(s.root)
+	if err != nil || root == nil {
+		return nil, err
+	}
+	defer root.Close() //nolint:errcheck // directory handle
+	return root.OpenDir(name)
+}
+
 func (s *Spool) removeFiles(dirs []string, cutoff *time.Time) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	for _, dir := range dirs {
-		path := filepath.Join(s.root, dir)
-		entries, err := os.ReadDir(path)
+	for _, name := range dirs {
+		dir, err := s.openSubdirectory(name)
 		if err != nil {
 			return err
 		}
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-			info, err := entry.Info()
+		if dir == nil {
+			continue
+		}
+		err = func() error {
+			defer dir.Close() //nolint:errcheck // directory handle
+			entries, err := dir.Entries()
 			if err != nil {
 				return err
 			}
-			if cutoff != nil && !info.ModTime().Before(*cutoff) {
-				continue
+			for _, entry := range entries {
+				if entry.Kind != core.EntryKindFile {
+					continue
+				}
+				// The directory was opened without following links, so this
+				// path names a file in it; Lstat does not follow a link there.
+				info, err := os.Lstat(filepath.Join(dir.Path(), entry.Name))
+				if err != nil {
+					return err
+				}
+				if cutoff != nil && !info.ModTime().Before(*cutoff) {
+					continue
+				}
+				if err := dir.RemoveFile(entry.Name); err != nil {
+					return err
+				}
 			}
-			if err := os.Remove(filepath.Join(path, entry.Name())); err != nil {
-				return err
-			}
+			return nil
+		}()
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -237,11 +296,5 @@ func WriteActive(e Event, destination string) {
 
 // DiscardPendingExisting does not create a spool when collection is disabled.
 func DiscardPendingExisting(dataDir, consent string) error {
-	root := filepath.Join(dataDir, "telemetry")
-	if _, err := os.Stat(filepath.Join(root, DestinationPending)); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	return (&Spool{root: root, consent: consent}).DiscardPending()
+	return (&Spool{root: filepath.Join(dataDir, "telemetry"), consent: consent}).DiscardPending()
 }

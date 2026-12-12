@@ -235,7 +235,13 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		instance = ""
 	}
 	decision := telemetry.Decide(cfg.Telemetry, configErr, os.Getenv, core.IsDevelopmentBuild(), instance, telemetry.CompiledDSN)
-	if consented, err := telemetry.UpdateConsent(layout.Root(), decision); err != nil {
+	consentUnknown := false
+	// A configuration that could not be read is not an opt-out: collect
+	// nothing this run, but leave the consent and the unsent events alone.
+	if configErr != nil {
+		slog.Warn("could not read the configuration; not collecting telemetry this run", "error", configErr)
+	} else if consented, err := telemetry.UpdateConsent(layout.Root(), decision); err != nil {
+		consentUnknown = true
 		slog.Warn("could not record telemetry upload consent; collecting without upload", "error", err)
 		decision.Upload, decision.Consent = false, ""
 		decision.Destination = telemetry.DestinationFor(decision.Capture())
@@ -244,7 +250,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		decision = consented
 	}
 	var spool *telemetry.Spool
-	choseCollection := decision.Collect
+	deliberatelyOff := configErr == nil && !decision.Collect
 	if decision.Collect {
 		opened, err := telemetry.OpenSpool(layout.Root(), decision.Consent)
 		if err != nil {
@@ -259,8 +265,12 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	telemetry.SetActiveSpool(nil, "")
 	slog.Info("telemetry decided", "collect", decision.Collect, "upload", decision.Upload, "reason", decision.Reason)
 	if spool != nil {
-		if err := spool.DiscardPending(); err != nil {
-			slog.Warn("could not discard pending telemetry", "error", err)
+		// With the current generation unknown, every pending generation
+		// might be the one the user consented to, so none is discarded.
+		if !consentUnknown {
+			if err := spool.DiscardPending(); err != nil {
+				slog.Warn("could not discard pending telemetry", "error", err)
+			}
 		}
 		oldest, err := client.OldestRetainedDaemonLog(layout.LogsDir())
 		if err != nil {
@@ -278,9 +288,10 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		}()
 		telemetry.SetActiveSpool(spool, decision.Destination)
 		defer func() { telemetry.SetActiveSpool(nil, ""); stopSpool() }()
-	} else if !choseCollection {
+	} else if deliberatelyOff {
 		// Only collection turned off discards unsent events; a spool that
-		// failed to open keeps them for a later start.
+		// failed to open, or a configuration that could not be read, keeps
+		// them for a later start.
 		if err := telemetry.DiscardPendingExisting(layout.Root(), ""); err != nil {
 			slog.Warn("could not discard pending telemetry", "error", err)
 		}

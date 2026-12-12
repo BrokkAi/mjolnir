@@ -196,3 +196,23 @@ func TestPendingConsentGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDiscardPendingDoesNotFollowLinks(t *testing.T) {
+	data := t.TempDir()
+	outside := t.TempDir()
+	kept := filepath.Join(outside, "kept.json")
+	if err := os.WriteFile(kept, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(data, "telemetry"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(data, "telemetry", DestinationPending)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// The link itself may be refused or removed, but what it points to stays.
+	_ = DiscardPendingExisting(data, "")
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("a file behind the link was removed: %v", err)
+	}
+}
