@@ -32,11 +32,12 @@ import (
 type NotificationsPane struct {
 	scrollbar chat.ScrollbarDrag
 	// priority is the tabs, and each tab's active card and scroll.
-	priority         priorityState
-	previewTextCards []priorityPreviewTextCard
-	skipped          []SkippedCard
-	errors           map[string]string
-	gesture          *NotificationGesture
+	priority           priorityState
+	previewTextCards   []priorityPreviewTextCard
+	previewOptionAreas []uv.Rectangle
+	skipped            []SkippedCard
+	errors             map[string]string
+	gesture            *NotificationGesture
 	// controls are the gestures of the buttons the last frame drew, on every
 	// card in view.
 	controls    []NotificationGesture

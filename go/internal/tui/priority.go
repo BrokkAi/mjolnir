@@ -110,9 +110,32 @@ func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
 type priorityPreviewPick struct {
 	key     priorityPreviewKey
 	request core.ElicitationRequest
-	option  chat.ElicitationPreviewOption
+	option  *chat.ElicitationPreviewOption
 	x, y    int
 	at      time.Time
+}
+
+func (p *priorityPreviewPick) apply(active *chat.ActiveChat) bool {
+	if p.option == nil {
+		return active.GuardElicitationPreviewClick(p.key.requestID, p.request, p.x, p.y, p.at)
+	}
+	return active.PickElicitationPreviewOption(p.key.requestID, p.request, *p.option, p.x, p.y, p.at)
+}
+
+func (d *DashboardState) handoffPreview(control SurfaceControlPriority, option *chat.ElicitationPreviewOption, mouse tea.Mouse) {
+	state := &d.notifications.priority
+	key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}
+	for k, preview := range state.previews {
+		if k.card != key || k.requestID != control.RequestID || !d.ChatInputAvailable(k.sessionID) {
+			continue
+		}
+		pick := &priorityPreviewPick{key: k, request: preview.request, option: option, x: mouse.X, y: mouse.Y, at: time.Now()}
+		state.pendingPick = pick
+		if preview.active != nil && preview.active.HasLiveComposer() && pick.apply(preview.active) {
+			state.pendingPick = nil
+		}
+		return
+	}
 }
 
 // prioritySnapshot is one frame's shared Priority work: the candidates,
@@ -655,6 +678,9 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority,
 			// A click in the Quick reply is about to type there.
 			state.revealInput = control.Index == priorityCardReply
 			d.focus = FocusNotifications
+			if control.Index == priorityCardPreviewActions {
+				d.handoffPreview(control, nil, mouse)
+			}
 		}
 	case priorityControlPreviewOption:
 		key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}
@@ -662,17 +688,8 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority,
 			state := d.notifications.priority.current()
 			state.reveal = true
 			d.focus = FocusNotifications
-			for k, preview := range d.notifications.priority.previews {
-				if k.card == key && k.requestID == control.RequestID && d.ChatInputAvailable(k.sessionID) {
-					pick := &priorityPreviewPick{key: k, request: preview.request, option: chat.ElicitationPreviewOption{Field: control.Field, Option: control.Index}, x: mouse.X, y: mouse.Y, at: time.Now()}
-					stateOwner := &d.notifications.priority
-					stateOwner.pendingPick = pick
-					if preview.active != nil && preview.active.HasLiveComposer() && preview.active.PickElicitationPreviewOption(k.requestID, pick.request, pick.option, pick.x, pick.y, pick.at) {
-						stateOwner.pendingPick = nil
-					}
-					break
-				}
-			}
+			option := chat.ElicitationPreviewOption{Field: control.Field, Option: control.Index}
+			d.handoffPreview(control, &option, mouse)
 		}
 	case priorityControlStep:
 		d.movePriorityCard(control.Index)

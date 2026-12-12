@@ -48,7 +48,26 @@ func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessi
 		return cached.rows
 	}
 	rendered := chat.ElicitationPreview(request, draft, c.width)
-	lines := chat.BufferLines(rendered.Buffer)
+	lines := make([]string, rendered.Buffer.Bounds().Dy())
+	for y := range lines {
+		var text strings.Builder
+		for x := range rendered.Buffer.Bounds().Dx() {
+			cell := rendered.Buffer.CellAt(x, y)
+			if cell == nil {
+				text.WriteByte(' ')
+				continue
+			}
+			if cell.Width == 0 {
+				continue
+			}
+			if cell.Content == "" {
+				text.WriteByte(' ')
+			} else {
+				text.WriteString(cell.Content)
+			}
+		}
+		lines[y] = strings.TrimRight(text.String(), " ")
+	}
 	cached = &priorityPreview{request: request, draft: draft, width: c.width, theme: chat.Current(), ascii: chat.ASCII(), language: l10n.Current(), active: active}
 	for y, line := range lines {
 		row := streamRow{text: line, paint: func(frame *chat.Frame, area uv.Rectangle) {
@@ -65,6 +84,7 @@ func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessi
 		} else if rendered.Actions[y] {
 			control := c.cardControl(entry)
 			control.Index = priorityCardPreviewActions
+			control.RequestID = requestID
 			row.previewOption = &control
 		}
 		cached.rows = append(cached.rows, row)
@@ -428,7 +448,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	if pending := dashboard.notifications.priority.pendingPick; pending != nil && active {
 		dashboard.notifications.priority.pendingPick = nil
 		if pending.key.card == entry.key() && pending.key.requestID == requestID && pending.key.sessionID == sessionID && c.activeChat != nil && c.activeChat.HasLiveComposer() && dashboard.ChatInputAvailable(sessionID) {
-			c.activeChat.PickElicitationPreviewOption(requestID, pending.request, pending.option, pending.x, pending.y, pending.at)
+			pending.apply(c.activeChat)
 		} else if pending.key.card == entry.key() && (c.activeChat == nil || !c.activeChat.HasLiveComposer()) {
 			dashboard.notifications.priority.pendingPick = pending
 		}

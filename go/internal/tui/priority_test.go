@@ -3919,3 +3919,100 @@ func TestDecisionPreviewCacheTracksDeferredDraft(t *testing.T) {
 		t.Fatal("deferred pick is absent from cached preview")
 	}
 }
+
+func TestPreviewActionDoubleClickCannotAnswerLiveForm(t *testing.T) {
+	for _, test := range []struct {
+		name, label string
+		permission  bool
+	}{
+		{name: "decline", label: "Decline"}, {name: "cancel turn", label: "Cancel turn", permission: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, chats := expandedDecisionFixture()
+			req := mutableSessionDetail(d, "q2").pendingElicitations[0]
+			if !test.permission {
+				req.ToolPermission = nil
+			}
+			mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{req}
+			var answers *async.Unbounded[historyAnswer]
+			chats["q2"], answers = formChat("q2", req)
+			terminal := newRatatuiTestTerminal(120, 44)
+			lines := terminal.drawPriority(d, chats)
+			at := point(lines, test.label)
+			click := func(at uv.Position) {
+				for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+					event := mouseAt(kind, at)
+					if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
+						d.HandleMouse(event)
+					}
+				}
+			}
+			click(at)
+			lines = terminal.drawPriority(d, chats)
+			liveAt := point(lines, test.label)
+			if liveAt.X != at.X || liveAt.Y != at.Y+1 {
+				t.Fatalf("unexpected reflow: %v -> %v", at, liveAt)
+			}
+			click(at)
+			click(liveAt)
+			terminal.drawPriority(d, chats)
+			noAnswer(t, answers)
+			if !chats["q2"].HasElicitation() {
+				t.Fatal("quick double-click dismissed the form")
+			}
+			time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+			click(liveAt)
+			answer := recvAnswer(t, answers)
+			if answer.id != req.ID {
+				t.Fatalf("answered request %q", answer.id)
+			}
+		})
+	}
+}
+
+func TestPreviewWideOptionCanBeSelectedAndCopied(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawPriority(d, chats)
+	start := point(lines, "Second ")
+	surfaces := cloneFrameSurfaces(d.FrameSurfaces())
+	selection := chat.NewSelectionState()
+	press := mouseAt(leftButtonDown, start)
+	forwarded := d.RouteQuestionPress(&selection, false, press)
+	if forwarded == nil {
+		t.Fatal("preview option did not permit selection")
+	}
+	d.HandleMouse(forwarded.(tea.MouseMsg))
+	end := uv.Pos(start.X+10, start.Y)
+	selection.OnMouseDrag(end.X, end.Y, surfaces)
+	d.SettleQuestionPress(&selection, chats)
+	copied, ok := selection.OnMouseUp(end.X, end.Y, surfaces).(chat.SelectionActionCopyRequested)
+	if !ok {
+		t.Fatal("wide option drag did not copy")
+	}
+	generation, ok := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok {
+		t.Fatal("wide option did not use the stream text")
+	}
+	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
+	if !ok || text != "Second 第二" {
+		t.Fatalf("copied %q, want %q", text, "Second 第二")
+	}
+	if d.notifications.priority.current().active.sessionID != "q1" {
+		t.Fatal("drag activated preview")
+	}
+	// A row whose wide characters reach the right edge must still be one
+	// selectable stream row, rather than wrapping its continuation cells.
+	d, chats = expandedDecisionFixture()
+	req := mutableSessionDetail(d, "q2").pendingElicitations[0]
+	kind := req.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+	kind.Options[1].Title = strings.Repeat("x", 106) + "第二"
+	req.Fields[0].Kind = kind
+	mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{req}
+	chats["q2"], _ = formChat("q2", req)
+	lines = terminal.drawPriority(d, chats)
+	edge := point(lines, strings.Repeat("x", 30))
+	if surface := d.FrameSurfaces().SurfaceAt(edge.X, edge.Y); surface == nil {
+		t.Fatal("wide row disabled stream selection")
+	}
+}

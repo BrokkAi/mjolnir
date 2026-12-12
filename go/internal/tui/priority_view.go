@@ -619,7 +619,11 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			}
 			end++
 		}
-		dashboard.surfaceForm.Register(*control, chat.ControlKindButton{}, uv.Rect(textX, streamArea.Min.Y+offset, context.width, end-offset), true)
+		area := uv.Rect(textX, streamArea.Min.Y+offset, context.width, end-offset)
+		dashboard.surfaceForm.Register(*control, chat.ControlKindButton{}, area, true)
+		if control.Kind == priorityControlPreviewOption {
+			pane.previewOptionAreas = append(pane.previewOptionAreas, area)
+		}
 		offset = end
 	}
 

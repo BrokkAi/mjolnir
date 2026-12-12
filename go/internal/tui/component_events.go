@@ -39,6 +39,14 @@ func (d *DashboardState) RouteQuestionPress(selection *chat.SelectionState, chat
 				}
 			}
 		}
+		if !chatOwnsPointer {
+			for _, area := range d.notifications.previewOptionAreas {
+				if uv.Pos(mouse.X, mouse.Y).In(area) {
+					chatOwnsPointer = true
+					break
+				}
+			}
+		}
 		if !(chatOwnsPointer && answerRow) {
 			return nil
 		}

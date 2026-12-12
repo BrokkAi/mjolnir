@@ -354,6 +354,17 @@ func ElicitationPreview(request core.ElicitationRequest, draft *ElicitationDraft
 	return result
 }
 
+// GuardElicitationPreviewClick protects a preview action's handoff to the live form.
+func (c *ActiveChat) GuardElicitationPreviewClick(requestID string, request core.ElicitationRequest, x, y int, now time.Time) bool {
+	if !c.SelectElicitationRequest(requestID) || !c.elicitation.req.Equal(&request) {
+		return false
+	}
+	d := c.elicitation
+	d.selectSurface(ElicitationSurfaceNotification)
+	d.view.lastOptionClick = &optionClick{field: -1, option: -1, column: x, row: y, at: now}
+	return true
+}
+
 // PickElicitationPreviewOption applies an option from the preview's request.
 func (c *ActiveChat) PickElicitationPreviewOption(requestID string, request core.ElicitationRequest, option ElicitationPreviewOption, x, y int, now time.Time) bool {
 	if !c.SelectElicitationRequest(requestID) {
