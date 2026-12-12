@@ -171,7 +171,7 @@ func Compose(facts *InstructionContext, index string, indexFailed bool) string {
 
 // userAttentionGuidance is for every top-level session, with or without
 // the mj-agents tools: the user is rarely watching any one session.
-const userAttentionGuidance = "You are one of dozens of sessions the user runs at once, and they are rarely watching this one, so a question left in your reply goes unseen. When you need something from the user, ask with an elicitation (your question tool)."
+const userAttentionGuidance = "You are one of dozens of sessions the user runs at once, and they are rarely watching this one, so a question left in your reply goes unseen. When you need something from the user, ask through a tool, not in your reply. When other work can continue, ask with a tool that returns at once and keep working: propose_decision when you have it, otherwise your question tool if it is asynchronous. A question tool that waits for the answer pauses your turn until the user replies; if that is all you have, finish the work that does not depend on the answer first, then ask with it rather than ending your turn with the question."
 
 // DelegationRouting: delegation policy is composed into standing session
 // instructions, never a tool description.
@@ -183,7 +183,7 @@ const inputRouting = " Otherwise send_message queues a turn. Before spawning, gi
 
 // serverInstructions: Mjolnir delivers reports through the always-present
 // mailbox.
-const decisionInstructions = " When other work can continue while you wait for the user, ask with propose_decision instead of an elicitation. Use propose_decision for genuine decisions requiring the user, not optional offers with workable defaults. Write concrete situation-specific options with trade-offs in consequence. For review check-ins set review_checkin: true. Use append_decision_context for late evidence or Q&A. If the question or options change, withdraw_decision and propose a fresh card. Avoid repeating the card question as closing prose; continue disjoint work while waiting for the mailbox reply."
+const decisionInstructions = " propose_decision is asynchronous: it returns at once and the user's answer arrives in your mailbox, unlike a question tool that waits for the answer and pauses your turn. Whenever other work can continue while you wait, ask with propose_decision and keep working. Use propose_decision for genuine decisions requiring the user, not optional offers with workable defaults. Write concrete situation-specific options with trade-offs in consequence. For review check-ins set review_checkin: true. Use append_decision_context for late evidence or Q&A. If the question or options change, withdraw_decision and propose a fresh card. Avoid repeating the card question as closing prose; continue disjoint work while waiting for the mailbox reply."
 
 const serverInstructions = DelegationRouting + mailboxRouting + inputRouting + " Finished children are parked; send_message resumes one. Close unneeded children after reading errors." + decisionInstructions
 

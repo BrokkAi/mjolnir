@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -242,6 +243,55 @@ func ConnectStandaloneSession(ctx context.Context, target *sessiontypes.RelaySes
 	return connectStandaloneInner(ctx, target, nil, nil)
 }
 
+// reportWorkerCrashes logs the crashes of earlier worker attempts on this
+// root once each. It returns an error only when the connection can no longer
+// be used (a call timed out, was cancelled or lost its transport), which
+// fails the attachment as a failed Status would; an error the worker reports
+// is logged and leaves the attachment as it was.
+func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID string) error {
+	if client.ProtocolVersion() < core.RelayCrashReportsProtocol {
+		return nil
+	}
+	err := func() error {
+		cursor := ""
+		for {
+			found, err := client.CrashReports(ctx, []string{}, cursor)
+			if err != nil {
+				return err
+			}
+			if len(found.Reports) == 0 {
+				return nil
+			}
+			attempts := make([]string, 0, len(found.Reports))
+			samples := make(map[string]string, len(found.Reports))
+			for _, report := range found.Reports {
+				attempts = append(attempts, report.Attempt)
+				samples[report.Attempt] = report.Sample
+			}
+			// Milestone 3 writes the crash event before acknowledging it.
+			acknowledged, err := client.CrashReports(ctx, attempts, "")
+			if err != nil {
+				return err
+			}
+			for _, id := range acknowledged.Acknowledged {
+				if sample, ok := samples[id]; ok {
+					category, _ := telemetry.CrashCategory([]byte(sample))
+					slog.Error("session worker crashed", "session_id", sessionID, "category", category)
+				}
+			}
+			cursor = found.Reports[len(found.Reports)-1].Attempt
+		}
+	}()
+	if err == nil {
+		return nil
+	}
+	if client.abandoned != nil || RelayTransportDeadMarks(err) || ctx.Err() != nil {
+		return err
+	}
+	slog.Warn("could not report session worker crashes", "session_id", sessionID, "error", err)
+	return nil
+}
+
 func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, prepared *RelayClient, baseline *core.LiveSessionBaseline) (*StandaloneSession, error) {
 	sessionID := target.SessionID
 	expectedGeneration, err := relayBlocking(ctx, "projection generation read task failed", func() (uint64, error) {
@@ -394,6 +444,9 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 				return nil, err
 			}
 		}
+	}
+	if err := reportWorkerCrashes(ctx, client, sessionID); err != nil {
+		return nil, err
 	}
 	connected = true
 	return connection, nil

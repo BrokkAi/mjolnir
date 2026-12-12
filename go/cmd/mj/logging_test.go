@@ -85,7 +85,9 @@ func TestTopLevelFailureIsWrittenToAPrivatePerRunLog(t *testing.T) {
 	}
 	for _, path := range logs {
 		name := filepath.Base(path)
-		if !strings.HasPrefix(name, "mj-") || !strings.HasSuffix(name, ".log") {
+		// The daemon's crash file lives beside its log.
+		known := strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".crash") || strings.HasSuffix(name, ".crash.handled")
+		if !strings.HasPrefix(name, "mj-") || !known {
 			t.Fatalf("unexpected log name %s", name)
 		}
 	}

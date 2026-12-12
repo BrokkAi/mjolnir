@@ -291,18 +291,26 @@ func POSIXShellPath(path string) (string, error) {
 	// resolves a host path that way (the mbx probes, a host's home), and
 	// cygpath alone follows Git's /tmp mount, so the two would name one
 	// directory differently. The deepest existing directory is resolved and
-	// a missing tail kept. The path travels in the environment, as Git's
-	// shell rewrites a Windows command line's backslashes.
+	// a missing tail kept. Go finds that directory: the shell's own search
+	// once walked a missing path under /tmp up to the root and returned it
+	// unresolved, so a missing path and its existing parent came out under
+	// different mounts. The path travels in the environment, as Git's shell
+	// rewrites a Windows command line's backslashes.
+	existing, tail := path, ""
+	for {
+		if info, err := os.Stat(existing); err == nil && info.IsDir() {
+			break
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return "", fmt.Errorf("spell %q for the POSIX shell: no directory of it exists", path)
+		}
+		tail = "/" + filepath.Base(existing) + tail
+		existing = parent
+	}
 	command := exec.Command(shell, "-c", `p=$(cygpath -u -- "$MJ_SHELL_PATH") || exit 1
-d=$p rest=
-while [ ! -d "$d" ]; do
-    rest="/${d##*/}$rest"
-    d=${d%/*}
-    [ -n "$d" ] || d=/
-done
-resolved=$(cd -P -- "$d" && pwd -P) || exit 1
-printf '%s%s' "${resolved%/}" "$rest"`)
-	command.Env = append(os.Environ(), "MJ_SHELL_PATH="+path)
+cd -P -- "$p" && pwd -P`)
+	command.Env = append(os.Environ(), "MJ_SHELL_PATH="+existing)
 	output, err := Capture(context.Background(), command)
 	if err != nil {
 		return "", err
@@ -310,11 +318,11 @@ printf '%s%s' "${resolved%/}" "$rest"`)
 	if !output.Status.Success() {
 		return "", fmt.Errorf("spell %q for the POSIX shell: %s", path, output.Stderr)
 	}
-	spelled := string(output.Stdout)
-	if spelled == "" {
-		spelled = "/"
+	resolved := strings.TrimSuffix(strings.TrimSuffix(string(output.Stdout), "\n"), "/")
+	if resolved == "" && tail == "" {
+		return "/", nil
 	}
-	return spelled, nil
+	return resolved + tail, nil
 }
 
 // POSIXShellKeepingPATH is a POSIX shell that runs with exactly the PATH it

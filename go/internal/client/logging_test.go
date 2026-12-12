@@ -289,7 +289,7 @@ func TestPruneLogsNeverRemovesTheCurrentDaemonsLog(t *testing.T) {
 		t.Fatalf("current daemon PID = %d, %t", resolvedPID, found)
 	}
 	ageLogs(t, logsDir)
-	check(t, pruneLogs(logsDir, retainedLogs-1, &resolvedPID))
+	check(t, pruneLogs(logsDir, RetainedLogs-1, &resolvedPID))
 
 	if _, err := os.Stat(filepath.Join(logsDir, protectedName)); err != nil {
 		t.Fatalf("the current daemon's own log must survive pruning even when it is the oldest: %v", err)
@@ -300,7 +300,7 @@ func TestPruneLogsNeverRemovesTheCurrentDaemonsLog(t *testing.T) {
 			remainingOthers++
 		}
 	}
-	if remainingOthers != retainedLogs-1 {
+	if remainingOthers != RetainedLogs-1 {
 		t.Fatalf("other daemon-kind logs beyond the retained window are still pruned: %d remain", remainingOthers)
 	}
 }
@@ -389,12 +389,12 @@ func TestPruneLogsRetainsPerKind(t *testing.T) {
 	check(t, os.WriteFile(filepath.Join(directory, daemonName), []byte("daemon"), 0o644))
 
 	ageLogs(t, directory)
-	check(t, pruneLogs(directory, retainedLogs-1, nil))
+	check(t, pruneLogs(directory, RetainedLogs-1, nil))
 
 	if _, err := os.Stat(filepath.Join(directory, daemonName)); err != nil {
 		t.Fatalf("the single daemon log must survive even though 12 cli logs are newer by name: %v", err)
 	}
-	if remaining := countNames(t, directory, func(name string) bool { return strings.HasPrefix(name, "mj-cli-") }); remaining != retainedLogs-1 {
+	if remaining := countNames(t, directory, func(name string) bool { return strings.HasPrefix(name, "mj-cli-") }); remaining != RetainedLogs-1 {
 		t.Fatalf("remaining cli logs = %d", remaining)
 	}
 
@@ -412,7 +412,7 @@ func TestPruneLogsRetainsPerKind(t *testing.T) {
 		check(t, os.WriteFile(filepath.Join(directory, name), []byte("daemon"), 0o644))
 	}
 	ageLogs(t, directory)
-	check(t, pruneLogs(directory, retainedLogs-1, nil))
+	check(t, pruneLogs(directory, RetainedLogs-1, nil))
 	for _, name := range crashedNames {
 		if _, err := os.Stat(filepath.Join(directory, name)); err != nil {
 			t.Fatalf("%s was pruned", name)
@@ -420,7 +420,7 @@ func TestPruneLogsRetainsPerKind(t *testing.T) {
 	}
 	if remaining := countNames(t, directory, func(name string) bool {
 		return strings.HasPrefix(name, "mj-daemon-") && !strings.HasSuffix(name, ".crashed.log")
-	}); remaining != retainedLogs-1 {
+	}); remaining != RetainedLogs-1 {
 		t.Fatalf("remaining daemon logs = %d", remaining)
 	}
 }
@@ -439,7 +439,7 @@ func TestPruneLogsTreatsLegacyFilenamesAsCli(t *testing.T) {
 	check(t, os.WriteFile(filepath.Join(directory, daemonName), []byte("daemon"), 0o644))
 
 	ageLogs(t, directory)
-	check(t, pruneLogs(directory, retainedLogs-1, nil))
+	check(t, pruneLogs(directory, RetainedLogs-1, nil))
 
 	if _, err := os.Stat(filepath.Join(directory, daemonName)); err != nil {
 		t.Fatalf("legacy cli-shaped logs must not crowd out the daemon's retained window: %v", err)
@@ -450,7 +450,7 @@ func TestPruneLogsTreatsLegacyFilenamesAsCli(t *testing.T) {
 			remainingLegacy++
 		}
 	}
-	if remainingLegacy != retainedLogs-1 {
+	if remainingLegacy != RetainedLogs-1 {
 		t.Fatalf("legacy filenames are pruned in the same group as mj-cli-* files: %d remain", remainingLegacy)
 	}
 }
@@ -554,7 +554,7 @@ func TestRotationAcrossUTCMidnight(t *testing.T) {
 	}
 	entries, err := os.ReadDir(dir)
 	check(t, err)
-	if len(entries) != 3+retainedLogs-1 {
+	if len(entries) != 3+RetainedLogs-1 {
 		t.Fatalf("after pruning: %d files", len(entries))
 	}
 }

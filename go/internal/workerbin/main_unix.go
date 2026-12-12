@@ -124,6 +124,9 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 			return err
 		}
 	}
+	if owner != nil {
+		environment["MJ_WORKER_ATTEMPT"] = owner.Attempt()
+	}
 	// The worker consumes this setting from its launch map. It never enters
 	// the process environment where subprocesses could inherit it.
 	delete(environment, core.FastinoKeyEnvironment)

@@ -35,6 +35,26 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// A process that keeps a file open until told to stop, for the tests of
+	// what a refused rename reports.
+	if path := os.Getenv("MJ_TEST_HOLD_FILE"); path != "" {
+		file, err := os.Open(path)
+		if err != nil {
+			panic(err)
+		}
+		marker := os.Getenv("MJ_TEST_HOLD_FILE_MARKER")
+		if err := os.WriteFile(marker+".started", nil, 0600); err != nil {
+			panic(err)
+		}
+		for {
+			if _, err := os.Stat(marker + ".release"); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		file.Close()
+		os.Exit(0)
+	}
 	if os.Getenv("MJ_TEST_FAKE_NODE") == "1" {
 		if len(os.Args) > 2 && os.Args[2] == "ci" {
 			if path := os.Getenv("MJ_TEST_INSTALL_COUNTER"); path != "" {

@@ -357,8 +357,9 @@ const (
 	// English format and arguments) beside its text, so each reader words the
 	// conversation line in its own language. Older workers are sent the text
 	// alone.
-	RelayNoticeWordsProtocol uint32 = 118
-	RelayProtocolVersion     uint32 = RelayNoticeWordsProtocol
+	RelayNoticeWordsProtocol  uint32 = 118
+	RelayCrashReportsProtocol uint32 = 119
+	RelayProtocolVersion      uint32 = RelayCrashReportsProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

@@ -421,9 +421,7 @@ def main() -> int:
         tmux_config.write_text("set -g status off\nset -g mouse off\nset -g default-terminal xterm-256color\n")
         tmux = TmuxController(lab.runtime_root / "tmux.sock", tmux_config, environment, binary)
         exercise(lab, tmux, evidence, port)
-        evidence.finish("passed")
         result = 0
-        print("mouse-commands: passed", flush=True)
     except Exception as error:
         if tmux and tmux.session:
             evidence.capture("failure", tmux.capture())
@@ -439,12 +437,20 @@ def main() -> int:
                 operation()
             except Exception as error:
                 errors.append(f"{label}: {error}")
+        # Retain working files if stopping their owners failed.
+        if not errors:
+            try:
+                lab.remove_runtime()
+            except Exception as error:
+                errors.append(f"remove runtime: {error}")
         if errors:
-            evidence.finish("failed", "; ".join(errors))
+            evidence.cleanup_failed("; ".join(errors))
             print("; ".join(errors), file=sys.stderr)
             result = 1
-        else:
-            lab.remove_runtime()
+        elif result == 0:
+            # Passed only once its teardown has too.
+            evidence.finish("passed")
+            print("mouse-commands: passed", flush=True)
     return result
 
 

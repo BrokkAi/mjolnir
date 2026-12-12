@@ -80,6 +80,15 @@ func rootOwnerPlatformChild(t *testing.T, root, mode string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := owner.PrepareStartup(false); err != nil {
+			t.Fatal(err)
+		}
+		if owner.Attempt() == "" {
+			t.Fatal("attempt missing")
+		}
+		if _, ok := os.LookupEnv("MJ_WORKER_ATTEMPT"); ok {
+			t.Fatal("attempt leaked into initial environment")
+		}
 		fd, err := owner.SetReexecInheritance(true)
 		if err != nil {
 			t.Fatal(err)
@@ -92,7 +101,7 @@ func rootOwnerPlatformChild(t *testing.T, root, mode string) {
 				environment = append(environment, entry)
 			}
 		}
-		environment = append(environment, "MJ_ROOT_OWNER_MODE=inherited", "MJ_ROOT_OWNER_FD="+strconv.Itoa(fd))
+		environment = append(environment, "MJ_ROOT_OWNER_MODE=inherited", "MJ_ROOT_OWNER_FD="+strconv.Itoa(fd), "MJ_WORKER_ATTEMPT="+owner.Attempt())
 		err = syscall.Exec(os.Args[0], []string{os.Args[0], "-test.run=^TestWorkerRootProcessChild$"}, environment)
 		t.Fatalf("re-exec failed: %v", err)
 	case "inherited":
@@ -103,6 +112,16 @@ func rootOwnerPlatformChild(t *testing.T, root, mode string) {
 		owner, err := WorkerRootOwnerFromReexec(root, fd)
 		if err != nil {
 			t.Fatal(err)
+		}
+		expectedAttempt := os.Getenv("MJ_WORKER_ATTEMPT")
+		if err := owner.PrepareStartup(true); err != nil {
+			t.Fatal(err)
+		}
+		if owner.Attempt() != expectedAttempt || expectedAttempt == "" {
+			t.Fatal("attempt lost during re-exec")
+		}
+		if _, ok := os.LookupEnv("MJ_WORKER_ATTEMPT"); ok {
+			t.Fatal("attempt leaked after re-exec")
 		}
 		if contender, err := WorkerRootOwnerAcquire(root); err == nil {
 			contender.Release()

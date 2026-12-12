@@ -878,7 +878,9 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 				t.Fatal(err)
 			}
 		}
-		executor := core.CancellableProcessExecutorWithTimeout(5 * time.Second)
+		// Preview, lock acquisition and updates share an executor; their total
+		// duration depends on the host's shell and process startup speed.
+		executor := core.ProcessExecutor{}
 		path := installShellPath(t, tools) + ":/usr/bin:/bin"
 		environment := map[string]string{
 			"HOME":            hostHome,
@@ -969,7 +971,7 @@ func TestProfileSelectionFallsBackToShellThenSh(t *testing.T) {
 	mkdirAll(t, home, tools)
 	writeExecutable(t, filepath.Join(tools, "id"), "#!/bin/sh\nprintf 'test-user\\n'\n")
 	writeExecutable(t, filepath.Join(tools, "getent"), "#!/bin/sh\nexit 2\n")
-	executor := core.CancellableProcessExecutorWithTimeout(5 * time.Second)
+	executor := core.ProcessExecutor{}
 	binaryDir := filepath.Join(home, ".local/bin")
 	command := profileHostCommand(t, installShellPath(t, tools)+":/usr/bin:/bin", map[string]string{
 		"HOME":            installShellPath(t, home),

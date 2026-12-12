@@ -184,7 +184,7 @@ func (d *bridgeDriver) observeRequest(method string, params json.RawMessage) {
 	}
 }
 
-func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, owned BridgeOwned) (SessionRestart, error) {
+func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, owned BridgeOwned, finishing chan<- struct{}) (SessionRestart, error) {
 	bridgeCtx, endBridge := context.WithCancel(ctx)
 	defer endBridge()
 	pendingElicitations := spec.OperatorAway.pendingForBridgeWithSource(spec.Verdict, spec.TurnContext)
@@ -265,6 +265,11 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 		go connection.Close() //nolint:errcheck // acp Connection.Close always returns nil
 		releaseSessionRestart((<-done).restart)
 		return nil, ctx.Err()
+	}
+	// Claim the result before closing the connection: that close can make the
+	// bridge exit before this function publishes its result.
+	if finishing != nil {
+		close(finishing)
 	}
 	// The handlers that run on the reader stop waiting for the relay now;
 	// what Rust spawns off the dispatch loop keeps its own lifetime.
