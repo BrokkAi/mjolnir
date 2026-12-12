@@ -3107,6 +3107,7 @@ func (v *RelayRequestProjectMemoryTransfer) UnmarshalJSON(data []byte) error {
 
 type RelayRequestCrashReports struct {
 	Acknowledge []string `json:"acknowledge"`
+	After       string   `json:"after,omitempty"`
 }
 
 func (RelayRequestCrashReports) isRelayRequest() {}

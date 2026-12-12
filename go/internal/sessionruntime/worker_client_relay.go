@@ -202,8 +202,8 @@ func (c *RelayClient) callBulk(ctx context.Context, request core.RelayRequest) (
 	})
 }
 
-func (c *RelayClient) CrashReports(ctx context.Context, acknowledge []string) (core.RelayResponsePayloadCrashReports, error) {
-	payload, err := c.Call(ctx, core.RelayRequestCrashReports{Acknowledge: acknowledge})
+func (c *RelayClient) CrashReports(ctx context.Context, acknowledge []string, after string) (core.RelayResponsePayloadCrashReports, error) {
+	payload, err := c.Call(ctx, core.RelayRequestCrashReports{Acknowledge: acknowledge, After: after})
 	if err != nil {
 		return core.RelayResponsePayloadCrashReports{}, err
 	}

@@ -18,13 +18,13 @@ import (
 // once cannot both log it, and nothing after a rename can fail the call. A
 // call with nothing to acknowledge reports the other attempts' files that
 // hold a crash and deletes those with only a header.
-func (r *DurableRelay) crashReports(ack []string) (core.RelayResponsePayloadCrashReports, error) {
+func (r *DurableRelay) crashReports(envelope *core.RelayRequestEnvelope, request core.RelayRequestCrashReports) (core.RelayResponsePayloadCrashReports, error) {
 	result := core.RelayResponsePayloadCrashReports{Reports: []core.RelayCrashReport{}, Acknowledged: []string{}}
 	current := ""
 	if r.rootOwner != nil {
 		current = r.rootOwner.Attempt()
 	}
-	for _, id := range ack {
+	for _, id := range request.Acknowledge {
 		if id == current || core.ValidateSessionID(id) != nil {
 			continue
 		}
@@ -40,8 +40,20 @@ func (r *DurableRelay) crashReports(ack []string) (core.RelayResponsePayloadCras
 		}
 		result.Acknowledged = append(result.Acknowledged, id)
 	}
-	if len(ack) > 0 {
+	if len(request.Acknowledge) > 0 {
 		return result, nil
+	}
+	encoded, err := core.SerdeJSON(core.RelayResponseEnvelope{
+		RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion,
+		Body: core.RelayResponseBodyOk{Payload: result},
+	})
+	if err != nil {
+		return result, err
+	}
+	frameSize := len(encoded) + 1 // newline-delimited relay frame
+	cursor := ""
+	if request.After != "" {
+		cursor = "worker-crash-" + request.After + ".txt"
 	}
 	entries, err := os.ReadDir(r.root)
 	if err != nil {
@@ -50,6 +62,9 @@ func (r *DurableRelay) crashReports(ack []string) (core.RelayResponsePayloadCras
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasPrefix(name, "worker-crash-") || !strings.HasSuffix(name, ".txt") {
+			continue
+		}
+		if cursor != "" && name <= cursor {
 			continue
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(name, "worker-crash-"), ".txt")
@@ -73,7 +88,20 @@ func (r *DurableRelay) crashReports(ack []string) (core.RelayResponsePayloadCras
 			}
 			continue
 		}
-		result.Reports = append(result.Reports, core.RelayCrashReport{Attempt: id, Sample: string(sample)})
+		report := core.RelayCrashReport{Attempt: id, Sample: string(sample)}
+		encoded, err := core.SerdeJSON(report)
+		if err != nil {
+			return result, err
+		}
+		extra := len(encoded)
+		if len(result.Reports) > 0 {
+			extra++ // the comma between array members
+		}
+		if frameSize+extra > core.MaxFrameBytes && len(result.Reports) > 0 {
+			break
+		}
+		result.Reports = append(result.Reports, report)
+		frameSize += extra
 	}
 	return result, nil
 }

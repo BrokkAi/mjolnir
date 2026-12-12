@@ -650,7 +650,10 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		payload = core.RelayResponsePayloadCommandRetentionUpdated{}
 	case core.RelayRequestCrashReports:
-		answer, err := r.crashReports(request.Acknowledge)
+		if request.After != "" && core.ValidateSessionID(request.After) != nil {
+			return core.RelayError(core.RelayErrorCodeInvalidRequest, "invalid crash reports cursor", false, nil), nil
+		}
+		answer, err := r.crashReports(envelope, request)
 		if err != nil {
 			return nil, err
 		}

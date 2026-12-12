@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -87,12 +88,12 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	connect := func() *RelayClient {
+	connect := func(spy *deltaSpy) *RelayClient {
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			stream, err := net.Dial("unix", filepath.Join(root, "control.sock"))
 			if err == nil {
-				return deltaSpiedClient(t, stream, &deltaSpy{})
+				return deltaSpiedClient(t, stream, spy)
 			}
 			if time.Now().After(deadline) {
 				t.Fatal(err)
@@ -100,11 +101,11 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	first, second := connect(), connect()
+	first, second := connect(&deltaSpy{}), connect(&deltaSpy{})
 	defer first.Close()
 	defer second.Close()
 	for _, client := range []*RelayClient{first, second} {
-		reports, err := client.CrashReports(ctx, []string{})
+		reports, err := client.CrashReports(ctx, []string{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,10 +124,14 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	start := make(chan struct{})
 	go func() {
 		<-start
-		reply, err := first.CrashReports(ctx, []string{a, current, "../invalid"})
+		reply, err := first.CrashReports(ctx, []string{a, current, "../invalid"}, "")
 		results <- ackResult{reply, err}
 	}()
-	go func() { <-start; reply, err := second.CrashReports(ctx, []string{a}); results <- ackResult{reply, err} }()
+	go func() {
+		<-start
+		reply, err := second.CrashReports(ctx, []string{a}, "")
+		results <- ackResult{reply, err}
+	}()
 	close(start)
 	firstResult, secondResult := <-results, <-results
 	if firstResult.err != nil || secondResult.err != nil {
@@ -163,4 +168,92 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if got := logs.String(); strings.Count(got, "session worker crashed") != 1 || !strings.Contains(got, "level=ERROR") || !strings.Contains(got, "category=signal/SIGQUIT") || !strings.Contains(got, "session_id="+core.LeasedRelaySession) {
 		t.Fatalf("logs: %s", got)
 	}
+
+	// 4 KiB samples made of control bytes expand sixfold in JSON. Together
+	// they exceed one relay frame even though their files are much smaller.
+	const total = 400
+	for i := range total {
+		id := fmt.Sprintf("page%08d", i)
+		if i == 1 {
+			id = "page00000000-aaa"
+		}
+		write(id, "SIGQUIT: quit\n"+strings.Repeat("\x01", 4096))
+	}
+	page, err := second.CrashReports(ctx, []string{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Reports) == 0 || len(page.Reports) >= total {
+		t.Fatalf("expected a partial page, got %d reports", len(page.Reports))
+	}
+	next, err := second.CrashReports(ctx, []string{}, page.Reports[len(page.Reports)-1].Attempt)
+	if err != nil || len(next.Reports) == 0 {
+		t.Fatalf("next page: %d, %v", len(next.Reports), err)
+	}
+	ordered, err := second.CrashReports(ctx, []string{}, "page00000000-aaa")
+	if err != nil || len(ordered.Reports) == 0 || ordered.Reports[0].Attempt != "page00000000" {
+		t.Fatalf("basename cursor order: %+v %v", ordered, err)
+	}
+	if _, err := second.CrashReports(ctx, []string{}, "../bad"); err == nil {
+		t.Fatal("invalid cursor accepted")
+	}
+
+	previousPath := filepath.Join(root, "worker-crash.previous.txt")
+	if err := os.Remove(previousPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(previousPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
+	spy := &deltaSpy{}
+	blocked, err := connectStandaloneInner(ctx, &target, connect(spy), nil)
+	if err != nil {
+		t.Fatalf("attach with unrenamable crashes: %v", err)
+	}
+	blocked.Close()
+	if spy.count("crash_reports") < 5 {
+		t.Fatalf("did not page through failures: %v", spy.names())
+	}
+	if strings.Contains(logs.String(), "session worker crashed") {
+		t.Fatalf("logged unacknowledged crashes: %s", logs.String())
+	}
+	if err := os.Remove(previousPath); err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
+	spy = &deltaSpy{}
+	attached, err := connectStandaloneInner(ctx, &target, connect(spy), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached.Close()
+	if spy.count("crash_reports") < 5 {
+		t.Fatalf("did not page through crashes: %v", spy.names())
+	}
+	if got := strings.Count(logs.String(), "session worker crashed"); got != total {
+		t.Fatalf("logged %d crashes, want %d", got, total)
+	}
+	if got := strings.Count(logs.String(), "category=signal/SIGQUIT"); got != total {
+		t.Fatalf("logged %d signal categories, want %d", got, total)
+	}
+	for i := range total {
+		id := fmt.Sprintf("page%08d", i)
+		if i == 1 {
+			id = "page00000000-aaa"
+		}
+		if _, err := os.Stat(path(id)); !os.IsNotExist(err) {
+			t.Fatalf("crash %s remains: %v", id, err)
+		}
+	}
+	logs.Reset()
+	again, err := connectStandaloneInner(ctx, &target, connect(&deltaSpy{}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.Close()
+	if strings.Contains(logs.String(), "session worker crashed") {
+		t.Fatalf("logged crashes again: %s", logs.String())
+	}
+
 }

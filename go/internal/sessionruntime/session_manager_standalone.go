@@ -253,31 +253,34 @@ func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID str
 		return nil
 	}
 	err := func() error {
-		found, err := client.CrashReports(ctx, []string{})
-		if err != nil {
-			return err
-		}
-		if len(found.Reports) == 0 {
-			return nil
-		}
-		attempts := make([]string, 0, len(found.Reports))
-		samples := make(map[string]string, len(found.Reports))
-		for _, report := range found.Reports {
-			attempts = append(attempts, report.Attempt)
-			samples[report.Attempt] = report.Sample
-		}
-		// Milestone 3 writes the crash event before acknowledging it.
-		acknowledged, err := client.CrashReports(ctx, attempts)
-		if err != nil {
-			return err
-		}
-		for _, id := range acknowledged.Acknowledged {
-			if sample, ok := samples[id]; ok {
-				category, _ := telemetry.CrashCategory([]byte(sample))
-				slog.Error("session worker crashed", "session_id", sessionID, "category", category)
+		cursor := ""
+		for {
+			found, err := client.CrashReports(ctx, []string{}, cursor)
+			if err != nil {
+				return err
 			}
+			if len(found.Reports) == 0 {
+				return nil
+			}
+			attempts := make([]string, 0, len(found.Reports))
+			samples := make(map[string]string, len(found.Reports))
+			for _, report := range found.Reports {
+				attempts = append(attempts, report.Attempt)
+				samples[report.Attempt] = report.Sample
+			}
+			// Milestone 3 writes the crash event before acknowledging it.
+			acknowledged, err := client.CrashReports(ctx, attempts, "")
+			if err != nil {
+				return err
+			}
+			for _, id := range acknowledged.Acknowledged {
+				if sample, ok := samples[id]; ok {
+					category, _ := telemetry.CrashCategory([]byte(sample))
+					slog.Error("session worker crashed", "session_id", sessionID, "category", category)
+				}
+			}
+			cursor = found.Reports[len(found.Reports)-1].Attempt
 		}
-		return nil
 	}()
 	if err == nil {
 		return nil
