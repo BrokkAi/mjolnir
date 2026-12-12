@@ -14,7 +14,7 @@ import time
 import tomllib
 import traceback
 
-from reliability_lab import Lab, ScenarioFailure, TIMEOUT
+from reliability_lab import Lab, ScenarioFailure, TIMEOUT, TIMEOUT_SCALE
 
 
 def parse_args() -> argparse.Namespace:
@@ -110,26 +110,34 @@ def stop_from_dashboard(lab: Lab, client, title: str) -> dict[str, object]:
     client.send(b"suspend session\r")
     # Safe workspaces suspend automatically, so the checking dialog can close
     # between screen reads. Wait for the durable state or an actionable warning.
-    deadline = time.monotonic() + 30
-    consent_sent = False
-    retry_sent = False
+    # The budget the scenario's three earlier waits had together: 30 seconds
+    # for the preflight and 30 for retries, scaled like every lab wait, then
+    # the lab's state wait.
+    deadline = time.monotonic() + 60 * TIMEOUT_SCALE + TIMEOUT
+    last_key = None
     while time.monotonic() < deadline:
         screen = client.text()
         snapshot = lab.snapshot()
         if (lab.session_titled(snapshot, title) or {}).get("state") == "suspended":
             return snapshot
-        if ("Suspend session?" in screen and "Checking workspace" not in screen
-                and "Fixing safe blockers" not in screen and not consent_sent):
-            client.send(b"s")
-            consent_sent = True
+        key = None
         if "Suspension could not complete" in screen:
-            if not retry_sent:
-                # Retry suspension answers r (Cancel is c, and Suspend
-                # without checkpoint is s, which would drop the checkpoint).
-                client.send(b"r")
-                retry_sent = True
-        else:
-            retry_sent = False
+            # Retry suspension answers r (Cancel is c, and Suspend without
+            # checkpoint is s, which would drop the checkpoint). A retry can
+            # fail again while the daemon has yet to adopt the session.
+            key = b"r"
+        elif ("Suspend session?" in screen and "Checking workspace" not in screen
+                and "Fixing safe blockers" not in screen):
+            # A warning leaves the consent dialog open; Suspend answers s.
+            key = b"s"
+        # Send a dialog's key again at most every 2 seconds (the scenario's
+        # earlier retry interval): a retry can fail and reopen the same dialog
+        # between two reads, and a key sent sooner could reach the dashboard
+        # while the dialog closes.
+        now = time.monotonic()
+        if key is not None and (last_key is None or now - last_key >= 2):
+            client.send(key)
+            last_key = now
         time.sleep(0.05)
     raise ScenarioFailure(f"the TUI suspension did not complete: {client.text()[-4000:]}")
 
