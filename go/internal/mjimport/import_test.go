@@ -327,11 +327,12 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 	}
 	synthesized, ok := resolution.(BundleResolutionSynthesized)
 	if !ok {
-		t.Fatalf("expected synthesized bundle: %#v", resolution)
+		// Summarized, not printed: bundles can carry a rewritten remote URL.
+		t.Fatalf("expected synthesized bundle, got %T", resolution)
 	}
 	bundle := synthesized.Bundle
 	if len(bundle.Repositories) != 2 || bundle.PrimaryRepo != "app" {
-		t.Fatalf("%#v", bundle)
+		t.Fatalf("synthesized bundle has %d repositories, primary %q", len(bundle.Repositories), bundle.PrimaryRepo)
 	}
 
 	config = core.DefaultConfig()
@@ -341,6 +342,8 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 	identitiesBefore := importTestRootIdentities(targets.GitRoots)
 	resolution, err = ResolveBundle(&config, app, &targets, nil)
 	if err != nil {
+		t.Logf("identities before resolution: %s", identitiesBefore)
+		t.Logf("identities after resolution: %s", importTestRootIdentities(targets.GitRoots))
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(resolution, BundleResolution(BundleResolutionExisting("multi"))) {
