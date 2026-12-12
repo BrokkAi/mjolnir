@@ -1647,8 +1647,20 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 	return preflight, skipKeepSizes, nil
 }
 
-func (c *Controller) PreflightOriginDeltaSuspension(sessionID string, consent *core.SuspendConsent, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
-	return c.checkOriginDeltaPreflight(sessionID, consent, nil, nil, executor)
+func (c *Controller) PreflightOriginDeltaSuspension(ctx context.Context, admission *core.SessionAdmission, sessionID string, consent *core.SuspendConsent, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
+	// Parking stops the worker, not the container. If preflight fails after
+	// recovery, a running container is still the normal parked state.
+	if err := c.ensureSuspendTargetRunning(ctx, admission, sessionID, executor); err != nil {
+		return nil, fmt.Errorf("prepare suspend target: %w", err)
+	}
+	if err := executor.BeginResumableWork(); err != nil {
+		return nil, err
+	}
+	origins, preflightErr := c.checkOriginDeltaPreflight(sessionID, consent, nil, nil, executor)
+	if err := executor.EndResumableWork("accept managed clone suspend"); err != nil {
+		return nil, err
+	}
+	return origins, preflightErr
 }
 
 func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins *map[string]core.AcceptedOrigin, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
