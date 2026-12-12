@@ -4034,6 +4034,46 @@ func TestShortDecisionPreviewOptionClick(t *testing.T) {
 	}
 }
 
+func TestShortPreviewPickKeepsTheClickedOptionInView(t *testing.T) {
+	d := priorityDashboard()
+	req := question("q1")
+	req.Message = strings.Repeat("A long question body that pushes the options down. ", 6)
+	req.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "a", Title: "Alpha"}, {Value: "b", Title: "Beta"}}}
+	mutableSessionDetail(d, "q1").pendingElicitations = []core.ElicitationRequest{req}
+	serveFormCard(d, "q1", nil, &req)
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.ShowPriority()
+	active, answers := formChat("q1", req)
+	chats := map[string]*chat.ActiveChat{"q1": active}
+	terminal := newRatatuiTestTerminal(120, 11)
+	lines := terminal.drawPriority(d, chats)
+	for range 20 {
+		if anyLineContains(lines, "Beta") && !anyLineContains(lines, "QUESTION") {
+			break
+		}
+		d.scrollNotification(1)
+		lines = terminal.drawPriority(d, chats)
+	}
+	if !anyLineContains(lines, "Beta") || anyLineContains(lines, "QUESTION") {
+		t.Fatalf("fixture needs the option in view and the header above it:\n%s", strings.Join(lines, "\n"))
+	}
+	if d.notifications.formArea != nil {
+		t.Fatal("live form fits unexpectedly")
+	}
+	at := point(lines, "Beta")
+	selection := chat.NewSelectionState()
+	for _, event := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(event, at), chats, &selection); !handled {
+			t.Fatal("preview click escaped")
+		}
+	}
+	lines = terminal.drawPriority(d, chats)
+	if !anyLineContains(lines, "›  2  Beta") {
+		t.Fatalf("picked option scrolled out of view:\n%s", strings.Join(lines, "\n"))
+	}
+	noAnswer(t, answers)
+}
+
 func TestShortPreviewPickAfterLoadingClickIsNotARepeat(t *testing.T) {
 	d := priorityDashboard()
 	req := question("q1")

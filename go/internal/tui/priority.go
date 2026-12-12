@@ -71,6 +71,9 @@ type priorityTabState struct {
 	// revealInput asks the same frame to keep the card's Quick Reply row in
 	// view when the card is taller than the viewport.
 	revealInput bool
+	// revealClicked marks a reveal asked for by a click inside the card: a
+	// card taller than the viewport then stays where the person clicked it.
+	revealClicked bool
 	// anchor is the card at the top of the viewport and how far into it the
 	// viewport starts, so that a card above that grows, shrinks or resolves
 	// moves the window with it instead of leaving it over other content. Nil
@@ -293,6 +296,7 @@ func (d *DashboardState) scrollPriorityTo(offset int, toEnd bool) {
 	state.scrollToEnd = toEnd
 	state.reveal = false
 	state.revealInput = false
+	state.revealClicked = false
 	d.focus = FocusNotifications
 }
 

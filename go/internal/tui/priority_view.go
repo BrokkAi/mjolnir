@@ -357,7 +357,10 @@ func (d *DashboardState) settlePriorityView(
 			// A card taller than the viewport opens at its top, unless its
 			// top is already in view and the person was reading there (a tab
 			// that is opening was not); typing keeps its Quick reply in view.
-			if opening || !inWindow(span.reveal) {
+			// A click inside the card keeps it where it was clicked, so a
+			// pick on a tall preview stays in sight.
+			clickedInView := state.revealClicked && span.start < scroll+height && span.end > scroll
+			if opening || !(inWindow(span.reveal) || clickedInView) {
 				scroll = span.reveal
 			}
 			if state.revealInput && span.reply >= scroll+height {
@@ -375,7 +378,7 @@ func (d *DashboardState) settlePriorityView(
 			state.scroll = span.start + min(max(state.anchor.offset, earliest), max(span.end-span.start-1, 0))
 		}
 	}
-	state.reveal, state.revealInput, state.scrollPending, state.scrollToEnd = false, false, false, false
+	state.reveal, state.revealInput, state.revealClicked, state.scrollPending, state.scrollToEnd = false, false, false, false, false
 	maxScroll := max(len(stream.rows)-height, 0)
 	if toEnd {
 		state.scroll = maxScroll
@@ -409,7 +412,7 @@ func (d *DashboardState) settlePriorityView(
 		d.notifications.decisions.qaArmed = false
 		d.syncNotificationSelection(&deck[active])
 		// Nothing asked for this card to be revealed: it is already in view.
-		state.reveal, state.revealInput = false, false
+		state.reveal, state.revealInput, state.revealClicked = false, false, false
 		context, stream = layout(active)
 		maxScroll = max(len(stream.rows)-height, 0)
 		if toEnd {

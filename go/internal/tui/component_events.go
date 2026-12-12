@@ -100,7 +100,8 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, chats map[st
 		if !d.focusPriorityCard(gesture.key.card) {
 			return true, nil
 		}
-		d.notifications.priority.current().reveal = true
+		tab := d.notifications.priority.current()
+		tab.reveal, tab.revealClicked = true, true
 		d.focus = FocusNotifications
 		// The handoff window runs from a burst's first click on the card and
 		// is never renewed. Repeat picks are timed from the pick itself: a
