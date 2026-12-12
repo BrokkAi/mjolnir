@@ -3657,7 +3657,11 @@ func loginInstallMismatch(owner *ProfileLogin, target *core.CredentialSyncTarget
 
 // logCredentialTransfer records which way a login moved, never its bytes.
 func logCredentialTransfer(direction string, target *core.CredentialSyncTarget, old *core.CredentialSnapshot, new *core.CredentialSnapshot) {
-	slog.Info("synchronized a harness login",
+	level := slog.LevelInfo
+	if old.Equal(*new) {
+		level = slog.LevelDebug
+	}
+	slog.Log(context.Background(), level, "synchronized a harness login",
 		"direction", direction,
 		"profile_id", target.ProfileID,
 		"session_id", target.SessionID,

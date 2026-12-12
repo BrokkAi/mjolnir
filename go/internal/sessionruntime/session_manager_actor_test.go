@@ -4,7 +4,10 @@
 package sessionruntime
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +17,61 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
+
+func TestFinalSyncCancellationReleasesExclusion(t *testing.T) {
+	slot := &core.ProjectMemorySyncSlot{}
+	target := liveSyncTarget()
+	protocol := core.RelayLiveSyncProtocol
+	caller, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	trigger := "final"
+	pending := &trigger
+	var task syncTask
+	scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol, caller: caller}, slot, &task, &pending,
+		func(ctx context.Context, _ sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, _ string) error {
+			defer guard.Release()
+			close(started)
+			<-ctx.Done()
+			return errSyncCancelled
+		})
+	<-started
+	cancel()
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	if _, err := task.task.Join(ctx); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.Release()
+}
+
+func TestLiveSyncFailureDeduplicatedUntilCoveringSuccess(t *testing.T) {
+	var output bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	defer slog.SetDefault(old)
+	state := &lastSyncError{}
+	failure := errors.New("capture failed")
+	state.report("session", failure, true)
+	state.report("session", failure, true)
+	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 1 {
+		t.Fatalf("repeated failure warnings = %d", got)
+	}
+	state.report("session", nil, false)
+	state.report("session", failure, true)
+	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 1 {
+		t.Fatalf("partial sync rearmed warning: %d", got)
+	}
+	state.report("session", nil, true)
+	state.report("session", failure, true)
+	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 2 {
+		t.Fatalf("covering sync did not rearm warning: %d", got)
+	}
+}
 
 func TestReachabilityClassificationDoesNotBlockForegroundAdmission(t *testing.T) {
 	gate := core.NewRecoveryGate()
@@ -221,7 +279,7 @@ func TestLiveSyncActorDropKeepsSlotUntilTaskExits(t *testing.T) {
 		defer close(actorDone)
 		attach := "attach"
 		pending := &attach
-		scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol}, slot, &task, &pending, &lastSyncError{},
+		scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol}, slot, &task, &pending,
 			func(_ context.Context, _ sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, _ string) error {
 				defer guard.Release()
 				blocking := core.SpawnBlocking(func() struct{} {
@@ -307,13 +365,12 @@ func TestLiveSyncCoalescesTriggersAndRejectsOldWorkers(t *testing.T) {
 	target := liveSyncTarget()
 	slot := &core.ProjectMemorySyncSlot{}
 	worker := newLiveSyncFakeWorker()
-	lastErrors := &lastSyncError{}
 	var task syncTask
 	attach := "attach"
 	pending := &attach
 	protocol := core.RelayLiveSyncProtocol
 	start := func(protocol *uint32) {
-		scheduleLiveSync(liveSyncWorker{target: &target, protocol: protocol}, slot, &task, &pending, lastErrors,
+		scheduleLiveSync(liveSyncWorker{target: &target, protocol: protocol}, slot, &task, &pending,
 			func(_ context.Context, _ sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, _ string) error {
 				return worker.sync(guard)
 			})
