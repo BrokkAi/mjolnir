@@ -33,6 +33,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -1106,6 +1107,12 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 		core.RemoveEnvironmentForTarget(launch.Environment, core.SessionRawLaunchRecordEnv, backend.HostOS())
 	}
 	workerstaging.ApplyJevSettingsForTarget(&launch, &config.Jev, backend.HostOS())
+	decision := telemetry.StartDecision()
+	for _, environment := range []map[string]string{launch.TargetEnvironment, launch.Environment} {
+		core.SetEnvironmentForTarget(environment, "MJ_TELEMETRY_CAPTURE", decision.Capture(), backend.HostOS())
+		core.SetEnvironmentForTarget(environment, "MJ_TELEMETRY_CONSENT", decision.Consent, backend.HostOS())
+	}
+
 	launch.AgentMailboxesEnabled = true
 	var subagentView *core.SubagentRecord
 	if subagent != nil {

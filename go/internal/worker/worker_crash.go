@@ -20,6 +20,21 @@ func (o *WorkerRootOwner) PrepareCrashOutput() {
 }
 
 func (o *WorkerRootOwner) prepareCrashOutput() error {
+	capture := os.Getenv("MJ_TELEMETRY_CAPTURE")
+	consent := os.Getenv("MJ_TELEMETRY_CONSENT")
+	for _, name := range []string{"MJ_TELEMETRY_CAPTURE", "MJ_TELEMETRY_CONSENT"} {
+		if err := os.Unsetenv(name); err != nil {
+			return err
+		}
+	}
+	switch capture {
+	case telemetry.CaptureOff, telemetry.CaptureLocal, telemetry.CaptureUpload:
+	default:
+		capture = telemetry.CaptureOff
+	}
+	if !telemetry.ValidConsent(consent) {
+		consent = ""
+	}
 	attempt := os.Getenv("MJ_WORKER_ATTEMPT")
 	if err := os.Unsetenv("MJ_WORKER_ATTEMPT"); err != nil {
 		return err
@@ -33,5 +48,7 @@ func (o *WorkerRootOwner) prepareCrashOutput() error {
 		}
 	}
 	o.attempt = attempt
-	return telemetry.OpenCrashFile(filepath.Join(o.root, "worker-crash-"+attempt+".txt"), telemetry.NewCrashHeader("worker", attempt), reexec)
+	header := telemetry.NewCrashHeader("worker", attempt)
+	header.Capture, header.Consent = capture, consent
+	return telemetry.OpenCrashFile(filepath.Join(o.root, "worker-crash-"+attempt+".txt"), header, reexec)
 }

@@ -1201,3 +1201,28 @@ func expectNoConnection(t *testing.T, listener net.Listener, limit time.Duration
 		t.Fatalf("accept failed: %v", err)
 	}
 }
+
+func TestContainerDaemonForwardsTelemetryEnvironment(t *testing.T) {
+	directory := t.TempDir()
+	capture := filepath.Join(directory, "capture")
+	engine := filepath.Join(directory, "engine")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" \"$DO_NOT_TRACK\" \"$CI\" > \"$MJ_TEST_CAPTURE\"\n"
+	if err := os.WriteFile(engine, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_TEST_CAPTURE", capture)
+	t.Setenv("DO_NOT_TRACK", "1")
+	t.Setenv("CI", "true")
+	if err := execContainerDaemon(context.Background(), engine, &containerSpec{name: "test"}, "id", "token", nil); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"--env=DO_NOT_TRACK", "--env=CI", "\n1\ntrue\n"} {
+		if !strings.Contains(string(body), value) {
+			t.Fatalf("missing %q: %s", value, body)
+		}
+	}
+}

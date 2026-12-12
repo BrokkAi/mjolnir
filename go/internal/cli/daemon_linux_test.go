@@ -239,6 +239,8 @@ func TestScopeSelectionChecksManagerProgramAndLinger(t *testing.T) {
 }
 
 func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) {
+	t.Setenv("DO_NOT_TRACK", "1")
+	t.Setenv("CI", "true")
 	directory := t.TempDir()
 	capture := filepath.Join(directory, "args")
 	systemdRun := filepath.Join(directory, "systemd-run")
@@ -304,6 +306,8 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 		"StandardError=append:" + log,
 		"--setenv=MJ_CONFIG_DIR",
 		"--setenv=MJ_DATA_DIR",
+		"--setenv=DO_NOT_TRACK",
+		"--setenv=CI",
 	} {
 		if !slices.Contains(args, want) {
 			t.Fatalf("missing argument %q in %q", want, args)
@@ -333,7 +337,7 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	// runtime and bus, in key order; MJ_INSTANCE and MJ_DAEMON_PPROF_ADDR are
 	// explicitly unset when absent.
 	names := slices.Collect(maps.Keys(environment))
-	names = append(names, "MJ_CONFIG_DIR", "MJ_DATA_DIR")
+	names = append(names, "MJ_CONFIG_DIR", "MJ_DATA_DIR", "DO_NOT_TRACK", "CI")
 	_, instanceSet := os.LookupEnv("MJ_INSTANCE")
 	if instanceSet {
 		names = append(names, "MJ_INSTANCE")

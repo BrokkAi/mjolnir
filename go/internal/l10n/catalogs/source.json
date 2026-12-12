@@ -5409,6 +5409,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Collect error reports. Changes take effect when the daemon restarts.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Column %d": {
       "in": [
         "internal/chat/chat_rendering.go"
@@ -15986,6 +15991,11 @@
     "Tasks (%d)": {
       "in": [
         "internal/chat/chat_active_render.go"
+      ]
+    },
+    "Telemetry": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Tell agents the operator is away until this window is closed.": {

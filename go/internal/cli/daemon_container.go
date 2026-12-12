@@ -1069,6 +1069,13 @@ func execContainerDaemon(ctx context.Context, program string, spec *containerSpe
 		"--env=MJ_DAEMON_TOKEN",
 	}
 	environment := [][2]string{{"MJ_DAEMON_TOKEN", token}}
+	for _, name := range []string{"DO_NOT_TRACK", "CI"} {
+		if value, ok := os.LookupEnv(name); ok {
+			args = append(args, "--env="+name)
+			environment = append(environment, [2]string{name, value})
+		}
+	}
+
 	if apiToken != nil {
 		args = append(args,
 			"--env=MJ_DAEMON_API_LISTEN=0.0.0.0:"+strconv.Itoa(int(containerAPIPort)),
