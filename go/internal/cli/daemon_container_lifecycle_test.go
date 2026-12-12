@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,12 +190,19 @@ func setEndpoint(t *testing.T, listener net.Listener) {
 // serveContainerReadiness answers one readiness probe: a Ping carrying the
 // owner record's token and the Identity request after it. It returns the
 // connection, still open, or nil after a failure reported with t.Errorf.
-func serveContainerReadiness(t *testing.T, listener net.Listener, identity client.DaemonIdentity) net.Conn {
+func serveContainerReadiness(t *testing.T, listener net.Listener, identity client.DaemonIdentity, progress ...func(string)) net.Conn {
+	stage := func(name string) {
+		if len(progress) > 0 {
+			progress[0](name)
+		}
+	}
+	stage("accepting connection")
 	stream, err := listener.Accept()
 	if err != nil {
 		t.Errorf("accept the readiness probe: %v", err)
 		return nil
 	}
+	stage("reading ping")
 	ping, ok := readRequest(t, stream)
 	if !ok {
 		stream.Close()
@@ -205,6 +213,7 @@ func serveContainerReadiness(t *testing.T, listener net.Listener, identity clien
 		stream.Close()
 		return nil
 	}
+	stage("reading owner record")
 	record, err := client.ReadContainerOwner()
 	if err != nil || record == nil {
 		t.Errorf("read the owner record: %v, %v", record, err)
@@ -214,7 +223,9 @@ func serveContainerReadiness(t *testing.T, listener net.Listener, identity clien
 	if ping.Token != record.Token {
 		t.Errorf("ping token %q is not the owner's %q", ping.Token, record.Token)
 	}
+	stage("answering ping")
 	answer(t, stream, ping, client.DaemonOk[client.DaemonReply](client.DaemonReplyPong{}))
+	stage("reading identity request")
 	request, ok := readRequest(t, stream)
 	if !ok {
 		stream.Close()
@@ -225,13 +236,14 @@ func serveContainerReadiness(t *testing.T, listener net.Listener, identity clien
 		stream.Close()
 		return nil
 	}
+	stage("answering identity request")
 	answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: identity}))
 	return stream
 }
 
 // runBeside runs peer in a goroutine and returns a wait for it, bounded by
 // limit as Rust's tokio::time::timeout around join! is.
-func runBeside(t *testing.T, peer func()) func(limit time.Duration) {
+func runBeside(t *testing.T, peer func(), diagnostics ...func() string) func(limit time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -242,6 +254,9 @@ func runBeside(t *testing.T, peer func()) func(limit time.Duration) {
 		select {
 		case <-done:
 		case <-time.After(limit):
+			if len(diagnostics) > 0 {
+				t.Fatalf("the fake daemon did not finish within %s: %s", limit, diagnostics[0]())
+			}
 			t.Fatalf("the fake daemon did not finish within %s", limit)
 		}
 	}
@@ -257,6 +272,7 @@ func countLines(calls, prefix string) int {
 	return count
 }
 
+// Hard-won: #1310: waited on the fake daemon before checking the connect error, which hid the real failure
 func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 	if fakePodman(t, "MJ_TEST_SINGLE_PORT_CONTAINER") {
 		return
@@ -293,12 +309,15 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 		startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 		check(t, err)
 		var stream net.Conn
-		wait := runBeside(t, func() { stream = serveContainerReadiness(t, listener, identity) })
+		var stage atomic.Value
+		stage.Store("starting")
+		wait := runBeside(t, func() { stream = serveContainerReadiness(t, listener, identity, func(s string) { stage.Store(s) }) },
+			func() string { return fmt.Sprintf("stage: %s; engine calls:\n%s", stage.Load(), engineCalls()) })
 		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 		opened, err := connectOrStartHolding(bounded, startup)
 		cancel()
-		wait(10 * time.Second)
 		check(t, err)
+		wait(10 * time.Second)
 		opened.Close()
 		if stream != nil {
 			stream.Close()
@@ -369,6 +388,7 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 }
 
 // Hard-won: #1458: stale container metadata prevented relaunch after the daemon exited.
+// Hard-won: #1310: waited on the fake daemon before checking the connect error, which hid the real failure
 func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 	if fakePodman(t, "MJ_TEST_RELAUNCH_CONTAINER") {
 		return
@@ -421,16 +441,17 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 				Runtime: &runtime,
 			},
 		}
+		var stage atomic.Value
+		stage.Store("starting")
 		wait := runBeside(t, func() {
-			if stream := serveContainerReadiness(t, ready, identity); stream != nil {
+			if stream := serveContainerReadiness(t, ready, identity, func(s string) { stage.Store(s) }); stream != nil {
 				stream.Close()
 			}
-		})
+		}, func() string { return fmt.Sprintf("stage: %s; engine calls:\n%s", stage.Load(), engineCalls()) })
 		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 		opened, err := connectOrStartHolding(bounded, startup)
-		if err == nil {
-			_, err = apiClientConnectTo(bounded, opened, &identity)
-		}
+		check(t, err)
+		_, err = apiClientConnectTo(bounded, opened, &identity)
 		if err == nil {
 			stale := identity
 			stale.InstanceID = "old"
