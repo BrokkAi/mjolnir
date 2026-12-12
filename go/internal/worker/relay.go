@@ -391,6 +391,7 @@ type bufferedSessionChunk struct {
 }
 
 type DurableRelay struct {
+	rootOwner *WorkerRootOwner
 	// quiescedOp is the operation that quiesced this relay; set once
 	// a worker's suspension has sealed it against further changes.
 	quiescedOp *string

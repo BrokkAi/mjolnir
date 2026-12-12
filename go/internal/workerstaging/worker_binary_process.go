@@ -439,29 +439,6 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 	}
 }
 
-// WorkerCrashTakeOf prints the first 4 KiB of the worker's crash file
-// and retires it as telemetry.TakeCrashFile does: a file with anything after its
-// header line (telemetry.CrashCategory's rule) replaces
-// worker-crash.previous.txt, and a header-only file is deleted.
-func WorkerCrashTakeOf(locator *core.TargetsTargetLocator, workerRoot string) targets.WorkerCrashTake {
-	if windows, ok := targets.WindowsTargetOf(locator); ok {
-		if windows.Local() {
-			return targets.WorkerCrashTake{LocalRoot: workerRoot}
-		}
-		return targets.WorkerCrashTake{}
-	}
-	path := core.Join(workerRoot, "worker-crash.txt")
-	// awk exits 0 when the file has a second line (anything after the header
-	// line), 1 when it has not, and 2 when it cannot read it; a failed read
-	// keeps the file and fails the command.
-	script := "path=" + core.PosixQuote(path) + "; previous=" + core.PosixQuote(core.Join(workerRoot, "worker-crash.previous.txt")) +
-		"; if [ -e \"$path\" ]; then head -c 4096 < \"$path\" || exit 1;" +
-		" awk 'NR > 1 { found = 1; exit } END { exit !found }' \"$path\";" +
-		" case $? in 0) mv -f \"$path\" \"$previous\" ;; 1) rm -f \"$path\" ;; *) exit 1 ;; esac; fi"
-	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("take worker crash file")
-	return targets.WorkerCrashTake{Command: &command}
-}
-
 // WorkerExitRecordReadOf reads the worker's exit record, or JSON null when
 // it left none. Reads only, so it works on a target whose disk is full.
 func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot string) targets.WorkerExitRecordRead {
@@ -1266,9 +1243,4 @@ func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.Tar
 		return nil, "", windowsWorkerPinFailure(errors.New("unrecognized pinned worker source"))
 	}
 	return source, digest, nil
-}
-
-// TakeCrashFileArgs builds the worker invocation used to recover a crash.
-func TakeCrashFileArgs(root string) []string {
-	return []string{"take-crash-file", "--root", root}
 }

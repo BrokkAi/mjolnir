@@ -19,7 +19,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -135,38 +134,6 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	// A harness that failed to open for lack of space must not end recovery:
 	// the storage owner restarts it once space returns.
 	return record.HarnessFailedToOpen(), nil
-}
-
-// The command moves the file aside before the daemon logs, so each crash is logged at most once.
-// A daemon that dies between the two loses the line; the crash stays as worker-crash.previous.txt.
-func takeWorkerCrash(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) {
-	if plan.CrashTake == nil {
-		return
-	}
-	id := ""
-	if sessionID != nil {
-		id = *sessionID
-	}
-	var sample []byte
-	var err error
-	if plan.WindowsProbeLocator != nil {
-		var output core.CommandOutput
-		output, err = workerstaging.RunWindowsWorkerOperationForRecovery(executor, plan.WindowsProbeLocator, workerstaging.TakeCrashFileArgs(plan.WindowsProbeRoot))
-		if err == nil && output.Status != 0 {
-			err = fmt.Errorf("Windows worker crash take failed: %s", output.Stderr)
-		}
-		sample = output.Stdout
-	} else {
-		sample, err = plan.CrashTake.Take(executor)
-	}
-	if err != nil {
-		slog.Warn("could not take session worker crash file", "session_id", id, "error", err)
-		return
-	}
-
-	if category, crashed := telemetry.CrashCategory(sample); crashed {
-		slog.Error("session worker crashed", "session_id", id, "category", category)
-	}
 }
 
 func planWorkspace(plan *sessiontypes.WorkerRecoveryPlan) (string, bool) {
@@ -544,7 +511,6 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		// waits and restarts once space returns, as any other no-space exit
 		// does. A marked failure on a target with space ends recovery.
 		startupFailure, err := deadWorkerStartupFailure(&plan, sessionID, executor)
-		takeWorkerCrash(&plan, sessionID, executor)
 		if err != nil && plan.WindowsProbeLocator == nil {
 			return WorkerRecoveryOutcome{}, err
 		}

@@ -29,10 +29,5 @@ func (o *WorkerRootOwner) prepareCrashOutput(reexec bool) error {
 		}
 	}
 	o.attempt = attempt
-	if !reexec {
-		if _, err := telemetry.TakeCrashFile(o.root); err != nil {
-			return err
-		}
-	}
-	return telemetry.OpenCrashFile(filepath.Join(o.root, "worker-crash.txt"), telemetry.NewCrashHeader("worker", attempt), reexec)
+	return telemetry.OpenCrashFile(filepath.Join(o.root, "worker-crash-"+attempt+".txt"), telemetry.NewCrashHeader("worker", attempt), reexec)
 }

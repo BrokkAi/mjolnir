@@ -1,12 +1,10 @@
 package sessionruntime
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +33,6 @@ type observedRecoveryExecutor struct {
 	answers                     []string
 	probes, reads, publications int
 	denied                      bool
-	crashTakes                  int
 }
 
 func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -55,13 +52,6 @@ func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 	}
 	if command.Purpose == "" {
 		args := strings.Join(command.Args, " ")
-		if strings.Contains(args, "take-crash-file") {
-			if !strings.HasSuffix(args, `"worker" "--hel-run" "take-crash-file" "--root" "missing-root"`) || !strings.Contains(args, "worker-binaries") || !strings.Contains(args, "--hel-run") || !e.published {
-				return core.CommandOutput{}, fmt.Errorf("crash take did not use pinned runner and root: %q", args)
-			}
-			e.crashTakes++
-			return core.CommandOutput{Stdout: []byte("mj-crash {}\npanic: test crash\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
-		}
 		if strings.Contains(args, "windows-probe") {
 			e.reads++
 			if !e.published {
@@ -106,13 +96,9 @@ func runWindowsObservationRecovery(t *testing.T, answers []string, denied bool, 
 	t.Setenv("MJ_WORKER_BINARY", source)
 	pinTestWindowsRecoverySource(t, source)
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: "workspace/" + id, SSH: &core.SshTarget{Destination: "windows-observation-test", Os: core.SshHostOsWindows}}
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "missing-root", CrashTake: &targets.WorkerCrashTake{}, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
 	gate := core.NewRecoveryGate()
 	fixture := &observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}, answers: answers, denied: denied}
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer slog.SetDefault(previous)
 	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		fixture.CancellableProcessExecutor = executor
 		return fixture
@@ -126,9 +112,6 @@ func runWindowsObservationRecovery(t *testing.T, answers []string, denied bool, 
 	}
 	if fixture.publications != 1 || !fixture.staged || fixture.probes != len(answers) {
 		t.Fatalf("preparation/probes: %+v", fixture)
-	}
-	if wantRestart && (fixture.crashTakes != 1 || strings.Count(logs.String(), "session worker crashed") != 1) {
-		t.Fatalf("crash take=%d logs=%s", fixture.crashTakes, logs.String())
 	}
 	if wantRestart && fixture.reads != 2 {
 		t.Fatalf("exit was not read exactly once: %+v", fixture)

@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -242,6 +243,46 @@ func ConnectStandaloneSession(ctx context.Context, target *sessiontypes.RelaySes
 	return connectStandaloneInner(ctx, target, nil, nil)
 }
 
+func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID string) {
+	if client.ProtocolVersion() < core.RelayCrashReportsProtocol {
+		return
+	}
+	err := func() error {
+		found, err := client.CrashReports(ctx, []string{})
+		if err != nil {
+			return err
+		}
+		if len(found.Reports) == 0 {
+			return nil
+		}
+		attempts := make([]string, 0, len(found.Reports))
+		samples := make(map[string]string, len(found.Reports))
+		for _, report := range found.Reports {
+			attempts = append(attempts, report.Attempt)
+			samples[report.Attempt] = report.Sample
+		}
+		// Milestone 3 writes the crash event before acknowledging it.
+		acknowledged, err := client.CrashReports(ctx, attempts)
+		if err != nil {
+			return err
+		}
+		for _, id := range acknowledged.Acknowledged {
+			if sample, ok := samples[id]; ok {
+				category, _ := telemetry.CrashCategory([]byte(sample))
+				slog.Error("session worker crashed", "session_id", sessionID, "category", category)
+			}
+		}
+		return nil
+	}()
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			slog.Debug("could not report session worker crashes", "session_id", sessionID, "error", err)
+		} else {
+			slog.Warn("could not report session worker crashes", "session_id", sessionID, "error", err)
+		}
+	}
+}
+
 func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, prepared *RelayClient, baseline *core.LiveSessionBaseline) (*StandaloneSession, error) {
 	sessionID := target.SessionID
 	expectedGeneration, err := relayBlocking(ctx, "projection generation read task failed", func() (uint64, error) {
@@ -395,6 +436,7 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 			}
 		}
 	}
+	reportWorkerCrashes(ctx, client, sessionID)
 	connected = true
 	return connection, nil
 }
