@@ -4499,10 +4499,20 @@ func TestPriorityClickDeselect(t *testing.T) {
 	if !d.focusPriorityCard(gone) {
 		t.Fatal("decision card is not on Activity")
 	}
+	// A context shortcut armed on the card does not survive deselecting it.
+	d.HandleKey(altKey('q'))
+	if !d.notifications.decisions.qaArmed {
+		t.Fatal("Alt+q did not arm the context shortcut")
+	}
 	clickCard(gone)
 	if !d.notifications.priority.current().collapsed {
 		t.Fatal("click did not deselect the decision card")
 	}
+	clickCard(gone)
+	if d.notifications.decisions.qaArmed {
+		t.Fatal("reselecting the card kept its context shortcut armed")
+	}
+	clickCard(gone)
 	d.SetDecisionCards(nil)
 	drawn(d, 140, 80)
 	if !d.notifications.priority.current().collapsed || len(d.notificationEntries()) != 0 {

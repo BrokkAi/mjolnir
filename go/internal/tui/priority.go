@@ -676,6 +676,9 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 			state.active = &key
 			state.collapsed = true
 			state.reveal, state.revealInput = false, false
+			// Deselecting ends whatever the card's keys had started, like
+			// moving to another card does.
+			d.notifications.decisions.qaArmed = false
 			d.syncNotificationSelection(nil)
 			d.focus = FocusNotifications
 			return DashboardActionNone{}
