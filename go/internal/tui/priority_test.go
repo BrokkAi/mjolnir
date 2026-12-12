@@ -4156,6 +4156,58 @@ func TestCancelledPreviewPressReleaseDoesNothing(t *testing.T) {
 	}
 }
 
+func TestActiveLoadingPreviewClickGuardsTheLiveForm(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	req := mutableSessionDetail(d, "q1").pendingElicitations[0]
+	delete(chats, "q1")
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawPriority(d, chats)
+	if d.notifications.formArea != nil {
+		t.Fatal("form shown before its conversation loaded")
+	}
+	press := point(lines, "Choose an option for q1")
+	// Loading status leads the question, where a tall card revealed from
+	// its top still shows it.
+	if loading := point(lines, "Loading form…"); loading.Y >= press.Y {
+		t.Fatalf("loading status follows the question:\n%s", strings.Join(lines, "\n"))
+	}
+	selection := chat.NewSelectionState()
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(kind, press), &selection); !handled {
+			t.Fatal("loading preview click escaped")
+		}
+	}
+	// The conversation attaches before the second click of a double-click.
+	var answers *async.Unbounded[historyAnswer]
+	chats["q1"], answers = formChat("q1", req)
+	lines = terminal.drawPriority(d, chats)
+	if d.notifications.formArea == nil {
+		t.Fatal("live form did not replace the preview")
+	}
+	prompt := point(lines, "Choose an option for q1")
+	at := uv.Pos(-1, -1)
+	for y := prompt.Y + 1; y < len(lines); y++ {
+		if strings.Contains(lines[y], "2  Second") {
+			at = uv.Pos(cellColumn(lines[y], "2  Second"), y)
+			break
+		}
+	}
+	if at.X < 0 {
+		t.Fatal("live option missing")
+	}
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		event := mouseAt(kind, at)
+		if handled, _ := d.RoutePriorityPreviewGesture(event, &selection); !handled {
+			d.HandleNotificationFormEvent(chats, event)
+		}
+	}
+	lines = terminal.drawPriority(d, chats)
+	if anyLineContains(lines, "Confirm option 2") {
+		t.Fatalf("second click of the double-click picked in the live form:\n%s", strings.Join(lines, "\n"))
+	}
+	noAnswer(t, answers)
+}
+
 func TestOpeningLiveDecisionWithoutPreviewRespondsImmediately(t *testing.T) {
 	d, chats := expandedDecisionFixture()
 	terminal := newRatatuiTestTerminal(120, 44)

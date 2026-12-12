@@ -91,14 +91,18 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 			return true, nil
 		}
 		selection.Clear()
-		if !gesture.inactive {
-			return true, nil
+		// A click on an inactive preview opens its card. One on the active
+		// card's preview (loading, or a pane too short for the form) changes
+		// nothing, but either may be the first half of a double-click that
+		// lands on the live form when it replaces the preview, so both start
+		// the card's follow-up window.
+		if gesture.inactive {
+			if !d.focusPriorityCard(gesture.key.card) {
+				return true, nil
+			}
+			state.current().reveal = true
+			d.focus = FocusNotifications
 		}
-		if !d.focusPriorityCard(gesture.key.card) {
-			return true, nil
-		}
-		state.current().reveal = true
-		d.focus = FocusNotifications
 		now := time.Now()
 		if click := state.previewClick; click != nil && click.key == gesture.key && now.Sub(click.completed) <= chat.DoubleClickInterval {
 			click.transitioned = click.transitioned || gesture.transitioned

@@ -545,17 +545,23 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		}
 		stream.previews[index] = priorityPreviewKey{card: entry.key(), sessionID: sessionID, requestID: requestID}
 		rows := c.cachedElicitationPreview(entry, sessionID, requestID, *previewRequest)
+		// The active card's status replaces the preview's "Click to answer"
+		// hint, the last row. Loading and failure lead, where a tall card
+		// revealed from its top shows them; the enlarge hint follows the
+		// question, as in the fallback text.
+		status, after := "", false
 		if active {
-			// The active card's form is on its way: its status replaces the
-			// preview's "Click to answer" hint, the last row.
 			rows = rows[:len(rows)-1]
+			status, after = c.formStatusText(sessionID, true, formOpen)
+			if !after {
+				c.addWrappedText(stream, index, sessionID, status)
+			}
 		}
 		for _, row := range rows {
 			row.card = index
 			stream.appendRow(row)
 		}
-		if active {
-			status, _ := c.formStatusText(sessionID, true, formOpen)
+		if active && after {
 			c.addWrappedText(stream, index, sessionID, status)
 		}
 	} else {
