@@ -4442,4 +4442,8 @@ func TestRoleBadgeNeverCostsSiblingsTheirNames(t *testing.T) {
 			t.Fatalf("narrow title for %q = %q", name, got)
 		}
 	}
+	// Twelve cells left for a longer name would be eleven and an ellipsis.
+	if got := titleText("oracle", "build-one-alpha-x", nil, 21); got != truncateToCells("build-one-alpha-x", 21, TruncatePlain) {
+		t.Fatalf("ellipsis-edge title = %q", got)
+	}
 }

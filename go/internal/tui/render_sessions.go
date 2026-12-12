@@ -606,14 +606,19 @@ func cpuRowLabel(cpu *CpuShare) (string, bool) {
 }
 
 // fitRoleAndName is the role badge for a title with room cells, or "" when
-// the name would then keep fewer than minRoleNameCells cells (or its own
-// width, if shorter). The name tells siblings of one role apart, so it wins.
+// the name would then show fewer than minRoleNameCells cells of itself (or
+// its own width, if shorter). The name tells siblings of one role apart, so
+// it wins; the ellipsis of a truncated name shows none of it.
 func fitRoleAndName(role string, name string, room int) string {
 	if role == "" {
 		return ""
 	}
 	badge := "[" + role + "] "
-	if room-cellWidth(badge) < min(cellWidth(name), minRoleNameCells) {
+	shown := truncateToCells(name, max(room-cellWidth(badge), 0), TruncatePlain)
+	if shown != name {
+		shown = strings.TrimSuffix(shown, chat.ThemeGlyphs().Ellipsis)
+	}
+	if cellWidth(shown) < min(cellWidth(name), minRoleNameCells) {
 		return ""
 	}
 	return badge
