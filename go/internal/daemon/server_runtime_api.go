@@ -705,7 +705,7 @@ func (r *RuntimeState) WikiSyncRequest() (client.WikiSyncStatus, error) {
 
 // Rust: `ExportRuntime::wiki_sync_watch`.
 func (r *RuntimeState) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error) {
-	return r.wiki.WatchAfter(ctx, epoch, after)
+	return r.wiki.WatchAfter(ctx, epoch, after, func(d time.Duration) { server.RecordRequestWait(ctx, d) })
 }
 
 // Rust: `ExportRuntime::wiki_search`.
