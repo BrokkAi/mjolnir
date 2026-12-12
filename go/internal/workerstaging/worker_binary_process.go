@@ -439,19 +439,19 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 	}
 }
 
-// WorkerCrashFileCommand reads a bounded crash sample without changing it.
-func WorkerCrashFileCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+// WorkerCrashTakeCommand samples and retires the crash file.
+func WorkerCrashTakeCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
 		binary := windows.WorkerBinary(workerRoot)
-		args := []string{binary, "crash-file", workerRoot}
+		args := []string{binary, "take-crash-file", workerRoot}
 		if windows.Local() {
-			return core.NewCommandSpec(binary, args[1:]).WithPurpose("read worker crash file")
+			return core.NewCommandSpec(binary, args[1:]).WithPurpose("take worker crash file")
 		}
-		return core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, args).WithPurpose("read worker crash file")
+		return core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, args).WithPurpose("take worker crash file")
 	}
 	path := core.Join(workerRoot, "worker-crash.txt")
-	script := "path=" + core.PosixQuote(path) + "; if [ -e \"$path\" ]; then head -c 4096 < \"$path\"; fi"
-	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("read worker crash file")
+	script := "path=" + core.PosixQuote(path) + "; previous=" + core.PosixQuote(core.Join(workerRoot, "worker-crash.previous.txt")) + "; if [ -e \"$path\" ]; then head -c 4096 < \"$path\" && mv -f \"$path\" \"$previous\"; fi"
+	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("take worker crash file")
 }
 
 // WorkerExitRecordReadOf reads the worker's exit record, or JSON null when

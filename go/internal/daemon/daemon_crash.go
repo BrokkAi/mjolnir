@@ -66,13 +66,13 @@ func setupDaemonCrashCapture(logs string, logFile *string) {
 				}
 				continue
 			}
-			slog.Error("previous daemon crashed", "file", path, "category", category)
 			if err := os.Rename(path, path+".handled"); err != nil {
 				slog.Warn("could not mark daemon crash file handled", "file", path, "error", err)
 				continue
 			}
 			name += ".handled"
 			path += ".handled"
+			slog.Error("previous daemon crashed", "file", path, "category", category)
 		}
 		if strings.HasSuffix(name, ".crash.handled") {
 			info, err := os.Stat(path)

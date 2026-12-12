@@ -88,8 +88,8 @@ type WorkerRecoveryPlan struct {
 
 	// ExitRecord reads the previous exit record; remote Windows uses its probe.
 	ExitRecord *targets.WorkerExitRecordRead
-	// CrashRead samples the crash file, or is nil when unavailable.
-	CrashRead           *core.CommandSpec
+	// CrashTake takes the crash file, or is nil when unavailable.
+	CrashTake           *core.CommandSpec
 	WindowsProbeLocator *core.TargetsTargetLocator
 	WindowsProbeRoot    string
 

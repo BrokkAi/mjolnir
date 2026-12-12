@@ -12,28 +12,41 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func TestCrashFileReadsWhileOpen(t *testing.T) {
-	if root := os.Getenv("MJ_TEST_CRASH_READ_ROOT"); root != "" {
-		os.Args = []string{"hel.exe", "crash-file", root}
+func TestTakeCrashFile(t *testing.T) {
+	if root := os.Getenv("MJ_TEST_CRASH_TAKE_ROOT"); root != "" {
+		os.Args = []string{"hel.exe", "take-crash-file", root}
 		os.Exit(Main())
 	}
 	root := t.TempDir()
-	held, err := os.OpenFile(filepath.Join(root, "worker-crash.txt"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
+	crash := filepath.Join(root, "worker-crash.txt")
+	previous := filepath.Join(root, "worker-crash.previous.txt")
 	sample := bytes.Repeat([]byte("x"), 5000)
-	if _, err := held.Write(sample); err != nil {
+	if err := os.WriteFile(crash, sample, 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashFileReadsWhileOpen$")
-	cmd.Env = append(os.Environ(), "MJ_TEST_CRASH_READ_ROOT="+root)
-	output, err := core.RunCapturingStdout(cmd)
-	if err != nil {
-		t.Fatalf("read crash file: %v: %s", err, output.Stderr)
+	if err := os.WriteFile(previous, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if !bytes.Equal(output.Stdout, sample[:4096]) {
-		t.Fatalf("read %d bytes, want 4096", len(output.Stdout))
+	take := func() []byte {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestTakeCrashFile$")
+		cmd.Env = append(os.Environ(), "MJ_TEST_CRASH_TAKE_ROOT="+root)
+		output, err := core.RunCapturingStdout(cmd)
+		if err != nil {
+			t.Fatalf("take crash file: %v: %s", err, output.Stderr)
+		}
+		return output.Stdout
+	}
+	if output := take(); !bytes.Equal(output, sample[:4096]) {
+		t.Fatalf("read %d bytes, want 4096", len(output))
+	}
+	if data, err := os.ReadFile(previous); err != nil || !bytes.Equal(data, sample) {
+		t.Fatalf("retired crash: %d bytes: %v", len(data), err)
+	}
+	if _, err := os.Stat(crash); !os.IsNotExist(err) {
+		t.Fatalf("crash file remains: %v", err)
+	}
+	if output := take(); len(output) != 0 {
+		t.Fatalf("absent crash produced %q", output)
 	}
 }

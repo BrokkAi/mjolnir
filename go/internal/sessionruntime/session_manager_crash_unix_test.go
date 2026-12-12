@@ -106,8 +106,8 @@ func TestRecoveryReportsWorkerCrash(t *testing.T) {
 	_ = cmd.Wait()
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	exit := workerstaging.WorkerExitRecordReadOf(locator, root)
-	read := workerstaging.WorkerCrashFileCommand(locator, root)
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), ExitRecord: &exit, CrashRead: &read,
+	read := workerstaging.WorkerCrashTakeCommand(locator, root)
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), ExitRecord: &exit, CrashTake: &read,
 		LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"dead"})),
 		Restart:       recoveryRestartPlan("restart", core.NewCommandSpec("true", nil))}
 	var logs bytes.Buffer
@@ -116,13 +116,20 @@ func TestRecoveryReportsWorkerCrash(t *testing.T) {
 	defer slog.SetDefault(previous)
 	goodRestart := plan.Restart
 	plan.Restart = recoveryRestartPlan("failed restart", core.NewCommandSpec("false", nil))
-	for range 2 {
+	for i := range 2 {
 		if _, err := RecoverWorkerControlled(context.Background(), plan, false, &id, core.ProcessExecutor{}); err == nil {
 			t.Fatal("restart should fail")
 		}
-	}
-	if strings.Contains(logs.String(), "session worker crashed") {
-		t.Fatalf("failed restarts reported a crash: %s", logs.String())
+		if strings.Count(logs.String(), "session worker crashed") != 1 {
+			t.Fatalf("pass %d: %s", i, logs.String())
+		}
+		data, err := os.ReadFile(filepath.Join(root, "worker-crash.previous.txt"))
+		if err != nil || !bytes.Contains(data, []byte("panic: test crash")) {
+			t.Fatalf("retired crash: %q %v", data, err)
+		}
+		if _, err := os.Stat(crash); !os.IsNotExist(err) {
+			t.Fatalf("crash file remains: %v", err)
+		}
 	}
 	plan.Restart = goodRestart
 	outcome, err := RecoverWorkerControlled(context.Background(), plan, false, &id, core.ProcessExecutor{})
@@ -133,12 +140,12 @@ func TestRecoveryReportsWorkerCrash(t *testing.T) {
 		t.Fatalf("missing crash record: %s", logs.String())
 	}
 	bad := core.NewCommandSpec("false", nil).WithPurpose("failing crash read")
-	plan.CrashRead = &bad
+	plan.CrashTake = &bad
 	outcome, err = RecoverWorkerControlled(context.Background(), plan, false, &id, core.ProcessExecutor{})
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
 		t.Fatalf("read failure changed recovery: %+v %v", outcome, err)
 	}
-	if !strings.Contains(logs.String(), "could not read session worker crash file") {
+	if !strings.Contains(logs.String(), "could not take session worker crash file") {
 		t.Fatalf("missing read warning: %s", logs.String())
 	}
 }

@@ -903,9 +903,9 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 	if err != nil {
 		return fail(err)
 	}
-	crashRead := workerstaging.WorkerCrashFileCommand(&backend, workerRoot)
+	crashTake := workerstaging.WorkerCrashTakeCommand(&backend, workerRoot)
 	return sessiontypes.WorkerRecoveryPlan{
-		CrashRead:     &crashRead,
+		CrashTake:     &crashTake,
 		SourceTarget:  sourceTarget,
 		Target:        target,
 		Workspace:     workspace,

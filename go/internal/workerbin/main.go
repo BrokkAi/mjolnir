@@ -656,7 +656,7 @@ func Main() int {
 		return worker.RunLauncher(name, os.Args[1:])
 	}
 	args := os.Args
-	if len(args) == 3 && args[1] == "crash-file" {
+	if len(args) == 3 && args[1] == "take-crash-file" {
 		file, err := os.Open(filepath.Join(args[2], "worker-crash.txt"))
 		if errors.Is(err, os.ErrNotExist) {
 			return 0
@@ -671,6 +671,9 @@ func Main() int {
 		}
 		if closeErr != nil {
 			return reportMainError(closeErr)
+		}
+		if err := os.Rename(filepath.Join(args[2], "worker-crash.txt"), filepath.Join(args[2], "worker-crash.previous.txt")); err != nil {
+			return reportMainError(err)
 		}
 		return 0
 	}
