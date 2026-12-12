@@ -434,7 +434,8 @@ func LoadStateWith(connection Queryer, sessionsRoot string) (core.StateState, er
 	// Rust's cfg(test) hook between the two reads.
 	afterStateSessionsRead()
 	err = func() error {
-		rows, err := connection.Query("SELECT child_session_id, record_json FROM subagent_sessions ORDER BY child_session_id")
+		rows, err := connection.Query(`SELECT c.child_session_id, c.record_json, a.category FROM subagent_sessions c
+             LEFT JOIN subagent_accounting a USING (child_session_id) ORDER BY c.child_session_id`)
 		if err != nil {
 			return err
 		}
@@ -442,7 +443,8 @@ func LoadStateWith(connection Queryer, sessionsRoot string) (core.StateState, er
 		subagents := map[string]core.SubagentMetadata{}
 		for rows.Next() {
 			var childID, recordJSON string
-			if err := rows.Scan(&childID, &recordJSON); err != nil {
+			var category *string
+			if err := rows.Scan(&childID, &recordJSON, &category); err != nil {
 				return err
 			}
 			var record core.SubagentRecord
@@ -469,7 +471,7 @@ func LoadStateWith(connection Queryer, sessionsRoot string) (core.StateState, er
 					"child_session_id", childID, "parent_session_id", record.ParentSessionID, "missing", missing)
 				continue
 			}
-			subagents[childID] = core.SubagentMetadataFrom(&record)
+			subagents[childID] = subagentMetadataWithCategory(&record, category)
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -2768,4 +2770,14 @@ func sqlRowStorageClass(value any) string {
 		return "Blob"
 	}
 	return fmt.Sprintf("%T", value)
+}
+
+// subagentMetadataWithCategory is the record's published metadata. A record
+// from before it carried its task type takes the category accounting stored
+// for the child, so its role is the same as in the agent listing.
+func subagentMetadataWithCategory(record *core.SubagentRecord, category *string) core.SubagentMetadata {
+	if record.TaskType == nil {
+		record.TaskType = category
+	}
+	return core.SubagentMetadataFrom(record)
 }
