@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ S · /ses · blocked × ───── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: ses__________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
@@ -46,7 +46,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ S · /ses · blocked × ───── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: ses__________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
@@ -89,7 +89,7 @@ click=(6,3); action=None; filter retained=true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ S · /ses · blocked × ───── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: ses__________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
@@ -132,7 +132,7 @@ click=(19,3); action=None; filter retained=true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -175,7 +175,7 @@ chip=(21,3) glyph='×'; action=None; filter active=false
 +--------------------------------------+|                                                                              |
 + S - /ses - blocked x ----- -   =   + +|                                                                              |
 | Create   Open   Filter: ses__________||                                                                              |
-|- Priority                            ||                                                                              |
+|Priority - nothing needs you          ||                                                                              |
 |                                      ||                                                                              |
 |> . ACP pretty name                 . ||                                                                              |
 |  Idle  podman  codex-1               ||                                                                              |
@@ -217,7 +217,7 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 +--------------------------------------+|                                                                              |
 + S - /ses - blocked x ----- -   =   + +|                                                                              |
 | Create   Open   Filter: ses__________||                                                                              |
-|- Priority                            ||                                                                              |
+|Priority - nothing needs you          ||                                                                              |
 |                                      ||                                                                              |
 |> . ACP pretty name                 . ||                                                                              |
 |  Idle  podman  codex-1               ||                                                                              |
@@ -260,7 +260,7 @@ click=(6,3); action=None; filter retained=true
 +--------------------------------------+|                                                                              |
 + S - /ses - blocked x ----- -   =   + +|                                                                              |
 | Create   Open   Filter: ses__________||                                                                              |
-|- Priority                            ||                                                                              |
+|Priority - nothing needs you          ||                                                                              |
 |                                      ||                                                                              |
 |> . ACP pretty name                 . ||                                                                              |
 |  Idle  podman  codex-1               ||                                                                              |
@@ -303,7 +303,7 @@ click=(19,3); action=None; filter retained=true
 +--------------------------------------+|                                                                              |
 + Sessions ----------------- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
-|- Priority                            ||                                                                              |
+|Priority - nothing needs you          ||                                                                              |
 |                                      ||                                                                              |
 |hel ----------------------------------||                                                                              |
 |> . ACP pretty name                 . ||                                                                              |
@@ -346,7 +346,7 @@ chip=(21,3) glyph='x'; action=None; filter active=false
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │hel ────────────────────────────────────────││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
@@ -389,7 +389,7 @@ Sessions action row: "│ Create   Open   Filter: ___________________│"; filte
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││                                      │
+│Priority — nothing needs you          ││                                      │
 │                                      ││                                      │
 │hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
@@ -432,7 +432,7 @@ Sessions action row: "│ Create   Open   Filter: _____________│"; filter acti
 ╰──────────────────╯│                                                                                                                      │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                                      │
 │ Create   Open    ││                                                                                                                      │
-│○ Priority        ││                                                                                                                      │
+│Priority — nothin…││                                                                                                                      │
 │› · ACP pretty na…││                                                                                                                      │
 │  Idle            ││                                                                                                                      │
 │  Outside filter  ││                                                                                                                      │
@@ -476,7 +476,7 @@ click Filter input: None; editing: true
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /nomatch × ────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: nomatch ___________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -519,7 +519,7 @@ query/cursor: ("nomatch", 7); hidden sessions: 0; row: "│ Create   Open   Filt
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │hel ────────────────────────────────────────││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
@@ -562,7 +562,7 @@ filter active: false
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ____________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · remote needle                         ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -604,7 +604,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ___  1 more ││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │No sessions match · Esc clears the filter   ││                                                                                            │
 │                                            ││                                                                                            │
@@ -646,7 +646,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions · /needle × ───────── ▁   ▄ ╮│                                      │
 │New Open  Filter: needle _____ 10 more││                                      │
-│○ Priority                            ││                                      │
+│Priority — nothing needs you          ││                                      │
 │                                      ││                                      │
 │No sessions match · Esc clears the    ││                                      │
 │filter                                ││                                      │
@@ -688,7 +688,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ____________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │No sessions match · Esc clears the filter   ││                                                                                            │
 │                                            ││                                                                                            │
@@ -731,7 +731,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ___  1 more ││                                                                                            │
 │? Syncing session index…                    ││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │No sessions match · Esc clears the filter   ││                                                                                            │
 │                                            ││                                                                                            │
@@ -773,7 +773,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S · /needlex · searching… × ──── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needlex ___________││                                                                                            │
 │? Syncing session index…                    ││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │Searching conversations…                    ││                                                                                            │
 │                                            ││                                                                                            │
@@ -815,7 +815,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ____________││                                                                                            │
 │? Syncing session index…                    ││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │No sessions match · Esc clears the filter   ││                                                                                            │
 │                                            ││                                                                                            │
@@ -857,10 +857,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ___  1 more ││                                                                                            │
 │? Syncing session index…                    ││                                                                                            │
-│? Priority                         1 session││                                                                                            │
-│  <age>     unrelated title                 ││                                                                                            │
+│Priority  1 update                          ││                                                                                            │
 │                                            ││                                                                                            │
 │No sessions match · Esc clears the filter   ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                             Create a session to start building.                            │
@@ -899,7 +899,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                                      │
 │New Open    1 more││                                                                                                                      │
 │? Syncing session…││                                                                                                                      │
-│? Priority       1││                                                                                                                      │
+│Priority  1 update││                                                                                                                      │
 │No sessions match ││                                                                                                                      │
 │· Esc clears the  ││                                                                                                                      │
 │filter            ││                                                                                                                      │
@@ -941,7 +941,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S ·  ×                                                                                                                                   │
 │New Open                                                                                                                                  │
 │? Syncin  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
-│? Priori  │                                                                                                                   │           │
+│Priority  │                                                                                                                   │           │
 │No sessi  │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                                             │           │
 │· Esc cl  │                                                                                                                   │           │
 │filter    │ Search: needle                                                                                                    │           │
@@ -983,7 +983,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                                      │
 │New Open    1 more││                                                                                                                      │
 │? Syncing session…││                                                                                                                      │
-│? Priority       1││                                                                                                                      │
+│Priority  1 update││                                                                                                                      │
 │No sessions match ││                                                                                                                      │
 │· Esc clears the  ││       ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
 │filter            ││       │                                                                                  │                           │
@@ -1025,7 +1025,7 @@ single bare target preflight preserves matched workspace: elsewhere
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1068,7 +1068,7 @@ input/cursor: "alpha beta gamma"@15
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma __││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1111,7 +1111,7 @@ input/cursor: "alpha beta gamma"@16
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1154,7 +1154,7 @@ input/cursor: "alpha beta gamma"@0
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma __││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1197,7 +1197,7 @@ input/cursor: "alpha beta gamma"@16
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1240,7 +1240,7 @@ input/cursor: "alpha beta gamma"@0
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma __││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1283,7 +1283,7 @@ input/cursor: "alpha beta gamma"@16
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1326,7 +1326,7 @@ input/cursor: "alpha beta gamma"@15
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma __││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1369,7 +1369,7 @@ input/cursor: "alpha beta gamma"@16
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1412,7 +1412,7 @@ input/cursor: "alpha beta gamma"@11
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1455,7 +1455,7 @@ input/cursor: "alpha beta gamma"@6
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1498,7 +1498,7 @@ input/cursor: "alpha beta gamma"@10
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha betagamma × ── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha betagamma____││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1541,7 +1541,7 @@ input/cursor: "alpha betagamma"@10
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha betgamma × ─── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha betgamma_____││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1584,7 +1584,7 @@ input/cursor: "alpha betgamma"@9
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha begamma × ──── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha begamma______││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1627,7 +1627,7 @@ input/cursor: "alpha begamma"@8
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha gamma × ────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha gamma________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1670,7 +1670,7 @@ input/cursor: "alpha gamma"@6
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha  ____________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1713,7 +1713,7 @@ input/cursor: "alpha "@6
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha _____________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1756,7 +1756,7 @@ input/cursor: "alpha "@0
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /xalpha × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: xalpha ____________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1799,7 +1799,7 @@ input/cursor: "xalpha "@1
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha _____________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1842,7 +1842,7 @@ input/cursor: "alpha "@0
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│Nothing needs you                                                                           │
 │ Create   Open   Filter: alpha _____________││                                                                                            │
-│› ○ Priority                                ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1885,7 +1885,7 @@ query/cursor after Up: ("alpha ", 0)
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /q × ──────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: q _________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1928,7 +1928,7 @@ editing after slash: true
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /q × ──────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: q__________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1971,7 +1971,7 @@ query after Enter: ("q", 1); editing: false
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /q × ──────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: q _________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -2014,7 +2014,7 @@ editing after slash: true
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │hel ────────────────────────────────────────││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
@@ -2057,7 +2057,7 @@ filter active: false
 +--------------------------------------------+|                                                                                            |
 + Sessions - /q x ---------------- -   =   + +|                                                                                            |
 | Create   Open   Filter: q _________________||                                                                                            |
-|- Priority                                  ||                                                                                            |
+|Priority - nothing needs you                ||                                                                                            |
 |                                            ||                                                                                            |
 |> . ACP pretty name                       . ||                                                                                            |
 |  Idle  podman  codex-1                     ||                                                                                            |
@@ -2100,7 +2100,7 @@ filter row: "| Create   Open   Filter: q _________________|"; ASCII: true
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /OCTOPUS × ────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: OCTOPUS ___________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman [1]  codex-1                 ││                                                                                            │
@@ -2143,7 +2143,7 @@ hidden sessions: 0
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /OCTOPUSx × ───────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: OCTOPUSx __________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │

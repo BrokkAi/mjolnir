@@ -5,6 +5,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"testing"
 )
@@ -277,76 +281,100 @@ func (m monotonicModel) NextState(s monoState, action monoAction) (monoState, bo
 	return n, true
 }
 
-func (m monotonicModel) Properties() []ModelProperty[monoState] {
-	props := []ModelProperty[monoState]{
-		ModelAlwaysProperty("noticed_turn_never_decreases", func(s monoState) bool { return !s.noticeRegressed }),
-		ModelAlwaysProperty("reported_finish_never_decreases", func(s monoState) bool { return !s.reportRegressed }),
-		ModelAlwaysProperty("writes_settle", func(s monoState) bool {
-			return !modelIsTerminal(m, s) ||
-				(!s.needsRecovery && s.markPending == [2]bool{} && s.enqueuePending == [2]bool{})
-		}),
+func (s monoState) Clone() monoState { return s }
+func (s monoState) Key() string {
+	return fmt.Sprintf("faults=%v\nnoticed=%v\nreported=%v\nworkerLatest=%v\ndaemonUp=%v\nworkerUp=%v\nobserved=%v\nneedsRecovery=%v\nqueryReply=%v\nmarkPending=%v\nenqueuePending=%v\nmarkReply=%v\nenqueueReply=%v\nnoticeRegressed=%v\nreportRegressed=%v\n", s.faults, s.noticed, s.reported, s.workerLatest, s.daemonUp, s.workerUp, s.observed, s.needsRecovery, s.queryReply, s.markPending, s.enqueuePending, s.markReply, s.enqueueReply, s.noticeRegressed, s.reportRegressed)
+}
+func (m monotonicModel) Name() string { return "monotonic" }
+func (m monotonicModel) Moves(s monoState) iter.Seq2[string, monoState] {
+	return func(yield func(string, monoState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("action %v", action), next) {
+				return
+			}
+		}
 	}
+}
+func (m monotonicModel) terminal(s monoState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m monotonicModel) system() (*modelcheck.System[monoState], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	var faults []string
+
+	hbInvariant(sys, "noticed_turn_never_decreases", func(s monoState) bool { return !s.noticeRegressed })
+	hbInvariant(sys, "reported_finish_never_decreases", func(s monoState) bool { return !s.reportRegressed })
+	hbInvariant(sys, "writes_settle", func(s monoState) bool {
+		return !m.terminal(s) ||
+			(!s.needsRecovery && s.markPending == [2]bool{} && s.enqueuePending == [2]bool{})
+	})
 	for _, entry := range monoActions {
 		for _, fault := range entry.faults {
 			switch fault {
 			case hbFaultDaemonCrash:
-				props = append(props, ModelSometimesProperty("daemon_crash_reachable", func(s monoState) bool {
+				faults = append(faults, "daemon_crash_reachable")
+				sys.Reachable("daemon_crash_reachable", func(s monoState) bool {
 					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
+				})
 			case hbFaultWorkerCrash:
-				props = append(props, ModelSometimesProperty("worker_crash_reachable", func(s monoState) bool {
+				faults = append(faults, "worker_crash_reachable")
+				sys.Reachable("worker_crash_reachable", func(s monoState) bool {
 					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
+				})
 			case hbFaultQuery:
-				props = append(props, ModelSometimesProperty("query_reply_loss_reachable", func(s monoState) bool {
+				faults = append(faults, "query_reply_loss_reachable")
+				sys.Reachable("query_reply_loss_reachable", func(s monoState) bool {
 					return s.faults.hasFired(hbFaultQuery)
-				}))
+				})
 			case hbFaultNoticeOld:
-				props = append(props, ModelSometimesProperty("old_notice_reply_loss_reachable", func(s monoState) bool {
+				faults = append(faults, "old_notice_reply_loss_reachable")
+				sys.Reachable("old_notice_reply_loss_reachable", func(s monoState) bool {
 					return s.faults.hasFired(hbFaultNoticeOld)
-				}))
+				})
 			case hbFaultNoticeNew:
-				props = append(props, ModelSometimesProperty("new_notice_reply_loss_reachable", func(s monoState) bool {
+				faults = append(faults, "new_notice_reply_loss_reachable")
+				sys.Reachable("new_notice_reply_loss_reachable", func(s monoState) bool {
 					return s.faults.hasFired(hbFaultNoticeNew)
-				}))
+				})
 			case hbFaultSettlementOld:
-				props = append(props, ModelSometimesProperty("old_settlement_reply_loss_reachable", func(s monoState) bool {
+				faults = append(faults, "old_settlement_reply_loss_reachable")
+				sys.Reachable("old_settlement_reply_loss_reachable", func(s monoState) bool {
 					return s.faults.hasFired(hbFaultSettlementOld)
-				}))
+				})
 			case hbFaultSettlementNew:
-				props = append(props, ModelSometimesProperty("new_settlement_reply_loss_reachable", func(s monoState) bool {
+				faults = append(faults, "new_settlement_reply_loss_reachable")
+				sys.Reachable("new_settlement_reply_loss_reachable", func(s monoState) bool {
 					return s.faults.hasFired(hbFaultSettlementNew)
-				}))
+				})
 			default:
 				panic("fault is not used by monotonic scenario")
 			}
 		}
 	}
-	return props
+	return sys, faults
 }
-
-func (m monotonicModel) Key(s monoState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m monotonicModel) ValueKey(s monoState) any { return s }
 
 func TestStaleTurnWritesDoNotRegressProgress(t *testing.T) {
 	t.Parallel()
 	model := monotonicModel{mutant: monoMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := (model).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 func monoMutantCaught(t *testing.T, mutant monoMutant, property string) {
 	t.Helper()
-	checker := modelCheck(monotonicModel{mutant: mutant}, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, property).IntoActions())
+	sys, faults := (monotonicModel{mutant: mutant}).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, property)
 }
 
 func TestOlderNoticeReplacesNewerMutant(t *testing.T) {

@@ -4,7 +4,7 @@
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
-│○ Priority           │ Discovering available subagent models. Unset models remain None until you choose one.        │                     │
+│Priority — nothing   │ Discovering available subagent models. Unset models remain None until you choose one.        │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │ Maximum concurrent children       8                                                          │                     │
@@ -46,7 +46,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
-│○ Priority           │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
+│Priority — nothing   │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
 │                     │ sub-agents.                                                                                  │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │ Maximum concurrent children       8                                                          │                     │
@@ -88,7 +88,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Straightforward                                                      │                     │
-│○ Priority           │ Work with a clear method. Add one or more (model, effort) pairs.                             │                     │
+│Priority — nothing   │ Work with a clear method. Add one or more (model, effort) pairs.                             │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │     Model                                   Effort                                     Add   │                     │
@@ -130,7 +130,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Straightforward                                                      │                     │
-│○ Priority           │ Work with a clear method. Add one or more (model, effort) pairs.                             │                     │
+│Priority — nothing   │ Work with a clear method. Add one or more (model, effort) pairs.                             │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │     Model                                   Effort                                     Add   │                     │
@@ -172,7 +172,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Subtle                                                               │                     │
-│○ Priority           │ Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.  │                     │
+│Priority — nothing   │ Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.  │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │     Model                                   Effort                                     Add   │                     │
@@ -214,7 +214,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Oracle                                                               │                     │
-│○ Priority           │ Optional. Read-only advisor for hard questions, and consulted for a second opinion when      │                     │
+│Priority — nothing   │ Optional. Read-only advisor for hard questions, and consulted for a second opinion when      │                     │
 │                     │ before-push review pauses at a check-in.                                                     │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │     Model                                   Effort                                     Add   │                     │
@@ -256,7 +256,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
-│○ Priority           │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
+│Priority — nothing   │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
 │                     │ sub-agents.                                                                                  │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │ Maximum concurrent children       8                                                          │                     │
@@ -298,7 +298,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
-│○ Priority           │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
+│Priority — nothing   │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
 │                     │ sub-agents.                                                                                  │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │ Maximum concurrent children       8                                                          │                     │

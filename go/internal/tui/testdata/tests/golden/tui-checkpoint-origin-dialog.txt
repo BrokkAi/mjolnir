@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions                                                                                         │
 │ Create                                                                                  .        │
-│○ Priorit  ╭ × Repository history is missing ─────────────────────────────────────────╮           │
+│Priority   ╭ × Repository history is missing ─────────────────────────────────────────╮           │
 │           │Repository: bifrost                                                       │           │
 │hel ─────  │                                                                          │           │
 │› ■ ACP p  │The configured source does not contain checkpoint base b41dc78.           │           │
@@ -34,7 +34,7 @@ Cancel action focused: false
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions                                                                                         │
 │ Create                                                                                  .        │
-│○ Priorit  ╭ × Repository history is missing ─────────────────────────────────────────╮           │
+│Priority   ╭ × Repository history is missing ─────────────────────────────────────────╮           │
 │           │Repository: bifrost                                                       │           │
 │hel ─────  │                                                                          │           │
 │› ■ ACP p  │The configured source does not contain checkpoint base b41dc78.           │           │

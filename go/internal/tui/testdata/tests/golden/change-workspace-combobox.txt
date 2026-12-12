@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                                                                                                            │
+│Priority — not                                                                                                        │
 │                                                                                                                      │
 │hel ──────────  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
 │› · ACP pretty  │                                                                   Copy session ID  │                │
@@ -46,7 +46,7 @@ menu popup action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                                                                                                                │
+│Priority — nothin                                                                                                                         │
 │                                                                                                                                          │
 │hel ─────────────  ╭ × ACP pretty name ───────────────────────────────────────────────────────────────────────────────╮                   │
 │› · ACP pretty na  │                                                                                 Copy session ID  │                   │
@@ -88,7 +88,7 @@ menu popup action: None
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priori                                                                      │
+│Priority                                                                      │
 │                                                                              │
 │hel ────  ╭ × ACP pretty name ────────────────────────────────────╮           │
 │› · ACP   │                                      Copy session ID  │           │
@@ -131,7 +131,7 @@ palette popup action: None
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│○ Priority                            ││                                                          │
+│Priority — nothing needs you          ││                                                          │
 │                                      ││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› · ACP pretty name                 ⋯ ││                                                          │
@@ -173,7 +173,7 @@ select Other action: ChangeWorkspace { session_id: "session-1", workspace_id: "o
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -218,7 +218,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────                                                                                                        │
 ╭ Sessions ────  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
 │ Create   Open  │                                                                   Copy session ID  │                │
-│○ Priority      │  codex-1                                                                           │                │
+│Priority — not  │  codex-1                                                                           │                │
 │                │  Sub-agents Native                                                                 │                │
 │hel ──────────  │  CPU        no CPU data yet                                                        │                │
 │› · ACP pretty  │                                                                                    │                │
@@ -256,7 +256,7 @@ first Escape action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                                                                                                            │
+│Priority — not                                                                                                        │
 │                                                                                                                      │
 │hel ──────────  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
 │› · ACP pretty  │                                                                   Copy session ID  │                │
@@ -298,7 +298,7 @@ second Escape action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │

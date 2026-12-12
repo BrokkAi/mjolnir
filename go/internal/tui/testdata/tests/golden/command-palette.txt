@@ -4,7 +4,7 @@
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
-│○ Priority      │› Suspend session…                                                  ctrl+b shift+x ▐│                │
+│Priority — not  │› Suspend session…                                                  ctrl+b shift+x ▐│                │
 │                │  Restart agent                                                                    ▐│                │
 │hel ──────────  │  Rename session                                                    ctrl+b shift+t ▐│                │
 │› · ACP pretty  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
@@ -45,7 +45,7 @@ Enter open · /                                                                 
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
-│○ Priority      │› Suspend session…                                                  ctrl+b shift+x ▐│                │
+│Priority — not  │› Suspend session…                                                  ctrl+b shift+x ▐│                │
 │                │  Restart agent                                                                    ▐│                │
 │hel ──────────  │  Rename session                                                    ctrl+b shift+t ▐│                │
 │› · ACP pretty  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
@@ -86,7 +86,7 @@ Enter open · /                                                                 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -187,7 +187,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -278,7 +278,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -323,7 +323,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -368,7 +368,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                               ✦  M J O L N I R                               │
+│Priority — nothing needs you          ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                  Select a session to open its conversation.                  │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -401,7 +401,7 @@ mode after selecting Open settings: "Setup"
 ╰─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Sessions  │ Changes stay in this draft until you save.                                                   │           │
 │ Create    │                                                                                              │           │
-│○ Priorit  │                                                                                              │           │
+│Priority   │                                                                                              │           │
 │           │   Setup                                                                                      │           │
 │hel ─────  │   Agent Profiles                  claude-1, codex-1, codex-2                                 │           │
 │› · ACP p  │   Projects                        hel                                                        │           │
@@ -432,7 +432,7 @@ Enter open                                                                      
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 47 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
-│○ Priority      │› Restart agent                                                                    ▐│                │
+│Priority — not  │› Restart agent                                                                    ▐│                │
 │                │  Rename session                                                    ctrl+b shift+t ▐│                │
 │hel ──────────  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
 │› ■ ACP pretty  │  Dismiss notification — No dismissible notification is active.                    ▐│                │
@@ -477,7 +477,7 @@ Enter open · /                                                                 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │project ──────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -523,7 +523,7 @@ suspend action: SuspendPreflight { session_id: "session-1", request_id: 1 }
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │project ──────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -571,7 +571,7 @@ command session id after Escape: Some("session-1")
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │

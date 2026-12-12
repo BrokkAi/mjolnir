@@ -7,7 +7,7 @@ action: SelectWorkspace { workspace_id: "alpha" }
 ╰──────────────────────────────────────╯│                                                                    │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                    │
 │ Create   Open   Filter: _____________││                                                                    │
-│○ Priority                            ││                                                                    │
+│Priority — nothing needs you          ││                                                                    │
 │                                      ││                          ✦  M J O L N I R                          │
 │No sessions yet                       ││                                                                    │
 │Create new work or open a session.    ││                 Create a session to start building.                │
@@ -42,7 +42,7 @@ action: SelectWorkspace { workspace_id: "beta" }
 ╰──────────────────────────────────────╯│                                                                    │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                    │
 │ Create   Open   Filter: _____________││                                                                    │
-│○ Priority                            ││                                                                    │
+│Priority — nothing needs you          ││                                                                    │
 │                                      ││                          ✦  M J O L N I R                          │
 │No sessions yet                       ││                                                                    │
 │Create new work or open a session.    ││                 Create a session to start building.                │
@@ -77,7 +77,7 @@ action: LoadWorkspaceManagement { generation: 1 }
 ╰────────────                                                                                                │
 ╭ Sessions ──                                                                                                │
 │ Create   Op  ╭ × Workspaces ───────────────────────────────────────────────────────────────╮               │
-│○ Priority    │Enter opens the selected workspace · Tab moves between controls              │               │
+│Priority — n  │Enter opens the selected workspace · Tab moves between controls              │               │
 │              │Alpha  1 session                                              New workspace  │               │
 │No sessions   │Beta  Current  2 sessions  2 drafts                           Rename         │               │
 │Create new w  │Default  0 sessions                                           Delete…        │               │
@@ -112,7 +112,7 @@ action: None
 ╰────────────                                                                                                │
 ╭ Sessions ──                                                                                                │
 │ Create   Op  ╭ × Workspaces · Drafts ──────────────────────────────────────────────────────╮               │
-│○ Priority    │Select a draft to recover or discard · Esc returns to the list               │               │
+│Priority — n  │Select a draft to recover or discard · Esc returns to the list               │               │
 │              │Draft session · 2026-10-01 12:00 · Detached draft preview       Back         │               │
 │No sessions   │unattached · 2026-10-02 09:30 · Unattached draft preview        Discard      │               │
 │Create new w  │                                                                Discard all  │               │
@@ -147,7 +147,7 @@ action: None
 ╰────────────                                                                                                │
 ╭ Sessions ──                                                                                                │
 │ Create   Op  ╭ × Workspaces · Drafts ──────────────────────────────────────────────────────╮               │
-│○ Priority    │Select a draft to recover or discard · Esc returns to the list               │               │
+│Priority — n  │Select a draft to recover or discard · Esc returns to the list               │               │
 │              │Draft session · 2026-10-01 12:00 · Detached draft preview       Back         │               │
 │No sessions   │unattached · 2026-10-02 09:30 · Unattached draft preview        Discard      │               │
 │Create new w  │                                                                Discard all  │               │
@@ -183,7 +183,7 @@ action: DiscardWorkspaceDrafts { generation: 1, workspace_id: "beta", draft_id: 
 ╰────────────                                                                                                │
 ╭ Sessions ──                                                                                                │
 │ Create   Op  ╭ × Workspaces · Drafts ──────────────────────────────────────────────────────╮               │
-│○ Priority    │Draft discarded.                                                             │               │
+│Priority — n  │Draft discarded.                                                             │               │
 │              │No detached drafts.                                                 Back     │               │
 │No sessions   │                                                                    Discard  │               │
 │Create new w  │                                                                    Recover  │               │
@@ -223,7 +223,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰──────────────────────────────────────╯│                 Create a session to start building.                │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                    │
 │ Create   Open   Filter: _____________││                                                                    │
-│○ Priority                            ││                                                                    │
+│Priority — nothing needs you          ││                                                                    │
 │                                      ││                                                                    │
 │No sessions yet                       ││                                                                    │
 │Create new work or open a session.    ││                                                                    │
@@ -257,7 +257,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰─────────────────────────────────────────────────────╯│         Create a session to start building.         │
 ╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮│                                                     │
 │ Create   Open   Filter: ________________________    ││                                                     │
-│○ Priority                                           ││                                                     │
+│Priority — nothing needs you                         ││                                                     │
 │                                                     ││                                                     │
 │No sessions yet                                      ││                                                     │
 │Create new work or open a session.                   ││                                                     │
@@ -291,7 +291,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰─────────────────────────────────────────────────────╯│         Create a session to start building.         │
 ╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮│                                                     │
 │ Create   Open   Filter: ________________________    ││                                                     │
-│○ Priority                                           ││                                                     │
+│Priority — nothing needs you                         ││                                                     │
 │                                                     ││                                                     │
 │No sessions yet                                      ││                                                     │
 │Create new work or open a session.                   ││                                                     │
@@ -325,7 +325,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰─────────────────────────────────────────────────────╯│         Create a session to start building.         │
 ╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮│                                                     │
 │ Create   Open   Filter: ________________________    ││                                                     │
-│○ Priority                                           ││                                                     │
+│Priority — nothing needs you                         ││                                                     │
 │                                                     ││                                                     │
 │No sessions yet                                      ││                                                     │
 │Create new work or open a session.                   ││                                                     │
@@ -359,7 +359,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰─────────────────────────────────────────────────────╯│         Create a session to start building.         │
 ╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮│                                                     │
 │ Create   Open   Filter: ________________________    ││                                                     │
-│○ Priority                                           ││                                                     │
+│Priority — nothing needs you                         ││                                                     │
 │                                                     ││                                                     │
 │No sessions yet                                      ││                                                     │
 │Create new work or open a session.                   ││                                                     │
@@ -387,7 +387,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰──────────────────╯│                                                                                        │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                        │
 │ Create   Open    ││                                                                                        │
-│○ Priority        ││                                                                                        │
+│Priority — nothin…││                                                                                        │
 │No sessions yet   ││                                    ✦  M J O L N I R                                    │
 │Create new work or││                                                                                        │
 │open a session.   ││                           Create a session to start building.                          │
@@ -456,7 +456,7 @@ dropdown action: SelectWorkspace { workspace_id: "workspace-0" }
 ╰──────────────────╯│                                                                                        │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                        │
 │ Create   Open    ││                                                                                        │
-│○ Priority        ││                                                                                        │
+│Priority — nothin…││                                                                                        │
 │No sessions yet   ││                                    ✦  M J O L N I R                                    │
 │Create new work or││                                                                                        │
 │open a session.   ││                           Create a session to start building.                          │

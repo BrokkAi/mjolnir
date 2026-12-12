@@ -6,6 +6,7 @@
 package core
 
 import (
+	"context"
 	"log/slog"
 	"time"
 )
@@ -55,7 +56,15 @@ func (w *LockWait) Blocked(lock, waiter string, holder func() string) {
 	if !w.due(elapsed) {
 		return
 	}
-	slog.Info("waiting for lock", "subject", w.subject, "reports", w.reports, "lock", lock, "waiter", waiter, "holder", holder(), "waited_seconds", uint64(elapsed/time.Second))
+	// The first report marks a wait that has become sustained and names the
+	// holder, so it is a state change; the reports that follow are polling.
+	level := slog.LevelDebug
+	if w.reports == 0 {
+		level = slog.LevelInfo
+	}
+	if slog.Default().Enabled(context.Background(), level) {
+		slog.Log(context.Background(), level, "waiting for lock", "subject", w.subject, "reports", w.reports, "lock", lock, "waiter", waiter, "holder", holder(), "waited_seconds", uint64(elapsed/time.Second))
+	}
 	w.reports++
 	w.named, w.namedLock, w.namedWaiter = true, lock, waiter
 }

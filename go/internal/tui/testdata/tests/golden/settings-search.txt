@@ -4,7 +4,7 @@
 ╰───────────────────  ╭ × Settings ─────────────────────────────────────────────────────────────────────── 1 setting ╮                     │
 ╭ Sessions ─────────  │ Search every setting by name, by what it does, or by its value. Esc returns to the list.     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
-│○ Priority           │ memory                                                                                       │                     │
+│Priority — nothing   │ memory                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Memory limit                    Runtimes › podman               No limit                     │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
@@ -37,7 +37,7 @@ matching paths: [["targets", "podman", "memory"]]
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes › podman                                                                 │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
+│Priority — nothing   │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ ☒ Enabled                                                                           Remove   │                     │
 │› ■ ACP pretty name  │ Type                              Podman ▾                                                   │                     │
@@ -70,7 +70,7 @@ landed page and focused setting: ["targets", "podman"] / Some(["targets", "podma
 ╰───────────────────  ╭ × Settings ────────────────────────────────────────────────────────────────────── 3 settings ╮                     │
 ╭ Sessions ─────────  │ Search every setting by name, by what it does, or by its value. Esc returns to the list.     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
-│○ Priority           │ compaction                                                                                   │                     │
+│Priority — nothing   │ compaction                                                                                   │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Context budget (bytes)          Agent Profiles › claude-1       262144 (256 KiB)             │                     │
 │› ■ ACP pretty name  │ Context budget (bytes)          Agent Profiles › codex-1        262144 (256 KiB)             │                     │
@@ -103,7 +103,7 @@ matching paths: [["profiles", "claude-1", "context_window_bytes"], ["profiles", 
 ╰───────────────────  ╭ × Settings ────────────────────────────────────────────────────────────────────── 3 settings ╮                     │
 ╭ Sessions ─────────  │ Search every setting by name, by what it does, or by its value. Esc returns to the list.     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
-│○ Priority           │ image                                                                                        │                     │
+│Priority — nothing   │ image                                                                                        │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Container image                 Runtimes › podman               ubuntu:24.04                 │                     │
 │› ■ ACP pretty name  │ Download image policy           Runtimes › podman               Pull if missing ▾            │                     │

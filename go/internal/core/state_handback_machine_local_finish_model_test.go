@@ -4,14 +4,16 @@
 
 package core
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
+)
 
 type lfState struct {
 	mask uint8
 }
-
-// lfAction is the Rust empty enum: the model has no actions.
-type lfAction struct{}
 
 type lfMutant int
 
@@ -63,60 +65,64 @@ func (m localModel) InitStates() []lfState {
 	return states
 }
 
-func (m localModel) Actions(lfState) []lfAction { return nil }
+func (s lfState) Clone() lfState { return s }
 
-func (m localModel) NextState(lfState, lfAction) (lfState, bool) {
-	panic("the model has no actions")
-}
+func (s lfState) Key() string { return fmt.Sprintf("mask=%d\n", s.mask) }
 
-func (m localModel) Properties() []ModelProperty[lfState] {
-	return []ModelProperty[lfState]{
-		ModelAlwaysProperty("daemon_owned_turn_is_not_reported_locally", func(s lfState) bool {
-			facts := m.facts(s, false)
-			blocked := facts.Busy ||
-				facts.ReviewOpen ||
-				facts.Unfinished ||
-				(facts.HandbackRequired && !facts.HasHandback) ||
-				(!facts.HasHandback && (facts.ResumedMessage || facts.EmptyMailboxWake))
-			_, deferred := m.decision(s).(LocalFinishDeferToDaemon)
-			return !blocked || deferred
-		}),
-		ModelAlwaysProperty("source_matches_handback", func(s lfState) bool {
-			switch decision := m.decision(s).(type) {
-			case LocalFinishReport:
-				return (decision.Source == FinishSourceHandback) == m.facts(s, false).HasHandback
-			case LocalFinishDeferToDaemon:
-				return true
+func (m localModel) system() *modelcheck.System[lfState] {
+	sys := modelcheck.New(m.InitStates()...)
+	sys.Invariant("daemon_owned_turn_is_not_reported_locally", func(s lfState) error {
+		facts := m.facts(s, false)
+		blocked := facts.Busy ||
+			facts.ReviewOpen ||
+			facts.Unfinished ||
+			(facts.HandbackRequired && !facts.HasHandback) ||
+			(!facts.HasHandback && (facts.ResumedMessage || facts.EmptyMailboxWake))
+		_, deferred := m.decision(s).(LocalFinishDeferToDaemon)
+		if blocked && !deferred {
+			return fmt.Errorf("blocked turn reported locally")
+		}
+		return nil
+	})
+	sys.Invariant("source_matches_handback", func(s lfState) error {
+		switch decision := m.decision(s).(type) {
+		case LocalFinishReport:
+			if (decision.Source == FinishSourceHandback) != m.facts(s, false).HasHandback {
+				return fmt.Errorf("incorrect finish source")
 			}
-			panic("unclassified local finish")
-		}),
-		ModelSometimesProperty("clean_turn_is_reportable", func(s lfState) bool {
-			_, reported := m.decision(s).(LocalFinishReport)
-			return reported
-		}),
-	}
+			return nil
+		case LocalFinishDeferToDaemon:
+			return nil
+		}
+		panic("unclassified local finish")
+	})
+	sys.Reachable("clean_turn_is_reportable", func(s lfState) bool {
+		_, reported := m.decision(s).(LocalFinishReport)
+		return reported
+	})
+	return sys.Acyclic("acyclic")
 }
-
-func (m localModel) Key(s lfState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m localModel) ValueKey(s lfState) any { return s }
 
 func TestLocalFinishUsesOnlyWorkerOwnedCompletedTurns(t *testing.T) {
 	t.Parallel()
 	model := localModel{mutant: lfMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	res := model.system().Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 func lfMutantCaught(t *testing.T, mutant lfMutant) {
 	t.Helper()
-	checker := modelCheck(localModel{mutant: mutant}, 0)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "daemon_owned_turn_is_not_reported_locally").IntoActions())
+	res := (localModel{mutant: mutant}).system().Explore(modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	if v, ok := res.Violation("daemon_owned_turn_is_not_reported_locally"); !ok {
+		t.Fatal("mutant survived")
+	} else {
+		t.Log(modelcheck.FormatViolation(v))
+	}
 }
 
 func TestBusyTurnReportsLocallyMutant(t *testing.T) {
@@ -151,7 +157,13 @@ func TestEmptyWakeReportsLocallyMutant(t *testing.T) {
 
 func TestWrongFinishSourceMutant(t *testing.T) {
 	t.Parallel()
-	checker := modelCheck(localModel{mutant: lfMutantWrongSource}, 0)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "source_matches_handback").IntoActions())
+	res := (localModel{mutant: lfMutantWrongSource}).system().Explore(modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	if v, ok := res.Violation("source_matches_handback"); !ok {
+		t.Fatal("mutant survived")
+	} else {
+		t.Log(modelcheck.FormatViolation(v))
+	}
 }

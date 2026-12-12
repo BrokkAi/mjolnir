@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│Priorité — rien ne demande votre atte…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -49,7 +49,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────  ╭ × ✦ Commandes ─────────────────────────────────────────────────────── 50 commandes ╮                │
 ╭ Sessions ────  │Rechercher des commandes…                                                           │                │
 │ Créer   Ouvri  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
-│○ Priorité      │› Suspendre la session…                                             ctrl+b shift+x ▐│                │
+│Priorité — rie  │› Suspendre la session…                                             ctrl+b shift+x ▐│                │
 │                │  Redémarrer l'agent                                                               ▐│                │
 │hel ──────────  │  Renommer la session                                               ctrl+b shift+t ▐│                │
 │› · ACP pretty  │  Fichiers modifiés — La cible de la session n'est pas en cours d'exécu…  ctrl+b d ▐│                │
@@ -94,7 +94,7 @@ Enter ouvrir ·                                                                 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│Priorité — rien ne demande votre atte…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› ◐ ACP pretty name                 ⋯ ││                                                                              │
@@ -139,7 +139,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│Priorité — rien ne demande votre atte…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› ◐ ACP pretty name                 ⋯ ││                                                                              │
@@ -197,7 +197,7 @@ ctrl+b f12 n'est associé à aucune commande ; ctrl+b : ouvre la palette de comm
 ╰──────────────────────────────────────╯│Opération : Reprise                                                           │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Étape en cours : en attente                                                   │
 │ Créer   Ouvrir   Filtre : ___________││Écoulé : 0 s · Profil : codex-1                                               │
-│○ Priorité                            ││                                                                              │
+│Priorité — rien ne demande votre atte…││                                                                              │
 │                                      ││Sélectionnez une autre session pour continuer à travailler.                   │
 │hel ──────────────────────────────────││                                                                              │
 │› ↻ ACP pretty name Reprise · en a… ⋯ ││                                                                              │
@@ -242,7 +242,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│Priorité — rien ne demande votre atte…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -287,7 +287,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│Priorité — rien ne demande votre atte…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -332,7 +332,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│Priorité — rien ne demande votre atte…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -377,7 +377,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│Priorité — rien ne demande votre atte…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │

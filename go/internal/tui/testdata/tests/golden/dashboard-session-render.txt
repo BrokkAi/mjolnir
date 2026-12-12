@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                               ✦  M J O L N I R                               │
+│Priority — nothing needs you          ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                  Select a session to open its conversation.                  │
 │› ✓ ACP pretty name                 ⋯ ││                                                                              │
@@ -35,7 +35,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -76,7 +76,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions · working × ───── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -117,7 +117,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────────────────────────────────────────────╯│                                                                                                                                                              │
 ╭ Sessions · blocked × ───────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                                              │
 │ Create   Open   Filter: ________________________                             ││                                                                                                                                                              │
-│○ Priority                                                                    ││                                                                                                                                                              │
+│Priority — nothing needs you                                                  ││                                                                                                                                                              │
 │                                                                              ││                                                                                                                                                              │
 │hel ──────────────────────────────────────────────────────────────────────────││                                                                                                                                                              │
 │› · ACP pretty name                                                         ⋯ ││                                                                                                                                                              │
@@ -158,7 +158,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -200,7 +200,7 @@ Unicode title markers: ('×', '·')
 +--------------------------------------+|                                                                              |
 + Sessions ----------------- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
-|- Priority                            ||                                                                              |
+|Priority - nothing needs you          ||                                                                              |
 |                                      ||                                                                              |
 |hel ----------------------------------||                                                                              |
 |> . ACP pretty name                 . ||                                                                              |
@@ -241,7 +241,7 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 +--------------------------------------+|                                                                              |
 + Sessions - working x ----- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
-|- Priority                            ||                                                                              |
+|Priority - nothing needs you          ||                                                                              |
 |                                      ||                                                                              |
 |hel ----------------------------------||                                                                              |
 |> . ACP pretty name                 . ||                                                                              |
@@ -282,7 +282,7 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 +------------------------------------------------------------------------------+|                                                                                                                                                              |
 + Sessions - blocked x --------------------------------------------- -   =   + +|                                                                                                                                                              |
 | Create   Open   Filter: ________________________                             ||                                                                                                                                                              |
-|- Priority                                                                    ||                                                                                                                                                              |
+|Priority - nothing needs you                                                  ||                                                                                                                                                              |
 |                                                                              ||                                                                                                                                                              |
 |hel --------------------------------------------------------------------------||                                                                                                                                                              |
 |> . ACP pretty name                                                         . ||                                                                                                                                                              |
@@ -323,7 +323,7 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 +--------------------------------------+|                                                                              |
 + Sessions ----------------- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
-|- Priority                            ||                                                                              |
+|Priority - nothing needs you          ||                                                                              |
 |                                      ||                                                                              |
 |hel ----------------------------------||                                                                              |
 |> . ACP pretty name                 . ||                                                                              |
@@ -365,7 +365,7 @@ ASCII title markers: ('x', '-')
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││                                      │
+│Priority — nothing needs you          ││                                      │
 │                                      ││                                      │
 │hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
@@ -406,7 +406,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 │                                      │╰──────────────────────────────────────╯
 │                                      │╭ Sessions ───────────────────── ▁   ▄ ╮
 │                                      ││ Create   Open   Filter: _____________│
-│                                      ││○ Priority                            │
+│                                      ││Priority — nothing needs you          │
 │                                      ││                                      │
 │                                      ││hel ──────────────────────────────────│
 │                                      ││› · ACP pretty name                 ⋯ │
@@ -447,7 +447,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -488,7 +488,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                                                              │╰──────────────────────────────────────╯
 │                                                                              │╭ Sessions ───────────────── ▁   ▄   □ ╮
 │                                                                              ││ Create   Open   Filter: _____________│
-│                                                                              ││○ Priority                            │
+│                                                                              ││Priority — nothing needs you          │
 │                                                                              ││                                      │
 │                                                                              ││hel ──────────────────────────────────│
 │                                                                              ││› · ACP pretty name                 ⋯ │
@@ -529,7 +529,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────────────────────────╯│                                                                                                                      │
 ╭ Sessions ───────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                      │
 │ Create   Open   Filter: ________________________         ││                                                                                                                      │
-│○ Priority                                                ││                                                                                                                      │
+│Priority — nothing needs you                              ││                                                                                                                      │
 │                                                          ││                                                                                                                      │
 │hel ──────────────────────────────────────────────────────││                                                                                                                      │
 │› · ACP pretty name                                     ⋯ ││                                                                                                                      │
@@ -570,7 +570,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                                                                                                      │╰──────────────────────────────────────────────────────────╯
 │                                                                                                                      │╭ Sessions ───────────────────────────────────── ▁   ▄   □ ╮
 │                                                                                                                      ││ Create   Open   Filter: ________________________         │
-│                                                                                                                      ││○ Priority                                                │
+│                                                                                                                      ││Priority — nothing needs you                              │
 │                                                                                                                      ││                                                          │
 │                                                                                                                      ││hel ──────────────────────────────────────────────────────│
 │                                                                                                                      ││› · ACP pretty name                                     ⋯ │
@@ -611,7 +611,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────╯│                                                          │
 ╭ Sessions ─ ▁   ▄ ╮│                                                          │
 │ Create   Open    ││                                                          │
-│○ Priority        ││                                                          │
+│Priority — nothin…││                                                          │
 │hel ──────────────││                                                          │
 │› · ACP pretty na…││                                                          │
 │  Idle            ││                                                          │
@@ -652,7 +652,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -698,7 +698,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S · /quokka · searchi… × ─ ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: quokka ______││                                                                              │
 │Syncing Codex 2/3 ▕█████░░░░░▏ 50/100 ││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
@@ -743,7 +743,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S · /quokka · searchi… × ─ ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: quokka ______││                                                                              │
 │? Waiting for session index sync…     ││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
@@ -788,7 +788,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │? Waiting for ses…││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│Priority — nothin…││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
@@ -833,7 +833,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │▕████░░░░░▏ 50/100││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│Priority — nothin…││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
@@ -878,7 +878,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │database is locked││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│Priority — nothin…││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
@@ -923,7 +923,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │Searching…        ││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│Priority — nothin…││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
@@ -968,7 +968,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │final index read… ││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│Priority — nothin…││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
@@ -1012,7 +1012,7 @@ Conversation search failed: final index read failed
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│Priority — nothin…││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
@@ -1057,7 +1057,7 @@ Conversation search failed: final index read failed
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│Priority — nothin…││                                                                                                  │
 │hel ──────────────││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
@@ -1102,7 +1102,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────╯│                                                                                                                                          │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                                                          │
 │ Create   Open    ││                                                                                                                                          │
-│○ Priority        ││                                                                                                                                          │
+│Priority — nothin…││                                                                                                                                          │
 │hel ──────────────││                                                                                                                                          │
 │› · ACP pretty na…││                                                                                                                                          │
 │  Idle            ││                                                                                                                                          │
@@ -1147,7 +1147,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│ The session's target failed, so there is no conversation to open.            │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││ checkpoint failed                                                            │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · M  ! Recovery copy 2h old       ⋯ ││                                                                              │
@@ -1178,7 +1178,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│ The session's target failed, so there is no conversation to open.            │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││ checkpoint failed                                                            │
-│○ Priority                                                                                                            │
+│Priority — not                                                                                                        │
 │                                                                                                                      │
 │hel ──────────  ╭ × Session failed ──────────────────────────────────────────────────────────────────╮                │
 │› · M  ! Recov  │Session: M                                                                          │                │

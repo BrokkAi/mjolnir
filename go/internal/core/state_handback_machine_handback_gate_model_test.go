@@ -5,6 +5,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"testing"
 )
@@ -250,55 +254,64 @@ func (m handbackGateModel) NextState(s hgState, action hgAction) (hgState, bool)
 	return n, true
 }
 
-func (m handbackGateModel) Properties() []ModelProperty[hgState] {
-	props := []ModelProperty[hgState]{
-		ModelAlwaysProperty("one_inflight_handback", func(s hgState) bool { return !s.secondPublishedEarly }),
-		ModelAlwaysProperty("one_text_per_carried_turn", func(s hgState) bool { return s.messages <= 1 }),
-		ModelAlwaysProperty("harness_turn_is_a_turn", func(s hgState) bool { return !s.firstOriginRefused }),
-		ModelAlwaysProperty("handbacks_settle", func(s hgState) bool {
-			return !modelIsTerminal(m, s) || (s.firstFinished && s.secondFinished)
-		}),
-	}
-	for _, action := range hgAllActions {
-		for _, fault := range action.requiredFaults() {
-			switch fault {
-			case hbFaultDaemonCrash:
-				props = append(props, ModelSometimesProperty("daemon_crash", func(s hgState) bool {
-					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
-			case hbFaultWorkerCrash:
-				props = append(props, ModelSometimesProperty("worker_crash", func(s hgState) bool {
-					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
-			case hbFaultFirstHandback:
-				props = append(props, ModelSometimesProperty("first_reply_lost", func(s hgState) bool {
-					return s.faults.hasFired(hbFaultFirstHandback)
-				}))
-			case hbFaultSecondHandback:
-				props = append(props, ModelSometimesProperty("second_reply_lost", func(s hgState) bool {
-					return s.faults.hasFired(hbFaultSecondHandback)
-				}))
-			default:
-				panic("unreachable")
+func (s hgState) Clone() hgState { return s }
+func (s hgState) Key() string {
+	return fmt.Sprintf("faults=%v\ndaemonUp=%v\nworkerUp=%v\nfirstReply=%v\nsecondReply=%v\nfirstAck=%v\nsecondAck=%v\nharness=%v\nfirstStarted=%v\nfirstFinished=%v\nsecondStarted=%v\nsecondFinished=%v\nfirstOriginRefused=%v\nsecondPublishedEarly=%v\nmessages=%v\n", s.faults, s.daemonUp, s.workerUp, s.firstReply, s.secondReply, s.firstAck, s.secondAck, s.harness, s.firstStarted, s.firstFinished, s.secondStarted, s.secondFinished, s.firstOriginRefused, s.secondPublishedEarly, s.messages)
+}
+func (m handbackGateModel) Name() string { return "handback gate" }
+func (m handbackGateModel) Moves(s hgState) iter.Seq2[string, hgState] {
+	return func(yield func(string, hgState) bool) {
+		for _, a := range m.Actions(s) {
+			n, ok := m.NextState(s, a)
+			if ok && !yield(fmt.Sprintf("action %d", a), n) {
+				return
 			}
 		}
 	}
-	return props
 }
-
-func (m handbackGateModel) Key(s hgState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m handbackGateModel) ValueKey(s hgState) any { return s }
+func (m handbackGateModel) terminal(s hgState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m handbackGateModel) system() (*modelcheck.System[hgState], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	hbInvariant(sys, "one_inflight_handback", func(s hgState) bool { return !s.secondPublishedEarly })
+	hbInvariant(sys, "one_text_per_carried_turn", func(s hgState) bool { return s.messages <= 1 })
+	hbInvariant(sys, "harness_turn_is_a_turn", func(s hgState) bool { return !s.firstOriginRefused })
+	hbInvariant(sys, "handbacks_settle", func(s hgState) bool { return !m.terminal(s) || (s.firstFinished && s.secondFinished) })
+	var names []string
+	for _, action := range hgAllActions {
+		for _, fault := range action.requiredFaults() {
+			var name string
+			switch fault {
+			case hbFaultDaemonCrash:
+				name = "daemon_crash"
+			case hbFaultWorkerCrash:
+				name = "worker_crash"
+			case hbFaultFirstHandback:
+				name = "first_reply_lost"
+			case hbFaultSecondHandback:
+				name = "second_reply_lost"
+			default:
+				panic("unreachable")
+			}
+			names = append(names, name)
+			sys.Reachable(name, func(s hgState) bool { return s.faults.hasFired(fault) })
+		}
+	}
+	return sys, names
+}
 
 func TestHandbackGateProperties(t *testing.T) {
 	t.Parallel()
 	model := handbackGateModel{mutant: hgMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	t.Logf("%d states (%d unique)", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, _ := model.system()
+	res := sys.Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 // hgMutantCaught waits, as the Rust handback_mutant! macro does, for the
@@ -306,16 +319,15 @@ func TestHandbackGateProperties(t *testing.T) {
 func hgMutantCaught(t *testing.T, mutant hgMutant, property string) {
 	t.Helper()
 	model := handbackGateModel{mutant: mutant}
+	sys, faults := model.system()
 	names := []string{property}
-	for _, p := range model.Properties() {
-		if p.Expectation == ModelSometimes && !slices.Contains(names, p.Name) {
-			names = append(names, p.Name)
+	for _, name := range faults {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
 		}
 	}
-	checker := hbCheckUntil[hgState, hgAction](model, names)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
 	for _, name := range names {
-		t.Logf("%v", checker.AssertAnyDiscovery(t, name).IntoActions())
+		hbRequireNamed(t, sys, name)
 	}
 }
 

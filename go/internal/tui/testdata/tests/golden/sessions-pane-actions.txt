@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││           ✦  M J O L N I R           │
-│○ Priority                            ││                                      │
+│Priority — nothing needs you          ││                                      │
 │                                      ││Select a session to open its conversat│
 │hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
@@ -49,7 +49,7 @@ action: None; mode: New=true
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││           ✦  M J O L N I R           │
-│○ Priority                            ││                                      │
+│Priority — nothing needs you          ││                                      │
 │                                      ││Select a session to open its conversat│
 │hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
@@ -72,7 +72,7 @@ action: OpenResumeDialog
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│○ Priority                            ││                                                          │
+│Priority — nothing needs you          ││                                                          │
 │                                      ││                     ✦  M J O L N I R                     │
 │hel ──────────────────────────────────││                                                          │
 │› · ACP pretty name                 ⋯ ││        Select a session to open its conversation.        │
@@ -98,7 +98,7 @@ Background work finished
 ╰─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮       │
 ╭ Sess  │                                                                                  │       │
 │ Crea  │   PROVIDER     PROFILE   WEEKLY      5H                                          │       │
-│○ Pri  │   ▸ ANTHROPIC  claude-1  refreshing                                              │       │
+│Prior  │   ▸ ANTHROPIC  claude-1  refreshing                                              │       │
 │       │   ▸ OPENAI     codex-1   refreshing                                              │       │
 │hel ─  │                                                                                  │       │
 │› · A  │                                                                                  │       │
@@ -125,7 +125,7 @@ action: None; mode: New=true
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│○ Priority                            ││                                                          │
+│Priority — nothing needs you          ││                                                          │
 │                                      ││                     ✦  M J O L N I R                     │
 │hel ──────────────────────────────────││                                                          │
 │› · ACP pretty name                 ⋯ ││        Select a session to open its conversation.        │
@@ -152,7 +152,7 @@ action: OpenResumeDialog
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -184,7 +184,7 @@ Background work finished
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│○ Priority       │   PROVIDER     PROFILE   WEEKLY      5H                                          │                 │
+│Priority — noth  │   PROVIDER     PROFILE   WEEKLY      5H                                          │                 │
 │                 │   ▸ ANTHROPIC  claude-1  refreshing                                              │                 │
 │hel ───────────  │   ▸ OPENAI     codex-1   refreshing                                              │                 │
 │› · ACP pretty   │                                                                                  │                 │
@@ -217,7 +217,7 @@ action: None; mode: New=true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -250,7 +250,7 @@ action: OpenResumeDialog
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │hel ────────────────────────────────────────││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
@@ -292,7 +292,7 @@ Background work finished
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │hel ─────────────────────                                                                                                                 │
 │› · ACP pretty name        ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
@@ -335,7 +335,7 @@ action: None; mode: New=true
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                            ││                                                                                            │
 │hel ────────────────────────────────────────││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
@@ -378,7 +378,7 @@ action: OpenResumeDialog
 ╰────────────────────────────────────────────────────────────────╯│                                                                                                                                    │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                                                                                                                    │
-│○ Priority                                                      ││                                                                                                                                    │
+│Priority — nothing needs you                                    ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ ││                                                                                                                                    │
@@ -440,7 +440,7 @@ Background work finished
 ╰────────────────────────────────────────────────────────────────╯│                                                                                                                                    │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                                                                                                                    │
-│○ Priority                                                      ││                                                                                                                                    │
+│Priority — nothing needs you                                    ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ ││                                                                                                                                    │
@@ -503,7 +503,7 @@ action: None; mode: New=true
 ╰────────────────────────────────────────────────────────────────╯│                                                                                                                                    │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                                                                                                                    │
-│○ Priority                                                      ││                                                                                                                                    │
+│Priority — nothing needs you                                    ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ ││                                                                                                                                    │
@@ -566,7 +566,7 @@ action: OpenResumeDialog
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -611,7 +611,7 @@ button Open: fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43) modifiers=NONE
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -656,7 +656,7 @@ button Open: fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43) modifiers=NONE
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -701,7 +701,7 @@ button Open: fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43) modifiers=NONE
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -744,7 +744,7 @@ action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -788,7 +788,7 @@ button Open: fg=Reset bg=Reset modifiers=REVERSED
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -832,7 +832,7 @@ button Open: fg=Reset bg=Reset modifiers=REVERSED
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -877,7 +877,7 @@ monochrome Enter action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -919,7 +919,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -962,7 +962,7 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -1005,7 +1005,7 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -1048,7 +1048,7 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -1091,7 +1091,7 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -1134,7 +1134,7 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -1177,7 +1177,7 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -1220,7 +1220,7 @@ action: Open { session_id: "another-session" }
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
@@ -1263,7 +1263,7 @@ action focus: Some(NewSessionWizard); Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
@@ -1305,7 +1305,7 @@ action focus: Some(NewSessionWizard); Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
@@ -1348,7 +1348,7 @@ action: OpenResumeDialog
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -1392,7 +1392,7 @@ button Open: fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43) modifiers=NONE
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -1435,7 +1435,7 @@ action focus: None; Create enabled: false; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -1478,7 +1478,7 @@ action focus: None; Create enabled: false; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │

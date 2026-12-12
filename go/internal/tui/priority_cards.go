@@ -476,6 +476,25 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	return replyRow
 }
 
+// entryElicitationRequest is the pending request a card's form names, from
+// the holder session's pending requests or, for a reviewer's question, the
+// review that asked it; nil while neither has it.
+func (d *DashboardState) entryElicitationRequest(sessionID, requestID string) *core.ElicitationRequest {
+	role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
+	if detail := (*d.sessionDetails.Get())[sessionID]; detail != nil {
+		for i := range detail.pendingElicitations {
+			request := &detail.pendingElicitations[i]
+			if request.ID == requestID || reviewer && request.ID == inner {
+				return request
+			}
+		}
+	}
+	if reviewer {
+		return d.sessionReviewerQuestion(sessionID, role, inner)
+	}
+	return nil
+}
+
 // addElicitationCard renders a question in the Decisions stream.
 func (c *streamContext) addElicitationCard(stream *priorityStream, index int, entry *NotificationEntry, active bool) int {
 	dashboard := c.dashboard
@@ -490,29 +509,11 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	}
 	permission := formOpen && c.activeChat.ElicitationIsToolPermission()
 	headline := ""
-	role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
-	found := false
-	var previewRequest *core.ElicitationRequest
-	if detail := (*dashboard.sessionDetails.Get())[sessionID]; detail != nil {
-		for _, request := range detail.pendingElicitations {
-			if request.ID == requestID || reviewer && request.ID == inner {
-				permission = request.ToolPermission != nil
-				previewRequest = &request
-				if request.Title != nil {
-					headline = *request.Title
-				}
-				found = true
-				break
-			}
-		}
-	}
-	if !found && reviewer {
-		if request := dashboard.sessionReviewerQuestion(sessionID, role, inner); request != nil {
-			permission = request.ToolPermission != nil
-			previewRequest = request
-			if request.Title != nil {
-				headline = *request.Title
-			}
+	previewRequest := dashboard.entryElicitationRequest(sessionID, requestID)
+	if previewRequest != nil {
+		permission = previewRequest.ToolPermission != nil
+		if previewRequest.Title != nil {
+			headline = *previewRequest.Title
 		}
 	}
 
@@ -607,11 +608,15 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	return -1
 }
 
-func drawActivityHeaderBand(frame *chat.Frame, row uv.Rectangle) {
-	style := chat.Style{}.Background(chat.ThemePalette().SurfaceRaised)
+func activityHeaderBandStyle() chat.Style {
 	if chat.ReverseVideo() {
-		style = chat.Style{}.Add(chat.ModifierReversed)
+		return chat.Style{}.Add(chat.ModifierReversed)
 	}
+	return chat.Style{}.Background(chat.ThemePalette().SurfaceRaised)
+}
+
+func drawActivityHeaderBand(frame *chat.Frame, row uv.Rectangle) {
+	style := activityHeaderBandStyle()
 	frame.RenderWidget(chat.NewParagraph(chat.RawText(strings.Repeat(" ", row.Dx()))).WithStyle(style), row)
 }
 

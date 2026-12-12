@@ -4,7 +4,7 @@
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
 │ Create   Open   Fi  │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
-│○ Priority           │ its build cache settings.                                                                    │                     │
+│Priority — nothing   │ its build cache settings.                                                                    │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ SSH destination: user@host, or a Host from your SSH config                           Apply   │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
@@ -40,7 +40,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
+│Priority — nothing   │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
 │› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
@@ -76,7 +76,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
+│Priority — nothing   │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
 │› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
@@ -112,7 +112,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
 │ Create   Open   Fi  │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
-│○ Priority           │ its build cache settings.                                                                    │                     │
+│Priority — nothing   │ its build cache settings.                                                                    │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │   nas                             No runtime  ›                                Add machine   │                     │
 │› ■ ACP pretty name  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out.                  │                     │
@@ -148,7 +148,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
 │ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
-│○ Priority           │ hosts under Machines.                                                                        │                     │
+│Priority — nothing   │ hosts under Machines.                                                                        │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │   podman                          13 settings  ›                         Add                 │                     │
 │› ■ ACP pretty name  │   builder                         4 settings  ›                          Detect runtimes     │                     │
@@ -184,7 +184,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ─────────────────────────────────────────────────────────────── Detection results ╮                     │
 ╭ Sessions ─────────  │ Why the last Detect runtimes left each one out. Esc returns to Runtimes.                     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
-│○ Priority           │                                                                                              │                     │
+│Priority — nothing   │                                                                                              │                     │
 │                     │ Podman on builder                                                                            │                     │
 │hel ───────────────  │ Podman is not installed.                                                                     │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
@@ -220,7 +220,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
 │ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
-│○ Priority           │ hosts under Machines.                                                                        │                     │
+│Priority — nothing   │ hosts under Machines.                                                                        │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │   podman                          13 settings  ›                         Add                 │                     │
 │› ■ ACP pretty name  │   builder                         4 settings  ›                          Detect runtimes     │                     │
@@ -256,7 +256,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
 │ Create   Open   Fi  │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
-│○ Priority           │ its build cache settings.                                                                    │                     │
+│Priority — nothing   │ its build cache settings.                                                                    │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │   nas                             No runtime  ›                                Add machine   │                     │
 │› ■ ACP pretty name  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out.                  │                     │
@@ -292,7 +292,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
+│Priority — nothing   │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
 │› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
@@ -328,7 +328,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
+│Priority — nothing   │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
 │› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
