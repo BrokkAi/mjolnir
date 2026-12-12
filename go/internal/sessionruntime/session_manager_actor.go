@@ -42,35 +42,10 @@ type syncTask struct {
 	cancel context.CancelFunc
 }
 
-// lastSyncErrors owns the histories of sessions still in the manager.
-type lastSyncErrors struct {
-	mu       sync.Mutex
-	sessions map[string]*lastSyncError
-}
-
-func (s *lastSyncErrors) forSession(sessionID string) *lastSyncError {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sessions == nil {
-		s.sessions = make(map[string]*lastSyncError)
-	}
-	if s.sessions[sessionID] == nil {
-		s.sessions[sessionID] = &lastSyncError{}
-	}
-	return s.sessions[sessionID]
-}
-
-func (s *lastSyncErrors) remove(sessionID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.sessions, sessionID)
-}
-
-// lastSyncError is shared by replacement actors while their session is desired.
-// A removed session's old actor can finish without restoring its history.
+// lastSyncError tracks the actor's most recent live-sync failure.
 type lastSyncError struct {
-	mu   sync.Mutex
-	seen map[string]struct{}
+	mu    sync.Mutex
+	value *string
 }
 
 func (s *lastSyncError) report(sessionID string, err error, coversLive bool) {
@@ -78,7 +53,7 @@ func (s *lastSyncError) report(sessionID string, err error, coversLive bool) {
 	defer s.mu.Unlock()
 	if err == nil {
 		if coversLive {
-			clear(s.seen)
+			s.value = nil
 		}
 		return
 	}
@@ -87,12 +62,9 @@ func (s *lastSyncError) report(sessionID string, err error, coversLive bool) {
 		return
 	}
 	detail := err.Error()
-	if s.seen == nil {
-		s.seen = make(map[string]struct{})
-	}
-	if _, ok := s.seen[detail]; !ok {
+	if s.value == nil || *s.value != detail {
 		slog.Warn("live sync failed", "session_id", sessionID, "error", err)
-		s.seen[detail] = struct{}{}
+		s.value = &detail
 	}
 }
 
@@ -561,7 +533,7 @@ func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget
 		repairOwnerChanges:  updates.SessionGate.Subscribe(),
 		memorySlot:          updates.SessionGate.ProjectMemorySyncSlot(target.SessionID),
 		projection:          async.NewUnbounded[ProjectionRequest](),
-		liveLastError:       updates.liveSyncErrors.forSession(target.SessionID),
+		liveLastError:       &lastSyncError{},
 	}
 }
 

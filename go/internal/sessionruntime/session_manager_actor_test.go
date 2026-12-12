@@ -49,65 +49,27 @@ func TestFinalSyncCancellationReleasesExclusion(t *testing.T) {
 	guard.Release()
 }
 
-func TestLiveSyncErrorKindsDeduplicatedUntilSuccess(t *testing.T) {
+func TestLiveSyncFailureDeduplicatedUntilCoveringSuccess(t *testing.T) {
 	var output bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
 	defer slog.SetDefault(old)
 	state := &lastSyncError{}
-	invalid := &RelayRejected{Err: core.RelayProtocolError{Code: core.RelayErrorCodeInvalidState, Message: "permission denied"}}
-	full := &RelayRejected{Err: core.RelayProtocolError{Code: core.RelayErrorCodeInvalidState, Message: "disk full"}}
-	dead := NewRelayTransportDead("disconnected")
-	for range 2 {
-		state.report("session", invalid, true)
-		state.report("session", full, true)
-		state.report("session", dead, true)
-	}
-	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 3 {
-		t.Fatalf("warnings before success = %d", got)
-	}
-	state.report("session", errors.New("first"), true)
-	state.report("session", errors.New("second"), true)
-	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 5 {
-		t.Fatalf("different errors of the same type: warnings = %d", got)
+	failure := errors.New("capture failed")
+	state.report("session", failure, true)
+	state.report("session", failure, true)
+	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 1 {
+		t.Fatalf("repeated failure warnings = %d", got)
 	}
 	state.report("session", nil, false)
-	state.report("session", errors.Join(invalid), true)
-	state.report("session", errors.New("first"), true)
-	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 5 {
-		t.Fatalf("partial sync cleared warning history: warnings = %d", got)
+	state.report("session", failure, true)
+	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 1 {
+		t.Fatalf("partial sync rearmed warning: %d", got)
 	}
 	state.report("session", nil, true)
-	state.report("session", errors.Join(invalid), true)
-	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 6 {
-		t.Fatalf("warnings after success = %d", got)
-	}
-}
-
-func TestSessionManagerRemovalForgetsLiveSyncErrors(t *testing.T) {
-	updates, _ := CoalescedUpdateChannel()
-	old := updates.liveSyncErrors.forSession("session")
-	old.report("session", errors.New("failure"), true)
-	m := &sessionManager{
-		ctx:     context.Background(),
-		desired: map[string]sessiontypes.RelaySessionTarget{"session": {SessionID: "session"}},
-		actors:  map[string]ActorRegistration{},
-		tasks:   async.NewJoinSet[string](),
-		waiters: map[string][]*async.OneshotSender[async.Result[*ManagedSessionHandle]]{},
-		updates: updates,
-	}
-	m.reconcileToLatest(nil)
-	// A sync task from the retired actor may still complete after removal.
-	old.report("session", errors.New("late failure"), true)
-	updates.liveSyncErrors.mu.Lock()
-	_, retained := updates.liveSyncErrors.sessions["session"]
-	updates.liveSyncErrors.mu.Unlock()
-	if retained {
-		t.Fatal("removed session's warning history was retained or recreated")
-	}
-	fresh := updates.liveSyncErrors.forSession("session")
-	if fresh == old || len(fresh.seen) != 0 {
-		t.Fatal("re-added session inherited removed warning history")
+	state.report("session", failure, true)
+	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 2 {
+		t.Fatalf("covering sync did not rearm warning: %d", got)
 	}
 }
 

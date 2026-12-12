@@ -94,7 +94,6 @@ func liveSyncRealWorkerStartActor(t *testing.T, target sessiontypes.RelaySession
 	actor := &liveSyncRealWorkerActor{
 		returns: async.NewUnbounded[ReturnedConnection](),
 		slot:    updates.SessionGate.ProjectMemorySyncSlot(SessionID),
-		errors:  updates.liveSyncErrors.forSession(SessionID),
 		done:    make(chan struct{}),
 	}
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
@@ -106,9 +105,14 @@ func liveSyncRealWorkerStartActor(t *testing.T, target sessiontypes.RelaySession
 	_, recovery := async.NewWatch[*sessiontypes.WorkerRecoveryPlan](nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	queue := NewActorCommandQueue(commandsRx, target.SessionID)
+	runtimeActor := newSessionActor(ctx, target, queue, actor.returns, retirementRx, viewTx, updates, recovery)
+	actor.errors = runtimeActor.liveLastError
 	go func() {
 		defer close(actor.done)
-		RunSessionActor(ctx, target, commandsRx, actor.returns, retirementRx, viewTx, updates, recovery)
+		defer queue.Close()
+		defer updates.Release()
+		runtimeActor.run()
 	}()
 	return actor
 }
@@ -378,7 +382,7 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 		setPublishHook(nil)
 		lastError.mu.Lock()
 		defer lastError.mu.Unlock()
-		t.Fatalf("live sync ended before publication; sync errors: %v", lastError.seen)
+		t.Fatalf("live sync ended before publication; sync error: %v", lastError.value)
 	case <-started:
 	}
 	abortActor()
@@ -789,10 +793,10 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 		t.Fatalf("trigger %q, want empty-selection", currentManifest.Trigger)
 	}
 	actor.errors.mu.Lock()
-	retained := len(actor.errors.seen)
+	retained := actor.errors.value != nil
 	actor.errors.mu.Unlock()
-	if retained != 1 {
-		t.Fatalf("selected-repository sync cleared warning history: %d", retained)
+	if !retained {
+		t.Fatal("selected-repository sync cleared warning history")
 	}
 	// A history-only final generation followed by a retained worker reattach
 	// must be replaced by the ordinary attach sync with Git included.
@@ -810,10 +814,10 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 		t.Fatal("the history-only generation carries Git files")
 	}
 	actor.errors.mu.Lock()
-	retained = len(actor.errors.seen)
+	retained = actor.errors.value != nil
 	actor.errors.mu.Unlock()
-	if retained != 1 {
-		t.Fatalf("history-only sync cleared warning history: %d", retained)
+	if !retained {
+		t.Fatal("history-only sync cleared warning history")
 	}
 	historyGeneration := history.Generation
 	history.SyncExclusion.Release()
