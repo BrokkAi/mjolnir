@@ -101,40 +101,36 @@ def select_only_session(client) -> None:
     client.wait_for(SESSION_SELECTED)
 
 
-def stop_from_dashboard(client) -> None:
+def stop_from_dashboard(lab: Lab, client, title: str) -> dict[str, object]:
     focus_sessions(client)
     select_only_session(client)
     # The palette is a prefix chord (ctrl+b then :); it has no function key.
     client.send(b"\x02:")
     client.wait_for("Search commands")
     client.send(b"suspend session\r")
-    # The preflight opens while the workspace is checked. Safe workspaces
-    # suspend automatically; a warning leaves a consent dialog to confirm.
-    client.wait_for("Suspend session?")
+    # Safe workspaces suspend automatically, so the checking dialog can close
+    # between screen reads. Wait for the durable state or an actionable warning.
     deadline = time.monotonic() + 30
+    consent_sent = False
+    retry_sent = False
     while time.monotonic() < deadline:
         screen = client.text()
-        if "Suspend session?" not in screen:
-            break
-        if "Checking workspace" not in screen and "Fixing safe blockers" not in screen:
+        snapshot = lab.snapshot()
+        if (lab.session_titled(snapshot, title) or {}).get("state") == "suspended":
+            return snapshot
+        if ("Suspend session?" in screen and "Checking workspace" not in screen
+                and "Fixing safe blockers" not in screen and not consent_sent):
             client.send(b"s")
-            break
+            consent_sent = True
+        if "Suspension could not complete" in screen:
+            if not retry_sent:
+                # Cancel, discard since checkpoint, retry suspension.
+                client.send(b"\x1b[C\x1b[C\r")
+                retry_sent = True
+        else:
+            retry_sent = False
         time.sleep(0.05)
-    else:
-        raise ScenarioFailure("the TUI suspend preflight did not finish")
-    # A stop needs the daemon's session manager to have adopted the session,
-    # and adoption is asynchronous: a session the browser created moments ago
-    # can still be unmanaged when the first stop reaches it. The surface offers
-    # Retry suspension for exactly that, so take it rather than failing on a
-    # condition that resolves itself.
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if "Suspension could not complete" not in client.text():
-            return
-        # Cancel, discard since checkpoint, retry suspension: two steps right.
-        client.send(b"\x1b[C\x1b[C\r")
-        time.sleep(2)
-    raise ScenarioFailure(f"the stop never completed: {client.text()[-4000:]}")
+    raise ScenarioFailure(f"the TUI suspension did not complete: {client.text()[-4000:]}")
 
 
 
@@ -240,11 +236,7 @@ def run(lab: Lab) -> None:
         session = lab.session_titled(lab.snapshot(), title)
         if session is None:
             raise ScenarioFailure(f"the browser's session {title} is not in the feed")
-        stop_from_dashboard(dashboard)
-        snapshot = lab.wait_snapshot(
-            lambda value: (lab.session_titled(value, title) or {}).get("state") == "suspended",
-            "TUI-stopped browser session",
-        )
+        snapshot = stop_from_dashboard(lab, dashboard, title)
         changed_marker.write_text("TUI stop reached durable state\n")
         lab.record_action("tui-stopped-session", session_id=session["id"])
         try:
