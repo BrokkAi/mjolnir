@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
 # Install `mj` from this checkout together with its dictation helper and the
-# workers its sessions need: this machine's worker for local sessions, and the
+# workers its sessions need: this machine's worker for local sessions, the
 # static Linux workers for both architectures, which `mj` uploads to container
-# and remote (SSH) targets. `mj` looks for them beside its own binary, the
+# and remote (SSH) targets, and the x64 Windows worker for Windows SSH
+# machines. `mj` looks for them beside its own binary, the
 # layout the release archives use.
 #
 # Everything is built first, in go/bin/.source-install, so a failed build

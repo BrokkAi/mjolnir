@@ -35,6 +35,7 @@ for (const [name, environment, optimize] of [
         { tool: 'go', target: 'host/host', module: 'voice-worker', cgo: '1' },
         { tool: 'build.sh', target: 'host/host', packages: './cmd/mj ./cmd/mj-worker', optimize, channel },
         { tool: 'build.sh', target: 'linux/arm64', packages: './cmd/mj-worker', optimize, channel },
+        { tool: 'build.sh', target: 'windows/amd64', packages: './cmd/mj-worker', optimize, channel },
       ]);
       assert.deepEqual(run.builds().map(settings), install.builds().map(settings));
     } finally {
