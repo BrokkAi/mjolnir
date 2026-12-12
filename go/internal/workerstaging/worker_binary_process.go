@@ -439,7 +439,10 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 	}
 }
 
-// WorkerCrashTakeCommand samples and retires the crash file.
+// WorkerCrashTakeCommand prints the first 4 KiB of the worker's crash file
+// and retires it as worker.TakeCrashFile does: a file with anything after its
+// header line (telemetry.CrashCategory's rule) replaces
+// worker-crash.previous.txt, and a header-only file is deleted.
 func WorkerCrashTakeCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
 		binary := windows.WorkerBinary(workerRoot)
@@ -450,7 +453,9 @@ func WorkerCrashTakeCommand(locator *core.TargetsTargetLocator, workerRoot strin
 		return core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, args).WithPurpose("take worker crash file")
 	}
 	path := core.Join(workerRoot, "worker-crash.txt")
-	script := "path=" + core.PosixQuote(path) + "; previous=" + core.PosixQuote(core.Join(workerRoot, "worker-crash.previous.txt")) + "; if [ -e \"$path\" ]; then head -c 4096 < \"$path\" && mv -f \"$path\" \"$previous\"; fi"
+	script := "path=" + core.PosixQuote(path) + "; previous=" + core.PosixQuote(core.Join(workerRoot, "worker-crash.previous.txt")) +
+		"; if [ -e \"$path\" ]; then head -c 4096 < \"$path\" || exit 1;" +
+		" if [ \"$(tail -n +2 < \"$path\" | head -c 1 | wc -c)\" -gt 0 ]; then mv -f \"$path\" \"$previous\"; else rm -f \"$path\"; fi; fi"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("take worker crash file")
 }
 

@@ -49,4 +49,17 @@ func TestTakeCrashFile(t *testing.T) {
 	if output := take(); len(output) != 0 {
 		t.Fatalf("absent crash produced %q", output)
 	}
+	// A header-only file is deleted and keeps the earlier crash's evidence.
+	if err := os.WriteFile(crash, []byte("mj-crash {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output := take(); string(output) != "mj-crash {}\n" {
+		t.Fatalf("header-only take printed %q", output)
+	}
+	if data, err := os.ReadFile(previous); err != nil || !bytes.Equal(data, sample) {
+		t.Fatalf("header-only take replaced the evidence: %d bytes: %v", len(data), err)
+	}
+	if _, err := os.Stat(crash); !os.IsNotExist(err) {
+		t.Fatalf("header-only crash file remains: %v", err)
+	}
 }

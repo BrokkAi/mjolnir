@@ -69,7 +69,10 @@ func OpenCrashFile(path string, header CrashHeader, appendOnly bool) error {
 	return closeErr
 }
 
-// CrashCategory returns only fixed labels, never text from the crash itself.
+// CrashCategory returns only fixed labels, never text from the crash itself,
+// and whether the sample holds a crash: anything after the header line. The
+// runtime writes to a crash file only when the process crashes, so any byte
+// counts; the Unix take command in workerstaging applies the same rule.
 func CrashCategory(sample []byte) (string, bool) {
 	if len(sample) > 4096 {
 		sample = sample[:4096]
@@ -81,7 +84,7 @@ func CrashCategory(sample []byte) (string, bool) {
 		}
 		sample = sample[i+1:]
 	}
-	if len(bytes.TrimSpace(sample)) == 0 {
+	if len(sample) == 0 {
 		return "unknown", false
 	}
 	sample = bytes.TrimLeft(sample, " \t\r\n")

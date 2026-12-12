@@ -657,22 +657,11 @@ func Main() int {
 	}
 	args := os.Args
 	if len(args) == 3 && args[1] == "take-crash-file" {
-		file, err := os.Open(filepath.Join(args[2], "worker-crash.txt"))
-		if errors.Is(err, os.ErrNotExist) {
-			return 0
+		sample, err := worker.TakeCrashFile(args[2])
+		if err == nil {
+			_, err = os.Stdout.Write(sample)
 		}
 		if err != nil {
-			return reportMainError(err)
-		}
-		_, err = io.Copy(os.Stdout, io.LimitReader(file, 4096))
-		closeErr := file.Close()
-		if err != nil {
-			return reportMainError(err)
-		}
-		if closeErr != nil {
-			return reportMainError(closeErr)
-		}
-		if err := os.Rename(filepath.Join(args[2], "worker-crash.txt"), filepath.Join(args[2], "worker-crash.previous.txt")); err != nil {
 			return reportMainError(err)
 		}
 		return 0

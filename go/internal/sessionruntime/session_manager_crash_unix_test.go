@@ -139,6 +139,20 @@ func TestRecoveryReportsWorkerCrash(t *testing.T) {
 	if strings.Count(logs.String(), "session worker crashed") != 1 || !strings.Contains(logs.String(), "category=panic") || !strings.Contains(logs.String(), "session_id="+id) {
 		t.Fatalf("missing crash record: %s", logs.String())
 	}
+	// A later death without a crash leaves only a header; taking it must not
+	// overwrite the evidence of the earlier crash.
+	if err := os.WriteFile(crash, []byte("mj-crash {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecoverWorkerControlled(context.Background(), plan, false, &id, core.ProcessExecutor{}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "worker-crash.previous.txt")); err != nil || !bytes.Contains(data, []byte("panic: test crash")) {
+		t.Fatalf("header-only take replaced the crash evidence: %q %v", data, err)
+	}
+	if _, err := os.Stat(crash); !os.IsNotExist(err) || strings.Count(logs.String(), "session worker crashed") != 1 {
+		t.Fatalf("header-only file: %v: %s", err, logs.String())
+	}
 	bad := core.NewCommandSpec("false", nil).WithPurpose("failing crash read")
 	plan.CrashTake = &bad
 	outcome, err = RecoverWorkerControlled(context.Background(), plan, false, &id, core.ProcessExecutor{})

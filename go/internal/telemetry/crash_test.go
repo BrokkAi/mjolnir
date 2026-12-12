@@ -138,7 +138,7 @@ func TestCrashCategoryBoundaries(t *testing.T) {
 		sample, category string
 		hasCrash         bool
 	}{
-		{"mj-crash {}\n", "unknown", false}, {"panic: test\n", "panic", true}, {"SIGABRT: abort\n", "signal/SIGABRT", true}, {"SIGSECRET: private\n", "signal/other", true}, {"panic: incomplete", "unknown", true}, {"mj-crash {}\n" + strings.Repeat(" ", 4096) + "panic: beyond sample\n", "unknown", false},
+		{"mj-crash {}\n", "unknown", false}, {"panic: test\n", "panic", true}, {"SIGABRT: abort\n", "signal/SIGABRT", true}, {"SIGSECRET: private\n", "signal/other", true}, {"panic: incomplete", "unknown", true}, {"mj-crash {}\n" + strings.Repeat(" ", 4096) + "panic: beyond sample\n", "unknown", true},
 	} {
 		got, has := CrashCategory([]byte(tc.sample))
 		if got != tc.category || has != tc.hasCrash {
