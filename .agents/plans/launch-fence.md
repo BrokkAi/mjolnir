@@ -1,0 +1,181 @@
+# Tie each worker launch to its own records, so no earlier launch can be mistaken for it or take its root
+
+This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. It is maintained in accordance with `.agents/PLANS.md` at the repository root. It implements GitHub issue #1981.
+
+
+## Purpose / Big Picture
+
+Every Mjolnir session has a worker, the program `hel` (`hel.exe` on Windows), running on the session's target. The daemon starts a worker in the background and returns before the worker has claimed its folder, the worker root, by locking the file `worker.lock` inside it. Until the worker takes that lock, nothing on the target says a launch is under way: the root looks exactly like the root of a worker that has died. The worker also leaves two files about how its start went, a startup record (`worker-startup.json`) and an exit record (`worker-exit.json`), and these carry nothing that says which launch wrote them.
+
+Several daemon decisions read those files. A slow launch can therefore be taken for a dead one, and records left by an earlier worker can be read as the outcome of a new one. A child can be marked failed for an old error; a failed wake can put a child back to Parked while its launch is still about to start; recovery after a daemon restart can settle a session from a stale "harness failed" record; and Resume, which clears the root before staging a new worker, can be overtaken by an earlier launch that was still on its way. The same gap exists on Linux, macOS and Windows.
+
+After this plan, each launch has an identity, the daemon's existing durable restart operation ID. The daemon publishes that launch under `worker.lock` before starting it, the worker accepts it once under the same lock before doing anything else, and both records carry it. The daemon trusts only records of the launch it is waiting for, and a launch it has given up on is revoked under the lock, so it can never start afterwards. Windows sub-agents (Milestone 1b of `.agents/plans/target-operations-owner.md`) and Windows suspend and resume (Milestone 3 of `.agents/plans/windows-worker-suspend-resume-move.md`) are enabled on top of this.
+
+To see it working, run the native interleaving tests in `Validation and Acceptance`: a launch paused before it takes the lock is released after a newer launch has been published, and it exits without touching the root's records, while the newer launch runs.
+
+
+## Progress
+
+- [x] (2026-12-12) Reconnaissance (report: `.mj/agents/4098c212ef2e1bcddae74ef25dab625b/recon.md` in the planning session's clone, not checked in) and design review by the oracle (`.mj/agents/5d55405af97735a89e6b131b180dd6d2`); the owner chose the cutover for workers started by today's build.
+- [x] (2026-12-12) Plan reviewed by the oracle; findings folded in (recovery bypass, revisioned launch state, separate evidence files, live reload settings, one shipped protocol change).
+- [ ] Milestone 1 (inert groundwork, may be pushed in pieces): the launch-state record and its compare-and-set functions, the `publish-launch` and `revoke-launch` subcommands, tagged evidence files, and their native tests. Nothing launches through them yet, and no worker behaves differently.
+- [ ] Milestone 2 (the protocol change, pushed as one unit): every launch path publishes and starts by operation ID; `worker run` accepts once before any side effect; consumers read only the launch's own evidence; resets revoke and keep the lock; failed launches and wakes revoke before they roll back; the one-time cutover with the owner's wait; upgrade regressions.
+
+
+## Surprises & Discoveries
+
+- Observation: the worker takes `worker.lock` before it reads `launch.json`, so a worker of today's build that starts after its settings file has been moved away exits before it can run an agent.
+  Evidence: `go/internal/workerbin/main.go`, `acquireRootOwner` is called for `workerCommandRun` before the code commented "finished before anything reads launch.json".
+
+- Observation: tying records to a launch is not enough for a failed wake. `settleFailedUnpark` (`go/internal/controller/controller_subagent_park.go`) and the child park state machine (`go/internal/core/state_child_park_machine.go`) put a child back to Parked whenever the worker looks dead, even with no exit record, and the pending launch can still start afterwards. The pending launch has to be revoked under the lock first.
+  Evidence: oracle review of 2026-12-12.
+
+- Observation: deleting a locked `worker.lock` on Linux or macOS lets the next process create a new file with the same name and lock it, so two workers each own "the" lock. Windows refuses to delete a file another process holds open, but that does not help against a launch that has not opened the file yet.
+  Evidence: reconnaissance, `resetWorkerRoot` in `go/internal/controller/controller_resume_restore.go`.
+
+
+## Decision Log
+
+- Decision: a launch's identity is the operation ID of the daemon's existing durable restart intent (`store/database_worker_restart.go`, created by `StartWorkerDurablyWithAwsProfile` in `go/internal/workerstaging/worker_binary_process.go`). No new stored fact is added on the daemon side. Where an intent is begun without a desired build, the build actually staged is recorded on it before publication.
+  Rationale: one owner per fact (`AGENTS.md`). The intent already precedes the spawn and survives daemon replacement. The worker build identifies an image, not an invocation; the process ID exists only after the process does; `MJ_WORKER_ATTEMPT` is crash and re-exec metadata.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
+
+- Decision: `worker.lock` is the single point where a launch is decided. The daemon publishes a launch, and the worker accepts it, each while holding that lock; the root's launch record (which launch is pending, accepted or revoked) is written only under it. No second lock is added.
+  Rationale: a single serialized decision point (`AGENTS.md`). A separate lock would be a second owner of the same question, "who may run in this root". The design holds only if no reset ever deletes or replaces `worker.lock` or the launch record; Milestone 2 makes every reset keep them.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
+
+- Decision: the worker accepts its launch once, before any startup side effect. Under the lock it checks that the launch record names its own ID as pending and that its build and settings are the published ones, marks the ID accepted, and only then clears old records, truncates its log or writes a startup record. A worker whose ID is not pending exits without touching anything in the root. An ID that has been accepted is never launched again.
+  Rationale: requirement 1 of #1981's third comment, and the reverse interleaving in which a delayed launch takes the lock just before a newer launch is published.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
+
+- Decision: when the lock is held at publication, publication returns "occupied" and the daemon uses its existing idle and drain machinery. It never stops the holder because of an earlier liveness probe.
+  Rationale: a probe taken before publication says nothing about who holds the root afterwards; the frozen stop control acts on whoever owns the root when it runs.
+  Date/Author: 2026-12-12, parent.
+
+- Decision: workers started by a build without the fence are handled by a one-time wait. The first daemon of the fenced build, for each root whose last launch came from an older build and has not finished starting, waits for that launch to finish starting through the existing readiness wait (the worker serves, records an exit, or the existing startup timeout passes) before it publishes a fenced launch there. The cutover then moves the settings out of the old `launch.json` location under the lock, so a worker of the old build that still starts later exits before it runs an agent, and its untagged records are ignored.
+  Rationale: owner's choice on 2026-12-12 ("we can wait for workers to start on startup this one time to avoid the problem"), instead of a separate fenced folder in every root with a layout migration. The wait is per root, as part of that session's recovery, so neither daemon startup nor daemon handoff waits for worker state.
+  Date/Author: 2026-12-12, owner.
+
+- Decision: the daemon-to-worker control contract (`stop`, `liveness`, `holder`) stays frozen. `liveness` still reports dead when the lock is free; decisions that act on "dead" learn about a pending launch from the launch record, not from a changed `liveness`.
+  Rationale: `AGENTS.md`; stopping an older worker must never need the daemon's new build. The compatibility tests in `go/internal/worker/worker_control_contract_windows_test.go` and `go/internal/workerstaging/worker_binary_tests_unix_test.go` keep guarding it.
+  Date/Author: 2026-12-12, parent.
+
+- Decision: the launch protocol changes in one pushed unit (Milestone 2). Groundwork that changes no launch and no worker behaviour may land earlier (Milestone 1).
+  Rationale: any released build that writes tagged records but does not accept launches under the lock would become a second kind of old worker that the cutover has to handle: a delayed launch of it would take the lock and could clear the new evidence. The oracle found this in the first version, which shipped record tagging alone.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
+
+- Decision: the launch-state record carries a revision, and every publication, revocation, acceptance and reset is a compare-and-set on the expected revision and state, not only on the ID. Replaying a publication for an ID that is already accepted or revoked never makes it pending again. A reset first revokes any pending launch, under the lock, and then clears the root.
+  Rationale: a delayed publisher comparing only IDs could undo a revocation; a reset that clears without revoking could let a pending launch start into the cleared root.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
+
+- Decision: a fenced worker writes its startup and exit evidence to new file names that no older build knows, and the fenced daemon reads only those. The old file names are left to older builds.
+  Rationale: a delayed worker of an older build can still take the lock once after the cutover; it clears and writes only the old file names, so it cannot erase or fake a fenced launch's evidence. Only a fenced worker's rejection can promise it changed nothing at all.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
+
+- Decision: separate a launch's boot inputs from the settings a running worker changes. Publication snapshots the current settings into the launch's own unchangeable copy; the worker boots from that copy. A running worker's live reload or live sync, which already holds the lock, keeps updating the current settings in place and does not publish a launch. The next publication snapshots them again. No staging, sync, reload or reset ever writes the retired `launch.json` path again.
+  Rationale: live reload already holds `worker.lock` (`worker_runtime_unix_dispatch.go`, `worker_runtime_reload_commit.go`, `worker_runtime_unix_live_sync.go`); making it take the lock again or publish a boot would deadlock or create a launch nobody started.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
+
+- Decision: on Windows every step is a `hel.exe` subcommand or the same Go function in process; no PowerShell. On POSIX the steps are the same Go subcommands run directly, not shell scripts.
+  Rationale: owner rule of 2026-12-10, and Windows inherits Linux policy: the fence is one design on every platform.
+  Date/Author: 2026-12-12, parent.
+
+
+## Outcomes & Retrospective
+
+None yet.
+
+
+## Context and Orientation
+
+The daemon (`go/internal/daemon` over `go/internal/controller`) decides when a session's worker starts. The shared start path is `StartWorkerDurablyWithAwsProfile` in `go/internal/workerstaging/worker_binary_process.go`: it loads or creates a durable restart intent (stored by `go/internal/store/database_worker_restart.go`, holding `OperationID`, target and desired build), settles an existing intent when the frozen liveness probe says the worker is dead, moves the intent to awaiting readiness, and starts the worker with `StartWorkerCommand` in the same file. On POSIX that command runs the root's `hel worker run --root R --config R/launch.json` under `nohup … &` (or `engine exec --detach` for a container) and returns at once. On Windows `targets.WindowsTarget` (`go/internal/targets/targets_windows_target.go`) runs `hel.exe worker launch`, and `launchDetachedWorker` in `go/internal/workerbin/main_windows.go` spawns `worker run` and returns its process ID. Provisioning, restart, Resume, upgrades and a parked child's wake all use this path.
+
+The worker's side is in `go/internal/workerbin/main.go`. For `worker run` it takes the root lock (`acquireRootOwner`, implemented by `WorkerRootOwnerAcquire` in `go/internal/worker/worker_runtime_root_owner.go`), then prepares startup (on POSIX `PrepareStartup` in `worker_runtime_root_owner_unix.go` clears earlier records and rotates the log before the login re-exec, keeping the lock across it; on Windows `main_windows.go` clears records and prepares crash output), then writes the startup record (`go/internal/worker/worker_runtime.go`), runs, writes the exit record (`go/internal/worker/exit_record.go`) and releases the lock. The settings file `launch.json` is also rewritten later by a live worker when it commits a reload (`worker_runtime_reload_commit.go`) and by the daemon's upgrade refresh (`workerstaging/worker_binary_upgrade.go`); it is decoded strictly (`core/worker_launch.go`).
+
+The decisions that read the records or the lock, and what a stale or early record can do to each today:
+
+- Readiness (`go/internal/sessionruntime/readiness.go`): on POSIX, records end the wait for a connection and can report a refusal; a stale record can fail a new boot. On Windows records are diagnostic only during this wait (since #2012), so a failure before the relay opens shows as unknown at the startup timeout.
+- `WorkerProbeDiagnosis` (`worker_binary_process.go`) turns an exit's harness failure into a typed cause; provisioning, Resume and restart call it.
+- Recovery after a daemon restart (`go/internal/sessionruntime/session_manager_recovery.go`): reads the exit record of a dead worker, can register no-space or settle a harness failure instead of restarting, and settles a dead intent before beginning a new one; `core/state_worker_restart_machine.go` lets "dead" win over a pending intent.
+- Move settlement (`committedInPlaceFailure` in `controller_move_session_settle.go`) can attribute an unrelated exit to a committed reload.
+- Failed wake (`settleFailedUnpark` in `controller_subagent_park.go`) can mark a child Error for an old failure, or roll it back to Parked while its launch is still pending.
+- Root reset (`resetWorkerRoot` in `controller_resume_restore.go`): clears the root in place before a new worker is staged.
+- Recovery restart (`restartOwnedWorkerWithPrepared` in `session_manager_recovery.go`) runs a control plan that `workerlaunch/worker_launch.go` built before the intent existed: a blind `stop` followed by `StartWorkerCommand`, under the "worker recovery swap" admission. It bypasses `StartWorkerDurablyWithAwsProfile` and must be rebuilt.
+- After a launch is ready, `finishWorkerRestartWith` (`store/database_worker_restart.go`) deletes the intent, so from then on the daemon has no expected ID; the target's accepted state is the authority.
+- Other direct callers of the liveness probe are listed in the reconnaissance report; each is reviewed in Milestone 2 for whether a false "dead" changes or destroys state.
+
+Existing tests to build on: `TestWindowsProbePausedLaunchAndDeniedAccess` and `TestWindowsTwoLaunchesHaveOneRootOwner` (`go/internal/workerbin/windows_probe_native_test.go`) pause a launch and check mutual exclusion; `sessionruntime/readiness_test.go` covers old records and unknown ownership; `session_manager_recovery_restart_test.go` and `session_manager_recovery_isolated_test.go` cover durable restart and stale recovery; `session_manager_local_windows_recovery_test.go` covers local Windows. None tests a newer launch superseding a paused one, or a reset.
+
+
+## Plan of Work
+
+Milestone 1 lays inert groundwork. In `go/internal/worker`, beside `WorkerRootOwnerAcquire`, add the launch-state record (for example `worker-launch-state.json` in the root: revision, operation ID, state pending, accepted or revoked, build digest, and the path of the launch's boot inputs) and its compare-and-set functions, each run while holding `worker.lock` without startup preparation. Add the worker subcommands `publish-launch` and `revoke-launch` over them (declared in `go/internal/workerbin/cli.go`), callable in process for local targets. Define the fenced evidence file names. Add native tests of the record under concurrent publishers and revokers on Linux and Windows. No launch uses any of this yet.
+
+Milestone 2 changes the protocol, in one push:
+
+1. Launch by ID everywhere. `StartWorkerDurablyWithAwsProfile` records the staged build on its intent, stages the boot inputs privately, publishes the intent's operation ID with `publish-launch` (expected revision and state from the target), and starts `worker run` with that ID. Rebuild the recovery restart in `workerlaunch/worker_launch.go` and `restartOwnedWorkerWithPrepared` the same way at execution time, from the durable intent, without the blind stop. Thread the ID through both Windows `worker launch` forms and the child process `launchDetachedWorker` spawns. Confirm that no path launches an older installed build; route any that does through the existing refresh first.
+
+2. Accept once. `worker run` with an ID takes the lock, compares the launch state, and either marks it accepted and continues, or exits at once, touching nothing. Only then does it clear old evidence, rotate its log or write a startup record, all at the fenced file names. A POSIX login re-exec inherits the lock and the accepted state and does not accept again. A `worker run` without an ID (an older image left in a root) is rejected before any preparation.
+
+3. Read only this launch's evidence. Readiness, `WorkerProbeDiagnosis`, recovery's exit reading, Move settlement and the failed wake read the fenced evidence of the expected launch: the intent's ID while it exists, the target's accepted ID after `finishWorkerRestartWith` has removed it. Evidence of another launch, or none, is unknown. A settled worker's own no-space or crash evidence keeps its existing handling, and a Move reload ID is never compared with a boot ID. On Windows the matching evidence stops being diagnostic only.
+
+4. Revoke before acting on "dead". Failed-launch and failed-wake handling, recovery's settling of a dead intent, and every root reset first revoke the pending ID; they act on "dead" only when it is revoked, or accepted and the lock is free. Re-observing after a lost acknowledgement uses the same ID and dispatches again only while it is still pending; a duplicate dispatch can only lose the acceptance. Every enabled reset (POSIX Resume and any other caller of `resetWorkerRoot`) revokes first and keeps `worker.lock` and the launch state in place. A publication that finds the lock held returns "occupied" for the existing idle and drain machinery.
+
+5. Cutover, with the owner's one-time wait. A root with no launch state is a root last started by an older build. If that session's intent shows an older build's launch that has not finished starting, the daemon first waits for it through the existing readiness wait, outside the "worker recovery swap" admission; a root with no such launch does not wait. Then, under the lock (or "occupied" for a running older worker, which goes through normal idle replacement), it moves the current settings out of `launch.json` into the new settings location and writes the first launch state. A crash between those two steps leaves the settings at the new location and no launch state; the next attempt finds them there and completes the cutover without needing `launch.json`.
+
+6. Regressions, in isolated instances and natively on Windows: a worker of the previous release paused before it takes the lock, released both before the fenced launch takes the lock and after the fenced worker has exited; check that it runs no agent and that the fenced evidence is untouched.
+
+## Concrete Steps
+
+Work in a worktree of this repository at `origin/master`. From `go/`:
+
+    ./scripts/go-dev build ./...
+    ./scripts/go-dev test ./internal/worker ./internal/workerbin ./internal/workerstaging ./internal/sessionruntime ./internal/controller -run 'Launch|Readiness|Recovery|Unpark|Reset|Liveness' -count=1
+    ./scripts/go-dev vet ./internal/worker ./internal/workerbin ./internal/workerstaging ./internal/sessionruntime ./internal/controller
+    GOOS=windows ./scripts/go-dev vet ./internal/worker ./internal/workerbin ./internal/workerstaging ./internal/sessionruntime ./internal/controller
+    GOOS=darwin ./scripts/go-dev vet ./internal/worker ./internal/workerbin
+    golangci-lint run ./...
+
+Check that each filter ran tests. Native Windows tests run on the Windows test computer by cross-compiling test binaries (`GOOS=windows go test -c`) into a private scratch folder there and removing it afterwards; do not install anything on its PATH and never touch `%USERPROFILE%\.local\share\hel` by hand. Run macOS-specific checks on the Mac test host when lock or reset behaviour differs there.
+
+
+## Validation and Acceptance
+
+Each case below runs against real worker processes and real lock files on Linux and natively on Windows; container and local POSIX targets are covered where their start command differs.
+
+- Paused earlier launch: launch A is paused before it takes the lock; the daemon publishes B with a different build and settings and starts it; A is released. A exits without changing any record, log or setting in the root, and B alone runs.
+- Reverse: A takes the lock and accepts before B is published. Publishing B returns "occupied", and nothing stops A because of a probe taken before.
+- Lost acknowledgement: the daemon is replaced between publishing B and seeing it start; the next daemon re-observes B by its ID and starts it only if it is still pending, never twice.
+- Revocation: a wake whose launch looks dead revokes it before rolling the child back to Parked; releasing that launch afterwards does nothing.
+- Stale records: an exit record from an earlier launch (no space, harness failure) does not fail, settle or diagnose a new launch, in readiness, recovery, Move settlement or wake.
+- Reset: after every enabled reset, `worker.lock` is the same file (same inode on POSIX; never deleted on Windows) and the launch record is intact.
+- Delayed publisher: a publication carrying an old expected revision after a revocation fails and leaves the launch revoked.
+- Crashes: after acceptance before the startup record; between publication and dispatch; between moving the settings and writing the first launch state.
+- Re-exec: a POSIX worker that re-execs for its login environment keeps its accepted ID and is never accepted twice.
+- Recovery restart: a daemon restarted while a worker is dead restarts it through publication by ID, with no blind stop.
+- Cutover: the isolated-instance upgrade regressions in step 6 of `Plan of Work`.
+- The control contract compatibility tests still pass unchanged.
+
+Milestone 1 is accepted when the launch-state record passes its concurrency tests on Linux and Windows and no existing behaviour changed. Milestone 2 when every case above passes on Linux and on the Windows test computer.
+
+
+## Idempotence and Recovery
+
+Publication, acceptance and revocation are compare-and-set steps on a revision under the lock, so repeating one with the same expected revision is harmless and a crash between steps leaves a state the next daemon can read: pending (start it, or revoke it), accepted (a worker owns or owned the root), or revoked. The cutover is safe to repeat: a root that already has a launch state skips it, and one whose settings were moved but whose launch state was not written finishes it. Tests use isolated instances and private scratch folders; stop isolated daemons at the end.
+
+
+## Artifacts and Notes
+
+The reconnaissance report and the oracle's review are in the planning session's report directories named in `Progress`. Issue #1981's comments list the requirements and test interleavings this plan follows.
+
+
+## Interfaces and Dependencies
+
+In `go/internal/workerbin`, add the subcommands `publish-launch` and `revoke-launch` (declared in `cli.go`), each taking the root, the operation ID and the expected revision as arguments and printing a typed result (`published`, `occupied`, `revoked`, `already-accepted`, `already-revoked`, `unexpected-revision`). Implement them once in `go/internal/worker` beside `WorkerRootOwnerAcquire`, so local targets call the same functions in process. `worker run` gains the launch ID argument. Fenced startup and exit evidence carry the launch ID and live at new file names; readers treat evidence of another launch, or none, as unknown.
+
+Windows sub-agents (`.agents/plans/target-operations-owner.md`, Milestone 1b) need Milestone 2. Windows Resume (`.agents/plans/windows-worker-suspend-resume-move.md`, Milestone 3) needs Milestone 2's reset rule applied to the Windows reset path. When the target-operations owner exists, the publication and revocation steps move behind it like any other target step.
+
+
+Revision note (2026-12-12): first version, written by the parent from the reconnaissance report, the oracle's design review and the owner's choice of a one-time wait for workers started by the previous build.
+
+Revision note (2026-12-12): after the oracle's review of the plan, record tagging no longer ships alone (it would have created a second kind of old worker); the launch state is revisioned and resets revoke first; fenced evidence uses new file names; boot inputs are separated from live settings; the recovery restart that bypassed the durable start path is rebuilt; the wait applies only to roots with an unfinished older launch; crash and re-exec cases were added.
