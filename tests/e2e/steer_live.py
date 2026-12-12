@@ -29,6 +29,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from podman_cleanup import remove_isolated_podman_overlay
+
 
 class ScenarioFailure(RuntimeError):
     pass
@@ -1143,54 +1145,16 @@ class SteerLab:
                 errors.append(f"stop isolated daemon: {error}")
         container_store = self.home / ".local" / "share" / "containers" / "storage"
         if not errors and container_store.exists():
-            # All sessions and the isolated daemon have been stopped above.
-            # The rootless store lives under the test's private HOME. Its layer
-            # files belong to the subordinate uid map, so remove each child in
-            # Podman's user namespace; leave the store root for normal teardown.
-            mounted = [
-                Path(root)
-                for root, _, _ in os.walk(container_store, followlinks=False)
-                if os.path.ismount(root)
-            ]
-            if mounted:
-                errors.append(
-                    "isolated Podman store still has mounted paths: "
-                    + ", ".join(str(path) for path in mounted)
-                )
-            else:
-                podman = shutil.which("podman", path=self.env.get("PATH"))
-                if not podman:
-                    errors.append("isolated rootless Podman store exists but podman is unavailable")
-                else:
-                    overlay = container_store / "overlay"
-                    if overlay.is_dir():
-                        # Podman may create overlay/tempdirs during unshare startup.
-                        # Enumerate children inside that namespace after startup;
-                        # overlay itself can be a mount there, so remove it outside.
-                        try:
-                            result = subprocess.run(
-                                [podman, "unshare", "find", str(overlay),
-                                 "-mindepth", "1", "-maxdepth", "1",
-                                 "-exec", "rm", "-rf", "--", "{}", "+"],
-                                env=self.env, capture_output=True, text=True, timeout=90,
-                            )
-                        except Exception as error:
-                            errors.append(f"remove isolated Podman overlay: {error}")
-                        else:
-                            if result.returncode:
-                                errors.append(
-                                    "remove isolated Podman overlay: "
-                                    f"{result.stderr.strip() or result.stdout.strip()}"
-                                )
-                        # Podman can recreate host-owned tempdirs when it exits.
-                        # Normal runtime teardown below removes that metadata.
-                    if not errors:
-                        self.record("cleanup", "isolated-podman-store-scoped", {
-                            "store": str(container_store),
-                            "private_test_home": True,
-                            "mounted_paths": [],
-                            "removed_in_podman_user_namespace": True,
-                        })
+            try:
+                remove_isolated_podman_overlay(container_store, self.env, private_runtime=True)
+                self.record("cleanup", "isolated-podman-store-scoped", {
+                    "store": str(container_store),
+                    "private_test_home": True,
+                    "mounted_paths": [],
+                    "removed_in_podman_user_namespace": True,
+                })
+            except Exception as error:
+                errors.append(f"remove isolated Podman overlay: {error}")
         if not errors:
             try:
                 # Harness/container overlays can contain read-only directories.

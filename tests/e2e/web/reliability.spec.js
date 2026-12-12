@@ -21,8 +21,9 @@ async function openMenu(page) {
 }
 
 test('real viewer converges with a TUI after an SSE disconnect', async ({ browser }) => {
-  test.setTimeout(360_000);
   const lab = requireLabEnvironment();
+  const handshakeTimeout = Number(lab.MJ_TUI_HANDSHAKE_TIMEOUT_MS);
+  test.setTimeout(360_000 + handshakeTimeout);
   const baseUrl = lab.MJ_BROWSER_BASE_URL;
   const code = lab.MJ_BROWSER_CODE;
   const qrLoginUrl = lab.MJ_BROWSER_QR_URL;
@@ -406,7 +407,10 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     // The TUI stop only reaches durable state after the session checkpoints and
     // its target tears down, which takes materially longer than a snapshot
     // round trip and outruns the default 15s on a loaded runner.
-    await expect.poll(() => fs.existsSync(changedMarker), { timeout: 60_000 }).toBe(true);
+    // One polling interval gives Python time to report its deadline failure.
+    await expect.poll(() => fs.existsSync(changedMarker), {
+      timeout: handshakeTimeout + 1_000, intervals: [1_000],
+    }).toBe(true);
     await context.setOffline(false);
 
     // A stopped session leaves the dashboard: it belongs to the resume flow,

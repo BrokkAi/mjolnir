@@ -14,7 +14,7 @@ import time
 import tomllib
 import traceback
 
-from reliability_lab import Lab, ScenarioFailure, TIMEOUT
+from reliability_lab import Lab, ScenarioFailure, TIMEOUT, TIMEOUT_SCALE
 
 
 def parse_args() -> argparse.Namespace:
@@ -73,68 +73,77 @@ SESSIONS_FOCUSED = "/ search"
 SESSION_SELECTED = "Enter open"
 
 
-def focus_sessions(client) -> None:
+def focus_sessions(client, deadline: float) -> None:
     """Put the keyboard on the Sessions pane and prove it landed there.
 
     Which pane starts with the keyboard depends on the surface's state, so walk
     the ring and read the footer rather than assuming one keystroke is enough.
     """
     for _ in range(len(PANE_RING) * 2):
+        remaining(deadline)
         if SESSIONS_FOCUSED in client.text():
             return
         client.send(b"\t")
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
+        focus_deadline = min(deadline, time.monotonic() + 2)
+        while time.monotonic() < focus_deadline:
             if SESSIONS_FOCUSED in client.text():
                 return
-            time.sleep(0.05)
+            time.sleep(min(0.05, remaining(deadline)))
     raise ScenarioFailure(
         f"the keyboard never reached the Sessions pane: {client.text()[-4000:]}"
     )
 
 
-def select_only_session(client) -> None:
+def select_only_session(client, deadline: float) -> None:
     """Select the lab's one session so session commands act on it."""
     if SESSION_SELECTED in client.text():
         return
     client.send(b"\x1b[B")
-    client.wait_for(SESSION_SELECTED)
+    client.wait_for(SESSION_SELECTED, timeout=remaining(deadline))
 
 
-def stop_from_dashboard(client) -> None:
-    focus_sessions(client)
-    select_only_session(client)
+def remaining(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise ScenarioFailure("browser/TUI handshake timed out")
+    return left
+
+
+def stop_from_dashboard(lab: Lab, client, title: str, deadline: float) -> dict[str, object]:
+    focus_sessions(client, deadline)
+    select_only_session(client, deadline)
     # The palette is a prefix chord (ctrl+b then :); it has no function key.
     client.send(b"\x02:")
-    client.wait_for("Search commands")
+    client.wait_for("Search commands", timeout=remaining(deadline))
     client.send(b"suspend session\r")
-    # The preflight opens while the workspace is checked. Safe workspaces
-    # suspend automatically; a warning leaves a consent dialog to confirm.
-    client.wait_for("Suspend session?")
-    deadline = time.monotonic() + 30
+    # Safe workspaces suspend automatically, so the checking dialog can close
+    # between screen reads. Wait for the durable state or an actionable warning.
+    last_key = None
     while time.monotonic() < deadline:
         screen = client.text()
-        if "Suspend session?" not in screen:
-            break
-        if "Checking workspace" not in screen and "Fixing safe blockers" not in screen:
-            client.send(b"s")
-            break
-        time.sleep(0.05)
-    else:
-        raise ScenarioFailure("the TUI suspend preflight did not finish")
-    # A stop needs the daemon's session manager to have adopted the session,
-    # and adoption is asynchronous: a session the browser created moments ago
-    # can still be unmanaged when the first stop reaches it. The surface offers
-    # Retry suspension for exactly that, so take it rather than failing on a
-    # condition that resolves itself.
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if "Suspension could not complete" not in client.text():
-            return
-        # Cancel, discard since checkpoint, retry suspension: two steps right.
-        client.send(b"\x1b[C\x1b[C\r")
-        time.sleep(2)
-    raise ScenarioFailure(f"the stop never completed: {client.text()[-4000:]}")
+        snapshot = lab.snapshot(timeout=remaining(deadline))
+        if (lab.session_titled(snapshot, title) or {}).get("state") == "suspended":
+            return snapshot
+        key = None
+        if "Suspension could not complete" in screen:
+            # Retry suspension answers r (Cancel is c, and Suspend without
+            # checkpoint is s, which would drop the checkpoint). A retry can
+            # fail again while the daemon has yet to adopt the session.
+            key = b"r"
+        elif ("Suspend session?" in screen and "Checking workspace" not in screen
+                and "Fixing safe blockers" not in screen):
+            # A warning leaves the consent dialog open; Suspend answers s.
+            key = b"s"
+        # Send a dialog's key again at most every 2 seconds (the scenario's
+        # earlier retry interval): a retry can fail and reopen the same dialog
+        # between two reads, and a key sent sooner could reach the dashboard
+        # while the dialog closes.
+        now = time.monotonic()
+        if key is not None and (last_key is None or now - last_key >= 2):
+            client.send(key)
+            last_key = now
+        time.sleep(min(0.05, remaining(deadline)))
+    raise ScenarioFailure(f"the TUI suspension did not complete: {client.text()[-4000:]}")
 
 
 
@@ -202,6 +211,9 @@ def run(lab: Lab) -> None:
         "PLAYWRIGHT_BROWSERS_PATH",
         str(pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")) / "ms-playwright"),
     )
+    # Four dashboard waits, eight two-second focus attempts, the two resize
+    # pauses, and the stop's 60-second preflight/retry plus one state wait.
+    handshake_budget = 5 * TIMEOUT + (len(PANE_RING) * 2 * 2 + 0.7 + 60) * TIMEOUT_SCALE
     environment.update(
         {
             "MJ_BROWSER_BASE_URL": lab.base_url,
@@ -212,6 +224,7 @@ def run(lab: Lab) -> None:
             "MJ_BROWSER_PROJECT_DIRECTORY": str(lab.project),
             "MJ_BROWSER_READY_MARKER": str(ready_marker),
             "MJ_TUI_CHANGED_MARKER": str(changed_marker),
+            "MJ_TUI_HANDSHAKE_TIMEOUT_MS": str(handshake_budget * 1000),
             "MJ_BROWSER_TRACE": str(lab.root / "browser-trace.zip"),
             "MJ_BROWSER_SCREENSHOT": str(lab.root / "browser-failure.png"),
         }
@@ -227,24 +240,24 @@ def run(lab: Lab) -> None:
     lab.record_process("started", "playwright", browser.pid)
     try:
         wait_marker_or_exit(ready_marker, browser)
-        dashboard.wait_for(title)
+        # The file timestamp is the browser's start; convert its age to a
+        # monotonic deadline so scheduling delays consume the same budget.
+        deadline = time.monotonic() + handshake_budget - (time.time() - ready_marker.stat().st_mtime)
+        dashboard.wait_for(title, timeout=remaining(deadline))
         dashboard.resize(18, 72)
-        time.sleep(0.2)
+        time.sleep(min(0.2, remaining(deadline)))
         # Keep the pane-specific footer visible for focus_sessions; narrower
         # layouts intentionally drop that group before the global shortcuts.
         dashboard.resize(40, 200)
-        time.sleep(0.5)
-        dashboard.wait_for(title)
+        time.sleep(min(0.5, remaining(deadline)))
+        dashboard.wait_for(title, timeout=remaining(deadline))
         lab.record_action("dashboard-resized", rows=40, columns=200)
         # The stopped session leaves the feed, so name it while it is live.
-        session = lab.session_titled(lab.snapshot(), title)
+        session = lab.session_titled(lab.snapshot(timeout=remaining(deadline)), title)
         if session is None:
             raise ScenarioFailure(f"the browser's session {title} is not in the feed")
-        stop_from_dashboard(dashboard)
-        snapshot = lab.wait_snapshot(
-            lambda value: (lab.session_titled(value, title) or {}).get("state") == "suspended",
-            "TUI-stopped browser session",
-        )
+        snapshot = stop_from_dashboard(lab, dashboard, title, deadline)
+        remaining(deadline)
         changed_marker.write_text("TUI stop reached durable state\n")
         lab.record_action("tui-stopped-session", session_id=session["id"])
         try:

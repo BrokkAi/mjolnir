@@ -231,6 +231,7 @@ func TestReconnectRetainsFailedPreparationForWorkerReplacement(t *testing.T) {
 }
 
 // Hard-won: a2afafcb3: live model selectors bypassed the profile allowlist.
+// Hard-won: #1310: relay proxies could still write into the removed fixture root.
 func TestModelPolicyRefiltersTheSameActorAndPreservesRawObservations(t *testing.T) {
 	const child = "MJ_TEST_MODEL_POLICY_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
@@ -246,6 +247,16 @@ func TestModelPolicyRefiltersTheSameActorAndPreservesRawObservations(t *testing.
 	ctx := context.Background()
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
+	t.Cleanup(func() {
+		if err := manager.Shutdown.Shutdown(ctx); err != nil {
+			t.Errorf("shut the session manager down: %v", err)
+		}
+		ended, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		if err := sessionruntime.RelayProxiesEndedForTest(ended); err != nil {
+			t.Errorf("wait for relay proxies to end: %v", err)
+		}
+	})
 	policy := func(models ...string) map[string]sessionruntime.SessionModelPolicy {
 		return map[string]sessionruntime.SessionModelPolicy{
 			core.LeasedRelaySession: {
@@ -363,7 +374,6 @@ func TestModelPolicyRefiltersTheSameActorAndPreservesRawObservations(t *testing.
 		t.Fatal("the actor stopped")
 	}
 	requireValues(values(handle.CurrentView().Snapshot.Operational.Get()), "current", "hidden")
-	requireNoError(t, manager.Shutdown.Shutdown(ctx))
 }
 
 // Rust: `next_policy_update`.
