@@ -1146,8 +1146,10 @@ func (t *lifecycleTask) run() {
 			slog.Info("suspend refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", outcomeFailure.detail)
 		case !lifecycleWasAccepted && outcomeFailure.refusal != nil:
 			slog.Debug("lifecycle operation refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", outcomeFailure.detail)
-		case t.idleAutoSuspend:
-			// The sweeper owns reporting and retrying this failure.
+		case t.idleAutoSuspend && (outcomeFailure.reason == nil || *outcomeFailure.reason != sessiontypes.LifecycleFailureReasonSuspendPending):
+			// The sweeper owns reporting and retrying this failure. A
+			// suspension left pending is not the sweeper's to retry (the
+			// session is no longer parked), so it keeps its warning below.
 			slog.Debug("idle auto-suspend lifecycle failed", "session_id", sessionID, "error", outcomeFailure.detail)
 		case kind == lifecycleKindArchiveStopped:
 			// The archive batch reports errors, including those
