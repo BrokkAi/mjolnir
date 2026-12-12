@@ -5017,6 +5017,9 @@ func (s *StateState) BundleRemovalRefusal(bundleID string) (string, bool) {
 // ValidateSetupUpdate: setup may add replacements under new names, but must
 // not rewrite dependencies still owned by active sessions.
 func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
+	// Every blocking session is gathered first, so one refusal names them
+	// all instead of the user meeting them one save at a time.
+	var used, blockers []string
 	for session := range s.Sessions.Values() {
 		if !session.State.IsActive() {
 			continue
@@ -5059,27 +5062,62 @@ func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 		// Named as the screen names them: the session by its title, the
 		// project by its name rather than the internal bundle id, and only
 		// the parts this change touches.
-		var used []string
 		if protected {
-			used = append(used, "agent profile "+debugString(session.LastProfile))
+			used = appendUnique(used, "agent profile "+debugString(session.LastProfile))
 		}
 		if bundleChanged {
-			used = append(used, "project "+debugString(session.ProjectName(before)))
+			used = appendUnique(used, "project "+debugString(session.ProjectName(before)))
 		}
 		if targetChanged {
-			used = append(used, "runtime "+debugString(session.TargetTemplateID))
+			used = appendUnique(used, "runtime "+debugString(session.TargetTemplateID))
 		}
-		usedText := used[0]
-		if len(used) > 1 {
-			usedText = strings.Join(used[:len(used)-1], ", ") + " and " + used[len(used)-1]
-		}
-		named := "the running session " + debugString(session.ListedTitle())
-		if session.IsNamedByID() {
-			named = "a running session in project " + debugString(session.ProjectName(before))
-		}
-		return fmt.Errorf("Setup would change the %s that %s uses. Save the new settings under a new name, or stop the session first.", usedText, named)
+		blockers = append(blockers, s.setupBlockerName(session, before))
 	}
-	return nil
+	if len(blockers) == 0 {
+		return nil
+	}
+	slices.Sort(blockers)
+	usedText := used[0]
+	if len(used) > 1 {
+		usedText = strings.Join(used[:len(used)-1], ", ") + " and " + used[len(used)-1]
+	}
+	// Live covers parked sessions too: their worker is stopped, but they
+	// come back on the next message, so they still hold their settings.
+	const listed = 3
+	names := strings.Join(blockers[:min(listed, len(blockers))], ", ")
+	if len(blockers) > listed {
+		names += fmt.Sprintf(" and %d more", len(blockers)-listed)
+	}
+	usedBy := "a live session"
+	if len(blockers) > 1 {
+		usedBy = fmt.Sprintf("%d live sessions", len(blockers))
+	}
+	return fmt.Errorf("Setup would change the %s, which %s still use: %s. Stop those sessions first, or save the new settings under a new name.", usedText, usedBy, names)
+}
+
+// setupBlockerName names a session the way the screen does. A sub-agent is
+// not on the session lists, so it is named with the parent it is reached
+// through.
+func (s *StateState) setupBlockerName(session *SessionRecord, config *Config) string {
+	name := debugString(session.ListedTitle())
+	if session.IsNamedByID() {
+		name = "a session in project " + debugString(session.ProjectName(config))
+	}
+	relation := s.Subagents.GetShared(session.ID)
+	if relation == nil {
+		return name
+	}
+	if parent := s.Sessions.GetShared(relation.ParentSessionID); parent != nil && !parent.IsNamedByID() {
+		return "sub-agent " + name + " of " + debugString(parent.ListedTitle())
+	}
+	return "sub-agent " + name
+}
+
+func appendUnique(items []string, item string) []string {
+	if slices.Contains(items, item) {
+		return items
+	}
+	return append(items, item)
 }
 
 // ValidateAgainstConfig is strict validation for callers that need all

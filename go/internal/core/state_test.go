@@ -1292,6 +1292,17 @@ func TestARefusedSetupChangeNamesTheSessionAndSettingByDisplayName(t *testing.T)
 	session := state.Sessions.FirstValueMut()
 	session.SessionTitleOverride = stateStr("Fix the login page")
 	project := session.ProjectName(&before)
+	// A parked sub-agent is on no session list, so it is named with the
+	// parent it is reached through, and it is reported in the same refusal
+	// as the parent rather than after the parent is stopped.
+	child := stateSampleSession()
+	child.ID = "child-session"
+	child.Title = "Collect evidence"
+	child.ACPSessionTitle = nil
+	child.State = SessionStateParked
+	state.Sessions.Insert(child.ID, child)
+	state.EnvironmentOwners.Insert(child.ID, child.ID)
+	state.Subagents.Insert(child.ID, stateSubagent(SubagentKindWorker, &child, session, "Collect evidence", "request-1"))
 	after := stateCloneConfig(before)
 	delete(after.Bundles, "hel")
 	err := state.ValidateSetupUpdate(&before, &after)
@@ -1299,10 +1310,11 @@ func TestARefusedSetupChangeNamesTheSessionAndSettingByDisplayName(t *testing.T)
 		t.Fatal("setup change accepted")
 	}
 	text := err.Error()
-	if !strings.Contains(text, `"Fix the login page"`) || !strings.Contains(text, `project "`+project+`"`) {
-		t.Fatal(text)
+	want := `Setup would change the project "` + project + `", which 2 live sessions still use: "Fix the login page", sub-agent "Collect evidence" of "Fix the login page". Stop those sessions first, or save the new settings under a new name.`
+	if text != want {
+		t.Fatalf("got  %s\nwant %s", text, want)
 	}
-	for _, internal := range []string{"0123456789abcdef", "codex-1", "podman"} {
+	for _, internal := range []string{"0123456789abcdef", "child-session", "codex-1", "podman"} {
 		if strings.Contains(text, internal) {
 			t.Fatal(text)
 		}
@@ -1349,7 +1361,7 @@ func TestSetupProtectsActiveDependenciesButAllowsAdditionsRepairsAndDefaults(t *
 		default:
 			delete(after.Targets, session.TargetTemplateID)
 		}
-		if err := state.ValidateSetupUpdate(&before, &after); err == nil || !strings.Contains(err.Error(), "running session") {
+		if err := state.ValidateSetupUpdate(&before, &after); err == nil || !strings.Contains(err.Error(), "live session") {
 			t.Fatalf("%s: %v", section, err)
 		}
 		// Restoring a removed entry is always permitted.
