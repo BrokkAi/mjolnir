@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
-│○ Priority                            ││                                                          │
+│Priority — nothing needs you          ││                                                          │
 │                                                                                                  │
 │No sess                                                                                           │
 │Create   ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
@@ -29,7 +29,7 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
-│○ Priority                            ││                                                          │
+│Priority — nothing needs you          ││                                                          │
 │                                                                                                  │
 │No sess                                                                                           │
 │Create   ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │

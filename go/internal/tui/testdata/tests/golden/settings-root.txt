@@ -4,7 +4,7 @@
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────                                                                                                                       │
 │ Create   Open   Fi  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
-│○ Priority           │ Changes stay in this draft until you save.                                                   │                     │
+│Priority — nothing   │ Changes stay in this draft until you save.                                                   │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │   Setup                                                                                      │                     │
@@ -536,7 +536,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
 ╰─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Sessions  │ Settings › Runtimes › podman                                                                 │           │
 │ Create    │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │           │
-│○ Priorit  │                                                                                              │           │
+│Priority   │                                                                                              │           │
 │           │                                                                                              │           │
 │hel ─────  │ ☒ Enabled                                                                           Remove   │           │
 │› ■ ACP p  │ Type                              Podman ▾                                                   │           │
@@ -787,7 +787,7 @@ rendered colors: text fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43); accent fg=Rgb(15
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│○ Priority                            ││                     ✦  M J O L N I R                     │
+│Priority — nothing needs you          ││                     ✦  M J O L N I R                     │
 │                                      ││                                                          │
 │hel ──────────────────────────────────││        Select a session to open its conversation.        │
 │› ■ ACP pretty name                 ⋯ ││                                                          │

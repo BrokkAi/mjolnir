@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                               ✦  M J O L N I R                               │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                      Create a session to start building.                     │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
@@ -29,7 +29,7 @@ Transient dashboard message
 ╰──────────────────────────────────────╯│                               ✦  M J O L N I R                               │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                      Create a session to start building.                     │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
@@ -54,7 +54,7 @@ Transient dashboard message
 ╰────────────────────────────────────────────────────────────────╯│                                                          ✦  M J O L N I R                                                          │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                             Select a session to open its conversation.                                             │
-│○ Priority                                                      ││                                                                                                                                    │
+│Priority — nothing needs you                                    ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -79,7 +79,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────────────────────────╯│                                                          ✦  M J O L N I R                                                          │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                             Select a session to open its conversation.                                             │
-│○ Priority                                                      ││                                                                                                                                    │
+│Priority — nothing needs you                                    ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -104,7 +104,7 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 ╰────────────────────────────────────────────────────────────────╯│                                                          ✦  M J O L N I R                                                          │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                             Select a session to open its conversation.                                             │
-│○ Priority                                                      ││                                                                                                                                    │
+│Priority — nothing needs you                                    ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -129,7 +129,7 @@ Enter expand/collapse · e rename profile · . menu · Tab pane │ ctrl+b then 
 ╰────────────────────────────────────────────────────────────────╯│                                                          ✦  M J O L N I R                                                          │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                             Select a session to open its conversation.                                             │
-│○ Priority                                                      ││                                                                                                                                    │
+│Priority — nothing needs you                                    ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -2014,7 +2014,7 @@ Need at least 60 columns.
 ╰──────────────────────────────────────────────────────────╯
 ╭ Sessions ───────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                            │
-│○ Priority                                                │
+│Priority — nothing needs you                              │
 │hel ──────────────────────────────────────────────────────│
 │› · ACP pretty name                                     ⋯ │
 │  Idle  podman  codex-1                                   │
@@ -2045,7 +2045,7 @@ Enter open │ ctrl+b then : / ? palette
 ╰───────────────────────────────────────────────────────────╯
 ╭ Sessions ────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                             │
-│○ Priority                                                 │
+│Priority — nothing needs you                               │
 │hel ───────────────────────────────────────────────────────│
 │› · ACP pretty name                                      ⋯ │
 │  Idle  podman  codex-1                                    │
@@ -2076,7 +2076,7 @@ Enter open │ ctrl+b then : / ? palette
 ╰────────────────────────────────────────────────────────────╯
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                              │
-│○ Priority                                                  │
+│Priority — nothing needs you                                │
 │hel ────────────────────────────────────────────────────────│
 │› · ACP pretty name                                       ⋯ │
 │  Idle  podman  codex-1                                     │
@@ -2107,7 +2107,7 @@ Enter open │ ctrl+b then : / ? palette
 ╰─────────────────────────────────────────────────────────────╯
 ╭ Sessions ──────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                               │
-│○ Priority                                                   │
+│Priority — nothing needs you                                 │
 │hel ─────────────────────────────────────────────────────────│
 │› · ACP pretty name                                        ⋯ │
 │  Idle  podman  codex-1                                      │
@@ -2138,7 +2138,7 @@ Enter open │ ctrl+b then : / ? palette
 ╰──────────────────────────────────────────────────────────────╯
 ╭ Sessions ───────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                │
-│○ Priority                                                    │
+│Priority — nothing needs you                                  │
 │hel ──────────────────────────────────────────────────────────│
 │› · ACP pretty name                                         ⋯ │
 │  Idle  podman  codex-1                                       │
@@ -2169,7 +2169,7 @@ Enter open │ ctrl+b then : / ? palette
 ╰───────────────────────────────────────────────────────────────╯
 ╭ Sessions ────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                 │
-│○ Priority                                                     │
+│Priority — nothing needs you                                   │
 │hel ───────────────────────────────────────────────────────────│
 │› · ACP pretty name                                          ⋯ │
 │  Idle  podman  codex-1                                        │
@@ -2200,7 +2200,7 @@ Enter open │ ctrl+b then : / ? palette
 ╰────────────────────────────────────────────────────────────────╯
 ╭ Sessions ─────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                  │
-│○ Priority                                                      │
+│Priority — nothing needs you                                    │
 │hel ────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                           ⋯ │
 │  Idle  podman  codex-1                                         │
@@ -2231,7 +2231,7 @@ Enter open │ ctrl+b then : / ? palette
 ╰─────────────────────────────────────────────────────────────────╯
 ╭ Sessions ──────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                   │
-│○ Priority                                                       │
+│Priority — nothing needs you                                     │
 │hel ─────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                            ⋯ │
 │  Idle  podman  codex-1                                          │
@@ -2262,7 +2262,7 @@ Enter open │ ctrl+b then : / ? palette
 ╰──────────────────────────────────────────────────────────────────╯
 ╭ Sessions ───────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                    │
-│○ Priority                                                        │
+│Priority — nothing needs you                                      │
 │hel ──────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                             ⋯ │
 │  Idle  podman  codex-1                                           │
@@ -2293,7 +2293,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰───────────────────────────────────────────────────────────────────╯
 ╭ Sessions ────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                     │
-│○ Priority                                                         │
+│Priority — nothing needs you                                       │
 │hel ───────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                              ⋯ │
 │  Idle  podman  codex-1                                            │
@@ -2324,7 +2324,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ─────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                      │
-│○ Priority                                                          │
+│Priority — nothing needs you                                        │
 │hel ────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                               ⋯ │
 │  Idle  podman  codex-1                                             │
@@ -2355,7 +2355,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰─────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ──────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                       │
-│○ Priority                                                           │
+│Priority — nothing needs you                                         │
 │hel ─────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                                ⋯ │
 │  Idle  podman  codex-1                                              │
@@ -2386,7 +2386,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰──────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ───────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                        │
-│○ Priority                                                            │
+│Priority — nothing needs you                                          │
 │hel ──────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                                 ⋯ │
 │  Idle  podman  codex-1                                               │
@@ -2417,7 +2417,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰───────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ────────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                         │
-│○ Priority                                                             │
+│Priority — nothing needs you                                           │
 │hel ───────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                                  ⋯ │
 │  Idle  podman  codex-1                                                │
@@ -2448,7 +2448,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰────────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ─────────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                          │
-│○ Priority                                                              │
+│Priority — nothing needs you                                            │
 │hel ────────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                                   ⋯ │
 │  Idle  podman  codex-1                                                 │
@@ -2479,7 +2479,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰─────────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ──────────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                           │
-│○ Priority                                                               │
+│Priority — nothing needs you                                             │
 │hel ─────────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                                    ⋯ │
 │  Idle  podman  codex-1                                                  │
@@ -2510,7 +2510,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰──────────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ───────────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                            │
-│○ Priority                                                                │
+│Priority — nothing needs you                                              │
 │hel ──────────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                                     ⋯ │
 │  Idle  podman  codex-1                                                   │
@@ -2541,7 +2541,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰───────────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                             │
-│○ Priority                                                                 │
+│Priority — nothing needs you                                               │
 │hel ───────────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                                      ⋯ │
 │  Idle  podman  codex-1                                                    │
@@ -2572,7 +2572,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰────────────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ─────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                              │
-│○ Priority                                                                  │
+│Priority — nothing needs you                                                │
 │hel ────────────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                                       ⋯ │
 │  Idle  podman  codex-1                                                     │
@@ -2603,7 +2603,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 ╰─────────────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                               │
-│○ Priority                                                                   │
+│Priority — nothing needs you                                                 │
 │hel ─────────────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                                        ⋯ │
 │  Idle  podman  codex-1                                                      │
@@ -2634,7 +2634,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││           ✦  M J O L N I R           │
+│Priority — nothing needs you          ││           ✦  M J O L N I R           │
 │                                      ││                                      │
 │hel ──────────────────────────────────││Select a session to open its conversat│
 │› · ACP pretty name                 ⋯ ││                                      │
@@ -2666,7 +2666,7 @@ Sessions prefix action: Consumed
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -2707,7 +2707,7 @@ Sessions prefix action: Consumed
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -2749,7 +2749,7 @@ Prompt prefix action: Consumed
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -2790,7 +2790,7 @@ Prompt prefix action: Consumed
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │

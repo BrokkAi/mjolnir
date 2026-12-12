@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ───────────                                                                                                       │
 │› · ACP pretty                                                                                                        │
@@ -46,7 +46,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ───────────                                                                                                       │
 │› · ACP pretty                                                                                                        │
@@ -88,7 +88,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ───────────                                                                                                       │
 │› · ACP pretty                                                                                                        │
@@ -130,7 +130,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│○ Priority                            ││                                                          │
+│Priority — nothing needs you          ││                                                          │
 │                                                                                                  │
 │hel ────────                                                                                      │
 │› · ACP pret  ╭ × Edit container size and mounts ──────────────────────────────────╮              │
@@ -172,7 +172,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                                                                                                            │
+│Priority — not                                                                                                        │
 │                                                                                                                      │
 │hel ──────────  ╭ × Restart agent ───────────────────────────────────────────────────────────────────╮                │
 │› · ACP pretty  │Session: session-1                                                                  │                │
@@ -206,7 +206,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                                                                                                            │
+│Priority — not                                                                                                        │
 │                                                                                                                      │
 │hel ──────────  ╭ × Upgrade container and restart? ──────────────────────────────────────────────────╮                │
 │› · ACP pretty  │Session: session-1                                                                  │                │

@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                                                                  │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                         ✦  M J O L N I R                         │
 │ Create   Open   Filter: _____________││                                                                  │
-│○ Priority                            ││            Select a session to open its conversation.            │
+│Priority — nothing needs you          ││            Select a session to open its conversation.            │
 │                                      ││                                                                  │
 │hel ──────────────────────────────────││                                                                  │
 │› · Root                            ⋯ ││                                                                  │

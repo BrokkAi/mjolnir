@@ -4,8 +4,8 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ Which approach should we take?                                              │
 │ Create   Open   Filter: _____________│││ The question stays here until you answer or clear it.                       │
-│› ? Priority                4 sessions││                                                                              │
-│  5m ago  Migrate the cache  1 open   │││  DECISION  default · Broken build · 5m ago                                  │
+│Priority  4 decisions · 2 updates     ││                                                                              │
+│5m ago  Which storage backend should …│││  DECISION  default · Broken build · 5m ago                                  │
 │                                      │││ Retry the flaky build?                                                      │
 │hel ──────────────────────────────────│││ Both pass the load test; they differ in what they cost to run.              │
 │  ? Migrate the cache               ⋯ │││ Recommendation: Postgres, because it is one fewer service to operate.       │
@@ -65,8 +65,8 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________│││  DECISION  default · Broken build · 5m ago                                  │
-│› ? Priority                4 sessions│││ Retry the flaky build?                                                      │
-│  5m ago  Migrate the cache  1 open   │││ Both pass the load test; they differ in what they cost to run.              │
+│Priority  4 decisions · 2 updates     │││ Retry the flaky build?                                                      │
+│5m ago  Which storage backend should …│││ Both pass the load test; they differ in what they cost to run.              │
 │                                      │││ Recommendation: Postgres, because it is one fewer service to operate.       │
 │hel ──────────────────────────────────│││                                                                             │
 │  ? Migrate the cache               ⋯ │││ Load test…                                                                  │
@@ -126,8 +126,8 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________│││  DECISION  default · Broken build · 5m ago                                  │
-│› ? Priority                4 sessions│││ Retry the flaky build?                                                      │
-│  5m ago  Migrate the cache  1 open   │││ Both pass the load test; they differ in what they cost to run.              │
+│Priority  4 decisions · 2 updates     │││ Retry the flaky build?                                                      │
+│5m ago  Which storage backend should …│││ Both pass the load test; they differ in what they cost to run.              │
 │                                      │││ Recommendation: Postgres, because it is one fewer service to operate.       │
 │hel ──────────────────────────────────│││                                                                             │
 │  ? Migrate the cache               ⋯ │││ Load test…                                                                  │
@@ -187,8 +187,8 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________│││  DECISION  default · Broken build…  │
-│› ? Priority                4 sessions│││ Retry the flaky build?              │
-│  5m ago  Migrate the cache  1 open   │││ Both pass the load test; they       │
+│Priority  4 decisions · 2 updates     │││ Retry the flaky build?              │
+│5m ago  Which storage backend should …│││ Both pass the load test; they       │
 │                                      │││ differ in what they cost to run.    │
 │hel ──────────────────────────────────│││ Recommendation: Postgres, because   │
 │  ? Migrate the cache               ⋯ │││ it is one fewer service to operate… │
@@ -248,8 +248,8 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll │ ctrl+b then : / ? palette
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________│││  DECISION  default · Broken build · 5m ago                                  │
-│› ? Priority                4 sessions│││ Retry the flaky build?                                                      │
-│  5m ago  Migrate the cache  1 open   │││ Both pass the load test; they differ in what they cost to run.              │
+│Priority  4 decisions · 2 updates     │││ Retry the flaky build?                                                      │
+│5m ago  Which storage backend should …│││ Both pass the load test; they differ in what they cost to run.              │
 │                                      │││ Recommendation: Postgres, because it is one fewer service to operate.       │
 │hel ──────────────────────────────────│││                                                                             ▐
 │  ? Migrate the cache               ⋯ │││ Load test…                                                                  ▐

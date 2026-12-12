@@ -132,7 +132,7 @@ type priorityPreviewClick struct {
 }
 
 // prioritySnapshot is one frame's shared Priority work: the candidates,
-// displayable entries, tab decks, counts and sidebar summary, each built
+// displayable entries, tab decks and counts, each built
 // at most once however many readers the frame has. It lives only for the
 // frame (see beginSurfaceFrame); outside one, readers compute fresh.
 type prioritySnapshot struct {
@@ -145,8 +145,6 @@ type prioritySnapshot struct {
 	countsAll        int
 	countsDecisions  int
 	countsBuilt      bool
-	summaries        [2]prioritySidebarSummary
-	summariesBuilt   [2]bool
 }
 
 var (
@@ -203,6 +201,7 @@ const (
 	priorityControlStep
 	// priorityControlWaiting shows Priority from a conversation.
 	priorityControlWaiting
+	priorityControlSidebarTab
 )
 
 func (SurfaceControlPriority) isSurfaceControl() {}
@@ -302,119 +301,6 @@ func (d *DashboardState) PriorityWaiting() int {
 	return all
 }
 
-// prioritySidebarSummary is what the Sessions pane's Priority row says about
-// what waits, made in one pass over the cards without ordering them.
-type prioritySidebarSummary struct {
-	// sessions is how many sessions wait: those with an open Decision Card,
-	// or, when there are none, those with anything waiting.
-	sessions int
-	// open is the open Decision Cards of the newest one's session; zero when
-	// no Decision Card is open.
-	open int
-	// title and recencyMs are the newest card's session title and time.
-	title     string
-	recencyMs int64
-}
-
-// prioritySidebarSummary summarizes what waits, sharing one computation
-// per frame per detail level when a frame snapshot is live.
-func (d *DashboardState) prioritySidebarSummary(includeDetail bool) prioritySidebarSummary {
-	if snapshot := d.frameSnapshot; snapshot != nil {
-		index := 0
-		if includeDetail {
-			index = 1
-		}
-		if !snapshot.summariesBuilt[index] {
-			snapshot.summaries[index] = d.buildPrioritySidebarSummary(includeDetail)
-			snapshot.summariesBuilt[index] = true
-		}
-		return snapshot.summaries[index]
-	}
-	return d.buildPrioritySidebarSummary(includeDetail)
-}
-
-// buildPrioritySidebarSummary summarizes what waits from lightweight
-// candidates without building full deck entries, scanning notification
-// stacks, or resolving project names. Decision Cards and vanilla
-// elicitations come first: they are what the person must answer. When
-// includeDetail is false (1-row or minimized sidebar), only the session
-// count is computed.
-func (d *DashboardState) buildPrioritySidebarSummary(includeDetail bool) prioritySidebarSummary {
-	var (
-		withDecisions     map[string]int
-		waiting           map[string]struct{}
-		newestDecision    *priorityCandidate
-		newestDecisionRec uint64
-		newestDecisionKey string
-		newestOther       *priorityCandidate
-		newestOtherRec    uint64
-	)
-	candidates := d.priorityCandidates()
-	for index := range candidates {
-		candidate := &candidates[index]
-		if d.candidateIsDecision(candidate) {
-			if withDecisions == nil {
-				withDecisions = map[string]int{}
-			}
-			withDecisions[candidate.id]++
-			if includeDetail {
-				rec, key := uint64(0), candidate.id
-				if candidate.decision != nil {
-					rec = uint64(max(candidate.decision.CreatedAtMs, 0))
-					key = candidate.decision.DecisionID
-				} else {
-					rec = d.elicitationRecency(candidate.id, nil, candidate.published)
-				}
-				if newestDecision == nil || cmp.Or(
-					cmp.Compare(rec, newestDecisionRec),
-					cmp.Compare(combinedFlag(newestDecision.decision == nil), combinedFlag(candidate.decision == nil)),
-					strings.Compare(newestDecisionKey, key),
-				) > 0 {
-					newestDecision, newestDecisionRec, newestDecisionKey = candidate, rec, key
-				}
-			}
-			continue
-		}
-		// Once a decision or elicitation exists, other cards affect
-		// neither the session count nor the preview; the scan continues
-		// because elicitations sit among the other candidates.
-		if withDecisions != nil {
-			continue
-		}
-		if waiting == nil {
-			waiting = map[string]struct{}{}
-		}
-		waiting[candidate.id] = struct{}{}
-		if includeDetail {
-			rec := d.notificationRecency(candidate.id, nil, candidate.published)
-			if newestOther == nil || rec > newestOtherRec ||
-				(rec == newestOtherRec && candidate.id < newestOther.id) {
-				newestOther = candidate
-				newestOtherRec = rec
-			}
-		}
-	}
-	if len(withDecisions) > 0 {
-		summary := prioritySidebarSummary{sessions: len(withDecisions)}
-		if includeDetail && newestDecision != nil {
-			summary.open = withDecisions[newestDecision.id]
-			summary.recencyMs = int64(newestDecisionRec)
-			if session := d.state.Get().Sessions.GetShared(newestDecision.id); session != nil {
-				summary.title = session.ListedTitle()
-			}
-		}
-		return summary
-	}
-	summary := prioritySidebarSummary{sessions: len(waiting)}
-	if includeDetail && newestOther != nil {
-		summary.recencyMs = int64(newestOtherRec)
-		if session := d.state.Get().Sessions.GetShared(newestOther.id); session != nil {
-			summary.title = session.ListedTitle()
-		}
-	}
-	return summary
-}
-
 // prioritySidebarVisible is whether the Sessions pane shows its pinned
 // Priority row at all: inside a subagent or reviewer virtual workspace the
 // pane lists one parent's children, and Priority belongs to the top level.
@@ -433,7 +319,7 @@ func (d *DashboardState) prioritySidebarRows(minimized bool) int {
 	if minimized {
 		return priorityRowHeight
 	}
-	if waiting, _ := d.priorityCounts(); waiting > 0 {
+	if _, decisions := d.priorityCounts(); decisions > 0 {
 		return priorityRowHeight + 1
 	}
 	return priorityRowHeight
@@ -696,6 +582,11 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 		d.SetPriorityTab(PriorityTab(control.Index))
 	case priorityControlWaiting:
 		d.ShowPriority()
+	case priorityControlSidebarTab:
+		d.focus = FocusSessions
+		d.setSessionActionFocus(nil)
+		d.ShowPriority()
+		d.SetPriorityTab(PriorityTab(control.Index))
 	}
 	return DashboardActionNone{}
 }

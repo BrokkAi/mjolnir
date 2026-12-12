@@ -266,9 +266,6 @@
       "signaled (unknown signal)": "encerrado por sinal (sinal desconhecido)",
       "timed out": "tempo esgotado"
     },
-    "short age": {
-      "now": "agora"
-    },
     "short refreshing status": {
       "check": "verif",
       "refresh": "atualiz."
@@ -499,6 +496,10 @@
       "one": "há %d dia",
       "other": "há %d dias"
     },
+    "%d decision": {
+      "one": "%d decisão",
+      "other": "%d decisões"
+    },
     "%d draft": {
       "one": "%d rascunho",
       "other": "%d rascunhos"
@@ -573,10 +574,6 @@
       "other": "%d ativadas"
     },
     "%d on %s": "%d em %s",
-    "%d open": {
-      "one": "%d aberto",
-      "other": "%d abertos"
-    },
     "%d queued": {
       "one": "%d na fila",
       "other": "%d na fila"
@@ -597,7 +594,6 @@
       "other": "%d revisões · Local %d%% · Etapa 2 %d%% · %s"
     },
     "%d seconds since the Unix epoch": "%d segundos desde a época Unix",
-    "%d sess": "%d sess",
     "%d session": {
       "one": "%d sessão",
       "other": "%d sessões"
@@ -657,6 +653,10 @@
     "%d untracked file will not be kept (ignored files are never kept):": {
       "one": "%d arquivo não rastreado não será mantido (arquivos ignorados nunca são mantidos):",
       "other": "%d arquivos não rastreados não serão mantidos (arquivos ignorados nunca são mantidos):"
+    },
+    "%d update": {
+      "one": "%d novidade",
+      "other": "%d novidades"
     },
     "%d waiting": {
       "one": "%d em espera",
@@ -4593,6 +4593,7 @@
       "other": "nota: %d workers criados por outras instâncias ou por instâncias desconhecidas não foram listados; passe --all-instances para incluí-los"
     },
     "note: %s": "nota: %s",
+    "nothing needs you": "nada precisa de você",
     "nothing to recover": "nada para recuperar",
     "nothing to recover for this instance": "nada para recuperar para esta instância",
     "notification card not found": "cartão de notificação não encontrado",

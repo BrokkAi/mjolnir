@@ -4,7 +4,7 @@
 ╰────────  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Session  │                                                                                                                   │           │
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
-│○ Priori  │                                                                                                                   │           │
+│Priority  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │No sessi  │                                                                                                                   │           │
 │Create n  │ ☐ User messages only                                                                                              │           │
@@ -39,7 +39,7 @@
 ╰────────  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Session  │                                                                                                                   │           │
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
-│○ Priori  │                                                                                                                   │           │
+│Priority  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │No sessi  │                                                                                                                   │           │
 │Create n  │ ☐ User messages only                                                                                              │           │
@@ -74,7 +74,7 @@
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -110,7 +110,7 @@ ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pre
 ╰────────  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Session  │                                                                                                                   │           │
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
-│○ Priori  │                                                                                                                   │           │
+│Priority  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │No sessi  │                                                                                                                   │           │
 │Create n  │ ☐ User messages only                                                                                              │           │
@@ -145,7 +145,7 @@ ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pre
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -181,7 +181,7 @@ native archive metadata: true
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -217,7 +217,7 @@ archive shortcut action: None
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -253,7 +253,7 @@ d key action: None
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -289,7 +289,7 @@ Destroy button action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                               ✦  M J O L N I R                               │
 │Create new wor                                                                                                        │
@@ -330,7 +330,7 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Session                                                                                                                                  │
 │ Create                                                                                                                                   │
-│○ Priori  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
+│Priority  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │          │                                                                                                                   │           │
 │No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
 │Create n  │                                                                                                                   │           │
@@ -371,7 +371,7 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -406,7 +406,7 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -441,7 +441,7 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -476,7 +476,7 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -511,7 +511,7 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -548,7 +548,7 @@ mode after selecting Hel row: "Resume wizard"
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ─────                                                                                                       │
 │ Create   Open                                                                                                        │
-│○ Priority       ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                 │
+│Priority — noth  ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                 │
 │                 │                                                                                  │                 │
 │No sessions yet  │   PROFILE   HARNESS      WEEKLY      5H                                          │                 │
 │Create new work  │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                 │
@@ -583,7 +583,7 @@ mode after selecting Hel row: "Resume wizard"
 ╰───────  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 ╭ Sessio  │                                                                                                  │         │
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
-│○ Prior  │                                                                                                  │         │
+│Priorit  │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │No sess  │                                                                                                  │         │
 │Create   │ ☐ User messages only                                                                             │         │
@@ -619,7 +619,7 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                               ✦  M J O L N I R                               │
 │Create new work or open a session.    ││                                                                              │
@@ -654,7 +654,7 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessio                                                                                                               │
 │ Create                                                                                                               │
-│○ Prior  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Priorit  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
 │hel ───  │  Live   Suspended   Import   Archived                                                            │         │
 │  · Swe  │                                                                                                  │         │
@@ -695,7 +695,7 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessio                                                                                                               │
 │ Create                                                                                                               │
-│○ Prior  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Priorit  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
 │hel ───  │  Live   Suspended   Import   Archived                                                            │         │
 │  · Swe  │                                                                                                  │         │
@@ -741,7 +741,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessio                                                                                                               │
 │ Create                                                                                                               │
-│○ Prior  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Priorit  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
 │hel ───  │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
 │  · Swe  │                                                                                                  │         │
@@ -782,7 +782,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessio                                                                                                               │
 │ Create                                                                                                               │
-│○ Prior  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Priorit  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
 │hel ───  │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
 │  · Swe  │                                                                                                  │         │
@@ -823,7 +823,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessio                                                                                                               │
 │ Create                                                                                                               │
-│○ Prior  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Priorit  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
 │hel ───  │  Live · blocked · 0   Suspended · 0   Import · 0   Archived · 0                                  │         │
 │  · Swe  │                                                                                                  │         │
@@ -864,7 +864,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰────────  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Session  │                                                                                                                   │           │
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
-│○ Priori  │                                                                                                                   │           │
+│Priority  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │No sessi  │                                                                                                                   │           │
 │Create n  │ ☐ User messages only                                                                                              │           │
@@ -899,7 +899,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 ╭ Se  │                                                                 │      │
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
-│○ P  │                                                                 │      │
+│Pri  │                                                                 │      │
 │     │ Search:                                                         │      │
 │No   │                                                                 │      │
 │Cre  │ ☐ User messages only                                            │      │
@@ -934,7 +934,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰────────  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Session  │                                                                                                                   │           │
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
-│○ Priori  │                                                                                                                   │           │
+│Priority  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │No sessi  │                                                                                                                   │           │
 │Create n  │ ☐ User messages only                                                                                              │           │
@@ -969,7 +969,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 ╭ Se  │                                                                 │      │
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
-│○ P  │                                                                 │      │
+│Pri  │                                                                 │      │
 │     │ Search:                                                         │      │
 │No   │                                                                 │      │
 │Cre  │ ☐ User messages only                                            │      │
@@ -1004,7 +1004,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰────────  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Session  │                                                                                                                   │           │
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
-│○ Priori  │                                                                                                                   │           │
+│Priority  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │No sessi  │                                                                                                                   │           │
 │Create n  │ ☐ User messages only                                                                                              │           │
@@ -1039,7 +1039,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰────────  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Session  │                                                                                                                   │           │
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
-│○ Priori  │                                                                                                                   │           │
+│Priority  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │No sessi  │                                                                                                                   │           │
 │Create n  │ ☐ User messages only                                                                                              │           │
@@ -1074,7 +1074,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 ╭ Se  │                                                                 │      │
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
-│○ P  │                                                                 │      │
+│Pri  │                                                                 │      │
 │     │ Search:                                                         │      │
 │No   │                                                                 │      │
 │Cre  │ ☐ User messages only                                            │      │
@@ -1109,7 +1109,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 ╭ Se  │                                                                 │      │
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
-│○ P  │                                                                 │      │
+│Pri  │                                                                 │      │
 │     │ Search:                                                         │      │
 │No   │                                                                 │      │
 │Cre  │ ☐ User messages only                                            │      │
@@ -1144,7 +1144,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 ╭ Se  │                                                                 │      │
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
-│○ P  │                                                                 │      │
+│Pri  │                                                                 │      │
 │     │ Search:                                                         │      │
 │No   │                                                                 │      │
 │Cre  │ ☐ User messages only                                            │      │
@@ -1179,7 +1179,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰────────  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Session  │                                                                                                                   │           │
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
-│○ Priori  │                                                                                                                   │           │
+│Priority  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │No sessi  │                                                                                                                   │           │
 │Create n  │ ☐ User messages only                                                                                              │           │
@@ -1214,7 +1214,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰────────  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Session  │                                                                                                                   │           │
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
-│○ Priori  │                                                                                                                   │           │
+│Priority  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │No sessi  │                                                                                                                   │           │
 │Create n  │ ☐ User messages only                                                                                              │           │
@@ -1249,7 +1249,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 ╭ Se  │                                                                 │      │
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
-│○ P  │                                                                 │      │
+│Pri  │                                                                 │      │
 │     │ Search:                                                         │      │
 │No   │                                                                 │      │
 │Cre  │ ☐ User messages only                                            │      │
@@ -1284,7 +1284,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 ╭ Se  │                                                                 │      │
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
-│○ P  │                                                                 │      │
+│Pri  │                                                                 │      │
 │     │ Search:                                                         │      │
 │No   │                                                                 │      │
 │Cre  │ ☐ User messages only                                            │      │
@@ -1319,7 +1319,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 ╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 ╭ Se  │                                                                 │      │
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
-│○ P  │                                                                 │      │
+│Pri  │                                                                 │      │
 │     │ Search:                                                         │      │
 │No   │                                                                 │      │
 │Cre  │ ☐ User messages only                                            │      │

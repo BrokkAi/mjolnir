@@ -4,8 +4,8 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
-│? Prior  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
-│  5m ag  │                                                                              │         │
+│Priorit  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
+│5m ago   │                                                                              │         │
 │         │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
 │hel ───  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
 │  ? Exp  │                       ║     ██████  █████   █████     ╱━━                    │         │
@@ -37,22 +37,22 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
-│? Prior  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
-│  5m ag  │                                                                              │         │
-│         │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
-│hel ───  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
-│  ○ Exp  │                       ║     ██████  █████   █████     ╱━━                    │         │
-│  Idle   │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│  │ I n  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
+│Priorit  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
+│         │                                                                              │         │
+│hel ───  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
+│  ○ Exp  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
+│  Idle   │                       ║     ██████  █████   █████     ╱━━                    │         │
+│  │ I n  │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
+│  │      │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
+│         │                                                                              │         │
+│  ? Cla  │   While you are away, an agent that asks a question or needs permission is   │         │
+│  Quest  │  told that you are away and asked to do other useful work first. If it asks  │         │
+│  │ I n  │               the same thing again, the request waits for you.               │         │
 │  │      │                                                                              │         │
-│         │   While you are away, an agent that asks a question or needs permission is   │         │
-│  ? Cla  │  told that you are away and asked to do other useful work first. If it asks  │         │
-│  Quest  │               the same thing again, the request waits for you.               │         │
-│  │ I n  │                                                                              │         │
-│  │      │                             Waiting for you:                                 │  ───────╯
-│         │                               Classifier failure                             │  ───────╮
-│  ○ Ord  │                               Classifier question                            │         │
-│  Idle   │                                                                              │  en.    │
+│         │                             Waiting for you:                                 │  ───────╯
+│  ○ Ord  │                               Classifier failure                             │  ───────╮
+│  Idle   │                               Classifier question                            │         │
+│  │ I n  │                                                                              │  en.    │
 ╰───────  │                        Close this window to come back.                       │  ───────╯
 ╭ Target  │                                                                              │   ▁   ▄ ╮
 │  Host   │                                                                              │  achine │
@@ -70,7 +70,7 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
-│○ Prior  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
+│Priorit  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                              │         │
 │hel ───  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
 │  ○ Exp  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
@@ -103,8 +103,8 @@
 +--------------------------------------+|                                                          |
 + Sessio                                                                                           |
 | Create                                                                                           |
-|? Prior  + x  AFK  ---------------------------------------------------------------------+         |
-|  5m ag  |                                                                              |         |
+|Priorit  + x  AFK  ---------------------------------------------------------------------+         |
+|5m ago   |                                                                              |         |
 |         |                    .=====.  /####\  ######  ##   ##     //                   |         |
 |hel ---  |                    '==+=='  ##  ##  ##      ##  ##     //                    |         |
 |  ? Exp  |                       |     ######  #####   #####     /==                    |         |

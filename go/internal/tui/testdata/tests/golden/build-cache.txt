@@ -4,7 +4,7 @@
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
+│Priority — nothing   │ Bazel.                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
 │› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
@@ -36,7 +36,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
+│Priority — nothing   │ Bazel.                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
 │› ■ ACP pretty name  │ Cache directory                   Default                                                    │                     │
@@ -69,7 +69,7 @@ editor value: 107
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
+│Priority — nothing   │ Bazel.                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
 │› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
@@ -102,7 +102,7 @@ stored size after rejection: "100GiB"
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
+│Priority — nothing   │ Bazel.                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
 │› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
@@ -136,7 +136,7 @@ saved machine.local: {"kind":"local","build_cache":{"max_total_size":"12GB"}}
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
+│Priority — nothing   │ Bazel.                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
 │› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
@@ -168,7 +168,7 @@ Settings saved. New
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
+│Priority — nothing   │ Bazel.                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
 │› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
@@ -201,7 +201,7 @@ budget after Use default: null
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches › Compile scheduling                              │                     │
 │ Create   Open   Fi  │ mbx shares this scheduler across all builds on the machine. Blank fields keep mbx's          │                     │
-│○ Priority           │ defaults.                                                                                    │                     │
+│Priority — nothing   │ defaults.                                                                                    │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Concurrent compile permits        Default                                                    │                     │
 │› ■ ACP pretty name  │ Compile admission budget          Default                                                    │                     │
@@ -233,7 +233,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches › Compile scheduling                              │                     │
 │ Create   Open   Fi  │ mbx shares this scheduler across all builds on the machine. Blank fields keep mbx's          │                     │
-│○ Priority           │ defaults.                                                                                    │                     │
+│Priority — nothing   │ defaults.                                                                                    │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Concurrent compile permits        12                                                         │                     │
 │› ■ ACP pretty name  │ Compile admission budget          6GiB                                                       │                     │
@@ -266,7 +266,7 @@ saved scheduler: {"cpus":12,"memory":"6GiB"}
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
+│Priority — nothing   │ Bazel.                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
 │› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
@@ -298,7 +298,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
+│Priority — nothing   │ Bazel.                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
 │› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
@@ -331,7 +331,7 @@ Tab-reached Save action: true
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
+│Priority — nothing   │ Bazel.                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
 │› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
@@ -363,7 +363,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local                                                                  │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
+│Priority — nothing   │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │   Build caches                    Enabled by default · automatic budget  ›          Remove   │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
@@ -395,7 +395,7 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
+│Priority — nothing   │ Bazel.                                                                                       │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
 │› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
@@ -427,7 +427,7 @@ Enter open · / searc                                                           
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local                                                                  │                               │
-│○ Priority                     │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│Priority — nothing needs you   │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
 │                               │                                                                                              │                               │
 │hel ─────────────────────────  │                                                                                              │                               │
 │› ■ ACP pretty name            │   Build caches                    Enabled by default · automatic budget  ›          Remove   │                               │
@@ -469,7 +469,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local › Build caches                                                   │                               │
-│○ Priority                     │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                               │
+│Priority — nothing needs you   │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                               │
 │                               │ Bazel.                                                                                       │                               │
 │hel ─────────────────────────  │                                                                                              │                               │
 │› ■ ACP pretty name            │ Enabled                           Default (on) ▾                                             │                               │
@@ -511,7 +511,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local                                                                  │                               │
-│○ Priority                     │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│Priority — nothing needs you   │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
 │                               │                                                                                              │                               │
 │hel ─────────────────────────  │                                                                                              │                               │
 │› ■ ACP pretty name            │   Build caches                    Disabled · 100 GB budget  ›                       Remove   │                               │
@@ -554,7 +554,7 @@ summary contains changed state: true
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local                                                                  │                               │
-│○ Priority                     │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│Priority — nothing needs you   │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
 │                               │                                                                                              │                               │
 │hel ─────────────────────────  │                                                                                              │                               │
 │› ■ ACP pretty name            │   Build caches                    Enabled by default · automatic budget  ›          Remove   │                               │
@@ -596,7 +596,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local › Build caches                                                   │                               │
-│○ Priority                     │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                               │
+│Priority — nothing needs you   │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                               │
 │                               │ Bazel.                                                                                       │                               │
 │hel ─────────────────────────  │                                                                                              │                               │
 │› ■ ACP pretty name            │ Enabled                           Default (on) ▾                                             │                               │
@@ -638,7 +638,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local                                                                  │                               │
-│○ Priority                     │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│Priority — nothing needs you   │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
 │                               │                                                                                              │                               │
 │hel ─────────────────────────  │                                                                                              │                               │
 │› ■ ACP pretty name            │   Build caches                    Disabled · 100 GB budget  ›                       Remove   │                               │

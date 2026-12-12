@@ -4,7 +4,7 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   O                                                                                       │
-│○ Priority                                                                                        │
+│Priority —                                                                                        │
 │             ╭ × Suspension could not complete ─────────────────────────────────────╮  on.        │
 │hel ───────  │Session: ACP pretty name                                              │             │
 │› · ACP pre  │                                                                      │             │
@@ -35,7 +35,7 @@ action: Suspend { session_id: "session-1", consent: SuspendConsent { interrupt: 
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
+│Priority —   │Session: session-1                                                    │             │
 │             │Save a recovery copy and release the environment.                     │  on.        │
 │hel ───────  │You can resume this session later.                                    │             │
 │› · ACP pre  │7 untracked files will not be kept (ignored files are never kept):    │             │
@@ -65,7 +65,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
+│Priority —   │Session: session-1                                                    │             │
 │             │Save a recovery copy and release the environment.                     │  on.        │
 │hel ───────  │You can resume this session later.                                    │             │
 │› · ACP pre  │In-progress Git operation (rebase) will be aborted, discarding        │             │
@@ -95,7 +95,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
+│Priority —   │Session: session-1                                                    │             │
 │             │Save a recovery copy and release the environment.                     │  on.        │
 │hel ───────  │You can resume this session later.                                    │             │
 │› · ACP pre  │Raw checkout is kept in place; untracked files do not travel with the │             │
@@ -125,7 +125,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
+│Priority —   │Session: session-1                                                    │             │
 │             │Save a recovery copy and release the environment.                     │  on.        │
 │hel ───────  │You can resume this session later.                                    │             │
 │› · ACP pre  │Raw checkout is kept in place; untracked files do not travel with the │             │
@@ -155,7 +155,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
 │ Create   O  │Session: session-1                                                    │             │
-│○ Priority   │Cannot suspend until these blockers are resolved:                     │             │
+│Priority —   │Cannot suspend until these blockers are resolved:                     │             │
 │             │1. Hidden tracked edits (7 items)                                     │  on.        │
 │hel ───────  │  - linked/file-1.txt                                                 │             │
 │› · ACP pre  │  - linked/file-2.txt                                                 │             │
@@ -185,7 +185,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
 │ Create   O  │Session: session-1                                                    │             │
-│○ Priority   │Cannot suspend until these blockers are resolved:                     │             │
+│Priority —   │Cannot suspend until these blockers are resolved:                     │             │
 │             │1. Hidden tracked edits (7 items)                                     │  on.        │
 │hel ───────  │  - linked/file-1.txt                                                 │             │
 │› · ACP pre  │  - linked/file-2.txt                                                 │             │
@@ -215,7 +215,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
+│Priority —   │Session: session-1                                                    │             │
 │             │Discard workspace Git changes and save session history only?          │  on.        │
 │hel ───────  │Resuming will start from a fresh checkout with your conversation      │             │
 │› · ACP pre  │history intact.                                                       │             │
@@ -245,7 +245,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
+│Priority —   │Session: session-1                                                    │             │
 │             │Save a recovery copy and release the environment.                     │  on.        │
 │hel ───────  │You can resume this session later.                                    │             │
 │› · ACP pre  │A turn is currently running; suspend will ask before interrupting.    │             │
@@ -276,7 +276,7 @@ action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -313,7 +313,7 @@ action: TestTarget { target_id: "podman" }
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -349,7 +349,7 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -385,7 +385,7 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -424,7 +424,7 @@ action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -461,7 +461,7 @@ action: ProbeGitStatus { session_id: "session-1" }
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││        Select a session to open its conversation.        │
-│○ Prior                                                                                           │
+│Priorit                                                                                           │
 │                                                                                                  │
 │hel ───  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
 │› · ACP  │Reading the checkout…                                                         │         │
@@ -487,7 +487,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
 ╭ Sessio  │⎇ feature/dialogs ↑3 ↓1 ±36   36 files · +666 −630                            │         │
 │ Create  │                                                                              │         │
-│○ Prior  │modified src/module-00.rs         +1 −0                                       │         │
+│Priorit  │modified src/module-00.rs         +1 −0                                       │         │
 │         │modified src/module-01.rs         +2 −1                                      ▐│         │
 │hel ───  │modified src/module-02.rs         +3 −2                                      ▐│         │
 │› · ACP  │modified src/module-03.rs         +4 −3                                      ▐│         │
@@ -513,7 +513,7 @@ Enter op
 ╰───────  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
 ╭ Sessio  │⎇ feature/dialogs ↑3 ↓1 ±36   36 files · +666 −630                            │         │
 │ Create  │                                                                              │         │
-│○ Prior  │modified src/module-10.rs       +11 −10                                       │         │
+│Priorit  │modified src/module-10.rs       +11 −10                                       │         │
 │         │modified src/module-11.rs       +12 −11                                      ││         │
 │hel ───  │modified src/module-12.rs       +13 −12                                      ││         │
 │› · ACP  │modified src/module-13.rs       +14 −13                                      ││         │
@@ -541,7 +541,7 @@ action: None
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││        Select a session to open its conversation.        │
-│○ Priority                            ││                                                          │
+│Priority — nothing needs you          ││                                                          │
 │                                      ││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› · ACP pretty name  ⎇ featur…logs  ⋯ ││                                                          │
@@ -567,7 +567,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
-│○ Priority                            ││                                                          │
+│Priority — nothing needs you          ││                                                          │
 │                                      ││        Select a session to open its conversation.        │
 │hel ──────────────────────────────────││                                                          │
 │› · ACP pre                                                                                       │
@@ -598,7 +598,7 @@ action: None
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
-│○ Prior  ╭ × Recent messages ───────────────────────────────────────────────────────────╮         │
+│Priorit  ╭ × Recent messages ───────────────────────────────────────────────────────────╮         │
 │         ????? ago Build step 11 failed: the remote worker could not start its checkout or│         │
 │hel ───  │load the requested profile                                                    │         │
 │› · ACP  ????? ago Build step 10 failed: the remote worker could not start its checkout or│         │
@@ -628,7 +628,7 @@ action: None
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
-│○ Prior  ╭ × Recent messages ───────────────────────────────────────────────────────────╮         │
+│Priorit  ╭ × Recent messages ───────────────────────────────────────────────────────────╮         │
 │         ????? ago Build step 06 failed: the remote worker could not start its checkout or│         │
 │hel ───  │load the requested profile                                                    │         │
 │› · ACP  ????? ago Build step 05 failed: the remote worker could not start its checkout or│         │
@@ -659,7 +659,7 @@ action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │  · CPU session 06             11%  ⋯ ││                                                                              │
 │  Idle  podman [5]  codex-1           ││                               ✦  M J O L N I R                               │
@@ -698,7 +698,7 @@ action: None
 ╰─────────                                                                                                             │
 ╭ Sessions  ╭ × CPU by session ────────────────────────────────────────────────────────────────────────────╮           │
 │ Create    │  podman · 171% hourly                                                                        │           │
-│○ Priorit  │                                                                                              │           │
+│Priority   │                                                                                              │           │
 │           │  ACP pretty name  [codex-1]  18% hourly (process tree)                             ✓ Hourly  │           │
 │  · CPU s  │                                                                                      Recent  │           │
 │  Idle  p  │  CPU session 18  [codex-1]  9.8% hourly (process tree)                                       │           │
@@ -736,7 +736,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────                                                                                                             │
 ╭ Sessions  ╭ × CPU by session ────────────────────────────────────────────────────────────────────────────╮           │
 │ Create    │  podman · 171% hourly                                                                        │           │
-│○ Priorit  │                                                                                              │           │
+│Priority   │                                                                                              │           │
 │           │  CPU session 15  [codex-1]  9.5% hourly (process tree)                             ✓ Hourly  │           │
 │  · CPU s  │                                                                                      Recent  │           │
 │  Idle  p  │  CPU session 14  [codex-1]  9.4% hourly (process tree)                                       │           │
@@ -775,7 +775,7 @@ action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
@@ -1623,7 +1623,7 @@ notice while the check runs: Some("Still checking the Git identity on this host�
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open                                                                   ersation.        │
-│○ Priority                                                                                        │
+│Priority — nothin                                                                                 │
 │                   ╭ × Set up Git identity ───────────────────────────────────╮                   │
 │hel ─────────────  │Git on this host has no commit author, so sessions cannot │                   │
 │› · ACP pretty na  │commit. Mjolnir saves this to your global Git             │                   │
@@ -1651,7 +1651,7 @@ escape while saving: None
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open                                                                   ersation.        │
-│○ Priority                                                                                        │
+│Priority — nothin                                                                                 │
 │                   ╭ × Set up Git identity ───────────────────────────────────╮                   │
 │hel ─────────────  │Git on this host has no commit author, so sessions cannot │                   │
 │› · ACP pretty na  │commit. Mjolnir saves this to your global Git             │                   │
@@ -1677,7 +1677,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open                                                                   ersation.        │
-│○ Priority                                                                                        │
+│Priority — nothin                                                                                 │
 │                   ╭ × Set up Git identity ───────────────────────────────────╮                   │
 │hel ─────────────  │Git on this host has no commit author, so sessions cannot │                   │
 │› · ACP pretty na  │commit. Mjolnir saves this to your global Git             │                   │

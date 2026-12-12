@@ -1685,118 +1685,95 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	if area.Dx() == 0 || area.Dy() == 0 {
 		return nil
 	}
-	glyphs := chat.ThemeGlyphs()
-	selected := dashboard.ViewingPriority()
-	caret := "  "
-	if selected {
-		caret = glyphs.Selected
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		drawActivityHeaderBand(frame, uv.Rect(area.Min.X, y, area.Dx(), 1))
 	}
-	summary := dashboard.prioritySidebarSummary(area.Dy() >= 2)
-	symbol, style := glyphs.Idle, chat.Style{}.Foreground(attentionColor(AttentionLevelIdle))
-	if summary.sessions > 0 {
-		symbol, style = glyphs.Waiting, chat.Style{}.Foreground(attentionColor(AttentionLevelWaiting)).Bold()
+	bandStyle := activityHeaderBandStyle()
+	nameStyle := bandStyle
+	if dashboard.ViewingPriority() {
+		nameStyle = nameStyle.Bold()
 	}
-	if selected && dashboard.Focus() == FocusSessions {
-		style = style.Add(chat.ModifierBold)
+	name := l10n.T("Priority")
+	x := area.Min.X
+	draw := func(value string, style chat.Style) {
+		width := min(cellWidth(value), area.Max.X-x)
+		if width <= 0 {
+			return
+		}
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(value, width, TruncatePlain))).WithStyle(style), uv.Rect(x, area.Min.Y, width, 1))
+		x += width
 	}
-	left := caret + symbol + " " + l10n.T("Priority")
-	first := uv.Rect(area.Min.X, area.Min.Y, area.Dx(), 1)
-	if summary.sessions == 0 {
-		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(left, area.Dx(), TruncateSummary), style))), first)
+	draw(name, nameStyle)
+	all, decisions := dashboard.priorityCounts()
+	updates := max(all-decisions, 0)
+	if all == 0 {
+		draw(" — "+l10n.T("nothing needs you"), bandStyle.Foreground(chat.ThemePalette().Muted))
 		return &area
 	}
-	// The count goes at the right, in the longest form that leaves the name
-	// whole, and is left out before the name is cut.
-	count := ""
-	for _, form := range []string{
-		l10n.Count(summary.sessions, "%d session", "%d sessions", summary.sessions),
-		l10n.F("%d sess", summary.sessions),
-		fmt.Sprintf("%d", summary.sessions),
-	} {
-		if cellWidth(left)+1+cellWidth(form) <= area.Dx() {
-			count = form
-			break
+	type countPart struct {
+		tab   PriorityTab
+		forms []string
+		style chat.Style
+	}
+	parts := []countPart{}
+	if decisions > 0 {
+		parts = append(parts, countPart{PriorityTabDecisions, []string{l10n.Count(decisions, "%d decision", "%d decisions", decisions), fmt.Sprintf("%d", decisions)}, bandStyle.Foreground(attentionColor(AttentionLevelWaiting)).Bold()})
+	}
+	if updates > 0 {
+		parts = append(parts, countPart{PriorityTabActivity, []string{l10n.Count(updates, "%d update", "%d updates", updates), fmt.Sprintf("%d", updates)}, bandStyle.Foreground(chat.ThemePalette().Muted)})
+	}
+	form := 0
+	needed := func(index int) int {
+		n := 2
+		for i, part := range parts {
+			if i > 0 {
+				n += cellWidth(" · ")
+			}
+			n += cellWidth(part.forms[index])
+		}
+		return n
+	}
+	if cellWidth(name)+needed(0) > area.Dx() {
+		form = 1
+	}
+	if cellWidth(name)+needed(form) <= area.Dx() {
+		draw("  ", bandStyle)
+		for i, part := range parts {
+			if i > 0 {
+				draw(" · ", bandStyle)
+			}
+			start := x
+			draw(part.forms[form], part.style)
+			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(part.tab)}, chat.ControlKindButton{}, uv.Rect(start, area.Min.Y, x-start, 1), true)
 		}
 	}
-	name := truncateToCells(left, area.Dx(), TruncateSummary)
-	frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(name, style))), first)
-	if count != "" {
-		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText(count)).WithStyle(chat.Muted()),
-			uv.Rect(area.Max.X-cellWidth(count), area.Min.Y, cellWidth(count), 1),
-		)
-	}
-	if area.Dy() >= 2 {
-		second := uv.Rect(area.Min.X, area.Min.Y+1, area.Dx(), 1)
-		detail := chat.Muted()
-		if selected {
-			detail = chat.Style{}
+	if area.Dy() >= 2 && decisions > 0 {
+		deck := dashboard.priorityEntries(PriorityTabDecisions)
+		if len(deck) > 0 {
+			entry := &deck[len(deck)-1]
+			title := ""
+			if entry.decision != nil {
+				title = entry.decision.Headline
+			} else {
+				sessionID := dashboard.notificationFormDestination(entry)
+				requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
+				if question := dashboard.entryElicitationRequest(sessionID, requestID); question != nil {
+					if question.Title != nil {
+						title = *question.Title
+					}
+					if title == "" {
+						title = strings.SplitN(question.Message, "\n", 2)[0]
+					}
+				}
+				if title == "" && entry.published != nil && entry.published.Form != nil {
+					title = strings.SplitN(entry.published.Form.Message, "\n", 2)[0]
+				}
+			}
+			text := decisionAge(dashboard.now().UnixMilli(), int64(entry.recency)) + "  " + strings.Join(strings.Fields(core.SanitizeTerminalLine(title)), " ")
+			frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(text, area.Dx(), TruncatePlain))).WithStyle(bandStyle), uv.Rect(area.Min.X, area.Min.Y+1, area.Dx(), 1))
 		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(prioritySidebarDetail(summary, dashboard.now().UnixMilli(), area.Dx()))).WithStyle(detail), second)
 	}
 	return &area
-}
-
-// prioritySidebarDetail is the second row: `<age>  <title>  <M> open`, or
-// without the open count when no Decision Card waits. Only the title is cut to
-// fit; when the age and the count alone do not fit, the age takes its short
-// form.
-func prioritySidebarDetail(summary prioritySidebarSummary, nowMs int64, width int) string {
-	const indent = "  "
-	age := ""
-	if summary.recencyMs > 0 {
-		age = decisionAge(nowMs, summary.recencyMs)
-	}
-	open := ""
-	if summary.open > 0 {
-		open = l10n.Count(summary.open, "%d open", "%d open", summary.open)
-	}
-	compose := func(age string) (string, int) {
-		fixed := cellWidth(indent)
-		if age != "" {
-			fixed += cellWidth(age) + 2
-		}
-		if open != "" {
-			fixed += 2 + cellWidth(open)
-		}
-		return age, width - fixed
-	}
-	age, room := compose(age)
-	// A title cut to a few cells says nothing; the age gives way first.
-	if room < 4 && age != "" {
-		age, room = compose(decisionAgeShort(nowMs, summary.recencyMs))
-	}
-	title := strings.Join(strings.Fields(core.SanitizeTerminalLine(summary.title)), " ")
-	parts := []string{}
-	if age != "" {
-		parts = append(parts, age)
-	}
-	if room >= 1 && title != "" {
-		parts = append(parts, truncateToCells(title, room, TruncatePlain))
-	}
-	if open != "" {
-		parts = append(parts, open)
-	}
-	return truncateToCells(indent+strings.Join(parts, "  "), width, TruncatePlain)
-}
-
-// decisionAgeShort is [decisionAge] without its "ago", for a row with no room
-// for the whole phrase.
-func decisionAgeShort(nowMs, createdMs int64) string {
-	if createdMs <= 0 {
-		return decisionAge(nowMs, createdMs)
-	}
-	seconds := max((nowMs-createdMs)/1000, 0)
-	switch {
-	case seconds < 60:
-		return l10n.Tc("short age", "now")
-	case seconds < 3600:
-		return l10n.F("%dm", seconds/60)
-	case seconds < 86400:
-		return l10n.F("%dh", seconds/3600)
-	default:
-		return l10n.F("%dd", seconds/86400)
-	}
 }
 
 // sessionTransitionLine is the single row used while a lifecycle owns a

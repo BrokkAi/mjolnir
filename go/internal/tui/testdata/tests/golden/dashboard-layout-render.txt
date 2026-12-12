@@ -4,8 +4,8 @@
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮││ ! Important update · hel · a 1 of 1 │
 │ Create   Open   Filter: _____________│││ Important update                    │
-│› ? Priority                 1 session││                                      │
-│  <age>       Newest question  1 open ││┃ ? Newest que 2 of 2 Previous  Next  │
+│Priority  1 decision · 1 update       ││                                      │
+│<age>       Which approach should we …││┃ ? Newest que 2 of 2 Previous  Next  │
 │                                      ││┃ Loading form…                       │
 │hel ──────────────────────────────────││┃ Which approach should we take?      │
 │  ! Important update                ⋯ ││┃ The question stays here until you   │
@@ -49,8 +49,8 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                               1 of 1 │
 │ Create   Open   Filter: _____________│││ Important update                                                            │
-│› ? Priority                 1 session││                                                                              │
-│  <age>       Newest question  1 open ││┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
+│Priority  1 decision · 1 update       ││                                                                              │
+│<age>       Which approach should we …││┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
 │                                      ││┃ Loading form…                                                               │
 │hel ──────────────────────────────────││┃ Which approach should we take?                                              │
 │  ! Important update                ⋯ ││┃ The question stays here until you answer or clear it.                       │
@@ -96,7 +96,7 @@ open Rename action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                               ✦  M J O L N I R                               │
+│Priority — nothing needs you          ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                  Select a session to open its conversation.                  │
 │› · ACP pretty name                 ⋯ ││                                                                              │
@@ -127,7 +127,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________▐│                                                                              │
-│○ Priority                            ▐│                                                                              │
+│Priority — nothing needs you          ▐│                                                                              │
 │                                      ▐│                               ✦  M J O L N I R                               │
 │[1] proj00 ───────────────────────────▐│                                                                              │
 │  · ACP pretty name                 ⋯ ▐│                  Select a session to open its conversation.                  │
@@ -162,7 +162,7 @@ compact pane preset action: None
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│Priority — nothin…││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
@@ -197,7 +197,7 @@ restore pane preset action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________▐│                                                                              │
-│○ Priority                            ▐│                                                                              │
+│Priority — nothing needs you          ▐│                                                                              │
 │                                      ▐│                               ✦  M J O L N I R                               │
 │[1] proj00 ───────────────────────────▐│                                                                              │
 │  · ACP pretty name                 ⋯ ▐│                  Select a session to open its conversation.                  │
@@ -231,7 +231,7 @@ restored transcript area at height 32: Rect { x: 40, y: 0, width: 80, height: 18
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │[1] proj00 ───────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -278,7 +278,7 @@ compact pane preset action: None
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│Priority — nothin…││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
@@ -325,7 +325,7 @@ restore pane preset action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│Priority — nothing needs you          ││                                                                              │
 │                                      ││                                                                              │
 │[1] proj00 ───────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -403,7 +403,7 @@ dashboard geometry at 59 columns: (None, None, false)
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ─────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                      │
-│○ Priority                                                          │
+│Priority — nothing needs you                                        │
 │hel ────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                               ⋯ │
 │  Idle  podman  codex-1                                             │
@@ -435,7 +435,7 @@ dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 7
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││           ✦  M J O L N I R           │
+│Priority — nothing needs you          ││           ✦  M J O L N I R           │
 │                                      ││                                      │
 │hel ──────────────────────────────────││Select a session to open its conversat│
 │› · ACP pretty name                 ⋯ ││                                      │
@@ -468,7 +468,7 @@ daemon stamp changes for a Go daemon: true
 ╰─────────────── daemon 3.1.0+6a2a0713 ╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││           ✦  M J O L N I R           │
+│Priority — nothing needs you          ││           ✦  M J O L N I R           │
 │                                      ││                                      │
 │hel ──────────────────────────────────││Select a session to open its conversat│
 │› · ACP pretty name                 ⋯ ││                                      │
@@ -500,7 +500,7 @@ daemon stamp changes for a daemon that names no build: true
 ╰─────────────────────── daemon 2.21.0 ╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││           ✦  M J O L N I R           │
+│Priority — nothing needs you          ││           ✦  M J O L N I R           │
 │                                      ││                                      │
 │hel ──────────────────────────────────││Select a session to open its conversat│
 │› · ACP pretty name                 ⋯ ││                                      │
@@ -532,7 +532,7 @@ daemon stamp changes for no daemon answering: true
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││           ✦  M J O L N I R           │
+│Priority — nothing needs you          ││           ✦  M J O L N I R           │
 │                                      ││                                      │
 │hel ──────────────────────────────────││Select a session to open its conversat│
 │› · ACP pretty name                 ⋯ ││                                      │

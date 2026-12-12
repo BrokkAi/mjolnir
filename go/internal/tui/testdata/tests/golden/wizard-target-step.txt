@@ -6,7 +6,7 @@ action: MoveSession { subagents: None, oracle_choice: None, consent: SuspendCons
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │hel ─────────────────────                                                                                                                 │
 │› · ACP pretty name        ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮                           │
@@ -47,7 +47,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│○ Priority                 │                                                                                  │                           │
+│Priority — nothing needs   │                                                                                  │                           │
 │                           │ Profile: kimi-1                                                                  │                           │
 │No sessions yet            │ Project directory: /home/me/project                                              │                           │
 │Create new work or open a  │ Target: localhost (localhost)                                                    │                           │
@@ -80,7 +80,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│○ Priority                 │                                                                                  │                           │
+│Priority — nothing needs   │                                                                                  │                           │
 │                           │ Profile: kimi-1                                                                  │                           │
 │No sessions yet            │ Project directory: /home/me/project                                              │                           │
 │Create new work or open a  │ Target: localhost (localhost)                                                    │                           │
@@ -114,7 +114,7 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │project ─────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × Resume · 3/3 review ───────────────────────────────────────────────────────────╮                           │
@@ -155,7 +155,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
@@ -196,7 +196,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
@@ -237,7 +237,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                           │
@@ -278,7 +278,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                           │
@@ -319,7 +319,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × New session · 3/4 remote project ──────────────────────────────────────────────╮                           │
@@ -360,7 +360,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
@@ -401,7 +401,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × Add attached directory ────────────────────────────────────────────────────────╮                           │
@@ -442,7 +442,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × Creating session ──────────────────────────────────────────────────────────────╮                           │
@@ -667,7 +667,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
@@ -708,7 +708,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
@@ -749,7 +749,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 1/3 profile ─────────────────────────────────────────────────────╮                           │
@@ -790,7 +790,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
@@ -832,7 +832,7 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 3/3 review ──────────────────────────────────────────────────────╮                           │
@@ -873,7 +873,7 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
@@ -914,7 +914,7 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
@@ -955,7 +955,7 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Machines                                                                          │                     │
-│○ Priority           │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
+│Priority — nothing   │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
 │                     │ its build cache settings.                                                                    │                     │
 │No sessions yet      │                                                                                              │                     │
 │Create new work or   │ SSH destination: user@host, or a Host from your SSH config                           Apply   │                     │
@@ -996,7 +996,7 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Machines › builder                                                                │                     │
-│○ Priority           │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
+│Priority — nothing   │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
 │                     │                                                                                              │                     │
 │No sessions yet      │                                                                                              │                     │
 │Create new work or   │ Type                              SSH host ▾                                        Remove   │                     │
@@ -1038,7 +1038,7 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
@@ -1079,7 +1079,7 @@ Saved. Checking what builder can run…
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
@@ -1120,7 +1120,7 @@ Saved. Checking what builder can run…
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
@@ -1161,7 +1161,7 @@ Saved. Checking what builder can run…
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
@@ -1202,7 +1202,7 @@ Saved. Checking what builder can run…
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
@@ -1243,7 +1243,7 @@ Saved. Checking what builder can run…
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
@@ -1285,7 +1285,7 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │project ─────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
@@ -1326,7 +1326,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │project ─────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
@@ -1368,7 +1368,7 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │project ─────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
@@ -1409,7 +1409,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │project ─────────────────                                                                                                                 │
 │› ■ ACP pretty name        ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
@@ -1451,7 +1451,7 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │project ─────────────────                                                                                                                 │
 │› · ACP pretty name        ╭ × Move · 1/2 profile (cross-harness supported) ──────────────────────────────────╮                           │
@@ -1493,7 +1493,7 @@ action: MoveSession { subagents: None, oracle_choice: None, consent: SuspendCons
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │project ─────────────────                                                                                                                 │
 │› · ACP pretty name        ╭ × Move · 2/2 confirm ────────────────────────────────────────────────────────────╮                           │
@@ -1535,7 +1535,7 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │project ─────────────────                                                                                                                 │
 │› · ACP pretty name        ╭ × Move · 1/3 profile (cross-harness supported) ──────────────────────────────────╮                           │
@@ -1576,7 +1576,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │project ─────────────────                                                                                                                 │
 │› · ACP pretty name        ╭ × Move · 2/3 new target ─────────────────────────────────────────────────────────╮                           │
@@ -1617,7 +1617,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
-│○ Priority                                         ││                                                                                                         │
+│Priority — nothing needs you                       ││                                                                                                         │
 │                                                                                                                                                              │
 │No sessions yet                                                                                                                                               │
 │Create new work or open a session.   ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                                     │
@@ -1659,7 +1659,7 @@ selection: podman (the next visible row; docker is hidden)
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
-│○ Priority                                         ││                                                                                                         │
+│Priority — nothing needs you                       ││                                                                                                         │
 │                                                                                                                                                              │
 │No sessions yet                                                                                                                                               │
 │Create new work or open a session.   ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                                     │
@@ -1700,7 +1700,7 @@ selection: podman (the next visible row; docker is hidden)
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│○ Priority                 │                                                                                  │                           │
+│Priority — nothing needs   │                                                                                  │                           │
 │                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
 │No sessions yet            │   bare    localhost     —       —                                                │                           │
 │Create new work or open a  │   podman  local Podman  —       —                                                │                           │
@@ -1733,7 +1733,7 @@ selection: podman (the next visible row; docker is hidden)
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│○ Priority                 │                                                                                  │                           │
+│Priority — nothing needs   │                                                                                  │                           │
 │                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
 │No sessions yet            │   bare    localhost     —       —                                                │                           │
 │Create new work or open a  │   podman  local Podman  —       —                                                │                           │
@@ -1767,7 +1767,7 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
@@ -1809,7 +1809,7 @@ cell style: CPU and MEM (GiB) inputs are underlined before focus
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│Priority — nothing needs you                ││                                                                                            │
 │                                                                                                                                          │
 │No sessions yet                                                                                                                           │
 │Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
