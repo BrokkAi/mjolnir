@@ -394,6 +394,8 @@ export function App() {
   useConfiguredLanguage();
   // The menus and what the main process says follow the window's language.
   useEffect(() => bridge?.setLanguage(language), [language]);
+  // What the main process has to tell the person, such as an update of Mjolnir on this computer.
+  useEffect(() => bridge?.onNotice(notice => void useUiStore.getState().pushToast(notice.kind, notice.text)), []);
   const auth = useSessionStore(state => state.auth);
   const loaded = useSessionStore(state => state.meta !== null);
   const route = useUiStore(state => state.route);

@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,13 +191,38 @@ func setEndpoint(t *testing.T, listener net.Listener) {
 // serveContainerReadiness answers one readiness probe: a Ping carrying the
 // owner record's token and the Identity request after it. It returns the
 // connection, still open, or nil after a failure reported with t.Errorf.
-func serveContainerReadiness(t *testing.T, listener net.Listener, identity client.DaemonIdentity) net.Conn {
+func serveContainerReadiness(t *testing.T, listener net.Listener, identity client.DaemonIdentity, progress ...func(string)) net.Conn {
+	stage := func(name string) {
+		if len(progress) > 0 {
+			progress[0](name)
+		}
+	}
+	read := func(stream net.Conn) (client.RequestEnvelope, bool) {
+		request, err := client.ReadFrame[client.RequestEnvelope](stream)
+		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				t.Errorf("read the request: %v", err)
+			}
+			return client.RequestEnvelope{}, false
+		}
+		return request, true
+	}
+	respond := func(stream net.Conn, request client.RequestEnvelope, result client.DaemonResult[client.DaemonReply]) {
+		err := client.WriteFrame(stream, client.ResponseEnvelope{ProtocolVersion: request.ProtocolVersion, RequestID: request.RequestID, Result: result})
+		if err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Errorf("write the answer: %v", err)
+		}
+	}
+	stage("accepting connection")
 	stream, err := listener.Accept()
 	if err != nil {
-		t.Errorf("accept the readiness probe: %v", err)
+		if !errors.Is(err, net.ErrClosed) {
+			t.Errorf("accept the readiness probe: %v", err)
+		}
 		return nil
 	}
-	ping, ok := readRequest(t, stream)
+	stage("reading ping")
+	ping, ok := read(stream)
 	if !ok {
 		stream.Close()
 		return nil
@@ -205,6 +232,7 @@ func serveContainerReadiness(t *testing.T, listener net.Listener, identity clien
 		stream.Close()
 		return nil
 	}
+	stage("reading owner record")
 	record, err := client.ReadContainerOwner()
 	if err != nil || record == nil {
 		t.Errorf("read the owner record: %v, %v", record, err)
@@ -214,8 +242,10 @@ func serveContainerReadiness(t *testing.T, listener net.Listener, identity clien
 	if ping.Token != record.Token {
 		t.Errorf("ping token %q is not the owner's %q", ping.Token, record.Token)
 	}
-	answer(t, stream, ping, client.DaemonOk[client.DaemonReply](client.DaemonReplyPong{}))
-	request, ok := readRequest(t, stream)
+	stage("answering ping")
+	respond(stream, ping, client.DaemonOk[client.DaemonReply](client.DaemonReplyPong{}))
+	stage("reading identity request")
+	request, ok := read(stream)
 	if !ok {
 		stream.Close()
 		return nil
@@ -225,13 +255,93 @@ func serveContainerReadiness(t *testing.T, listener net.Listener, identity clien
 		stream.Close()
 		return nil
 	}
-	answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: identity}))
+	stage("answering identity request")
+	respond(stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: identity}))
 	return stream
+}
+
+// readinessListener owns both the listener and any accepted connection so
+// cleanup can unblock the peer at any point in the exchange.
+type readinessListener struct {
+	net.Listener
+	mu     sync.Mutex
+	conn   net.Conn
+	closed bool
+}
+
+func (l *readinessListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		conn.Close()
+		return nil, net.ErrClosed
+	}
+	l.conn = conn
+	return conn, nil
+}
+
+func (l *readinessListener) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	err := l.Listener.Close()
+	if l.conn != nil {
+		l.conn.Close()
+	}
+	return err
+}
+
+func readinessPeer(t *testing.T, listener net.Listener, identity client.DaemonIdentity) func(time.Duration) {
+	t.Helper()
+	tracked := &readinessListener{Listener: listener}
+	var stage atomic.Value
+	stage.Store("starting")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if stream := serveContainerReadiness(t, tracked, identity, func(s string) { stage.Store(s) }); stream != nil {
+			stream.Close()
+		}
+	}()
+	t.Cleanup(func() { tracked.Close(); <-done })
+	return func(limit time.Duration) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(limit):
+			t.Fatalf("the fake daemon did not finish within %s: stage: %s; engine calls:\n%s", limit, stage.Load(), engineCalls())
+		}
+	}
+}
+
+func TestReadinessPeerCleansUpAfterConnectFailure(t *testing.T) {
+	var address string
+	t.Run("failed connect", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		check(t, err)
+		address = listener.Addr().String()
+		readinessPeer(t, listener, client.DaemonIdentity{})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err = (&net.Dialer{}).DialContext(ctx, "tcp", address)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected cancelled connection, got %v", err)
+		}
+	})
+	conn, err := net.Dial("tcp", address)
+	if err == nil {
+		conn.Close()
+		t.Fatal("readiness listener survived cleanup")
+	}
 }
 
 // runBeside runs peer in a goroutine and returns a wait for it, bounded by
 // limit as Rust's tokio::time::timeout around join! is.
-func runBeside(t *testing.T, peer func()) func(limit time.Duration) {
+func runBeside(t *testing.T, peer func(), diagnostics ...func() string) func(limit time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -242,6 +352,9 @@ func runBeside(t *testing.T, peer func()) func(limit time.Duration) {
 		select {
 		case <-done:
 		case <-time.After(limit):
+			if len(diagnostics) > 0 {
+				t.Fatalf("the fake daemon did not finish within %s: %s", limit, diagnostics[0]())
+			}
 			t.Fatalf("the fake daemon did not finish within %s", limit)
 		}
 	}
@@ -257,6 +370,7 @@ func countLines(calls, prefix string) int {
 	return count
 }
 
+// Hard-won: #1310: waited on the fake daemon before checking the connect error, which hid the real failure
 func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 	if fakePodman(t, "MJ_TEST_SINGLE_PORT_CONTAINER") {
 		return
@@ -275,6 +389,7 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 		check(t, os.WriteFile(filepath.Join(core.CurrentDataLayout().Root(), "engine.calls"), nil, 0o644))
 		spec := configureContainer(t)
 		listener, pendingMetadata := fakeDaemon(t, 0)
+		t.Cleanup(func() { listener.Close() })
 		setEndpoint(t, listener)
 		if step.pending {
 			record := testOwner(&pendingMetadata, testContainerID, spec.name)
@@ -292,17 +407,17 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 		}
 		startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 		check(t, err)
-		var stream net.Conn
-		wait := runBeside(t, func() { stream = serveContainerReadiness(t, listener, identity) })
+		releaseGuard := sync.OnceFunc(startup.release)
+		t.Cleanup(releaseGuard)
+		wait := readinessPeer(t, listener, identity)
 		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+		t.Cleanup(cancel)
 		opened, err := connectOrStartHolding(bounded, startup)
 		cancel()
-		wait(10 * time.Second)
 		check(t, err)
+		t.Cleanup(func() { opened.Close() })
+		wait(10 * time.Second)
 		opened.Close()
-		if stream != nil {
-			stream.Close()
-		}
 		metadata, err := client.ReadMetadataAny()
 		check(t, err)
 		owner, err := client.ReadContainerOwner()
@@ -363,12 +478,13 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 			}
 		}
 		check(t, clearExitedDaemon(&metadata))
-		startup.release()
+		releaseGuard()
 		listener.Close()
 	}
 }
 
 // Hard-won: #1458: stale container metadata prevented relaunch after the daemon exited.
+// Hard-won: #1310: waited on the fake daemon before checking the connect error, which hid the real failure
 func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 	if fakePodman(t, "MJ_TEST_RELAUNCH_CONTAINER") {
 		return
@@ -384,9 +500,12 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 		engineState(t, step.state)
 		check(t, os.WriteFile(filepath.Join(core.CurrentDataLayout().Root(), "engine.calls"), nil, 0o644))
 		old, metadata := fakeDaemon(t, 0)
+		t.Cleanup(func() { old.Close() })
 		ready, _ := fakeDaemon(t, 0)
+		t.Cleanup(func() { ready.Close() })
 		api, err := net.Listen("tcp", "127.0.0.1:0")
 		check(t, err)
+		t.Cleanup(func() { api.Close() })
 		apiAddress := listenerAddress(api)
 		check(t, os.WriteFile(filepath.Join(core.CurrentDataLayout().Root(), "engine.api-endpoint"), []byte(apiAddress.String()), 0o644))
 		apiServer := &http.Server{Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -397,6 +516,7 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 			writer.Header().Set(server.APIVersionHeader, server.APIVersion)
 			writer.WriteHeader(http.StatusUnauthorized)
 		})}
+		t.Cleanup(func() { _ = apiServer.Close() })
 		go func() { _ = apiServer.Serve(api) }()
 		old.Close()
 		setEndpoint(t, ready)
@@ -411,6 +531,8 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 
 		startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 		check(t, err)
+		releaseGuard := sync.OnceFunc(startup.release)
+		t.Cleanup(releaseGuard)
 		runtime := testContainerRuntime
 		identity := client.DaemonIdentity{
 			InstanceID:   "replacement",
@@ -421,16 +543,13 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 				Runtime: &runtime,
 			},
 		}
-		wait := runBeside(t, func() {
-			if stream := serveContainerReadiness(t, ready, identity); stream != nil {
-				stream.Close()
-			}
-		})
+		wait := readinessPeer(t, ready, identity)
 		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+		t.Cleanup(cancel)
 		opened, err := connectOrStartHolding(bounded, startup)
-		if err == nil {
-			_, err = apiClientConnectTo(bounded, opened, &identity)
-		}
+		check(t, err)
+		t.Cleanup(func() { opened.Close() })
+		_, err = apiClientConnectTo(bounded, opened, &identity)
 		if err == nil {
 			stale := identity
 			stale.InstanceID = "old"
@@ -492,7 +611,7 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 			t.Fatalf("%s: api endpoint after clearing = %+v", step.state, remaining)
 		}
 		_ = apiServer.Close()
-		startup.release()
+		releaseGuard()
 		ready.Close()
 	}
 }

@@ -1,0 +1,4 @@
+{"outcome":"up_to_date","current":"3.4.0"}
+{"outcome":"updated","current":"3.4.0","latest":"3.5.0"}
+{"outcome":"manual","current":"3.4.0","latest":"3.5.0","command":"npx -y @brokkai/mjolnir@latest"}
+{"outcome":"development_build","current":"3.4.0"}

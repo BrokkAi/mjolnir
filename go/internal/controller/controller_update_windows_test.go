@@ -6,7 +6,7 @@ package controller
 
 import (
 	"bytes"
-	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +29,7 @@ func openWithoutSharing(t *testing.T, path string) windows.Handle {
 	return handle
 }
 
+// Hard-won: #1310: a permanently blocked fixture triggers Go deadlock detection.
 func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 	const fixtureEnv = "MJ_UPDATE_WINDOWS_RUNNING_FIXTURE"
 	if ready, fixture := os.LookupEnv(fixtureEnv); fixture {
@@ -37,7 +38,14 @@ func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 		if err := os.WriteFile(ready, nil, 0o600); err != nil {
 			panic(err)
 		}
-		select {}
+		// Stay up until the test closes this process's input, then leave
+		// cleanly. Parking in `select {}` does not stay up: started without
+		// -test.timeout this binary has no timer, so the runtime finds every
+		// goroutine asleep and ends the process about 100 ms after it starts.
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			panic(err)
+		}
+		return
 	}
 
 	root := t.TempDir()
@@ -80,24 +88,21 @@ func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 	child.Env = append(os.Environ(), fixtureEnv+"="+ready)
 	var childOutput bytes.Buffer
 	child.Stdout, child.Stderr = &childOutput, &childOutput
+	childInput, err := child.StdinPipe()
+	requireNoError(t, err)
 	requireNoError(t, core.SpawnChild(child))
 	// One goroutine waits for the child, which also ends the copying of its
 	// output, so the output is safe to read once exited is closed.
+	// It is also the one place that learns the child has ended.
 	exited := make(chan struct{})
 	go func() {
 		_ = child.Wait()
 		close(exited)
 	}()
-	stopped := false
-	stop := func() {
-		if stopped {
-			return
-		}
-		stopped = true
+	defer func() {
 		_ = child.Process.Kill()
 		<-exited
-	}
-	defer stop()
+	}()
 	// Wait for the process to be past its startup before its executable is
 	// moved. A process that never starts is the failure, not a slow test, so
 	// the wait ends when the child does.
@@ -122,31 +127,22 @@ func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 	if metadata, err := os.Stat(stale); err != nil || !metadata.Mode().IsRegular() {
 		t.Fatalf("the sweep removed a file it cannot delete: %v", err)
 	}
-	requireStillRunning(t, child, exited, &childOutput)
-	stop()
+	// The old process must have run through the replacement and still be
+	// running its image: it ends only when its input closes, and then
+	// cleanly, which a process the replacement had stopped could not do.
+	select {
+	case <-exited:
+		t.Fatalf("the old executable stopped while it was replaced (%s): %s", child.ProcessState, childOutput.String())
+	default:
+	}
+	requireNoError(t, childInput.Close())
+	<-exited
+	if !child.ProcessState.Success() {
+		t.Fatalf("the old executable did not leave cleanly once replaced (%s): %s", child.ProcessState, childOutput.String())
+	}
 	requireNoError(t, windows.CloseHandle(lock))
 	sweepReplacedFiles(root)
 	if got := directoryEntryCount(t, root); got != 2 {
 		t.Fatalf("directory entries = %d, want 2", got)
-	}
-}
-
-// requireStillRunning fails the test when child has exited, naming its exit
-// code and what it printed.
-func requireStillRunning(t *testing.T, child *exec.Cmd, exited <-chan struct{}, output *bytes.Buffer) {
-	t.Helper()
-	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, uint32(child.Process.Pid))
-	requireNoError(t, err)
-	defer windows.CloseHandle(handle)
-	state, err := windows.WaitForSingleObject(handle, 0)
-	requireNoError(t, err)
-	if state != uint32(windows.WAIT_TIMEOUT) {
-		var code uint32
-		detail := "exit code unknown"
-		if err := windows.GetExitCodeProcess(handle, &code); err == nil {
-			detail = fmt.Sprintf("exit code %d", code)
-		}
-		<-exited
-		t.Fatalf("the old executable is no longer running (%s): %s", detail, output.String())
 	}
 }
