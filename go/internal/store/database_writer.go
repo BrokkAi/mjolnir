@@ -716,7 +716,14 @@ func writerSchemaState(path string, conn *Connection, label string, observedRevi
 	if err == nil {
 		return nil
 	}
-	slog.Info("could not establish store compatibility; refusing the operation",
+	var mismatch core.StoreSchemaMismatch
+	level := slog.LevelError
+	if errors.As(err, &mismatch) {
+		if _, incompatible := mismatch.Reason.(core.StoreSchemaMismatchReasonIncompatible); incompatible {
+			level = slog.LevelInfo
+		}
+	}
+	slog.Log(context.Background(), level, "could not establish store compatibility; refusing the operation",
 		"operation", label, "path", path, "error", err)
 	return fmt.Errorf("check database compatibility before %s at %s: %w", label, path, err)
 }
