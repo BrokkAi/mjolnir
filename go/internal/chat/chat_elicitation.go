@@ -2496,6 +2496,9 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 				area = uv.Rect(chunks[2].Min.X, chunks[2].Min.Y+row-firstRow, chunks[2].Dx(), 1)
 			}
 			if inert {
+				if area.Dy() > 0 {
+					preview.Actions[area.Min.Y] = true
+				}
 				labels := make([]string, len(buttons))
 				for i, button := range buttons {
 					labels[i] = button.Label

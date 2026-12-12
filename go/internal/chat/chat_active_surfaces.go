@@ -122,42 +122,8 @@ func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
 			return !c.reviewerAnswerSubmitted(c.elicitationRole, c.elicitation.request())
 		}
 	}
-	var matched *core.ElicitationRequest
-	matchedReviewer := false
-	var matchedRole *string
-	for index := range c.pendingElicitations {
-		req := c.pendingElicitations[index]
-		if req.ID == requestID || (isReviewer && req.ID == reviewerInner) {
-			if c.elicitationAnswerSubmitted(req.ID) {
-				return false
-			}
-			matched = &req
-			break
-		}
-	}
-	if matched == nil {
-		for index := range c.turnReviews {
-			for _, question := range c.turnReviews[index].pendingElicitations() {
-				role := question.Role
-				matchesID := question.Request.ID == requestID ||
-					(isReviewer && role == reviewerRole && question.Request.ID == reviewerInner)
-				if !matchesID || core.IsPlanReviewID(question.Request.ID) {
-					continue
-				}
-				if c.reviewerAnswerSubmitted(&role, &question.Request) {
-					return false
-				}
-				req := question.Request
-				matched = &req
-				matchedReviewer = true
-				matchedRole = &role
-				break
-			}
-			if matched != nil {
-				break
-			}
-		}
-	}
+	matched, matchedReviewer, matchedRole := c.pendingElicitationForID(requestID)
+
 	if matched == nil {
 		return false
 	}
@@ -174,6 +140,48 @@ func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
 	c.applyDeferredElicitationDraft()
 	c.applyDeferredFormResults()
 	return true
+}
+
+// pendingElicitationForID resolves a published ID in the same order as selection.
+func (c *ActiveChat) pendingElicitationForID(requestID string) (*core.ElicitationRequest, bool, *string) {
+	reviewerRole, reviewerInner, isReviewer := wiretypes.ParseReviewerQuestionID(requestID)
+	var matched *core.ElicitationRequest
+	matchedReviewer := false
+	var matchedRole *string
+	for index := range c.pendingElicitations {
+		req := c.pendingElicitations[index]
+		if req.ID == requestID || (isReviewer && req.ID == reviewerInner) {
+			if c.elicitationAnswerSubmitted(req.ID) {
+				return nil, false, nil
+			}
+			matched = &req
+			break
+		}
+	}
+	if matched == nil {
+		for index := range c.turnReviews {
+			for _, question := range c.turnReviews[index].pendingElicitations() {
+				role := question.Role
+				matchesID := question.Request.ID == requestID ||
+					(isReviewer && role == reviewerRole && question.Request.ID == reviewerInner)
+				if !matchesID || core.IsPlanReviewID(question.Request.ID) {
+					continue
+				}
+				if c.reviewerAnswerSubmitted(&role, &question.Request) {
+					return nil, false, nil
+				}
+				req := question.Request
+				matched = &req
+				matchedReviewer = true
+				matchedRole = &role
+				break
+			}
+			if matched != nil {
+				break
+			}
+		}
+	}
+	return matched, matchedReviewer, matchedRole
 }
 
 // ElicitationHeight: the chat, including reviewer routing, owns which form
@@ -295,21 +303,35 @@ type ElicitationPreviewOption struct{ Field, Option int }
 type ElicitationPreviewRender struct {
 	Buffer  *uv.Buffer
 	Options map[int]ElicitationPreviewOption
+	Actions map[int]bool
 }
 
-// ElicitationPreviewDraft snapshots the matching current dialog without changing it.
+// ElicitationPreviewDraft snapshots the matching open or deferred draft.
 func ElicitationPreviewDraft(request core.ElicitationRequest, active *ActiveChat, requestID string) *ElicitationDraft {
-	if active == nil || active.elicitation == nil {
+	if active == nil {
 		return nil
 	}
-	current := active.elicitation
 	role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
-	matches := current.req.ID == requestID || (reviewer && current.req.ID == inner && (!active.elicitationIsReviewers || active.elicitationRole != nil && *active.elicitationRole == role))
-	if !matches || !current.req.Equal(&request) {
+	if current := active.elicitation; current != nil {
+		matches := current.req.ID == requestID || (reviewer && current.req.ID == inner && (!active.elicitationIsReviewers || active.elicitationRole != nil && *active.elicitationRole == role))
+		if matches && current.req.Equal(&request) {
+			draft := current.draft()
+			return &draft
+		}
+	}
+	matched, isReviewer, matchedRole := active.pendingElicitationForID(requestID)
+	if matched == nil || !matched.Equal(&request) {
 		return nil
 	}
-	draft := current.draft()
-	return &draft
+	identity := ElicitationIdentity{request: request, reviewer: isReviewer, reviewerRole: matchedRole}
+	for i := range active.deferredElicitationDrafts {
+		draft := &active.deferredElicitationDrafts[i]
+		if draft.identity().equal(identity) {
+			result := draft.form.clone()
+			return &result
+		}
+	}
+	return nil
 }
 
 // ElicitationPreview renders a private snapshot without interactive controls.
@@ -326,7 +348,7 @@ func ElicitationPreview(request core.ElicitationRequest, draft *ElicitationDraft
 	}
 	messageHeight := max(NewParagraph(RawText(d.promptText())).WithWrap(Wrap{Trim: true}).LineCount(width), 1)
 	height := messageHeight + focusHeight + len(d.actionRows(width)) + 1
-	result := &ElicitationPreviewRender{Buffer: uv.NewBuffer(width, height), Options: make(map[int]ElicitationPreviewOption)}
+	result := &ElicitationPreviewRender{Buffer: uv.NewBuffer(width, height), Options: make(map[int]ElicitationPreviewOption), Actions: make(map[int]bool)}
 	surfaces := NewFrameSurfaces()
 	renderElicitationBody(NewFrame(result.Buffer), d, &surfaces, uv.Rect(0, 0, width, height), false, elicitationFocusContent(d), d.currentQuestion, result)
 	return result

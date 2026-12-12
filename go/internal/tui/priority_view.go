@@ -47,6 +47,11 @@ func priorityTabChips(width, waiting, decisions int) [2]string {
 	return [2]string{" " + PriorityTabActivity.label() + " ", " " + PriorityTabDecisions.label() + " "}
 }
 
+type priorityPreviewTextCard struct {
+	area uv.Rectangle
+	key  priorityCardKey
+}
+
 // streamRow is one row of the virtual stream.
 type streamRow struct {
 	// card is the deck position of the card the row belongs to, or -1 for the
@@ -569,7 +574,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		span := stream.spans[index]
 		first, last := max(span.start, top), min(span.end, top+height)
 		if first < last {
-			dashboard.surfaceForm.Register(context.cardControl(entry), chat.ControlKindButton{}, uv.Rect(textX, streamArea.Min.Y+first-top, context.width, last-first), true)
+			pane.previewTextCards = append(pane.previewTextCards, priorityPreviewTextCard{area: uv.Rect(textX, streamArea.Min.Y+first-top, context.width, last-first), key: entry.key()})
 		}
 	}
 	for offset := range min(height, total-top) {

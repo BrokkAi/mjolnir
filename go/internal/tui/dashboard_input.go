@@ -348,6 +348,14 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 		return action
 	}
 	if inputMouseLeftDown(mouse) {
+		for _, card := range d.notifications.previewTextCards {
+			if rectContains(card.area, column, row) && d.focusPriorityCard(card.key) {
+				d.notifications.priority.current().reveal = true
+				d.focus = FocusNotifications
+				d.recordEventHandled()
+				return DashboardActionNone{}
+			}
+		}
 		if action := workspaceTabClick(d, column, row); action != nil {
 			return action
 		}

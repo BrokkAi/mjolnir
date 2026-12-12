@@ -60,6 +60,10 @@ func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessi
 		}}
 		if option, ok := rendered.Options[y]; ok {
 			row.previewOption = &SurfaceControlPriority{Kind: priorityControlPreviewOption, SessionID: entry.sessionID, DecisionID: entry.decisionID(), RequestID: requestID, Field: option.Field, Index: option.Option}
+		} else if rendered.Actions[y] {
+			control := c.cardControl(entry)
+			control.Index = priorityCardPreviewActions
+			row.previewOption = &control
 		}
 		cached.rows = append(cached.rows, row)
 	}
@@ -427,7 +431,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			dashboard.notifications.priority.pendingPick = pending
 		}
 	}
-	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.SelectElicitationRequest(requestID) {
+	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.HasLiveComposer() && c.activeChat.SelectElicitationRequest(requestID) {
 		natural, formOpen = c.activeChat.ElicitationCardHeight(c.width)
 	}
 	permission := formOpen && c.activeChat.ElicitationIsToolPermission()
@@ -494,9 +498,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		age := decisionAge(c.now.UnixMilli(), int64(entry.recency))
 		left := chat.LineFrom(chat.StyledSpan(badge, badgeStyle), chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", entry.project, entry.title, age), chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold)))
 		area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
-		if active || previewRequest == nil {
-			dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
-		}
+		dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, leftWidth))), area)
 		if statusWidth > 0 {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(status, statusWidth-1, TruncatePlain), style))), uv.Rect(row.Max.X-statusWidth+1, row.Min.Y, statusWidth-1, 1))
@@ -507,7 +509,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	}
 	if height > 0 {
 		c.addCardFormBlock(stream, index, entry, sessionID, height, true)
-	} else if !active && previewRequest != nil {
+	} else if previewRequest != nil && (!active || c.activeChat == nil || !c.activeChat.HasLiveComposer()) {
 		if stream.previews == nil {
 			stream.previews = make(map[int]*NotificationEntry)
 		}

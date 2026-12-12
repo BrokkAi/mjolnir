@@ -176,8 +176,9 @@ type priorityControlKind uint8
 
 // The two places on a card that focus it: its header, and its Quick reply.
 const (
-	priorityCardHeader = 0
-	priorityCardReply  = 1
+	priorityCardHeader         = 0
+	priorityCardReply          = 1
+	priorityCardPreviewActions = 2
 )
 
 const (

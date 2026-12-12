@@ -3777,3 +3777,103 @@ func TestDecisionsPreviewPickWaitsForConversation(t *testing.T) {
 		t.Fatalf("pick did not survive conversation startup: %s", strings.Join(lines, "\n"))
 	}
 }
+
+func TestDecisionsPreviewTextSelectionAndClick(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawPriority(d, chats)
+	start := point(lines, "Choose an option for q2")
+	down := mouseAt(leftButtonDown, start)
+	if d.ComponentHandlesMouse(down) {
+		t.Fatal("preview message claims the selection gesture")
+	}
+	surfaces := cloneFrameSurfaces(d.FrameSurfaces())
+	selection := chat.NewSelectionState()
+	selection.OnMouseDown(start.X, start.Y, surfaces)
+	selection.OnMouseDrag(start.X+len("Choose an option for q2")-1, start.Y, surfaces)
+	copied, ok := selection.OnMouseUp(start.X+len("Choose an option for q2")-1, start.Y, surfaces).(chat.SelectionActionCopyRequested)
+	if !ok {
+		t.Fatal("drag did not copy preview message")
+	}
+	generation, ok := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok {
+		t.Fatal("preview message did not use stream text")
+	}
+	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
+	if !ok || text != "Choose an option for q2" {
+		t.Fatalf("copied %q", text)
+	}
+	if d.notifications.priority.current().active.sessionID != "q1" {
+		t.Fatal("drag changed the active card")
+	}
+	// The selection router replays a click as a press when it sees no drag.
+	selection.Clear()
+	selection.OnMouseDown(start.X, start.Y, surfaces)
+	click, ok := selection.OnMouseUp(start.X, start.Y, surfaces).(chat.SelectionActionClick)
+	if !ok {
+		t.Fatal("stationary selection was not a click")
+	}
+	d.HandleMouse(mouseAtCell(leftButtonDown, click.Column, click.Row))
+	if d.notifications.priority.current().active.sessionID != "q2" {
+		t.Fatal("message click did not select its card")
+	}
+}
+
+func TestSelectedDecisionShowsPreviewUntilChatLoads(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	req := mutableSessionDetail(d, "q1").pendingElicitations[0]
+	delete(chats, "q1")
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawPriority(d, chats)
+	if d.notifications.formArea != nil || !anyLineContains(lines, "Choose an option for q1") || !anyLineContains(lines, "2  Second") {
+		t.Fatalf("selected preview missing while loading: %s", strings.Join(lines, "\n"))
+	}
+	chats["q1"], _ = formChat("q1", req)
+	lines = terminal.drawPriority(d, chats)
+	if d.notifications.formArea == nil || !anyLineContains(lines, "Alt+1-9") {
+		t.Fatalf("live form did not replace preview: %s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestDecisionPreviewCacheTracksDeferredDraft(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	first := mutableSessionDetail(d, "q1").pendingElicitations[0]
+	second := question("q1-second")
+	mutableSessionDetail(d, "q1").pendingElicitations = []core.ElicitationRequest{first, second}
+	chats["q1"], _ = formChatRequests("q1", first, second)
+	deck := d.priorityDeck()
+	var entry *NotificationEntry
+	for i := range deck {
+		if deck[i].sessionID == "q1" {
+			entry = &deck[i]
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatal("missing q1 card")
+	}
+	context := &streamContext{dashboard: d, chats: chats, width: 100}
+	context.cachedElicitationPreview(entry, "q1", first.ID, first)
+	var prior *priorityPreview
+	for _, p := range d.notifications.priority.previews {
+		prior = p
+	}
+	if !chats["q1"].PickElicitationPreviewOption(first.ID, first, chat.ElicitationPreviewOption{Field: 0, Option: 1}, 1, 1, time.Now()) || !chats["q1"].SelectElicitationRequest(second.ID) {
+		t.Fatal("could not edit and defer first request")
+	}
+	rows := context.cachedElicitationPreview(entry, "q1", first.ID, first)
+	var current *priorityPreview
+	for _, p := range d.notifications.priority.previews {
+		current = p
+	}
+	if prior == current {
+		t.Fatal("changed deferred draft did not invalidate preview")
+	}
+	found := false
+	for _, row := range rows {
+		found = found || strings.Contains(row.text, "Confirm option 2")
+	}
+	if !found {
+		t.Fatal("deferred pick is absent from cached preview")
+	}
+}
