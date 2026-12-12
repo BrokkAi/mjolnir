@@ -575,6 +575,9 @@ func TestGoldenPriorityViewport(t *testing.T) {
 	compact.quickReplyMut("q2").recoverable = nil
 	compact.focusPriorityCard(priorityCardKey{sessionID: "q2"})
 	renderAppendDashboardGolden(&output, "Activity: selected message expands", 100, 35, compact)
+	header, _ := compact.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2"})
+	paneControlsClick(compact, uv.Pos(header.Min.X+2, header.Min.Y))
+	renderAppendDashboardGolden(&output, "Activity: no selected card", 100, 35, compact)
 	decisionPreview := decisionAt("long_decision", "d1", 1)
 	decisionPreview.Summary = strings.Repeat("A long decision summary needs a compact preview. ", 14)
 	decisionDashboard := priorityDashboard()
@@ -4428,5 +4431,97 @@ func TestActivityPreviewSelectionKeepsWrappedRows(t *testing.T) {
 				t.Fatalf("width %d, input %q: %d selection rows, %d painted rows", width, text.String(), len(selected.Rows()), len(stream.rows))
 			}
 		}
+	}
+}
+
+func TestPriorityClickDeselect(t *testing.T) {
+	d := priorityDashboard()
+	d.focus = FocusNotifications
+	first := d.priorityDeck()[0].sessionID
+	d.focusPriorityCard(priorityCardKey{sessionID: first})
+	clickCard := func(key priorityCardKey) {
+		t.Helper()
+		drawn(d, 140, 80)
+		control := SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID}
+		header, ok := d.surfaceForm.ControlArea(control)
+		if !ok {
+			t.Fatalf("no header for %v", key)
+		}
+		paneControlsClick(d, uv.Pos(header.Min.X+2, header.Min.Y))
+	}
+	click := func(session string) {
+		t.Helper()
+		key := priorityCardKey{sessionID: session}
+		if d.PriorityTab() == PriorityTabDecisions {
+			key.decisionID = "dec_1"
+		}
+		clickCard(key)
+	}
+	click(first)
+	if !d.notifications.priority.current().collapsed || len(d.notificationEntries()) != 0 {
+		t.Fatal("click did not deselect")
+	}
+	click(first)
+	if d.notifications.priority.current().collapsed || d.notificationEntries()[0].sessionID != first {
+		t.Fatal("click did not select")
+	}
+	click(first)
+	deck := d.priorityDeck()
+	next := deck[d.priorityActiveIndex(deck)+1].key()
+	d.HandleKey(altKey(']'))
+	if d.notifications.priority.current().collapsed || d.notificationEntries()[0].key() != next {
+		t.Fatal("Alt+] did not select next card")
+	}
+	// With no card beyond the collapsed one (a lone card, or the last), the
+	// keyboard still selects it again.
+	last := deck[len(deck)-1].key()
+	d.focusPriorityCard(last)
+	click(last.sessionID)
+	if !d.notifications.priority.current().collapsed {
+		t.Fatal("click did not deselect the last card")
+	}
+	// The footer and palette offer what is available: reselecting at the end
+	// of the stream, and scrolling, which moves the whole stream.
+	offered := available(d, nil)
+	if !slices.Contains(offered, CommandIdPriorityNextCard) {
+		t.Fatal("Alt+] is not offered with nothing selected at the end of the stream")
+	}
+	if !slices.Contains(offered, CommandIdNotificationScrollDown) {
+		t.Fatal("Alt+Down is not offered with nothing selected")
+	}
+	d.HandleKey(altKey(']'))
+	if d.notifications.priority.current().collapsed || d.notificationEntries()[0].key() != last {
+		t.Fatal("Alt+] did not reselect the last card")
+	}
+	// A deselected card that leaves the stream leaves nothing selected.
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("gone", "d1", 1)})
+	gone := priorityCardKey{sessionID: "d1", decisionID: "gone"}
+	if !d.focusPriorityCard(gone) {
+		t.Fatal("decision card is not on Activity")
+	}
+	// A context shortcut armed on the card does not survive deselecting it.
+	d.HandleKey(altKey('q'))
+	if !d.notifications.decisions.qaArmed {
+		t.Fatal("Alt+q did not arm the context shortcut")
+	}
+	clickCard(gone)
+	if !d.notifications.priority.current().collapsed {
+		t.Fatal("click did not deselect the decision card")
+	}
+	clickCard(gone)
+	if d.notifications.decisions.qaArmed {
+		t.Fatal("reselecting the card kept its context shortcut armed")
+	}
+	clickCard(gone)
+	d.SetDecisionCards(nil)
+	drawn(d, 140, 80)
+	if !d.notifications.priority.current().collapsed || len(d.notificationEntries()) != 0 {
+		t.Fatal("a card was selected when the deselected one left")
+	}
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40)})
+	d.SetPriorityTab(PriorityTabDecisions)
+	click("d1")
+	if d.notifications.priority.current().collapsed || len(d.notificationEntries()) == 0 {
+		t.Fatal("decision deselected")
 	}
 }

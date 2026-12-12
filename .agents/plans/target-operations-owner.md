@@ -1,24 +1,30 @@
 # Give target file and process steps one owner, so Windows sessions and their sub-agents share it
 
-This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. It is maintained in accordance with `.agents/PLANS.md` at the repository root. It implements GitHub issue #2051 and the owner decision of 2026-12-11 described in the Decision Log.
+This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. It is maintained in accordance with `.agents/PLANS.md` at the repository root. It implements GitHub issue #2051 and the owner decisions of 2026-12-11 and 2026-12-12 described in the Decision Log.
 
 
 ## Purpose / Big Picture
 
-Mjolnir runs coding agents in sessions. A session's agent can start sub-agents, called children, which are sessions with small variations: they share their parent's machine and checkout, and they leave a written report for the parent. On Linux and macOS all of this works. On a Windows computer reached over SSH (an SSH target with `os = "windows"`), the parent can use Mjolnir's tools, but it cannot create a child that writes a report: the daemon refuses with a message that cites #2051, because three steps of a child's life still only work on POSIX systems.
+Mjolnir runs coding agents in sessions. A session's agent can start sub-agents, called children, which are sessions with small variations: they share their parent's machine and checkout, and they leave a written report for the parent. On Linux and macOS all of this works. On a Windows computer reached over SSH (an SSH machine with `os = "windows"`), or on local Windows, the parent can use Mjolnir's tools, but it cannot create a child that writes a report, and a parked child cannot be woken: the daemon refuses with "Creating Windows sub-agents with report folders and waking parked Windows sub-agents are temporarily unavailable." The refusal exists because the steps that remove a child's reports and a parked child's wake notice still run POSIX shell scripts, and because a parent that has been busy since a daemon upgrade may not have the daemon's helper build on its computer.
 
-After this plan, a Windows session under Mjolnir delegation can start a child, the child hands back and leaves a report, the parent reads that report, the child closes, and the parent can later be destroyed, exactly as on Linux. A parent that has been busy since before a daemon upgrade can also start a child. The code that does this does not carry a POSIX script with a Windows branch at each place it touches the target: there is one owner for steps such as "create a private folder", "write a private file" and "remove a child's reports", with one POSIX and one Windows way of doing each, and both sessions and children use it. Later milestones move more steps behind that owner and delete the Windows-only preparation that lifecycle operations do today.
+After Milestone 1 of this plan, a Windows session under Mjolnir delegation can start a child; the child hands back and leaves a report; the parent reads that report; the finished child is parked and can be woken again with a message; the child closes; and the parent can later be destroyed, exactly as on Linux. A parent that has been busy since before a daemon upgrade can also start a child. The code that does this does not carry a POSIX script with a Windows branch at each place it touches the target: there is one owner for steps such as "create a private folder", "remove a child's reports" and "remove a file in a stopped worker's root", with one POSIX and one Windows way of doing each, and both sessions and children use it. Later milestones move more steps behind that owner and delete the Windows-only preparation that lifecycle operations do today.
 
-To see it working, run the live scenario in `Validation and Acceptance` in an isolated Mjolnir instance against the Windows test computer: the parent's conversation shows the child's report text, the child closes, and `mj --instance <name> destroy <parent>` succeeds and leaves nothing of either session on the Windows computer.
+Suspend, resume, checkpoint and Move stay refused on Windows during this plan. They belong to Milestone 3 of `.agents/plans/windows-worker-suspend-resume-move.md`, which the owner scheduled after this plan's Milestone 1.
+
+To see it working, run the live scenario in `Validation and Acceptance` in an isolated Mjolnir instance against the Windows test computer: the parent's conversation shows the child's report text, the parked child answers a second message, the child closes, and `mj --instance <name> destroy <parent>` succeeds and leaves nothing of either session on the Windows computer.
 
 
 ## Progress
 
 - [x] (2026-12-11) Plan written after the owner chose to land the Windows suspend/resume and tools changes first and then build this owner.
-- [ ] Prerequisites on `master`: the Windows suspend/resume change (#1795) and the Windows tools change (#1798, with the #2051 refusal) have landed. Record their commits here.
-- [ ] Milestone 1: sub-agent report steps through the owner on both platforms; one helper preparation before child registration; #2051 refusal lifted; live acceptance.
+- [x] (2026-12-12) Prerequisites on `master`, confirmed at `7c8d9ef7e`: the Windows tools work (#1798) landed its report-folder creation and report reads (`d0a890a4a`), Windows file transfers (`d515b5c82`, `4e9a63b6d`), Mjolnir tools and mailboxes for Windows sessions (`7873e6bbc`), wake-time memory preparation before the session permit (`17e870aa3`), the review gate (`90974be5e`), and the #2051 refusal (`55256c2ef`). The Windows suspend/resume plan (#1795) landed its Milestone 2 cleanup and per-operation preparation (`c1a711e84`, `755ad0276`, `dc46cdd90`, `d658d5aaa`, `7180ed619`). Its Milestone 3 (suspend and resume) has not landed and is now scheduled after this plan's Milestone 1.
+- [x] (2026-12-12) Plan revised for the owner's new order (launch fence #1981, then this Milestone 1, then Windows suspend/resume) and for drift found by a read-only map of `master` (report: `.mj/agents/2d164bf2403e48cc2b57d9de4677de28/recon.md` in the planning session's clone, not checked in).
+- [x] (2026-12-12) Plan reviewed by the oracle (report: `.mj/agents/e0380c68280085514dfe01bbce558607` in the planning session's clone). Its findings are folded in: wake and direct child close also need preparation, spawn preparation must fail visibly, and the fence gates only the lifting of the refusal.
+- [ ] Milestone 1a: child report steps and the parked-child notice through the owner on both platforms; helper preparation before admission for child start, wake and direct close. All behind the #2051 refusal, so it can land while the fence is still in progress.
+- [ ] Prerequisite for Milestone 1b: the launch fence (#1981) has landed. Record its commit here.
+- [ ] Milestone 1b: #2051 refusal lifted, the Windows session notice updated, live acceptance.
 - [ ] Milestone 2: private file writes and profile clearing through the owner; per-call-site Windows branches added by #1798 removed.
-- [ ] Milestone 3: owned-folder cleanup, launch-record removal and rollback through the owner; per-operation Windows helper preparation in create, Retry Launch, interrupted-create replay and Destroy replaced by the single preparation path; the settings snapshot code that existed only for it removed.
+- [ ] Milestone 3 (of this plan): owned-folder cleanup, launch-record removal and rollback through the owner; per-operation Windows helper preparation in create, Retry Launch, interrupted-create replay and Destroy reduced to calls of the one preparation function; the prepared-target overlay that existed only for it removed.
 
 
 ## Surprises & Discoveries
@@ -26,8 +32,26 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
 - Observation: about 95 places build a `sh -c` command for a target in 30 production files under `go/internal/controller`, `go/internal/targets` and `go/internal/workerstaging`. That is a textual count and includes unrelated commands; the steps a child's life needs are far fewer.
   Evidence: a read-only map made while planning, summarised in `Context and Orientation`.
 
-- Observation: a child's report folder is created before the child exists, while the parent's registration of the child holds lifecycle admission. The child's own provisioning therefore cannot supply the Windows helper for that step.
-  Evidence: `go/internal/daemon/daemon_create.go` (around lines 450-455 and 491-502 when this plan was written): report preparation runs on the parent before `startCreateLifecycle` registers the child.
+- Observation: a child's report folder is created before the child exists, while `StartSubagentSession` holds upgrade admission (the "subagent admission" activity) and before the child is registered. The child's own provisioning therefore cannot supply the Windows helper for that step, and preparation must happen before that admission is taken, not merely before registration.
+  Evidence: `go/internal/daemon/daemon_create.go`, `StartSubagentSession` takes `core.UpgradeActivity("subagent admission")` and later calls `PrepareSubagentReportRoot` inside the registration closure.
+
+- Observation: the one preparation function this plan asked for already exists. `workerstaging.PrepareWindowsCleanupWorker(executor, locator)` publishes the daemon's pinned build to a Windows computer's store, and `prepareWindowsCleanupHosts` in `go/internal/daemon/windows_cleanup_prepare.go` calls it for a list of computers outside admission, with cancellation. Create, Retry Launch, interrupted-create replay and Destroy all reach it.
+  Evidence: `go/internal/daemon/windows_cleanup_prepare.go` (`prepareWindowsCleanupHosts`, `prepareWindowsCleanupHostsUsing`).
+
+- Observation: parking is not suspending. A finished child is parked by stopping its worker; waking it restarts the worker with `StartWorkerDurably` from `UnparkSubagentWorker`. Neither needs checkpoint, suspend or resume. Only the daemon's automatic suspend of a parked child that owns an environment after 24 idle hours (`go/internal/daemon/daemon_idle_parked_suspend.go`, commit `94c25e391`) needs suspend, and it already skips Windows. Ordinary borrowed children own no environment, so that suspend never applies to them.
+  Evidence: `go/internal/controller/controller_subagent_park.go` (`stopIdleSubagentWorker`, `UnparkSubagentWorker`), `daemon_idle_parked_suspend.go` (the Windows skip).
+
+- Observation: waking a parked child can upload under its session permit. `UnparkSubagentWorker` enters `store.RunAdmitted` and then calls `workerstaging.RefreshInstalledWorkerBinary`, which reaches `InstallWorkerBinary` when the child's installed build is older than the daemon's. The preparation that runs before the permit covers only SSH project memory. Direct child close is a second entry: `CloseSubagentRequest` (`daemon_close.go`) takes admission without preparation, and `stopBorrower`'s SSH cleanup needs the pinned helper.
+  Evidence: `controller_subagent_park.go` (`UnparkSubagentWorker`), `daemon_close.go` (`CloseSubagentRequest`), `controller_lifecycle.go` (`teardownStoppingSession`), `targets_cleanup.go` (local Windows cleans in process). Found by the oracle's review.
+
+- Observation: the Windows session notice still tells the user that starting report-bearing sub-agents and waking parked ones is unavailable.
+  Evidence: `directCheckoutNotice` in `go/internal/controller/controller_worktree.go` and its test.
+
+- Observation: `removeDaemonReturnNotice` in `controller_subagent_park.go` runs `sh -c 'rm -f -- …'` and logs a failure only at DEBUG. On Windows it fails every time and leaves the notice in place, so a woken Windows child could receive a stale "daemon returned" wake.
+  Evidence: the function body on `master` at `7c8d9ef7e`.
+
+- Observation: report reclamation interprets report paths with the daemon's own path rules (`core.HostPathFileName`, `core.HostPathParent`, `core.PathComponents` in `cleanupOwnedReports` and `validateReportRoot`), not the target's. On a Linux daemon a Windows report path such as `C:\work\repo\.mj\agents\<id>` would be split wrongly.
+  Evidence: `go/internal/controller/controller_subagents.go`; the caller is `controller_environment.go` (reclamation), not `review_host_controller_environment.go` as the first version said.
 
 
 ## Decision Log
@@ -40,6 +64,10 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
   Rationale: owner's choice (`land_slices_then_owner`). Both changes were tested; delaying them would make them harder to merge. Master carries the per-operation preparation until Milestone 3 removes it.
   Date/Author: 2026-12-11, owner.
 
+- Decision: the order of the remaining Windows work is the launch fence (#1981), then this plan's Milestone 1 (Windows sub-agents), then Milestone 3 of the Windows suspend/resume plan (suspend and in-place resume).
+  Rationale: owner's choice on 2026-12-12 ("fence, then sub-agents, then M3"). Consequences for this plan: children must work on Windows without suspend or resume; the automatic suspend of idle parked children keeps skipping Windows until both suspend and resume work there (the #1795 note on `daemon_idle_parked_suspend.go`); and Milestone 1 builds on the fence, so a child's launch and wake decide from records tied to that launch.
+  Date/Author: 2026-12-12, owner.
+
 - Decision: extend the existing worker-control code in `go/internal/targets` instead of adding a package.
   Rationale: `targets.WorkerControlPlan` already carries a target and a sequence of steps, and `targets.ControlWorkerStager` already lets `targets` call back into `workerstaging` without a dependency cycle. `AGENTS.md` forbids new packages created only to reorganize code.
   Date/Author: 2026-12-11, parent, on advice of the review advisor.
@@ -48,9 +76,21 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
   Rationale: removing a child's reports checks the child IDs, refuses a report root that is a symbolic link, and keeps sibling children's reports in a shared folder. A generic removal cannot express that, and losing it would delete the wrong files.
   Date/Author: 2026-12-11, parent, on advice of the review advisor.
 
-- Decision: operations never upload anything. On Windows they run a Mjolnir binary already on the computer: the worker root's own installed `hel.exe` when the step concerns that root and it is installed, otherwise the daemon's pinned build already published in the computer's worker store, run read-only. One preparation function publishes the pinned build, and lifecycle code calls it before taking admission for any step that needs it.
-  Rationale: Mjolnir runs no PowerShell on Windows targets (owner rule, 2026-12-10), so target steps there are `hel.exe` subcommands, which need the binary on the computer. An upload must not happen while admission or a session permit is held (`AGENTS.md`, control plane and data plane). Keeping preparation in one function, called by lifecycle code, ends the pattern where each operation prepared on its own.
+- Decision: operations never upload anything. On Windows they run a Mjolnir binary already on the computer: the worker root's own installed `hel.exe` when the step concerns that root and it is installed, otherwise the daemon's pinned build already published in the computer's worker store, run read-only. Preparation publishes the pinned build, and lifecycle code calls it before taking admission for any step that needs it.
+  Rationale: Mjolnir runs no PowerShell on Windows targets (owner rule, 2026-12-10), so target steps there are `hel.exe` subcommands, which need the binary on the computer. An upload must not happen while admission or a session permit is held (`AGENTS.md`, control plane and data plane).
   Date/Author: 2026-12-11, parent.
+
+- Decision: helper preparation reuses the existing publisher, `workerstaging.PrepareWindowsCleanupWorker`; no second upload path is added. A child's start calls it through the strict single-host form that `prepareWindowsCreateHosts` already uses (which returns the error), not through `prepareWindowsCleanupHostsUsing` (which logs and continues). It runs before `StartSubagentSession` takes upgrade admission, only when a report step will run on a Windows SSH computer; a replayed completed request and a report-free reviewer start do not prepare. For an independently placed orchestrator, the computer prepared is its chosen destination, and the admitted placement is checked against the prepared one.
+  Rationale: one mechanism per job (`AGENTS.md`). Destroy treats a preparation failure as a warning because the target-loss policy decides what an unreachable computer means there; a child's start has no such policy, and without the helper the report step would fail later with the less useful "published Windows worker unavailable". The pinned digest is fixed for one daemon and platform (`worker_binary_process.go`, the pinned runner), so a digest cannot change between preparation and use within one daemon.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
+
+- Decision: waking a parked Windows child prepares its new worker build before the session permit with the existing recovery preparation (`workerstaging.PrepareRecoveryWorkerBinary`), and only promotes the prepared candidate under the permit; direct child close prepares the pinned helper before `CloseSubagentRequest` takes admission. A failed wake reads the exit record through the pinned helper, so wake preparation also publishes it.
+  Rationale: no upload under admission or a session permit (`AGENTS.md`). Both paths were missing from the first version.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
+
+- Decision: the launch fence (#1981) gates only the lifting of the #2051 refusal (Milestone 1b), not the owner work (Milestone 1a).
+  Rationale: a failed wake uses the exit record to mark a child Error or return it to Parked (`controller_subagent_park.go`, the failed-wake handling after `StartWorkerDurably`), so that evidence must belong to this launch before Windows wakes are allowed. The report and cleanup steps do not read launch evidence and can be built and reviewed behind the refusal while the fence is in progress. This keeps the owner's order for what users see.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
 
 - Decision: move one operation at a time through both platforms, starting with sub-agent reports, rather than moving every POSIX step first.
   Rationale: a POSIX-only first pass changes nothing anyone can observe and risks regressions; reports are what blocks Windows children (#2051), so they give the first visible result.
@@ -59,6 +99,10 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
 - Decision: Windows follows the policy Linux already has wherever one exists (for example, Destroy treats each cleanup step as best effort, cancellation stops it, stopping a sub-agent is strict).
   Rationale: owner decision of 2026-12-11 on #1795 (`inherit_linux_policy`). Windows differences belong in how a step runs, not in what the lifecycle decides.
   Date/Author: 2026-12-11, owner.
+
+- Decision: an orchestrator placed on a Windows target of its own (not borrowing its parent's checkout) stays refused by the existing Windows rule that a bare Windows target runs only in a selected checkout and has no managed clone (`controller/controller.go`). Lifting the #2051 refusal does not change that rule.
+  Rationale: the rule belongs to Windows targets in general, not to children; changing it is separate work.
+  Date/Author: 2026-12-12, parent.
 
 
 ## Outcomes & Retrospective
@@ -70,73 +114,105 @@ None yet.
 
 Mjolnir is a Go program under `go/`. Its daemon (`mj daemon-run`, code in `go/internal/daemon` over `go/internal/controller`) owns the session records and runs lifecycle operations: create, Destroy, suspend, resume, Move. Each session has a worker, the program `hel` (`hel.exe` on Windows, built from `go/cmd/mj-worker`), which runs the agent on the session's target. A target is the machine a session runs on; a placement is the recorded target of one session. The worker root is the folder on the target that holds one worker's files, including its installed copy of the worker program.
 
-Two kinds of permission matter here. Lifecycle admission is the daemon's decision that one lifecycle operation may run for a session now; while it is held, a daemon upgrade waits for it, so work under it must take seconds, not minutes. A session permit serialises operations on one session. Neither may be held across a large upload.
+Two kinds of permission matter here. Admission (upgrade admission, taken with `core.UpgradeActivity`) is the daemon's decision that a daemon-owned operation may run now; while it is held, a daemon upgrade waits for it, so work under it must take seconds, not minutes. A session permit serialises operations on one session. Neither may be held across a large upload.
 
-On Windows, Mjolnir runs no PowerShell. Every step on a Windows target is a subcommand of the worker program, run directly with an argument list. The subcommands live in `go/internal/workerbin` (for example `ensure-directory`, `write-private-file`, `windows-cleanup` and `remove-raw-launch-record`). Each Windows computer keeps a content-addressed worker store under the account's home (`.local\share\hel\worker-binaries\<sha256>\hel.exe`); the daemon's pinned build is the build the daemon chose at startup, identified by its SHA-256 digest. The read-only pinned runner (extracted during #1798 in `go/internal/workerstaging`) runs that pinned build from the store without uploading, and fails with "published Windows worker unavailable" when it is absent.
+On Windows, Mjolnir runs no PowerShell. Every step on a Windows target is a subcommand of the worker program, run directly with an argument list. The subcommands are declared in `go/internal/workerbin/cli.go` (for example `ensure-directory`, `windows-cleanup` and `remove-raw-launch-record`). Each Windows computer keeps a content-addressed worker store under the account's home (`.local\share\hel\worker-binaries\<sha256>\hel.exe`); the daemon's pinned build is the build the daemon chose at startup, identified by its SHA-256 digest. The read-only pinned runner (`NewPinnedWindowsStoreRunnerReadOnly` in `go/internal/workerstaging/worker_binary_process.go`) runs that pinned build from the store without uploading, and fails with "published Windows worker unavailable" when it is absent. `workerstaging.PrepareWindowsCleanupWorker` publishes it.
 
-The code that already acts as an owner for some target steps is in `go/internal/targets`. `targets.WorkerControlPlan` (`targets_worker_daemon.go`) describes a sequence of control steps for one target and runs them with `Execute(executor, stager)`. `targets.ControlWorkerStager` (same file) is an interface `targets` uses to ask `workerstaging` to stage a control worker or run a Windows store operation (`RunWindowsStoreOperation`), which keeps the import direction from `workerstaging` to `targets`. `targets.WindowsTarget.WorkerCommand` (`targets_windows_target.go`) builds a direct Windows command line for a worker subcommand over SSH or locally; `ControlCommand` in the same file is reserved for the frozen stop, holder and liveness controls and must not grow. `targets_cleanup.go` holds typed cleanup plans for closing and retiring sessions and children, and `targets_windows_local_cleanup.go` stops a local Windows worker before deleting its files. The function that decides whether a target is Windows over SSH or local Windows is `targets.WindowsTargetOf`.
+The code that already acts as an owner for some target steps is in `go/internal/targets`. `targets.WorkerControlPlan` (`targets_worker_daemon.go`) describes a sequence of control steps for one target and runs them with `Execute(executor, stager)`. `targets.ControlWorkerStager` (same file) is an interface `targets` uses to ask `workerstaging` to stage a control worker or run a Windows store operation, which keeps the import direction from `workerstaging` to `targets`. `targets.WindowsTarget.WorkerCommand` (`targets_windows_target.go`) builds a direct Windows command line for a worker subcommand over SSH or locally; `ControlCommand` in the same file is reserved for the frozen stop, holder and liveness controls and must not grow. `targets_cleanup.go` holds typed cleanup plans for closing and retiring sessions and children. The function that decides whether a target is Windows over SSH or local Windows is `targets.WindowsTargetOf`. Paths on a target are interpreted with the helpers in `go/internal/core/target_path.go`, never with `path/filepath` or the daemon's host-path helpers.
 
-The steps a child's life needs and where they are today (paths on `master` once #1795 and #1798 have landed; line numbers drift, so search for the function names):
+The steps of a child's life, and where they are on `master` at `7c8d9ef7e` (line numbers drift; search for the names):
 
-The report folder is created by `prepareReportDir` and `PrepareSubagentReportRoot` in `go/internal/controller/controller_subagents.go`. On POSIX it runs a shell script over SSH; #1798 added a Windows branch that runs `ensure-directory` through the read-only pinned runner. The daemon calls it from the create path in `go/internal/daemon/daemon_create.go` before the child is registered.
+Start. `RuntimeState.StartSubagentSession` in `go/internal/daemon/daemon_create.go` serves `spawn_agent`, `ask_oracle` and the direct API; `startOrchestratorSession` in the same file serves `spawn_orchestrator`. An ordinary child borrows its parent's target and checkout (`controller_subagents.go`, the borrowed-child path); it gets no worktree of its own.
 
-The report folder is removed by `cleanupOwnedReports` and `subagentReportCleanup.execute` in the same file, during reclamation when an environment is destroyed (`go/internal/controller/review_host_controller_environment.go`). It validates the report root (`validateReportRoot`), checks child IDs and keeps siblings, and runs `sh -c`. It has no Windows path, which is why #2051 refuses Windows children.
+Report folder creation. `PrepareSubagentReportRoot` and `prepareReportDir` in `go/internal/controller/controller_subagents.go`. POSIX runs a shell script (`prepareReportDirScript`) that creates the root, adds a Git exclude and prints the physical path; local Windows calls `core.PrepareSubagentReportDirectory` in process; SSH Windows runs `ensure-directory` through the read-only pinned runner. This already works on all three; Milestone 1 moves it behind the owner without changing its behaviour.
 
-The parent reads a child's report through the daemon's file API (`go/internal/daemon/server_runtime_api.go`, the functions that classify the report path and build the worker read command). #1798 made those Windows-aware at their call sites.
+Report reads. The parent reads a child's report through the daemon's file API in `go/internal/daemon/server_runtime_api.go` (`fetchArguments`, `readLinesArguments`, `fetchTargetPath`, `workerCommandSpecFor`), which are Windows-aware since #1798.
 
-The parked-child notice is removed with a POSIX shell command in `go/internal/controller/controller_subagent_park.go` (`removeReturnNotice` or the function near the top of the file that deletes the notice under the worker root).
+Parking. `stopIdleSubagentWorker` in `controller_subagent_park.go` stops a finished child's worker, then `removeDaemonReturnNotice` deletes the worker root's daemon-return notice (`core.DaemonReturnNoticeFile`) with `sh -c rm`. That removal is POSIX-only.
 
-The #2051 refusal (added by #1798) is one check in the daemon that refuses creating a report-bearing child on a Windows placement (`StartSubagent`, `ask_oracle`, the direct API, and `spawn_orchestrator` to a Windows destination) and refuses waking a parked Windows child. Reviewers and brief writers, which have no report folder, are allowed.
+Wake. `UnparkSubagentWorker` in `controller_subagent_park.go` restarts a parked child's worker with `StartWorkerDurably`. Before its permit it prepares SSH project memory; under the permit it calls `workerstaging.RefreshInstalledWorkerBinary`, which uploads when the installed build is old. Its failure handling reads the worker's liveness and exit record; the launch fence (#1981) ties those to the launch.
 
-The per-operation Windows preparation that Milestone 3 replaces was added by #1795: before admission, Windows create, Retry Launch, interrupted-create replay and Destroy each publish the pinned build on the Windows computer so their cleanup can run. Search `go/internal/daemon` for `windows_cleanup_prepare` and `prepareWindowsCleanupTree`, and `go/internal/daemon/daemon_create.go` for the prepared configuration (`checkedConfig`) that only exists because of it.
+Close. `CloseSubagentRequest` in `go/internal/daemon/daemon_close.go` takes admission and reaches `teardownStoppingSession` and `stopBorrower` (`controller_lifecycle.go`). A borrowed child's SSH Windows cleanup runs the pinned helper; local Windows cleans in process (`targets_cleanup.go`).
 
-Steps that remain POSIX-only and are out of scope here, because Windows Resume and Move are still refused before they run: suspend lifecycle records (`controller_lifecycle_origin_delta.go`), checkpoint and Move transfers (`controller_checkpoint_staging.go`, `sessionruntime/checkpoint_transfer.go`, `controller_move_session_*.go`), snapshot caches (`controller_checkpoint_host_cache.go`), and worktree file operations (`controller_worktree.go`). They should move behind this owner when the plans that enable Windows Resume and Move reach them.
+Report reclamation. When an environment is destroyed, reclamation in `go/internal/controller/controller_environment.go` reads the environment's report rows and calls `cleanupOwnedReports`, which builds a `subagentReportCleanup` and runs `removeReportDirsScript` with `sh -c`. It validates the root (`validateReportRoot`: the root ends in a report-root suffix and has no `.` or `..` components), checks that child IDs are hexadecimal, refuses a symbolic-link root, and keeps sibling children's reports. It has no Windows path and reads paths with the daemon's rules.
+
+The refusal. `core.RequireChildReportTarget` in `go/internal/core/windows_child_gate.go` returns the refusal for a Windows placement. It is called from `controller_subagents.go` (report-root preparation, recovery, and wake) and from `daemon_create.go` (child start, recovery, parked wake, and a `spawn_orchestrator` destination). Reviewers and brief writers, which have no report folder, are allowed.
+
+Idle parked suspend. `daemon_idle_parked_suspend.go` suspends a parked child that owns an environment after 24 idle hours, and skips Windows placements. This plan does not change it; the Windows suspend/resume plan lifts the skip only when both suspend and resume work on Windows.
+
+Per-operation preparation. Create, Retry Launch, interrupted-create replay and Destroy each publish the pinned build on Windows computers before admission (`go/internal/daemon/windows_cleanup_prepare.go`; `prepareWindowsCreateHosts`, `prepareWindowsCleanupTree`; callers in `daemon_create.go`, `daemon_resume.go` and `daemon_close.go`). `preparedCreateTarget` in `daemon_create.go` carries the prepared Windows target overlay into registration and provisioning. Milestone 3 of this plan reduces these to calls of the one preparation function.
+
+Steps that remain POSIX-only and are out of scope here, because Windows suspend, Resume and Move are still refused before they run: suspend lifecycle records (`controller_lifecycle_origin_delta.go`), checkpoint and Move transfers (`controller_checkpoint_staging.go`, `sessionruntime/checkpoint_transfer.go`, `controller_move_session_*.go`), snapshot caches (`controller_checkpoint_host_cache.go`), and worktree file operations (`controller_worktree.go`). They should move behind this owner when the Windows suspend/resume plan reaches them.
 
 
 ## Plan of Work
 
-Add one file, `go/internal/targets/target_operations.go`, defining `targets.Operations`, built for one target from its locator and a `ControlWorkerStager`. Its methods are the steps callers need, each named for its job and keeping its guarantees. For a POSIX target a method builds exactly the command the current call site builds today (move the script, do not rewrite it). For a Windows target it runs a worker subcommand with `WindowsTarget.WorkerCommand`, through the worker root's installed `hel.exe` when the step concerns that root and the root is installed, otherwise through the read-only pinned runner via the stager. For local Windows it calls the same Go function the subcommand uses, in process. A method never uploads; when no usable binary is on the computer it returns `targets.ErrWindowsHelperUnavailable`, wrapped with the target and the step, so callers and users see what is missing.
+Add one file, `go/internal/targets/target_operations.go`, defining `targets.Operations`, built for one target from its locator and a `ControlWorkerStager`. Its methods are the steps callers need, each named for its job and keeping its guarantees. For a POSIX target a method builds exactly the command the current call site builds today (move the script, do not rewrite it). For an SSH Windows target it runs a worker subcommand with `WindowsTarget.WorkerCommand`: through the worker root's installed `hel.exe` when the step concerns that root and the root is installed, otherwise through the read-only pinned runner via the stager. For local Windows it calls the same Go function the subcommand uses, in process. A method never uploads; when no usable binary is on the computer it returns `targets.ErrWindowsHelperUnavailable`, wrapped with the target and the step, so callers and users see what is missing. Path arguments are interpreted with the target's path rules (`core/target_path.go`).
 
-Add one preparation function, `workerstaging.PrepareWindowsHelper(executor, locator)`, which publishes the daemon's pinned build to a Windows computer's store and returns the digest it published. It reuses the existing recovery preparation (`WindowsRecoveryWorkerSource` and `EnsureWindowsRecoverySource` in `go/internal/workerstaging`) rather than adding a second upload path. Lifecycle code calls it outside admission and outside any session permit, before an operation that needs the helper. For POSIX targets it does nothing.
+Milestone 1a moves the child steps behind the existing refusal, in this order, with tests passing after each step. None of it changes what a user sees.
 
-Milestone 1 moves the child report steps. Add `Operations.EnsurePrivateDirectory` (used by report creation) and `Operations.RemoveSubagentReports` (used by reclamation, taking the validated report root and the child IDs, refusing a symbolic-link root and keeping siblings on both platforms). Add a `workerbin` subcommand for removing a child's reports with the same guarantees if no existing subcommand provides them, implemented once in Go and used by local Windows directly. Change `prepareReportDir`, `PrepareSubagentReportRoot` and `cleanupOwnedReports` in `controller_subagents.go`, and the parked-child notice removal in `controller_subagent_park.go`, to call the owner, deleting their own scripts and Windows branches. In `go/internal/daemon/daemon_create.go`, call `PrepareWindowsHelper` for the parent's recorded Windows computer before the child's registration takes admission; a busy parent still running an older worker then has the new pinned build in its store. Finally remove the #2051 refusal and its tests, keeping one test that shows POSIX behaviour unchanged.
+1. Add `Operations.EnsurePrivateDirectory` and move `prepareReportDir`'s three branches into it unchanged, keeping the optional Git exclude and the check that the locator names the expected session. `PrepareSubagentReportRoot` calls the owner.
+
+2. Add `Operations.RemoveSubagentReports(executor, reportRoot, childIDs)`. Implement the Windows side once in Go, as a function beside `core.PrepareSubagentReportDirectory`, with the guarantees of `removeReportDirsScript`: validate the root with target path rules, refuse a root that is a symbolic link or other reparse point (a junction), refuse a `.mj` parent that redirects elsewhere, require hexadecimal child IDs, remove only `<root>/<id>` for the given IDs, and leave siblings. Add a `workerbin` subcommand that runs it (declared in `cli.go`), and call the function in process for local Windows. Change `cleanupOwnedReports` and `validateReportRoot` to use target path helpers, and `subagentReportCleanup.execute` to call the owner; the POSIX script moves into the owner unchanged. Parent Destroy already prepares the pinned helper for the environment and its borrowers (`windowsCleanupHosts`), so reclamation uses it read-only.
+
+3. Add `Operations.RemoveWorkerRootFile(executor, workerRoot, name)` for a file directly under a stopped worker's root, and change `removeDaemonReturnNotice` to call it. On SSH Windows use the daemon's pinned helper read-only, because a child's installed `hel.exe` can be older than the subcommand; on local Windows remove the file in process. A missing file is success. Keep the rule that the worker has exited first. Any other failure is one WARN naming the session, because the next wake may then deliver a stale return.
+
+4. Prepare before admission on every child path that runs a Windows step:
+   - Start: in `StartSubagentSession` and `startOrchestratorSession`, before `core.UpgradeActivity` is taken, when a report step will run on a Windows SSH computer, publish the pinned helper with the strict single-host call and return its error. Skip it for a replayed completed request and a report-free reviewer. For an orchestrator placed on its own destination, prepare that destination and check the admitted placement matches it.
+   - Wake: in `UnparkSubagentWorker`, before `store.RunAdmitted`, prepare the child's worker build with `workerstaging.PrepareRecoveryWorkerBinary` and publish the pinned helper; under the permit only promote the prepared candidate. `RefreshInstalledWorkerBinary` must not upload there.
+   - Close: before `CloseSubagentRequest` takes admission, publish the pinned helper for the child's Windows SSH computer, following Destroy's best-effort policy for an unreachable computer.
+
+Milestone 1b, after the launch fence (#1981) has landed:
+
+5. Remove `core.RequireChildReportTarget` and every call site, and the tests that assert the refusal, keeping one test that shows POSIX behaviour unchanged. Update the Windows session notice in `directCheckoutNotice` (`controller_worktree.go`) and its test so it no longer says starting and waking sub-agents is unavailable, and translate the changed text into every catalog. Keep the Windows skip in `daemon_idle_parked_suspend.go` and the existing refusals for Windows suspend, resume, Move and own-placement Windows orchestrators.
+
+6. Run the live acceptance below.
 
 Milestone 2 moves private file writes and profile clearing. Add `Operations.WritePrivateFile` and `Operations.ClearProfile`, and move to them the call sites in `go/internal/workerstaging/worker_binary_install.go` (`ClearProfileConfiguration`, the candidate manifest in `InstallReloadCandidate`), the memory seed staging in `worker_binary_launch.go`, and the launch configuration writes in `worker_binary_upgrade.go`, deleting the per-call-site Windows branches #1798 added. Keep the memory seed's own lock and ordering; the owner only runs the steps.
 
-Milestone 3 moves owned-folder cleanup, launch-record removal and rollback onto the owner, through the typed plans in `targets_cleanup.go` (which already sequence stop-before-delete), and replaces the per-operation preparation in create, Retry Launch, interrupted-create replay and Destroy with calls to `PrepareWindowsHelper` at one place per operation. Then delete the prepared-configuration code in `daemon_create.go` that existed only to carry that preparation into registration and provisioning, keeping its behaviour where a test still needs it. Before deleting anything, check the case the review advisor named: a create that fails after reserving a placement and before installing the worker, on a Windows computer whose store does not have the pinned build yet, must still clean up; with the preparation function called before admission, the binary is on the computer when rollback runs.
+Milestone 3 of this plan moves owned-folder cleanup, launch-record removal and rollback onto the owner, through the typed plans in `targets_cleanup.go` (which already sequence stop-before-delete), and reduces the per-operation preparation in create, Retry Launch, interrupted-create replay and Destroy to calls of the one preparation function at one place per operation. Then delete the parts of `preparedCreateTarget` in `daemon_create.go` that existed only to carry that preparation into registration and provisioning, keeping its behaviour where a test still needs it. Before deleting anything, check the case the review advisor named: a create that fails after reserving a placement and before installing the worker, on a Windows computer whose store does not have the pinned build yet, must still clean up; with the preparation function called before admission, the binary is on the computer when rollback runs.
 
 
 ## Concrete Steps
 
-Work in a worktree of this repository at `origin/master` after the prerequisites have landed. Build and test with the project's helpers from `go/`:
+Work in a worktree of this repository at `origin/master`. Milestone 1a can start at once; Milestone 1b starts after the launch fence has landed. Build and test with the project's helpers from `go/`:
 
     cd go
     ./scripts/go-dev build ./...
-    ./scripts/go-dev test ./internal/targets ./internal/controller ./internal/daemon ./internal/workerbin -run 'Subagent|Report|Operations' -count=1
+    ./scripts/go-dev test ./internal/targets ./internal/controller ./internal/daemon ./internal/workerbin ./internal/core -run 'Subagent|Report|Operations|Park|Notice' -count=1
     ./scripts/go-dev vet ./internal/targets ./internal/controller ./internal/daemon
-    GOOS=windows ./scripts/go-dev vet ./internal/targets ./internal/controller ./internal/daemon ./internal/workerbin ./internal/workerstaging
+    GOOS=windows ./scripts/go-dev vet ./internal/targets ./internal/controller ./internal/daemon ./internal/workerbin ./internal/workerstaging ./internal/core
     golangci-lint run ./...
 
-Expect every package to report `ok`, and check that each filter ran tests (Go prints `[no tests to run]` and still succeeds when a filter matches nothing). Native Windows tests run on the Windows test computer by cross-compiling test binaries (`GOOS=windows go test -c`) and copying them over; the computer has no Go. Do not install anything on its PATH and never touch `%USERPROFILE%\.local\share\hel` by hand.
+Expect every package to report `ok`, and check that each filter ran tests (Go prints `[no tests to run]` and still succeeds when a filter matches nothing). Native Windows tests run on the Windows test computer by cross-compiling test binaries (`GOOS=windows go test -c`) and copying them into a private scratch folder there; the computer has no Go. Do not install anything on its PATH, never touch `%USERPROFILE%\.local\share\hel` by hand, and remove the scratch folder afterwards.
 
 
 ## Validation and Acceptance
 
-Milestone 1 is accepted by a live run in an isolated instance (`env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID mj --instance win-ops ...`) with a bare SSH target for the Windows test computer and `os = "windows"`. Create a Codex or Claude session there under Mjolnir delegation. Ask it to start a child that writes the line `WIN-OPS-REPORT-<random>` into its report and hands back. The parent's conversation must show the handback and the report line read through `read_remote`. Start a second child, close the first, and confirm the second child's reports are still present. Close the second child, then destroy the parent: the destroy must succeed, and the Windows computer must keep no worker root or report folder for either session. Repeat the child start once with the parent busy since before a daemon restart onto a newer build (stop the daemon, rebuild, start it, and start a child while the parent's turn is still running): the child must start without "published Windows worker unavailable". Stop the instance's daemon and confirm its process exited.
+Milestone 1b is accepted by a live run in an isolated instance (`env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID mj --instance win-ops ...`) with a bare SSH target for the Windows test computer and `os = "windows"`, using a Windows worker built from the commit under test (`scripts/install.sh` now builds `mj-worker-x86_64-pc-windows-msvc.exe`; for an isolated build, point `MJ_WORKER_DIR` at it). Create a Codex or Claude session there under Mjolnir delegation. Ask it to start a child that writes the line `WIN-OPS-REPORT-<random>` into its report and hands back. The parent's conversation must show the handback and the report line read through `read_remote`. Wait until the child is parked (its worker stopped) and confirm its worker root holds no daemon-return notice. Send the parked child a message asking for a second line `WIN-OPS-WAKE-<random>`; it must wake, write it and hand back. Start a second child, close the first, and confirm the second child's reports are still present. Close the second child, then destroy the parent: the destroy must succeed, and the Windows computer must keep no worker root or report folder for either session. Repeat the child start once with the parent busy since before a daemon restart onto a newer build (stop the daemon, rebuild, start it, and start a child while the parent's turn is still running): the child must start without "published Windows worker unavailable". With project memory turned off, repeat the restart onto a newer build while a child is parked, then wake it and close it directly with `close`: both must succeed without uploading under admission. Stop the instance's daemon and confirm its process exited.
 
-Tests that must exist and pass: for each new `Operations` method, a test that runs it against a real POSIX target fixture and checks the command it builds is the one the old call site built (integration with OpenSSH command building), and a native Windows test that runs the subcommand on a real folder; for report removal, the symbolic-link refusal and sibling preservation on both platforms; for preparation, a test that a child start on a Windows parent calls `PrepareWindowsHelper` before admission and that report creation under admission never uploads.
+Tests that must exist and pass:
+- For each new `Operations` method, a test against a real POSIX target fixture showing it builds the command the old call site built (OpenSSH command building is an integration boundary).
+- A native Windows test that runs each new subcommand on a real folder.
+- Report removal: symbolic-link (and, on Windows, junction) root refusal and sibling preservation on both platforms, and a Windows report path interpreted correctly on a Linux daemon.
+- Preparation: a child start on a Windows parent calls the preparation function before upgrade admission, and report creation under admission never uploads.
+- The parked-child notice is removed on Windows after the worker exits, by the pinned helper over SSH and in process locally, and an absent notice is success.
+- Wake: waking a parked child whose installed build is older than the daemon's prepares before the permit and never uploads under it.
+- A local Windows lifecycle test (start, report, park, wake, close) alongside the SSH acceptance.
 
-Milestone 2 is accepted when the native Windows tests for profile refresh and candidate staging pass through the owner and `git grep -n 'sh -c'` finds no remaining script in the moved functions. Milestone 3 is accepted when the cold-store rollback case above passes natively, Destroy of a Windows session follows the best-effort policy, and the prepared-configuration code is gone from `daemon_create.go` with the create tests still passing.
+Milestone 1a is accepted when these tests pass with the refusal still in place and POSIX behaviour unchanged.
+
+Milestone 2 is accepted when the native Windows tests for profile refresh and candidate staging pass through the owner and `git grep -n 'sh -c'` finds no remaining script in the moved functions. Milestone 3 of this plan is accepted when the cold-store rollback case above passes natively, Destroy of a Windows session follows the best-effort policy, and the preparation-only code is gone from `daemon_create.go` with the create tests still passing.
 
 
 ## Idempotence and Recovery
 
-Each milestone is additive first: add the owner method and its tests, switch callers, then delete the old code, with tests passing after each step, so a partial milestone can stop safely. Live tests use an isolated instance; if a test session breaks, destroy it with `mj --instance win-ops destroy <id>`. Never delete files in the Windows worker store by hand. Stop the isolated daemon at the end.
+Each milestone is additive first: add the owner method and its tests, switch callers, then delete the old code, with tests passing after each step, so a partial milestone can stop safely. Every owner step is safe to repeat: creating an existing folder, removing an absent report or notice, and publishing an already published build all succeed. Live tests use an isolated instance; if a test session breaks, destroy it with `mj --instance win-ops destroy <id>`. Never delete files in the Windows worker store by hand. Stop the isolated daemon at the end.
 
 
 ## Artifacts and Notes
 
-The read-only map of target steps made while planning is in the parent session's report directory (`target-ops-map.md`). Its findings that matter here are summarised in `Context and Orientation`.
+The read-only maps made while planning are in the planning session's report directories: `target-ops-map.md` (2026-12-11) and `.mj/agents/2d164bf2403e48cc2b57d9de4677de28/recon.md` (2026-12-12). Their findings that matter here are summarised in `Context and Orientation` and `Surprises & Discoveries`.
 
 
 ## Interfaces and Dependencies
@@ -157,6 +233,7 @@ In `go/internal/targets/target_operations.go`, define:
     // Milestone 1
     func (o Operations) EnsurePrivateDirectory(executor core.CommandExecutor, root, path string) (resolved string, err error)
     func (o Operations) RemoveSubagentReports(executor core.CommandExecutor, reportRoot string, childIDs []string) error
+    func (o Operations) RemoveWorkerRootFile(executor core.CommandExecutor, workerRoot, name string) error
 
     // Milestone 2
     func (o Operations) WritePrivateFile(executor core.CommandExecutor, root, path string, data []byte) error
@@ -164,16 +241,13 @@ In `go/internal/targets/target_operations.go`, define:
 
     var ErrWindowsHelperUnavailable = errors.New("the Mjolnir worker is not on this Windows computer")
 
-`root` is the worker root the step belongs to, or empty when the step does not belong to one (then the pinned store build is used). Add methods only when a milestone moves a caller to them.
+`root` is the worker root the step belongs to, or empty when the step does not belong to one (then the pinned store build is used). Add methods only when a milestone moves a caller to them; the signatures above may change to fit the call sites, but each method keeps one job.
 
-In `go/internal/workerstaging`, define:
+Preparation is `workerstaging.PrepareWindowsCleanupWorker(executor, locator)`, called through `prepareWindowsCleanupHosts` in `go/internal/daemon/windows_cleanup_prepare.go`. It may be renamed to say it prepares the helper for any step, not only cleanup; `ControlWorkerStager` gains no upload method.
 
-    // PrepareWindowsHelper publishes the daemon's pinned worker build to a
-    // Windows computer's store. Call it outside admission and outside any
-    // session permit. It does nothing for a POSIX target.
-    func PrepareWindowsHelper(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (digest string, err error)
-
-It must reuse `WindowsRecoveryWorkerSource` and `EnsureWindowsRecoverySource`; `ControlWorkerStager` gains no upload method.
+Milestone 1b depends on the launch fence (#1981): a child's wake must decide from startup and exit records tied to that launch. Milestone 1a does not.
 
 
 Revision note (2026-12-11): first version, written by the parent after the owner chose to land the Windows suspend/resume and tools changes and then build this owner.
+
+Revision note (2026-12-12): revised after the owner set the order fence, then sub-agents, then Windows suspend/resume. Recorded the landed prerequisites; replaced the proposed new preparation function with the existing `PrepareWindowsCleanupWorker`; moved preparation before upgrade admission in `StartSubagentSession`, where the report folder is actually created; added the parked-child notice removal, the target-path interpretation of report paths, wake, and the idle-parked-suspend skip to Milestone 1; and corrected names that had drifted (`removeDaemonReturnNotice`, `controller_environment.go`, `preparedCreateTarget`). After the oracle's review, split Milestone 1 into 1a (owner steps behind the refusal) and 1b (lift the refusal after the fence), and added preparation for wake and direct close, strict spawn preparation, the notice text, and the old-root-binary, redirecting-parent and local-Windows cases.
