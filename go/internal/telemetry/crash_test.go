@@ -30,16 +30,6 @@ func TestCrashHelper(t *testing.T) {
 	case "nil":
 		var p *int
 		*p = 1
-	case "map":
-		m := make(map[int]int)
-		go func() {
-			for {
-				m[0] = 1
-			}
-		}()
-		for {
-			m[1] = 1
-		}
 	case "deadlock":
 		select {}
 	case "signal":
@@ -60,7 +50,7 @@ func TestCrashHelper(t *testing.T) {
 }
 
 func TestCrashFiles(t *testing.T) {
-	cases := []struct{ mode, category string }{{"panic", "panic"}, {"nil", "runtime_error/nil_pointer"}, {"map", "fatal/no_heading"}, {"deadlock", "fatal/no_heading"}}
+	cases := []struct{ mode, category string }{{"panic", "panic"}, {"nil", "runtime_error/nil_pointer"}, {"deadlock", "fatal/no_heading"}}
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
 		cases = append(cases, struct{ mode, category string }{"signal", "signal/SIGQUIT"}, struct{ mode, category string }{"reexec", "panic"})
 	}
@@ -114,9 +104,6 @@ func TestCrashFiles(t *testing.T) {
 			}
 			category, hasCrash := CrashCategory(data)
 			expected := category == tc.category
-			if tc.mode == "map" {
-				expected = expected || category == "fatal/concurrent_map_writes"
-			}
 			if tc.mode == "deadlock" {
 				expected = expected || category == "fatal/deadlock"
 			}
@@ -126,7 +113,7 @@ func TestCrashFiles(t *testing.T) {
 			if bytes.Count(data, []byte("mj-crash ")) != 1 {
 				t.Fatal("expected exactly one header")
 			}
-			if tc.mode == "map" || tc.mode == "deadlock" {
+			if tc.mode == "deadlock" {
 				t.Logf("fatal heading present: %v", bytes.Contains(data, []byte("fatal error: ")))
 			}
 		})

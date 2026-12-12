@@ -146,18 +146,15 @@ check() {
 	grep -qx $'\tbuild\tvcs.revision='"$commit" <<<"$info" || fail "$1 is not built from $commit"
 }
 
-# check_release_identity <mj>: the linker stamped the daemon image of this
-# release, <repository>:<version>. Release builds use -trimpath, and Go then
-# leaves -ldflags out of the build information, so this looks for the stamped
-# text in the binary itself: without the stamp the image is
-# <repository>:latest. The channel (buildChannel=release) travels in the same
-# -ldflags argument, which holds quotes, `=` and `/` that Git Bash must hand
-# to Go untouched.
-release_image="$(sed -n 's/^const ContainerImageRepository = "\(.*\)"$/\1/p' "$go_dir/internal/core/config.go")"
-[[ -n "$release_image" ]] || fail "cannot read ContainerImageRepository from $go_dir/internal/core/config.go"
-release_image="$release_image:$version"
+# check_release_identity <mj>: the linker was told this is a release and
+# which daemon image the release names. Both travel in one -ldflags argument
+# that holds quotes, `=` and `/`, which Git Bash must hand to Go untouched.
 check_release_identity() {
-	LC_ALL=C grep -a -q -F "$release_image" "$1" || fail "$1 does not name the daemon image $release_image"
+	local flags
+	flags="$(go version -m "$1" | grep $'^\tbuild\t-ldflags=')" || fail "$1 records no linker flags"
+	grep -q "buildChannel=release'" <<<"$flags" || fail "$1 is not a release build"
+	grep -q "ReleaseContainerImage=[^' ]*:$version'" <<<"$flags" ||
+		fail "$1 does not name the daemon image of $version"
 }
 
 # worker_stamp <file>: the build identity stamped into a session worker,
@@ -240,7 +237,7 @@ for target in $archives; do
 	command -v "${cc%% *}" >/dev/null || fail "${cc%% *} is needed to build mj-voice-worker for $goos/$goarch"
 	say "building mj-voice-worker for $goos/$goarch"
 	CGO_ENABLED=1 GOOS="$goos" GOARCH="$goarch" CC="$cc" \
-		go -C "$go_dir/voice-worker" build -buildvcs=true -trimpath -o "$bundle/mj-voice-worker$exe" .
+		go -C "$go_dir/voice-worker" build -buildvcs=true -o "$bundle/mj-voice-worker$exe" .
 	check "$bundle/mj-voice-worker$exe" "$goos" "$goarch"
 
 	for worker in "$workers"/mj-worker-*; do
