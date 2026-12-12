@@ -1375,11 +1375,11 @@ pull_policy = "never"
         if not self.runtime_root.exists():
             return
         # Stop first, remove second: a process that outlived cleanup may still
-        # use these files, Podman layers included. Keep them; the run has
-        # already failed on the leak, and they help explain it.
+        # use these files, Podman layers included. Keep them, since they help
+        # explain the leak, and fail the run on it. On a run that has already
+        # failed, the original error stays attached as this one's context.
         if leaks := self.leak_report():
-            print(f"lab: kept {self.runtime_root}: {leaks}", file=sys.stderr, flush=True)
-            return
+            raise ScenarioFailure(f"kept {self.runtime_root}: {leaks}")
         store = self.runtime_root / "home" / ".local" / "share" / "containers" / "storage"
         if store.exists():
             # The lab shares the host user's Podman runtime directory, so its
