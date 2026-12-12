@@ -1949,6 +1949,11 @@ func selectOptionCount(field *core.ElicitationField) (int, bool) {
 	}
 }
 
+// previewOption includes a separate alternative but excludes companion text.
+func previewOption(display displayField, count, option int) bool {
+	return option >= 0 && (option < count || option == count && display.custom != nil && display.customOption == nil && !display.alongside)
+}
+
 func selectOptionIndex(field *core.ElicitationField, value string) (int, bool) {
 	kind, ok := field.Kind.(core.ElicitationFieldKindSingleSelect)
 	if !ok {
@@ -2418,7 +2423,7 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 			row := -focusScroll
 			for i, line := range focus.lines {
 				height := NewParagraph(TextFrom(line)).WithWrap(Wrap{Trim: false}).LineCount(focusArea.Dx())
-				if i < len(focus.optionRows) && focus.optionRows[i] != nil && *focus.optionRows[i] < count {
+				if i < len(focus.optionRows) && focus.optionRows[i] != nil && previewOption(display, count, *focus.optionRows[i]) {
 					for n := range height {
 						y := focusArea.Min.Y + row + n
 						if y >= focusArea.Min.Y && y < focusArea.Max.Y {

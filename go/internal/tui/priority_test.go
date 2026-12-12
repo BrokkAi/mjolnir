@@ -3742,6 +3742,46 @@ func TestDecisionsPreviewBecomesLiveOnClick(t *testing.T) {
 		t.Fatalf("preview action did not select permission: %s", strings.Join(lines, "\n"))
 	}
 	noAnswer(t, answers)
+
+	// A separate Other row picks the free-text alternative before reflow.
+	d, chats = expandedDecisionFixture()
+	req = mutableSessionDetail(d, "q2").pendingElicitations[0]
+	owner := req.Fields[0].ID
+	req.Fields = append(req.Fields, core.ElicitationField{ID: owner + "__other", Title: "Other", CustomAnswerFor: &owner, Kind: core.ElicitationFieldKindText{}})
+	mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{req}
+	chats["q2"], answers = formChat("q2", req)
+	lines = terminal.drawPriority(d, chats)
+	at = point(lines, "3  Other")
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		event := mouseAt(kind, at)
+		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
+			d.HandleMouse(event)
+		}
+	}
+	lines = terminal.drawPriority(d, chats)
+	if d.notifications.priority.current().active == nil || d.notifications.priority.current().active.sessionID != "q2" || !anyLineContains(lines, "● 3  Other") {
+		t.Fatalf("Other was not picked: %s", strings.Join(lines, "\n"))
+	}
+	noAnswer(t, answers)
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		event := mouseAt(kind, at)
+		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
+			d.HandleMouse(event)
+		}
+	}
+	lines = terminal.drawPriority(d, chats)
+	if d.notifications.priority.current().active.sessionID != "q2" || !anyLineContains(lines, "● 3  Other") {
+		t.Fatal("repeat click escaped the Other pick burst")
+	}
+	noAnswer(t, answers)
+	if _, routed := d.HandleNotificationFormEvent(chats, tea.PasteMsg{Content: "custom answer"}); !routed {
+		t.Fatal("Other did not open its text input")
+	}
+	lines = terminal.drawPriority(d, chats)
+	if !anyLineContains(lines, "custom answer") {
+		t.Fatalf("Other text input missing: %s", strings.Join(lines, "\n"))
+	}
+	noAnswer(t, answers)
 }
 
 func TestDecisionsPreviewShowsCompleteMessageWithNoOptions(t *testing.T) {

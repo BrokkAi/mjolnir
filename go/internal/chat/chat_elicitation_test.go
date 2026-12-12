@@ -1893,3 +1893,32 @@ func TestAntigravityElicitationPresentsChoicesAndOtherOnOnePageLikeCodex(t *test
 		t.Fatalf("harness response = %s", elResultResponseDebug(harness, harnessErr))
 	}
 }
+
+func TestPreviewOnlyTreatsSeparateAlternativeAsOption(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		option *string
+		want   bool
+	}{
+		{name: "alternative", want: true},
+		{name: "alongside", option: elText(core.CompanionAlongside)},
+		{name: "detail", option: elText("alpha")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := elPairedRequest(1, false)
+			request.Fields[1].CustomAnswerOption = test.option
+			preview := ElicitationPreview(request, nil, 80)
+			for _, option := range preview.Options {
+				if option.Option == 2 && !test.want {
+					t.Fatalf("%s companion was registered as an option", test.name)
+				}
+				if option.Option == 2 && test.want {
+					return
+				}
+			}
+			if test.want {
+				t.Fatal("separate alternative was not registered as an option")
+			}
+		})
+	}
+}

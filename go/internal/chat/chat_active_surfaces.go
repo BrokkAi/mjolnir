@@ -365,7 +365,7 @@ func (c *ActiveChat) PickElicitationPreviewOption(requestID string, request core
 	}
 	for index, display := range d.displayFields {
 		count, selectable := selectOptionCount(&d.req.Fields[display.field])
-		if display.field != option.Field || !selectable || option.Option < 0 || option.Option >= count {
+		if display.field != option.Field || !selectable || !previewOption(display, count, option.Option) {
 			continue
 		}
 		d.selectSurface(ElicitationSurfaceNotification)
