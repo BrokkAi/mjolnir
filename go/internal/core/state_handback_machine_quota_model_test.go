@@ -5,6 +5,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"testing"
 )
@@ -239,65 +243,86 @@ func (m quotaModel) NextState(s quotaState, action quotaAction) (quotaState, boo
 
 func hbI64(value int64) *int64 { return &value }
 
-func (m quotaModel) Properties() []ModelProperty[quotaState] {
-	props := []ModelProperty[quotaState]{
-		ModelAlwaysProperty("handback_withdraws_quota_retry", func(s quotaState) bool {
-			return !s.recorded || (!s.retryQueued && !s.deadlineArmed)
-		}),
-		ModelAlwaysProperty("one_handback_per_turn", func(s quotaState) bool { return s.recordCount <= 1 }),
-		ModelAlwaysProperty("quota_settles", func(s quotaState) bool {
-			return (s.recorded && s.callerDone && s.daemonUp && s.workerUp && s.daemonReady) || !modelIsTerminal(m, s)
-		}),
+func (s quotaState) Clone() quotaState { return s }
+func (s quotaState) Key() string {
+	return fmt.Sprintf("faults=%v\nrecorded=%v\nrecordCount=%v\ncallerDone=%v\ncachedResult=%v\nresultNeedsCache=%v\nhandbackReply=%v\ndaemonUp=%v\nworkerUp=%v\ndaemonReady=%v\nqueryReply=%v\nturnEnded=%v\nretryQueued=%v\ndeadlineArmed=%v\n", s.faults, s.recorded, s.recordCount, s.callerDone, s.cachedResult, s.resultNeedsCache, s.handbackReply, s.daemonUp, s.workerUp, s.daemonReady, s.queryReply, s.turnEnded, s.retryQueued, s.deadlineArmed)
+}
+func (m quotaModel) Name() string { return "quota" }
+func (m quotaModel) Moves(s quotaState) iter.Seq2[string, quotaState] {
+	return func(yield func(string, quotaState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("action %v", action), next) {
+				return
+			}
+		}
 	}
+}
+func (m quotaModel) terminal(s quotaState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m quotaModel) system() (*modelcheck.System[quotaState], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	var faults []string
+
+	hbInvariant(sys, "handback_withdraws_quota_retry", func(s quotaState) bool {
+		return !s.recorded || (!s.retryQueued && !s.deadlineArmed)
+	})
+	hbInvariant(sys, "one_handback_per_turn", func(s quotaState) bool { return s.recordCount <= 1 })
+	hbInvariant(sys, "quota_settles", func(s quotaState) bool {
+		return (s.recorded && s.callerDone && s.daemonUp && s.workerUp && s.daemonReady) || !m.terminal(s)
+	})
 	for _, entry := range quotaActions {
 		for _, fault := range entry.faults {
 			switch fault {
 			case hbFaultDaemonCrash:
-				props = append(props, ModelSometimesProperty("daemon_crash_reachable", func(s quotaState) bool {
+				faults = append(faults, "daemon_crash_reachable")
+				sys.Reachable("daemon_crash_reachable", func(s quotaState) bool {
 					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
+				})
 			case hbFaultWorkerCrash:
-				props = append(props, ModelSometimesProperty("worker_crash_reachable", func(s quotaState) bool {
+				faults = append(faults, "worker_crash_reachable")
+				sys.Reachable("worker_crash_reachable", func(s quotaState) bool {
 					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
+				})
 			case hbFaultQuery:
-				props = append(props, ModelSometimesProperty("query_reply_loss_reachable", func(s quotaState) bool {
+				faults = append(faults, "query_reply_loss_reachable")
+				sys.Reachable("query_reply_loss_reachable", func(s quotaState) bool {
 					return s.faults.hasFired(hbFaultQuery)
-				}))
+				})
 			case hbFaultLocalHandback:
-				props = append(props, ModelSometimesProperty("handback_reply_loss_reachable", func(s quotaState) bool {
+				faults = append(faults, "handback_reply_loss_reachable")
+				sys.Reachable("handback_reply_loss_reachable", func(s quotaState) bool {
 					return s.faults.hasFired(hbFaultLocalHandback)
-				}))
+				})
 			default:
 				panic("fault is not used in quota scenario")
 			}
 		}
 	}
-	return props
+	return sys, faults
 }
-
-func (m quotaModel) Key(s quotaState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m quotaModel) ValueKey(s quotaState) any { return s }
 
 func TestHandbackQuotaSettlementProperties(t *testing.T) {
 	t.Parallel()
 	model := quotaModel{mutant: quotaMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("%d states (%d unique)", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := (model).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 func quotaMutantCaught(t *testing.T, mutant quotaMutant, property string) {
 	t.Helper()
-	checker := modelCheck(quotaModel{mutant: mutant}, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, property).IntoActions())
+	sys, faults := (quotaModel{mutant: mutant}).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, property)
 }
 
 func TestHandbackKeepsQueuedQuotaRetryMutant(t *testing.T) {

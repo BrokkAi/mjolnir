@@ -40,6 +40,10 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"iter"
+	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"math/bits"
 	"os"
 	"strconv"
@@ -2913,15 +2917,826 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 	return s, true
 }
 
-func (m ldDelivery) Key(s ldState) string { return modelKey(s) }
+func ldKeyBool(b *strings.Builder, value bool) {
+	if value {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte(',')
+}
 
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m ldDelivery) ValueKey(s ldState) any { return s }
+func (s ldState) Clone() ldState { return s }
+func (s ldState) Key() string {
+	var b strings.Builder
+	b.Grow(1024)
+	var scratch [24]byte
+	buf := scratch[:0]
+	b.WriteString("canon=")
+	buf = strconv.AppendInt(buf[:0], int64(s.canon.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.canon.v.refresh)
+	ldKeyBool(&b, s.canon.ok)
+	b.WriteByte('\n')
+	b.WriteString("validFrom=")
+	buf = strconv.AppendInt(buf[:0], int64(s.validFrom), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	b.WriteByte('\n')
+	b.WriteString("renewing=")
+	ldKeyBool(&b, s.renewing)
+	b.WriteByte('\n')
+	b.WriteString("unreadable=")
+	ldKeyBool(&b, s.unreadable)
+	b.WriteByte('\n')
+	b.WriteString("daemon=")
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.published.v.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.published.v.login.v.refresh)
+	ldKeyBool(&b, s.daemon.published.v.login.ok)
+	ldKeyBool(&b, s.daemon.published.v.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.published.v.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.published.v.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.published.v.cause.ok)
+	ldKeyBool(&b, s.daemon.published.v.error)
+	ldKeyBool(&b, s.daemon.published.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.trigger.kind), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.trigger.i), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.pinned.v.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[0].v.pinned.v.login.v.refresh)
+	ldKeyBool(&b, s.daemon.passes[0].v.pinned.v.login.ok)
+	ldKeyBool(&b, s.daemon.passes[0].v.pinned.v.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.pinned.v.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.pinned.v.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[0].v.pinned.v.cause.ok)
+	ldKeyBool(&b, s.daemon.passes[0].v.pinned.v.error)
+	ldKeyBool(&b, s.daemon.passes[0].v.pinned.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.causeOrdinal), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.outcome.v.token.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.token.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.outcome.v.basis.v.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.basis.v.login.v.refresh)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.basis.v.login.ok)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.basis.v.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.outcome.v.basis.v.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.outcome.v.basis.v.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.basis.v.cause.ok)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.basis.v.error)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.basis.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.outcome.v.unchanged.v.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.unchanged.v.v.refresh)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.unchanged.v.ok)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.unchanged.ok)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.pushed)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.pulled)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.failed)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.v.superseded)
+	ldKeyBool(&b, s.daemon.passes[0].v.outcome.ok)
+	ldKeyBool(&b, s.daemon.passes[0].v.targets[0])
+	ldKeyBool(&b, s.daemon.passes[0].v.targets[1])
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.stamps[0]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[0].v.stamps[1]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[0].v.registered)
+	ldKeyBool(&b, s.daemon.passes[0].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.trigger.kind), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.trigger.i), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.pinned.v.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[1].v.pinned.v.login.v.refresh)
+	ldKeyBool(&b, s.daemon.passes[1].v.pinned.v.login.ok)
+	ldKeyBool(&b, s.daemon.passes[1].v.pinned.v.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.pinned.v.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.pinned.v.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[1].v.pinned.v.cause.ok)
+	ldKeyBool(&b, s.daemon.passes[1].v.pinned.v.error)
+	ldKeyBool(&b, s.daemon.passes[1].v.pinned.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.causeOrdinal), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.outcome.v.token.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.token.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.outcome.v.basis.v.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.basis.v.login.v.refresh)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.basis.v.login.ok)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.basis.v.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.outcome.v.basis.v.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.outcome.v.basis.v.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.basis.v.cause.ok)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.basis.v.error)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.basis.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.outcome.v.unchanged.v.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.unchanged.v.v.refresh)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.unchanged.v.ok)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.unchanged.ok)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.pushed)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.pulled)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.failed)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.v.superseded)
+	ldKeyBool(&b, s.daemon.passes[1].v.outcome.ok)
+	ldKeyBool(&b, s.daemon.passes[1].v.targets[0])
+	ldKeyBool(&b, s.daemon.passes[1].v.targets[1])
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.stamps[0]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.passes[1].v.stamps[1]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.passes[1].v.registered)
+	ldKeyBool(&b, s.daemon.passes[1].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.stamp[0]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.stamp[1]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.retargeted[0])
+	ldKeyBool(&b, s.daemon.retargeted[1])
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.channel[0]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.channel[1]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.member[0]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.member[1]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.channelMember[0]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.channelMember[1]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.waiting[0].v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.waiting[0].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.waiting[1].v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.waiting[1].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.ticks), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.owed[0])
+	ldKeyBool(&b, s.daemon.owed[1])
+	ldKeyBool(&b, s.daemon.wake[0])
+	ldKeyBool(&b, s.daemon.wake[1])
+	ldKeyBool(&b, s.daemon.pulled)
+	ldKeyBool(&b, s.daemon.syncNow)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[0].v.fp), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[0].v.owner), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[0].v.stamp), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.delivery[0].v.state.concluded)
+	ldKeyBool(&b, s.daemon.delivery[0].v.state.confirmed)
+	ldKeyBool(&b, s.daemon.delivery[0].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[1].v.fp), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[1].v.owner), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[1].v.stamp), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.delivery[1].v.state.concluded)
+	ldKeyBool(&b, s.daemon.delivery[1].v.state.confirmed)
+	ldKeyBool(&b, s.daemon.delivery[1].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[0].v.fp), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[0].v.readBack.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.rejection[0].v.readBack.v.refresh)
+	ldKeyBool(&b, s.daemon.rejection[0].v.readBack.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[0].v.value), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.rejection[0].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[1].v.fp), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[1].v.readBack.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.rejection[1].v.readBack.v.refresh)
+	ldKeyBool(&b, s.daemon.rejection[1].v.readBack.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[1].v.value), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.rejection[1].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.valued[0]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.valued[1]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.view[0].v.held.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.view[0].v.held.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.view[0].v.intent.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.view[0].v.intent.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.view[0].v.through), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.view[0].v.moved)
+	ldKeyBool(&b, s.daemon.view[0].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.view[1].v.held.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.view[1].v.held.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.view[1].v.intent.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.view[1].v.intent.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.view[1].v.through), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.view[1].v.moved)
+	ldKeyBool(&b, s.daemon.view[1].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.failure[0].v.token), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.failure[0].v.ordinal), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.failure[0].v.concl.v.kind), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.failure[0].v.concl.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.failure[0].v.concl.v.renewed)
+	ldKeyBool(&b, s.daemon.failure[0].v.concl.ok)
+	ldKeyBool(&b, s.daemon.failure[0].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.failure[1].v.token), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.failure[1].v.ordinal), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.failure[1].v.concl.v.kind), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.failure[1].v.concl.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.failure[1].v.concl.v.renewed)
+	ldKeyBool(&b, s.daemon.failure[1].v.concl.ok)
+	ldKeyBool(&b, s.daemon.failure[1].ok)
+	ldKeyBool(&b, s.daemon.pendingCause[0])
+	ldKeyBool(&b, s.daemon.pendingCause[1])
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].phase.kind), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].phase.next), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].pass), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].cur.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.jobs[0].cur.login.v.refresh)
+	ldKeyBool(&b, s.daemon.jobs[0].cur.login.ok)
+	ldKeyBool(&b, s.daemon.jobs[0].cur.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].cur.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].cur.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.jobs[0].cur.cause.ok)
+	ldKeyBool(&b, s.daemon.jobs[0].cur.error)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].sess.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.jobs[0].sess.v.refresh)
+	ldKeyBool(&b, s.daemon.jobs[0].sess.ok)
+	ldKeyBool(&b, s.daemon.jobs[0].unchanged)
+	ldKeyBool(&b, s.daemon.jobs[0].pulled)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].reqFp.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.jobs[0].reqFp.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].evidence.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.jobs[0].evidence.ok)
+	ldKeyBool(&b, s.daemon.jobs[0].superseded)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].rereads), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].phase.kind), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].phase.next), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].pass), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].cur.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.jobs[1].cur.login.v.refresh)
+	ldKeyBool(&b, s.daemon.jobs[1].cur.login.ok)
+	ldKeyBool(&b, s.daemon.jobs[1].cur.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].cur.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].cur.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.jobs[1].cur.cause.ok)
+	ldKeyBool(&b, s.daemon.jobs[1].cur.error)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].sess.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.jobs[1].sess.v.refresh)
+	ldKeyBool(&b, s.daemon.jobs[1].sess.ok)
+	ldKeyBool(&b, s.daemon.jobs[1].unchanged)
+	ldKeyBool(&b, s.daemon.jobs[1].pulled)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].reqFp.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.jobs[1].reqFp.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].evidence.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.jobs[1].evidence.ok)
+	ldKeyBool(&b, s.daemon.jobs[1].superseded)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].rereads), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.reported[0]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.reported[1]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.refusal.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.refusal.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.lockedSlot.v.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.lockedSlot.v.login.v.refresh)
+	ldKeyBool(&b, s.daemon.lockedSlot.v.login.ok)
+	ldKeyBool(&b, s.daemon.lockedSlot.v.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.lockedSlot.v.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.lockedSlot.v.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.lockedSlot.v.cause.ok)
+	ldKeyBool(&b, s.daemon.lockedSlot.v.error)
+	ldKeyBool(&b, s.daemon.lockedSlot.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.trigger.kind), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.trigger.i), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.pinned.v.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[0].v.pinned.v.login.v.refresh)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.pinned.v.login.ok)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.pinned.v.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.pinned.v.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.pinned.v.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[0].v.pinned.v.cause.ok)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.pinned.v.error)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.pinned.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.causeOrdinal), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.outcome.v.token.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.token.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.outcome.v.basis.v.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.basis.v.login.v.refresh)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.basis.v.login.ok)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.basis.v.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.outcome.v.basis.v.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.outcome.v.basis.v.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.basis.v.cause.ok)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.basis.v.error)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.basis.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.outcome.v.unchanged.v.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.unchanged.v.v.refresh)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.unchanged.v.ok)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.unchanged.ok)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.pushed)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.pulled)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.failed)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.v.superseded)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.outcome.ok)
+	ldKeyBool(&b, s.daemon.toConclude[0].v.targets[0])
+	ldKeyBool(&b, s.daemon.toConclude[0].v.targets[1])
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.stamps[0]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[0].v.stamps[1]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[0].v.registered)
+	ldKeyBool(&b, s.daemon.toConclude[0].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.trigger.kind), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.trigger.i), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.pinned.v.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[1].v.pinned.v.login.v.refresh)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.pinned.v.login.ok)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.pinned.v.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.pinned.v.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.pinned.v.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[1].v.pinned.v.cause.ok)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.pinned.v.error)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.pinned.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.causeOrdinal), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.outcome.v.token.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.token.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.outcome.v.basis.v.login.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.basis.v.login.v.refresh)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.basis.v.login.ok)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.basis.v.locked)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.outcome.v.basis.v.cause.v.a), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.outcome.v.basis.v.cause.v.b), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.basis.v.cause.ok)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.basis.v.error)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.basis.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.outcome.v.unchanged.v.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.unchanged.v.v.refresh)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.unchanged.v.ok)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.unchanged.ok)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.pushed)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.pulled)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.failed)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.v.superseded)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.outcome.ok)
+	ldKeyBool(&b, s.daemon.toConclude[1].v.targets[0])
+	ldKeyBool(&b, s.daemon.toConclude[1].v.targets[1])
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.stamps[0]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.daemon.toConclude[1].v.stamps[1]), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.daemon.toConclude[1].v.registered)
+	ldKeyBool(&b, s.daemon.toConclude[1].ok)
+	b.WriteByte('\n')
+	b.WriteString("workers=")
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].life), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].op), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.workers[0].alive)
+	ldKeyBool(&b, s.workers[0].leased)
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].held.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.workers[0].held.v.refresh)
+	ldKeyBool(&b, s.workers[0].held.ok)
+	ldKeyBool(&b, s.workers[0].turn.running)
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].turn.token), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].ordinal), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].lastPrompt), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].failed.v.token), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].failed.v.accepted), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].failed.v.terminal), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.workers[0].failed.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].withdrawn.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.workers[0].withdrawn.ok)
+	ldKeyBool(&b, s.workers[0].hold)
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[0].retried), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.workers[0].installedSF)
+	ldKeyBool(&b, s.workers[0].restarted)
+	ldKeyBool(&b, s.workers[0].alterNext)
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].life), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].op), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.workers[1].alive)
+	ldKeyBool(&b, s.workers[1].leased)
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].held.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.workers[1].held.v.refresh)
+	ldKeyBool(&b, s.workers[1].held.ok)
+	ldKeyBool(&b, s.workers[1].turn.running)
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].turn.token), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].ordinal), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].lastPrompt), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].failed.v.token), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].failed.v.accepted), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].failed.v.terminal), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.workers[1].failed.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].withdrawn.v), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.workers[1].withdrawn.ok)
+	ldKeyBool(&b, s.workers[1].hold)
+	buf = strconv.AppendInt(buf[:0], int64(s.workers[1].retried), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.workers[1].installedSF)
+	ldKeyBool(&b, s.workers[1].restarted)
+	ldKeyBool(&b, s.workers[1].alterNext)
+	b.WriteByte('\n')
+	b.WriteString("flights=")
+	buf = strconv.AppendInt(buf[:0], int64(s.flights[0].v.next), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.flights[0].v.refused)
+	buf = strconv.AppendInt(buf[:0], int64(s.flights[0].v.snap.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.flights[0].v.snap.v.refresh)
+	ldKeyBool(&b, s.flights[0].v.snap.ok)
+	ldKeyBool(&b, s.flights[0].ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.flights[1].v.next), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.flights[1].v.refused)
+	buf = strconv.AppendInt(buf[:0], int64(s.flights[1].v.snap.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.flights[1].v.snap.v.refresh)
+	ldKeyBool(&b, s.flights[1].v.snap.ok)
+	ldKeyBool(&b, s.flights[1].ok)
+	b.WriteByte('\n')
+	b.WriteString("budget=")
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.crash), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.workerCrash), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.lost), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.refuse), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.renew), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.revoke), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.turns), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.withdraw), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.configure), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.hold), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.leases), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.ops), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.moves), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.parks), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.refresh), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.alter), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.unreadable), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.retarget), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.budget.flicker), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	b.WriteByte('\n')
+	b.WriteString("ev=")
+	buf = strconv.AppendInt(buf[:0], int64(s.ev.lost), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.ev.sentWhileUnavailable)
+	ldKeyBool(&b, s.ev.regressed)
+	ldKeyBool(&b, s.ev.falseConfirmation)
+	ldKeyBool(&b, s.ev.refusedWithoutEvidence)
+	ldKeyBool(&b, s.ev.refusedAReplacedLogin)
+	ldKeyBool(&b, s.ev.retriedIntoBusy)
+	ldKeyBool(&b, s.ev.staleWake)
+	ldKeyBool(&b, s.ev.jobLooped)
+	ldKeyBool(&b, s.ev.registeredForADepartedTarget)
+	ldKeyBool(&b, s.ev.repeatedRejectedInstall)
+	buf = strconv.AppendInt(buf[:0], int64(s.ev.rejected.v.fp), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	buf = strconv.AppendInt(buf[:0], int64(s.ev.rejected.v.readBack.v.g), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.ev.rejected.v.readBack.v.refresh)
+	ldKeyBool(&b, s.ev.rejected.v.readBack.ok)
+	buf = strconv.AppendInt(buf[:0], int64(s.ev.rejected.v.value), 10)
+	b.Write(buf)
+	b.WriteByte(',')
+	ldKeyBool(&b, s.ev.rejected.ok)
+	b.WriteByte('\n')
+	return b.String()
+}
 
-func (m ldDelivery) Properties() []ModelProperty[ldState] {
-	lost := func(name string, next ldNext, refused bool) ModelProperty[ldState] {
-		return ModelSometimesProperty(name, func(s ldState) bool {
+type ldProperty struct {
+	Name      string
+	Condition func(ldState) bool
+	always    bool
+}
+
+func ldInvariant(name string, condition func(ldState) bool) ldProperty {
+	return ldProperty{name, condition, true}
+}
+func ldReachable(name string, condition func(ldState) bool) ldProperty {
+	return ldProperty{name, condition, false}
+}
+func (m ldDelivery) Name() string { return "delivery" }
+func (m ldDelivery) Moves(s ldState) iter.Seq2[string, ldState] {
+	return func(yield func(string, ldState) bool) {
+		for _, action := range m.Actions(s) {
+			if next, ok := m.NextState(s, action); ok && !yield(action.String(), next) {
+				return
+			}
+		}
+	}
+}
+func ldTerminal(m ldDelivery, s ldState) bool {
+	for _, action := range m.Actions(s) {
+		if _, ok := m.NextState(s, action); ok {
+			return false
+		}
+	}
+	return true
+}
+func (m ldDelivery) system() *modelcheck.System[ldState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	for _, p := range m.Properties() {
+		if p.always {
+			sys.Invariant(p.Name, func(s ldState) error {
+				if !p.Condition(s) {
+					return fmt.Errorf("property failed")
+				}
+				return nil
+			})
+		} else {
+			sys.Reachable(p.Name, p.Condition)
+		}
+	}
+	return sys
+}
+func (m ldDelivery) Properties() []ldProperty {
+	lost := func(name string, next ldNext, refused bool) ldProperty {
+		return ldReachable(name, func(s ldState) bool {
 			return s.ev.lost&ldLostBit(next, refused) != 0
 		})
 	}
@@ -2934,23 +3749,23 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			!(w.held.ok && w.held.v.g == failure.v.token) &&
 			w.alive && w.life == ldLifeLive
 	}
-	return []ModelProperty[ldState]{
-		ModelAlwaysProperty("no_request_to_an_unavailable_session", func(s ldState) bool {
+	return []ldProperty{
+		ldInvariant("no_request_to_an_unavailable_session", func(s ldState) bool {
 			return !s.ev.sentWhileUnavailable
 		}),
-		ModelAlwaysProperty("a_push_never_regresses_a_worker", func(s ldState) bool {
+		ldInvariant("a_push_never_regresses_a_worker", func(s ldState) bool {
 			return !s.ev.regressed
 		}),
-		ModelAlwaysProperty("confirmation_comes_from_the_worker", func(s ldState) bool {
+		ldInvariant("confirmation_comes_from_the_worker", func(s ldState) bool {
 			return !s.ev.falseConfirmation
 		}),
-		ModelAlwaysProperty("a_refusal_has_locked_evidence_of_the_failed_token", func(s ldState) bool {
+		ldInvariant("a_refusal_has_locked_evidence_of_the_failed_token", func(s ldState) bool {
 			return !s.ev.refusedWithoutEvidence
 		}),
-		ModelAlwaysProperty("a_refusal_is_never_of_a_replaced_login", func(s ldState) bool {
+		ldInvariant("a_refusal_is_never_of_a_replaced_login", func(s ldState) bool {
 			return !s.ev.refusedAReplacedLogin
 		}),
-		ModelAlwaysProperty("no_claude_copy_carries_a_refresh_token", func(s ldState) bool {
+		ldInvariant("no_claude_copy_carries_a_refresh_token", func(s ldState) bool {
 			if !m.kind.CopiesOmitRefreshToken() {
 				return true
 			}
@@ -2961,22 +3776,22 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			}
 			return true
 		}),
-		ModelAlwaysProperty("a_job_settles_without_looping", func(s ldState) bool {
+		ldInvariant("a_job_settles_without_looping", func(s ldState) bool {
 			return !s.ev.jobLooped
 		}),
-		ModelAlwaysProperty("a_pass_registers_nothing_for_a_target_the_session_has_left", func(s ldState) bool {
+		ldInvariant("a_pass_registers_nothing_for_a_target_the_session_has_left", func(s ldState) bool {
 			return !s.ev.registeredForADepartedTarget
 		}),
-		ModelAlwaysProperty("a_rejected_install_is_not_sent_again", func(s ldState) bool {
+		ldInvariant("a_rejected_install_is_not_sent_again", func(s ldState) bool {
 			return !s.ev.repeatedRejectedInstall
 		}),
-		ModelAlwaysProperty("a_retry_waits_for_the_gate", func(s ldState) bool {
+		ldInvariant("a_retry_waits_for_the_gate", func(s ldState) bool {
 			return !s.ev.retriedIntoBusy
 		}),
-		ModelAlwaysProperty("a_woken_worker_holds_the_current_login", func(s ldState) bool {
+		ldInvariant("a_woken_worker_holds_the_current_login", func(s ldState) bool {
 			return !s.ev.staleWake
 		}),
-		ModelAlwaysProperty("a_deferred_delivery_is_woken_when_the_connection_frees", func(s ldState) bool {
+		ldInvariant("a_deferred_delivery_is_woken_when_the_connection_frees", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
 				if s.daemon.owed[i] && !m.busy(&s.workers[i]) {
 					return false
@@ -2986,7 +3801,7 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 		}),
 		// With a fresh view, a parent is never told to continue a child whose
 		// worker still owes the retry.
-		ModelAlwaysProperty("a_child_is_held_while_its_worker_owes_the_retry", func(s ldState) bool {
+		ldInvariant("a_child_is_held_while_its_worker_owes_the_retry", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
 				w := &s.workers[i]
 				if !s.daemon.failure[i].ok {
@@ -3002,10 +3817,10 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			return true
 		}),
 		// The next four hold at rest: when nothing more can happen. The cheap
-		// condition is checked first; isTerminal computes every successor.
+		// condition is checked first; terminal detection computes every successor.
 		// A worker that is connected and has published nothing yet will: the
 		// wait for its first view is not "no publication".
-		ModelAlwaysProperty("a_connected_worker_without_a_view_holds_the_child", func(s ldState) bool {
+		ldInvariant("a_connected_worker_without_a_view_holds_the_child", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
 				w := &s.workers[i]
 				if !(!s.daemon.failure[i].ok ||
@@ -3019,7 +3834,7 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 		}),
 		// The same as the fresh-view property, for a view that has not caught
 		// up with what the worker holds.
-		ModelAlwaysProperty("a_child_is_held_while_its_worker_owes_the_retry_whatever_its_view", func(s ldState) bool {
+		ldInvariant("a_child_is_held_while_its_worker_owes_the_retry_whatever_its_view", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
 				if !s.daemon.failure[i].ok {
 					continue
@@ -3030,7 +3845,7 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			}
 			return true
 		}),
-		ModelAlwaysProperty("a_worker_that_owes_a_retry_retries", func(s ldState) bool {
+		ldInvariant("a_worker_that_owes_a_retry_retries", func(s ldState) bool {
 			holds := true
 			for i := 0; i < m.sessions; i++ {
 				w := &s.workers[i]
@@ -3038,9 +3853,9 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 					holds = false
 				}
 			}
-			return holds || !modelIsTerminal(m, s)
+			return holds || !ldTerminal(m, s)
 		}),
-		ModelAlwaysProperty("sessions_hold_the_newest_login_or_report_a_failure", func(s ldState) bool {
+		ldInvariant("sessions_hold_the_newest_login_or_report_a_failure", func(s ldState) bool {
 			holds := true
 			for i := 0; i < m.sessions; i++ {
 				w := &s.workers[i]
@@ -3049,12 +3864,12 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 					holds = false
 				}
 			}
-			return holds || !modelIsTerminal(m, s)
+			return holds || !ldTerminal(m, s)
 		}),
 		// At rest, no delivery is still pending for a live, connected
 		// session, whatever it holds: a refused install or a request that
 		// never reached the worker ends it too.
-		ModelAlwaysProperty("a_delivery_ends", func(s ldState) bool {
+		ldInvariant("a_delivery_ends", func(s ldState) bool {
 			holds := true
 			for i := 0; i < m.sessions; i++ {
 				w := &s.workers[i]
@@ -3063,33 +3878,33 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 					holds = false
 				}
 			}
-			return holds || !modelIsTerminal(m, s)
+			return holds || !ldTerminal(m, s)
 		}),
-		ModelAlwaysProperty("a_childs_wait_ends", func(s ldState) bool {
+		ldInvariant("a_childs_wait_ends", func(s ldState) bool {
 			holds := true
 			for i := 0; i < m.sessions; i++ {
 				if s.workers[i].life != ldLifeMoved && m.waitHeld(m.verdictKind(&s, i)) {
 					holds = false
 				}
 			}
-			return holds || !modelIsTerminal(m, s)
+			return holds || !ldTerminal(m, s)
 		}),
 		// The same, for a child whose session moved to another profile after
 		// its turn failed (#1837).
-		ModelAlwaysProperty("a_moved_childs_wait_ends", func(s ldState) bool {
+		ldInvariant("a_moved_childs_wait_ends", func(s ldState) bool {
 			holds := true
 			for i := 0; i < m.sessions; i++ {
 				if s.workers[i].life == ldLifeMoved && m.waitHeld(m.verdictKind(&s, i)) {
 					holds = false
 				}
 			}
-			return holds || !modelIsTerminal(m, s)
+			return holds || !ldTerminal(m, s)
 		}),
 		// A fault fired when its budget is spent.
-		ModelSometimesProperty("daemon_crash_fired", func(s ldState) bool {
+		ldReachable("daemon_crash_fired", func(s ldState) bool {
 			return s.budget.crash < m.budget.crash
 		}),
-		ModelSometimesProperty("worker_crash_fired", func(s ldState) bool {
+		ldReachable("worker_crash_fired", func(s ldState) bool {
 			return s.budget.workerCrash < m.budget.workerCrash
 		}),
 		lost("reply_lost_state", ldNextState, false),
@@ -3098,7 +3913,7 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 		lost("refusal_lost_state", ldNextState, true),
 		lost("refusal_lost_install", ldNextPush, true),
 		lost("refusal_lost_read", ldNextPull, true),
-		ModelSometimesProperty("a_push_is_confirmed_by_the_worker", func(s ldState) bool {
+		ldReachable("a_push_is_confirmed_by_the_worker", func(s ldState) bool {
 			// The newest login was delivered and the worker reported it.
 			if !(s.canon.ok && s.canon.v.g > 1) {
 				return false
@@ -3113,14 +3928,14 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("a_pulled_login_is_adopted", func(s ldState) bool {
+		ldReachable("a_pulled_login_is_adopted", func(s ldState) bool {
 			var initial uint8
 			if m.canon.ok {
 				initial = m.canon.v.g
 			}
 			return s.canon.ok && s.canon.v.g > initial
 		}),
-		ModelSometimesProperty("a_deferred_delivery_is_woken", func(s ldState) bool {
+		ldReachable("a_deferred_delivery_is_woken", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
 				if s.daemon.wake[i] && s.daemon.reported[i] == ldReportDeferred {
 					return true
@@ -3128,7 +3943,7 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("admission_defers_a_lifecycle_session", func(s ldState) bool {
+		ldReachable("admission_defers_a_lifecycle_session", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
 				w := &s.workers[i]
 				if s.daemon.reported[i] == ldReportDeferred && w.alive && !w.leased {
@@ -3137,7 +3952,7 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("a_pass_outlives_its_sessions_profile", func(s ldState) bool {
+		ldReachable("a_pass_outlives_its_sessions_profile", func(s ldState) bool {
 			for _, pass := range s.daemon.passes {
 				if !pass.ok || pass.v.registered {
 					continue
@@ -3150,7 +3965,7 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("a_rejected_install_is_remembered", func(s ldState) bool {
+		ldReachable("a_rejected_install_is_remembered", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
 				if s.daemon.rejection[i].ok {
 					return true
@@ -3158,16 +3973,16 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("an_unreadable_login_is_read", func(s ldState) bool {
+		ldReachable("an_unreadable_login_is_read", func(s ldState) bool {
 			return s.daemon.published.ok && s.daemon.published.v.error
 		}),
-		ModelSometimesProperty("two_passes_run_at_once", func(s ldState) bool {
+		ldReachable("two_passes_run_at_once", func(s ldState) bool {
 			return s.daemon.passes[0].ok && s.daemon.passes[1].ok
 		}),
-		ModelSometimesProperty("a_refusal_is_recorded", func(s ldState) bool {
+		ldReachable("a_refusal_is_recorded", func(s ldState) bool {
 			return s.daemon.refusal.ok
 		}),
-		ModelSometimesProperty("a_worker_retries_its_failed_turn", func(s ldState) bool {
+		ldReachable("a_worker_retries_its_failed_turn", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
 				if s.workers[i].retried > 0 {
 					return true
@@ -3175,7 +3990,7 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("a_child_waits_for_its_workers_retry", func(s ldState) bool {
+		ldReachable("a_child_waits_for_its_workers_retry", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
 				if m.verdictKind(&s, i) == ldVerdictRetryOwed {
 					return true
@@ -3183,7 +3998,7 @@ func (m ldDelivery) Properties() []ModelProperty[ldState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("a_child_is_released_after_a_renewal", func(s ldState) bool {
+		ldReachable("a_child_is_released_after_a_renewal", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
 				if m.verdictKind(&s, i) == ldVerdictRenewed {
 					return true
@@ -3229,8 +4044,8 @@ func (m ldDelivery) faultWitnesses() []string {
 
 // ---- tests -----------------------------------------------------------------
 
-func ldRun(model ldDelivery) *ModelChecker[ldState, ldAction] {
-	return modelCheck(model, 0)
+func ldRun(model ldDelivery) modelcheck.Result[ldState] {
+	return model.system().Explore(modelcheck.Options{})
 }
 
 // ldKnownDefects are the properties that production does not satisfy yet;
@@ -3272,27 +4087,30 @@ func ldRequiredWitnesses(name string) []string {
 func ldCheckScenario(t *testing.T, name string, scenario ldScenarioFn) {
 	t.Helper()
 	model := scenario(ldMutantNone)
-	modelAssertAcyclic(t, model)
 	properties := model.Properties()
 	faults := model.faultWitnesses()
-	checker := ldRun(model)
+	res := ldRun(model)
+	if res.Truncated {
+		t.Fatal("scenario exploration truncated")
+	}
+	if v, found := res.Violation("acyclic"); found {
+		t.Fatal(modelcheck.FormatViolation(v))
+	}
 	for _, property := range properties {
-		if property.Expectation != ModelAlways || cuContains(ldKnownDefects, property.Name) {
+		if !property.always || cuContains(ldKnownDefects, property.Name) {
 			continue
 		}
-		if path, found := checker.Discovery(property.Name); found {
-			t.Fatalf("scenario %s: %s fails:\n%v\nfinal state: %+v",
-				name, property.Name, path.IntoActions(), path[len(path)-1].State)
+		if v, found := res.Violation(property.Name); found {
+			t.Fatalf("scenario %s: %s", name, modelcheck.FormatViolation(v))
 		}
 	}
 	required := ldRequiredWitnesses(name)
 	for _, witness := range append(append([]string(nil), faults...), required...) {
-		if _, found := checker.Discovery(witness); !found {
+		if _, found := res.Witness(witness); !found {
 			t.Errorf("scenario %s never reaches %s", name, witness)
 		}
 	}
-	t.Logf("%s: %d states, %d unique; witnesses %v and %v",
-		name, checker.StateCount(), checker.UniqueStateCount(), faults, required)
+	t.Logf("%s: %d states, %d edges; witnesses %v and %v", name, res.States, res.Edges, faults, required)
 }
 
 func TestLoginDeliveryMachineRenewalScenario(t *testing.T) {
@@ -3409,14 +4227,15 @@ func TestLoginDeliveryMachineDeep(t *testing.T) {
 	model.faulty = 2
 	model.budget.leases = 1
 	model.budget.refuse = 1
-	properties := model.Properties()
-	checker := modelCheckStopping[ldState, ldAction](model, "", 5_000_000)
-	for _, property := range properties {
-		if property.Expectation == ModelAlways && !cuContains(ldKnownDefects, property.Name) {
-			checker.AssertNoDiscovery(t, property.Name)
+	res := model.system().Explore(modelcheck.Options{MaxStates: 5_000_000})
+	for _, property := range model.Properties() {
+		if property.always && !cuContains(ldKnownDefects, property.Name) {
+			if v, found := res.Violation(property.Name); found {
+				t.Error(modelcheck.FormatViolation(v))
+			}
 		}
 	}
-	t.Logf("deep: %d states, %d unique", checker.StateCount(), checker.UniqueStateCount())
+	t.Logf("deep: %d states, %d edges", res.States, res.Edges)
 }
 
 // No scenario or test can turn a fault off: the model refuses to start.
@@ -3539,8 +4358,12 @@ func ldScenarioNamed(name string) ldScenarioFn {
 
 func ldCheckMutant(t *testing.T, mutant ldMutant, scenario, property string) {
 	t.Helper()
-	checker := modelCheckStopping[ldState, ldAction](ldScenarioNamed(scenario)(mutant), property, 0)
-	t.Logf("%v -> %s (%s): %v", mutant, property, scenario, checker.AssertAnyDiscovery(t, property).IntoActions())
+	res := ldScenarioNamed(scenario)(mutant).system().Explore(modelcheck.Options{StopOnProperty: property})
+	v, found := res.Violation(property)
+	if !found {
+		t.Fatalf("%v did not violate %s (truncated=%v)", mutant, property, res.Truncated)
+	}
+	t.Logf("%v -> %s (%s): %s", mutant, property, scenario, modelcheck.FormatViolation(v))
 }
 
 // ldMutantTest runs the table row of mutant.
@@ -3728,8 +4551,23 @@ func TestLoginDeliveryMachineMutantRetryOwedIgnored(t *testing.T) {
 // unreachable.
 func TestLoginDeliveryMachineNoRefusalConcludedMutant(t *testing.T) {
 	t.Parallel()
-	ldRun(ldRefusal(ldMutantNoRefusalConcluded)).AssertNoDiscovery(t, "a_refusal_is_recorded")
-	_ = ldRun(ldRefusal(ldMutantNone)).AssertAnyDiscovery(t, "a_refusal_is_recorded")
+	bad := ldRun(ldRefusal(ldMutantNoRefusalConcluded))
+	if bad.Truncated {
+		t.Fatal("mutant exploration truncated")
+	}
+	if _, ok := bad.Witness("a_refusal_is_recorded"); ok {
+		t.Fatal("mutant unexpectedly recorded refusal")
+	}
+	if _, ok := bad.Violation("a_refusal_is_recorded"); !ok {
+		t.Fatal("missing unreachable violation")
+	}
+	good := ldRun(ldRefusal(ldMutantNone))
+	if good.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	if _, ok := good.Witness("a_refusal_is_recorded"); !ok {
+		t.Fatal("missing refusal witness")
+	}
 }
 
 // ldNoMutant: properties no mutant can break through a production decision,
@@ -3748,7 +4586,7 @@ func TestLoginDeliveryMachineEveryPropertyHasAMutantAKnownDefectOrAReason(t *tes
 		return false
 	}
 	for _, property := range ldRenewal(ldMutantNone).Properties() {
-		if property.Expectation == ModelSometimes {
+		if !property.always {
 			continue
 		}
 		name := property.Name
@@ -3773,8 +4611,15 @@ func TestLoginDeliveryMachineEveryPropertyHasAMutantAKnownDefectOrAReason(t *tes
 func TestLoginDeliveryMachineKnownDefectAFailedDeliveryReleasesTheChild(t *testing.T) {
 	t.Parallel()
 	model := ldFailureScenario(ldMutantNone)
-	t.Logf("failed delivery releases the child: %v",
-		ldRun(model).AssertAnyDiscovery(t, "a_child_is_held_while_its_worker_owes_the_retry_whatever_its_view").IntoActions())
+	res := ldRun(model)
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	v, ok := res.Violation("a_child_is_held_while_its_worker_owes_the_retry_whatever_its_view")
+	if !ok {
+		t.Fatal("missing known defect")
+	}
+	t.Logf("failed delivery releases the child: %s", modelcheck.FormatViolation(v))
 }
 
 // ldRFC3339 is chrono's `to_rfc3339()` of a UTC timestamp in milliseconds.

@@ -5,7 +5,11 @@
 package core
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"testing"
 )
 
@@ -144,59 +148,79 @@ func TestMissingProcessCrashIsRejected(t *testing.T) {
 	})
 }
 
-// hbFinishWhen is `model.checker().finish_when(HasDiscoveries::AllOf(names))`:
-// the search stops once every named property has a discovery. The same
-// breadth-first search stops exactly then when the model offers only the named
-// properties, as the checker stops when every property it knows has one.
-type hbFinishWhen[S, A any] struct {
-	Model[S, A]
-	names []string
+// hbInvariant registers a boolean state predicate as an invariant.
+func hbInvariant[S modelcheck.State[S]](sys *modelcheck.System[S], name string, predicate func(S) bool) {
+	sys.Invariant(name, func(s S) error {
+		if !predicate(s) {
+			return fmt.Errorf("%s failed", name)
+		}
+		return nil
+	})
 }
 
-func (m hbFinishWhen[S, A]) Properties() []ModelProperty[S] {
-	return modelKeepNamed(m.Model.Properties(), m.names...)
-}
-
-// AllProperties is the properties of the model the search ran on, before the
-// filter, as Rust's checker.model().properties() lists them.
-func (m hbFinishWhen[S, A]) AllProperties() []ModelProperty[S] { return m.Model.Properties() }
-
-func (m hbFinishWhen[S, A]) ValueKey(state S) any { return modelIdentity(m.Model, state) }
-
-func (m hbFinishWhen[S, A]) WithinBoundary(state S) bool { return withinBoundary(m.Model, state) }
-
-// hbCheckUntil runs the search of hbFinishWhen with no depth limit.
-func hbCheckUntil[S, A any](model Model[S, A], names []string) *ModelChecker[S, A] {
-	return ModelCheckBFS[S, A](hbFinishWhen[S, A]{Model: model, names: names})
-}
-
-// hbAssertFaultWitnesses asserts that the checker discovered every `sometimes`
-// property generated from each scenario's action list, even in mutant tests.
-// Other `sometimes` properties are coverage observations (Rust:
-// assert_fault_witnesses).
-func hbAssertFaultWitnesses[S, A any](t *testing.T, checker *ModelChecker[S, A]) {
+func hbRequireFaults[S any](t *testing.T, res modelcheck.Result[S], names []string) {
 	t.Helper()
-	properties := checker.model.Properties()
-	if all, ok := checker.model.(interface{ AllProperties() []ModelProperty[S] }); ok {
-		properties = all.AllProperties()
+	if res.Truncated {
+		t.Fatal("exploration truncated")
 	}
-	for _, property := range properties {
-		if property.Expectation != ModelSometimes {
-			continue
-		}
-		switch property.Name {
-		case "worker_pending_finish_crash_reachable",
-			"daemon_notice_crash_reachable",
-			"worker_receipt_crash_reachable",
-			"both_crashes_recover",
-			"retained_open_turn_restarts",
-			"evicted_open_turn_restarts",
-			"reminder_handback_reachable",
-			"reminder_fallback_reachable",
-			"not_news_reachable",
-			"both_keys_reachable":
-		default:
-			checker.AssertAnyDiscovery(t, property.Name)
+	for _, name := range names {
+		if _, ok := res.Witness(name); !ok {
+			t.Errorf("missing fault witness %s", name)
 		}
 	}
+}
+
+func hbRequireViolation[S modelcheck.State[S]](t *testing.T, res modelcheck.Result[S], name string) {
+	t.Helper()
+	if v, ok := res.Violation(name); !ok {
+		t.Fatalf("no violation for %s", name)
+	} else {
+		t.Log(modelcheck.FormatViolation(v))
+	}
+}
+
+func hbRequireNamed[S modelcheck.State[S]](t *testing.T, sys *modelcheck.System[S], name string) {
+	t.Helper()
+	res := sys.Explore(modelcheck.Options{StopOnProperty: name, MaxStates: 10000000})
+	if _, ok := res.Witness(name); ok {
+		return
+	}
+	if v, ok := res.Violation(name); ok {
+		t.Log(modelcheck.FormatViolation(v))
+		return
+	}
+	t.Fatalf("no discovery for %s (truncated=%v)", name, res.Truncated)
+}
+
+// The large models encode each fact on its own line for readable traces.
+func hbKeyBool(b []byte, name string, v bool) []byte {
+	b = append(b, name...)
+	b = append(b, '=')
+	b = strconv.AppendBool(b, v)
+	return append(b, '\n')
+}
+func hbKeyUint(b []byte, name string, v uint64) []byte {
+	b = append(b, name...)
+	b = append(b, '=')
+	b = strconv.AppendUint(b, v, 10)
+	return append(b, '\n')
+}
+func hbKeyOpt(b []byte, name string, v hbOptU8) []byte {
+	b = append(b, name...)
+	b = append(b, '=')
+	b = strconv.AppendBool(b, v.some)
+	b = append(b, '/')
+	b = strconv.AppendUint(b, uint64(v.value), 10)
+	return append(b, '\n')
+}
+func hbKeyJournal(b []byte, name string, j hbJournal) []byte {
+	b = append(b, name...)
+	b = append(b, '=')
+	for _, v := range j {
+		b = strconv.AppendBool(b, v.some)
+		b = append(b, '/')
+		b = strconv.AppendUint(b, uint64(v.value), 10)
+		b = append(b, ',')
+	}
+	return append(b, '\n')
 }

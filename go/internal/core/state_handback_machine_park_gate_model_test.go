@@ -6,6 +6,10 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"sync"
 	"testing"
@@ -299,56 +303,76 @@ func (m parkGateModel) NextState(s pgState, a pgAction) (pgState, bool) {
 	return n, true
 }
 
-func (m parkGateModel) Properties() []ModelProperty[pgState] {
-	properties := []ModelProperty[pgState]{
-		ModelAlwaysProperty("safe_park", func(s pgState) bool { return !s.unsafePark }),
-	}
-	for _, action := range pgAllActions {
-		for _, fault := range action.faults() {
-			switch fault {
-			case hbFaultDaemonCrash:
-				properties = append(properties, ModelSometimesProperty("daemon_crash", func(s pgState) bool {
-					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
-			case hbFaultWorkerCrash:
-				properties = append(properties, ModelSometimesProperty("worker_crash", func(s pgState) bool {
-					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
-			case hbFaultQuery:
-				properties = append(properties, ModelSometimesProperty("query_reply_loss", func(s pgState) bool {
-					return s.faults.hasFired(hbFaultQuery)
-				}))
-			default:
-				panic("add a witness for each action fault")
+func (s pgState) Clone() pgState { return s }
+
+func (s pgState) Key() string {
+	return fmt.Sprintf("faults=%d/%d\nprocess=%t/%t\nparent=%t/%t/%t/%t/%t/%t/%t\nreply=%v/%t observed=%v/%t\nparked=%t unsafe=%t held=%t refreshed=%t\n", s.faults.allowed, s.faults.fired, s.daemon, s.worker, s.accepted, s.delivered, s.latest, s.idle, s.active, s.queued, s.live, s.reply.value, s.reply.some, s.observed.value, s.observed.some, s.parked, s.unsafePark, s.heldUndelivered, s.refreshed)
+}
+
+func (m parkGateModel) Name() string { return "park" }
+
+func (m parkGateModel) Moves(s pgState) iter.Seq2[string, pgState] {
+	return func(yield func(string, pgState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("action %d", action), next) {
+				return
 			}
 		}
 	}
-	return properties
 }
 
-func (m parkGateModel) Key(s pgState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m parkGateModel) ValueKey(s pgState) any { return s }
+func (m parkGateModel) system() *modelcheck.System[pgState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	sys.Invariant("safe_park", func(s pgState) error {
+		if s.unsafePark {
+			return fmt.Errorf("unsafe park")
+		}
+		return nil
+	})
+	for _, action := range pgAllActions {
+		for _, fault := range action.faults() {
+			var name string
+			switch fault {
+			case hbFaultDaemonCrash:
+				name = "daemon_crash"
+			case hbFaultWorkerCrash:
+				name = "worker_crash"
+			case hbFaultQuery:
+				name = "query_reply_loss"
+			default:
+				panic("add a witness for each action fault")
+			}
+			sys.Reachable(name, func(s pgState) bool { return s.faults.hasFired(fault) })
+		}
+	}
+	return sys
+}
 
 func TestParentFactsGateParking(t *testing.T) {
 	t.Parallel()
 	m := parkGateModel{mutant: false}
-	modelAssertAcyclic(t, m)
-	c := modelCheck(m, 0)
-	t.Logf("model_metrics states=%d unique=%d", c.StateCount(), c.UniqueStateCount())
-	c.AssertProperties(t)
+	res := m.system().Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 func TestUndeliveredReportIsIgnoredMutant(t *testing.T) {
 	t.Parallel()
 	m := parkGateModel{mutant: true}
-	c := modelCheck(m, 0)
-	for _, p := range c.model.Properties() {
-		if p.Expectation == ModelSometimes {
-			c.AssertAnyDiscovery(t, p.Name)
+	res := m.system().Explore(modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	for _, name := range []string{"daemon_crash", "worker_crash", "query_reply_loss"} {
+		if _, ok := res.Witness(name); !ok {
+			t.Errorf("missing fault witness %s", name)
 		}
 	}
-	c.AssertAnyDiscovery(t, "safe_park")
+	if v, ok := res.Violation("safe_park"); !ok {
+		t.Fatal("mutant survived")
+	} else {
+		t.Log(modelcheck.FormatViolation(v))
+	}
 }

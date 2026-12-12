@@ -44,6 +44,11 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"iter"
+	"strconv"
+	"sync"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"reflect"
 	"sort"
 	"strings"
@@ -363,6 +368,7 @@ type rmReconcileKey struct{ canon, copy rmOptGrant }
 
 // rmCache: production decisions are pure, so each is computed once per input.
 type rmCache struct {
+	mu        sync.Mutex
 	outcome   map[rmOutcomeKey]bool
 	reconcile map[rmReconcileKey]SyncAction
 	copyOf    map[rmGrant]rmGrant
@@ -995,6 +1001,8 @@ func (m rmLogin) snapshot(grant rmOptGrant) (CredentialSnapshot, []byte) {
 // copyOf is the copy a session is handed from the host's login: through the
 // same function the staging and the push call.
 func (m rmLogin) copyOf(grant rmGrant) rmGrant {
+	m.cache.mu.Lock()
+	defer m.cache.mu.Unlock()
 	if m.mutant == rmMutantCopiesKeepRefreshToken {
 		return grant
 	}
@@ -1010,6 +1018,8 @@ func (m rmLogin) copyOf(grant rmGrant) rmGrant {
 }
 
 func (m rmLogin) replaces(policy InstallPolicy, current rmOptGrant, incoming rmGrant) bool {
+	m.cache.mu.Lock()
+	defer m.cache.mu.Unlock()
 	key := rmOutcomeKey{policy, current, incoming}
 	if replaces, found := m.cache.outcome[key]; found {
 		return replaces
@@ -1024,6 +1034,8 @@ func (m rmLogin) replaces(policy InstallPolicy, current rmOptGrant, incoming rmG
 }
 
 func (m rmLogin) syncAction(canon, copy rmOptGrant) SyncAction {
+	m.cache.mu.Lock()
+	defer m.cache.mu.Unlock()
 	key := rmReconcileKey{canon, copy}
 	if action, found := m.cache.reconcile[key]; found {
 		return action
@@ -2198,11 +2210,347 @@ func rmLostBit(request rmRequest, outcome rmOutcome) uint16 {
 	return 1 << (kind + offset)
 }
 
-func (m rmLogin) Key(s rmState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m rmLogin) ValueKey(s rmState) any { return s }
+func (s rmState) Clone() rmState { return s }
+func (s rmState) Key() string {
+	var b strings.Builder
+	b.Grow(2048)
+	var scratch [24]byte
+	buf := scratch[:0]
+	number := func(n int64) { buf = strconv.AppendInt(buf[:0], n, 10); b.Write(buf); b.WriteByte(44) }
+	flag := func(v bool) {
+		if v {
+			b.WriteByte(49)
+		} else {
+			b.WriteByte(48)
+		}
+		b.WriteByte(44)
+	}
+	b.WriteString("canon=")
+	number(int64(s.world.canon.v.family))
+	number(int64(s.world.canon.v.stamp))
+	number(int64(s.world.canon.v.tick))
+	flag(s.world.canon.v.refresh)
+	flag(s.world.canon.ok)
+	b.WriteByte(10)
+	b.WriteString("copy=")
+	number(int64(s.world.copy.v.family))
+	number(int64(s.world.copy.v.stamp))
+	number(int64(s.world.copy.v.tick))
+	flag(s.world.copy.v.refresh)
+	flag(s.world.copy.ok)
+	b.WriteByte(10)
+	b.WriteString("latest[0]=")
+	number(int64(s.world.latest[0]))
+	b.WriteByte(10)
+	b.WriteString("latest[1]=")
+	number(int64(s.world.latest[1]))
+	b.WriteByte(10)
+	b.WriteString("revoked[0]=")
+	flag(s.world.revoked[0])
+	b.WriteByte(10)
+	b.WriteString("revoked[1]=")
+	flag(s.world.revoked[1])
+	b.WriteByte(10)
+	b.WriteString("nextStamp=")
+	number(int64(s.world.nextStamp))
+	b.WriteByte(10)
+	b.WriteString("now=")
+	number(int64(s.world.now))
+	b.WriteByte(10)
+	b.WriteString("locks[0]=")
+	number(int64(s.world.locks[0].kind))
+	number(int64(s.world.locks[0].holder))
+	b.WriteByte(10)
+	b.WriteString("locks[1]=")
+	number(int64(s.world.locks[1].kind))
+	number(int64(s.world.locks[1].holder))
+	b.WriteByte(10)
+	b.WriteString("refreshers[0]=")
+	number(int64(s.world.refreshers[0].step.kind))
+	number(int64(s.world.refreshers[0].step.seen.family))
+	number(int64(s.world.refreshers[0].step.seen.stamp))
+	number(int64(s.world.refreshers[0].step.seen.tick))
+	flag(s.world.refreshers[0].step.seen.refresh)
+	number(int64(s.world.refreshers[0].step.at))
+	flag(s.world.refreshers[0].step.usage)
+	number(int64(s.world.refreshers[0].step.token.family))
+	number(int64(s.world.refreshers[0].step.token.stamp))
+	number(int64(s.world.refreshers[0].step.token.tick))
+	flag(s.world.refreshers[0].step.token.refresh)
+	number(int64(s.world.refreshers[0].step.new.family))
+	number(int64(s.world.refreshers[0].step.new.stamp))
+	number(int64(s.world.refreshers[0].step.new.tick))
+	flag(s.world.refreshers[0].step.new.refresh)
+	flag(s.world.refreshers[0].armed)
+	flag(s.world.refreshers[0].draining)
+	flag(s.world.refreshers[0].cancelled)
+	b.WriteByte(10)
+	b.WriteString("refreshers[1]=")
+	number(int64(s.world.refreshers[1].step.kind))
+	number(int64(s.world.refreshers[1].step.seen.family))
+	number(int64(s.world.refreshers[1].step.seen.stamp))
+	number(int64(s.world.refreshers[1].step.seen.tick))
+	flag(s.world.refreshers[1].step.seen.refresh)
+	number(int64(s.world.refreshers[1].step.at))
+	flag(s.world.refreshers[1].step.usage)
+	number(int64(s.world.refreshers[1].step.token.family))
+	number(int64(s.world.refreshers[1].step.token.stamp))
+	number(int64(s.world.refreshers[1].step.token.tick))
+	flag(s.world.refreshers[1].step.token.refresh)
+	number(int64(s.world.refreshers[1].step.new.family))
+	number(int64(s.world.refreshers[1].step.new.stamp))
+	number(int64(s.world.refreshers[1].step.new.tick))
+	flag(s.world.refreshers[1].step.new.refresh)
+	flag(s.world.refreshers[1].armed)
+	flag(s.world.refreshers[1].draining)
+	flag(s.world.refreshers[1].cancelled)
+	b.WriteByte(10)
+	b.WriteString("refreshers[2]=")
+	number(int64(s.world.refreshers[2].step.kind))
+	number(int64(s.world.refreshers[2].step.seen.family))
+	number(int64(s.world.refreshers[2].step.seen.stamp))
+	number(int64(s.world.refreshers[2].step.seen.tick))
+	flag(s.world.refreshers[2].step.seen.refresh)
+	number(int64(s.world.refreshers[2].step.at))
+	flag(s.world.refreshers[2].step.usage)
+	number(int64(s.world.refreshers[2].step.token.family))
+	number(int64(s.world.refreshers[2].step.token.stamp))
+	number(int64(s.world.refreshers[2].step.token.tick))
+	flag(s.world.refreshers[2].step.token.refresh)
+	number(int64(s.world.refreshers[2].step.new.family))
+	number(int64(s.world.refreshers[2].step.new.stamp))
+	number(int64(s.world.refreshers[2].step.new.tick))
+	flag(s.world.refreshers[2].step.new.refresh)
+	flag(s.world.refreshers[2].armed)
+	flag(s.world.refreshers[2].draining)
+	flag(s.world.refreshers[2].cancelled)
+	b.WriteByte(10)
+	b.WriteString("sync=")
+	number(int64(s.world.sync.kind))
+	number(int64(s.world.sync.seen.v.family))
+	number(int64(s.world.sync.seen.v.stamp))
+	number(int64(s.world.sync.seen.v.tick))
+	flag(s.world.sync.seen.v.refresh)
+	flag(s.world.sync.seen.ok)
+	number(int64(s.world.sync.copy.v.family))
+	number(int64(s.world.sync.copy.v.stamp))
+	number(int64(s.world.sync.copy.v.tick))
+	flag(s.world.sync.copy.v.refresh)
+	flag(s.world.sync.copy.ok)
+	number(int64(s.world.sync.incoming.family))
+	number(int64(s.world.sync.incoming.stamp))
+	number(int64(s.world.sync.incoming.tick))
+	flag(s.world.sync.incoming.refresh)
+	b.WriteByte(10)
+	b.WriteString("harness=")
+	number(int64(s.world.harness.kind))
+	number(int64(s.world.harness.token.family))
+	number(int64(s.world.harness.token.stamp))
+	number(int64(s.world.harness.token.tick))
+	flag(s.world.harness.token.refresh)
+	number(int64(s.world.harness.new.family))
+	number(int64(s.world.harness.new.stamp))
+	number(int64(s.world.harness.new.tick))
+	flag(s.world.harness.new.refresh)
+	b.WriteByte(10)
+	b.WriteString("workerAlive=")
+	flag(s.world.workerAlive)
+	b.WriteByte(10)
+	b.WriteString("flights=")
+	number(int64(s.world.flights.n))
+	number(int64(s.world.flights.items[0].request.kind))
+	number(int64(s.world.flights.items[0].request.r))
+	number(int64(s.world.flights.items[0].outcome))
+	number(int64(s.world.flights.items[0].grant.v.family))
+	number(int64(s.world.flights.items[0].grant.v.stamp))
+	number(int64(s.world.flights.items[0].grant.v.tick))
+	flag(s.world.flights.items[0].grant.v.refresh)
+	flag(s.world.flights.items[0].grant.ok)
+	number(int64(s.world.flights.items[0].spent))
+	number(int64(s.world.flights.items[1].request.kind))
+	number(int64(s.world.flights.items[1].request.r))
+	number(int64(s.world.flights.items[1].outcome))
+	number(int64(s.world.flights.items[1].grant.v.family))
+	number(int64(s.world.flights.items[1].grant.v.stamp))
+	number(int64(s.world.flights.items[1].grant.v.tick))
+	flag(s.world.flights.items[1].grant.v.refresh)
+	flag(s.world.flights.items[1].grant.ok)
+	number(int64(s.world.flights.items[1].spent))
+	number(int64(s.world.flights.items[2].request.kind))
+	number(int64(s.world.flights.items[2].request.r))
+	number(int64(s.world.flights.items[2].outcome))
+	number(int64(s.world.flights.items[2].grant.v.family))
+	number(int64(s.world.flights.items[2].grant.v.stamp))
+	number(int64(s.world.flights.items[2].grant.v.tick))
+	flag(s.world.flights.items[2].grant.v.refresh)
+	flag(s.world.flights.items[2].grant.ok)
+	number(int64(s.world.flights.items[2].spent))
+	number(int64(s.world.flights.items[3].request.kind))
+	number(int64(s.world.flights.items[3].request.r))
+	number(int64(s.world.flights.items[3].outcome))
+	number(int64(s.world.flights.items[3].grant.v.family))
+	number(int64(s.world.flights.items[3].grant.v.stamp))
+	number(int64(s.world.flights.items[3].grant.v.tick))
+	flag(s.world.flights.items[3].grant.v.refresh)
+	flag(s.world.flights.items[3].grant.ok)
+	number(int64(s.world.flights.items[3].spent))
+	number(int64(s.world.flights.items[4].request.kind))
+	number(int64(s.world.flights.items[4].request.r))
+	number(int64(s.world.flights.items[4].outcome))
+	number(int64(s.world.flights.items[4].grant.v.family))
+	number(int64(s.world.flights.items[4].grant.v.stamp))
+	number(int64(s.world.flights.items[4].grant.v.tick))
+	flag(s.world.flights.items[4].grant.v.refresh)
+	flag(s.world.flights.items[4].grant.ok)
+	number(int64(s.world.flights.items[4].spent))
+	number(int64(s.world.flights.items[5].request.kind))
+	number(int64(s.world.flights.items[5].request.r))
+	number(int64(s.world.flights.items[5].outcome))
+	number(int64(s.world.flights.items[5].grant.v.family))
+	number(int64(s.world.flights.items[5].grant.v.stamp))
+	number(int64(s.world.flights.items[5].grant.v.tick))
+	flag(s.world.flights.items[5].grant.v.refresh)
+	flag(s.world.flights.items[5].grant.ok)
+	number(int64(s.world.flights.items[5].spent))
+	number(int64(s.world.flights.items[6].request.kind))
+	number(int64(s.world.flights.items[6].request.r))
+	number(int64(s.world.flights.items[6].outcome))
+	number(int64(s.world.flights.items[6].grant.v.family))
+	number(int64(s.world.flights.items[6].grant.v.stamp))
+	number(int64(s.world.flights.items[6].grant.v.tick))
+	flag(s.world.flights.items[6].grant.v.refresh)
+	flag(s.world.flights.items[6].grant.ok)
+	number(int64(s.world.flights.items[6].spent))
+	number(int64(s.world.flights.items[7].request.kind))
+	number(int64(s.world.flights.items[7].request.r))
+	number(int64(s.world.flights.items[7].outcome))
+	number(int64(s.world.flights.items[7].grant.v.family))
+	number(int64(s.world.flights.items[7].grant.v.stamp))
+	number(int64(s.world.flights.items[7].grant.v.tick))
+	flag(s.world.flights.items[7].grant.v.refresh)
+	flag(s.world.flights.items[7].grant.ok)
+	number(int64(s.world.flights.items[7].spent))
+	b.WriteByte(10)
+	b.WriteString("visible=")
+	flag(s.world.visible)
+	b.WriteByte(10)
+	b.WriteString("signedFamily=")
+	number(int64(s.world.signedFamily))
+	b.WriteByte(10)
+	b.WriteString("canonFloor=")
+	number(int64(s.world.canonFloor))
+	b.WriteByte(10)
+	b.WriteString("lost=")
+	number(int64(s.world.lost))
+	b.WriteByte(10)
+	b.WriteString("spent=")
+	number(int64(s.world.spent))
+	b.WriteByte(10)
+	b.WriteString("outsider=")
+	number(int64(s.world.outsider))
+	b.WriteByte(10)
+	b.WriteString("reuseUnexplained=")
+	flag(s.world.reuseUnexplained)
+	b.WriteByte(10)
+	b.WriteString("olderReplaced=")
+	flag(s.world.olderReplaced)
+	b.WriteByte(10)
+	b.WriteString("strippedAdopted=")
+	flag(s.world.strippedAdopted)
+	b.WriteByte(10)
+	b.WriteString("abandonedAfterSpend=")
+	flag(s.world.abandonedAfterSpend)
+	b.WriteByte(10)
+	b.WriteString("handoffCancelled=")
+	flag(s.world.handoffCancelled)
+	b.WriteByte(10)
+	b.WriteString("firedDaemonCrash=")
+	flag(s.world.firedDaemonCrash)
+	b.WriteByte(10)
+	b.WriteString("firedWorkerCrash=")
+	flag(s.world.firedWorkerCrash)
+	b.WriteByte(10)
+	b.WriteString("lostReplies=")
+	number(int64(s.world.lostReplies))
+	b.WriteByte(10)
+	b.WriteString("reuseSkipped=")
+	flag(s.world.reuseSkipped)
+	b.WriteByte(10)
+	b.WriteString("reusedWhileDue=")
+	flag(s.world.reusedWhileDue)
+	b.WriteByte(10)
+	b.WriteString("usageFailedOnValidLogin=")
+	flag(s.world.usageFailedOnValidLogin)
+	b.WriteByte(10)
+	b.WriteString("checked=")
+	flag(s.world.checked)
+	b.WriteByte(10)
+	b.WriteString("usageRenewed=")
+	flag(s.world.usageRenewed)
+	b.WriteByte(10)
+	b.WriteString("refusedSeen[0]=")
+	number(int64(s.world.refusedSeen[0]))
+	b.WriteByte(10)
+	b.WriteString("refusedSeen[1]=")
+	number(int64(s.world.refusedSeen[1]))
+	b.WriteByte(10)
+	b.WriteString("refusedSeen[2]=")
+	number(int64(s.world.refusedSeen[2]))
+	b.WriteByte(10)
+	b.WriteString("ownerRefused[0]=")
+	number(int64(s.world.ownerRefused[0].v.family))
+	number(int64(s.world.ownerRefused[0].v.stamp))
+	number(int64(s.world.ownerRefused[0].v.tick))
+	flag(s.world.ownerRefused[0].v.refresh)
+	flag(s.world.ownerRefused[0].ok)
+	b.WriteByte(10)
+	b.WriteString("ownerRefused[1]=")
+	number(int64(s.world.ownerRefused[1].v.family))
+	number(int64(s.world.ownerRefused[1].v.stamp))
+	number(int64(s.world.ownerRefused[1].v.tick))
+	flag(s.world.ownerRefused[1].v.refresh)
+	flag(s.world.ownerRefused[1].ok)
+	b.WriteByte(10)
+	b.WriteString("retriedRefused=")
+	flag(s.world.retriedRefused)
+	b.WriteByte(10)
+	b.WriteString("skippedRefused=")
+	flag(s.world.skippedRefused)
+	b.WriteByte(10)
+	b.WriteString("renewed=")
+	flag(s.world.renewed)
+	b.WriteByte(10)
+	b.WriteString("adopted=")
+	flag(s.world.adopted)
+	b.WriteByte(10)
+	b.WriteString("installed=")
+	flag(s.world.installed)
+	b.WriteByte(10)
+	b.WriteString("staleBroken=")
+	flag(s.world.staleBroken)
+	b.WriteByte(10)
+	b.WriteString("commitTimedOut=")
+	flag(s.world.commitTimedOut)
+	b.WriteByte(10)
+	b.WriteString("budget=")
+	number(int64(s.budget.crash))
+	number(int64(s.budget.workerCrash))
+	number(int64(s.budget.lost))
+	number(int64(s.budget.spends))
+	number(int64(s.budget.harnessSpends))
+	number(int64(s.budget.ticks))
+	number(int64(s.budget.passes))
+	number(int64(s.budget.logins))
+	number(int64(s.budget.cli))
+	number(int64(s.budget.handoffs))
+	number(int64(s.budget.usage))
+	number(int64(s.budget.serverErrors))
+	number(int64(s.budget.cancels))
+	number(int64(s.budget.logouts))
+	number(int64(s.budget.unreadable))
+	b.WriteByte(10)
+	return b.String()
+}
 
 // ---- properties ------------------------------------------------------------
 
@@ -2222,50 +2570,64 @@ func rmValid(w *rmWorld, grant rmGrant) bool {
 	return !w.revoked[family] && w.latest[family] == grant.stamp
 }
 
-func (m rmLogin) Properties() []ModelProperty[rmState] {
-	return rmProperties(m)
+type rmProperty struct {
+	Name        string
+	Expectation int
+	Condition   func(rmState) bool
 }
 
-func rmProperties(m rmLogin) []ModelProperty[rmState] {
-	lostReply := func(name string, request rmRequest, outcome rmOutcome) ModelProperty[rmState] {
-		return ModelSometimesProperty(name, func(s rmState) bool {
+const (
+	rmAlways = iota
+	rmSometimes
+)
+
+func rmInvariant(name string, fn func(rmState) bool) rmProperty {
+	return rmProperty{name, rmAlways, fn}
+}
+func rmReachable(name string, fn func(rmState) bool) rmProperty {
+	return rmProperty{name, rmSometimes, fn}
+}
+
+func rmProperties(m rmLogin) []rmProperty {
+	lostReply := func(name string, request rmRequest, outcome rmOutcome) rmProperty {
+		return rmReachable(name, func(s rmState) bool {
 			return s.world.lostReplies&rmLostBit(request, outcome) != 0
 		})
 	}
-	return []ModelProperty[rmState]{
+	return []rmProperty{
 		// G1-1, G1-5, G1-6: nobody spends a refresh token twice.
-		ModelAlwaysProperty("refresh_token_spent_once", func(s rmState) bool {
+		rmInvariant("refresh_token_spent_once", func(s rmState) bool {
 			return !s.world.reuseUnexplained
 		}),
 		// G2-1: the stored login never moves back, except by an explicit
 		// login.
-		ModelAlwaysProperty("canonical_never_regresses", func(s rmState) bool {
+		rmInvariant("canonical_never_regresses", func(s rmState) bool {
 			return !s.world.canon.ok || s.world.canon.v.stamp >= s.world.canonFloor
 		}),
 		// G2-1: an install never puts an older grant over a newer one.
-		ModelAlwaysProperty("older_copy_never_replaces_newer", func(s rmState) bool {
+		rmInvariant("older_copy_never_replaces_newer", func(s rmState) bool {
 			return !s.world.olderReplaced
 		}),
 		// G2-4: a copy that cannot refresh never becomes the host's login.
-		ModelAlwaysProperty("stripped_copy_never_replaces_canonical", func(s rmState) bool {
+		rmInvariant("stripped_copy_never_replaces_canonical", func(s rmState) bool {
 			return !s.world.strippedAdopted
 		}),
 		// G1-11: a daemon's handoff never cuts a renewal that has spent the
 		// token.
-		ModelAlwaysProperty("handoff_does_not_cancel_an_exchange", func(s rmState) bool {
+		rmInvariant("handoff_does_not_cancel_an_exchange", func(s rmState) bool {
 			return !s.world.handoffCancelled
 		}),
 		// G1-12: nothing abandons an exchange after its spend.
-		ModelAlwaysProperty("spent_grant_is_never_abandoned", func(s rmState) bool {
+		rmInvariant("spent_grant_is_never_abandoned", func(s rmState) bool {
 			return !s.world.abandonedAfterSpend
 		}),
 		// G1-8: a copy that cannot refresh keeps its profile renewed.
-		ModelAlwaysProperty("live_stripped_copy_has_a_renewer", func(s rmState) bool {
+		rmInvariant("live_stripped_copy_has_a_renewer", func(s rmState) bool {
 			return !(s.world.copy.ok && !s.world.copy.v.refresh) || m.renewer(true)
 		}),
 		// G1-4, G1-8, G1-9, G1-10: a login due is renewed, or the person is
 		// told.
-		ModelAlwaysProperty("login_is_renewed_or_reported", func(s rmState) bool {
+		rmInvariant("login_is_renewed_or_reported", func(s rmState) bool {
 			if !m.quiescent(s) || s.budget.spends == 0 {
 				return true
 			}
@@ -2279,37 +2641,37 @@ func rmProperties(m rmLogin) []ModelProperty[rmState] {
 		}),
 		// A login handed back as another process's renewal is not due when it
 		// is read: the decision is made at the time of the read.
-		ModelAlwaysProperty("reuse_never_hands_back_a_due_login", func(s rmState) bool {
+		rmInvariant("reuse_never_hands_back_a_due_login", func(s rmState) bool {
 			return !s.world.reusedWhileDue
 		}),
 		// A refresh token the provider refused for good is not sent again by
 		// the task that saw it refused. Known defect #1832.
-		ModelAlwaysProperty("refused_refresh_token_is_not_retried", func(s rmState) bool {
+		rmInvariant("refused_refresh_token_is_not_retried", func(s rmState) bool {
 			return !s.world.retriedRefused
 		}),
 		// The sign-in notice follows the login: it stands while the stored
 		// login is one the provider refused, and not after the login changed.
-		ModelAlwaysProperty("sign_in_notice_matches_the_login", func(s rmState) bool {
+		rmInvariant("sign_in_notice_matches_the_login", func(s rmState) bool {
 			return !s.world.visible || !s.world.canon.ok || !rmValid(&s.world, s.world.canon.v)
 		}),
 		// The slot's refusal record follows the stored login, and nothing
 		// else: once a check has run since the stored login last changed,
 		// whatever it found, the record holds exactly while the stored
 		// login's refresh token is the one the provider refused.
-		ModelAlwaysProperty("refusal_record_follows_the_stored_login", func(s rmState) bool {
+		rmInvariant("refusal_record_follows_the_stored_login", func(s rmState) bool {
 			return !s.world.checked || s.world.ownerRefused[0].ok == m.expectedRecord(&s.world)
 		}),
 		// A usage query that waited for the lock uses a valid replacement
 		// login, whether or not it carries a refresh token.
-		ModelAlwaysProperty("usage_uses_a_valid_replacement", func(s rmState) bool {
+		rmInvariant("usage_uses_a_valid_replacement", func(s rmState) bool {
 			return !s.world.usageFailedOnValidLogin
 		}),
 		// A sign-in is asked for only after the provider refused the login.
-		ModelAlwaysProperty("sign_in_only_after_the_provider_refused", func(s rmState) bool {
+		rmInvariant("sign_in_only_after_the_provider_refused", func(s rmState) bool {
 			return !s.world.visible || s.world.revoked[0] || s.world.revoked[1]
 		}),
 		// G2-3: a grant only a session holds reaches the host's login.
-		ModelAlwaysProperty("live_grant_reaches_canonical", func(s rmState) bool {
+		rmInvariant("live_grant_reaches_canonical", func(s rmState) bool {
 			if !m.quiescent(s) {
 				return true
 			}
@@ -2320,38 +2682,38 @@ func rmProperties(m rmLogin) []ModelProperty[rmState] {
 			return !(copy.refresh && rmValid(&s.world, copy) && canon.stamp < copy.stamp)
 		}),
 		// The login the person signed in with stays the profile's login.
-		ModelAlwaysProperty("canonical_stays_on_the_signed_in_account", func(s rmState) bool {
+		rmInvariant("canonical_stays_on_the_signed_in_account", func(s rmState) bool {
 			return !s.world.canon.ok || s.world.canon.v.family == s.world.signedFamily
 		}),
 		// The commit-lock hold covers one read, comparison and rename: no I/O
 		// to another process, no wait in a queue, no flush to disk.
-		ModelAlwaysProperty("commit_lock_is_never_held_across_io", func(s rmState) bool {
+		rmInvariant("commit_lock_is_never_held_across_io", func(s rmState) bool {
 			return !(m.commitHeld(&s.world) && rmWaitsOnOthers(s.world.sync))
 		}),
 		// Witnesses.
-		ModelSometimesProperty("daemon_crash_fired", func(s rmState) bool { return s.world.firedDaemonCrash }),
-		ModelSometimesProperty("worker_crash_fired", func(s rmState) bool { return s.world.firedWorkerCrash }),
+		rmReachable("daemon_crash_fired", func(s rmState) bool { return s.world.firedDaemonCrash }),
+		rmReachable("worker_crash_fired", func(s rmState) bool { return s.world.firedWorkerCrash }),
 		lostReply("reply_lost_exchange", rmRequest{kind: rmReqExchange}, rmOutcomeDone),
 		lostReply("refusal_lost_exchange", rmRequest{kind: rmReqExchange}, rmOutcomeRefused),
 		lostReply("reply_lost_harness_exchange", rmRequest{kind: rmReqHarnessExchange}, rmOutcomeDone),
 		lostReply("reply_lost_state", rmRequest{kind: rmReqState}, rmOutcomeDone),
 		lostReply("reply_lost_install", rmRequest{kind: rmReqInstall}, rmOutcomeDone),
 		lostReply("reply_lost_read", rmRequest{kind: rmReqRead}, rmOutcomeDone),
-		ModelSometimesProperty("exchange_renews", func(s rmState) bool { return s.world.renewed }),
-		ModelSometimesProperty("reuse_skips_exchange", func(s rmState) bool { return s.world.reuseSkipped }),
-		ModelSometimesProperty("copy_installed", func(s rmState) bool { return s.world.installed }),
-		ModelSometimesProperty("copy_adopted", func(s rmState) bool { return s.world.adopted }),
-		ModelSometimesProperty("stale_lock_broken", func(s rmState) bool { return s.world.staleBroken }),
-		ModelSometimesProperty("grant_lost_then_sign_in", func(s rmState) bool {
+		rmReachable("exchange_renews", func(s rmState) bool { return s.world.renewed }),
+		rmReachable("reuse_skips_exchange", func(s rmState) bool { return s.world.reuseSkipped }),
+		rmReachable("copy_installed", func(s rmState) bool { return s.world.installed }),
+		rmReachable("copy_adopted", func(s rmState) bool { return s.world.adopted }),
+		rmReachable("stale_lock_broken", func(s rmState) bool { return s.world.staleBroken }),
+		rmReachable("grant_lost_then_sign_in", func(s rmState) bool {
 			return s.world.visible && s.world.lost != 0
 		}),
 		// A usage query renewed the login through the owner.
-		ModelSometimesProperty("usage_query_renews", func(s rmState) bool { return s.world.usageRenewed }),
+		rmReachable("usage_query_renews", func(s rmState) bool { return s.world.usageRenewed }),
 		// The renewal owner sat out a due login whose refresh token it saw
 		// refused: a later decision returned Refused, so the retry is skipped,
 		// not merely absent.
-		ModelSometimesProperty("refused_token_is_skipped", func(s rmState) bool { return s.world.skippedRefused }),
-		ModelSometimesProperty("commit_times_out", func(s rmState) bool { return s.world.commitTimedOut }),
+		rmReachable("refused_token_is_skipped", func(s rmState) bool { return s.world.skippedRefused }),
+		rmReachable("commit_times_out", func(s rmState) bool { return s.world.commitTimedOut }),
 	}
 }
 
@@ -2401,10 +2763,63 @@ func (m rmLogin) faultWitnesses() []string {
 
 // ---- tests -----------------------------------------------------------------
 
-// rmRun is the single-threaded breadth-first search: deterministic, shortest
-// paths.
-func rmRun(model rmLogin) *ModelChecker[rmState, rmAction] {
-	return modelCheck(model, 0)
+type rmActor struct{ model rmLogin }
+
+func (a rmActor) Name() string { return "login" }
+func (a rmActor) Moves(s rmState) iter.Seq2[string, rmState] {
+	return func(yield func(string, rmState) bool) {
+		for _, action := range a.model.Actions(s) {
+			if next, ok := a.model.NextState(s, action); ok && !yield(action.String(), next) {
+				return
+			}
+		}
+	}
+}
+
+type rmResult struct {
+	result     modelcheck.Result[rmState]
+	properties []rmProperty
+}
+
+func (r *rmResult) Discovery(name string) ([]modelcheck.Step[rmState], bool) {
+	for _, p := range r.properties {
+		if p.Name == name {
+			if p.Expectation == rmAlways {
+				v, ok := r.result.Violation(name)
+				return v.Trace, ok
+			}
+			return r.result.Witness(name)
+		}
+	}
+	return nil, false
+}
+func (r *rmResult) AssertNoDiscovery(t *testing.T, name string) {
+	t.Helper()
+	if trace, ok := r.Discovery(name); ok {
+		t.Errorf("unexpected discovery %s: %v", name, trace)
+	}
+}
+func rmRun(t *testing.T, model rmLogin) *rmResult {
+	t.Helper()
+	props := rmProperties(model)
+	sys := modelcheck.New(model.InitStates()...).Actor(rmActor{model}).Acyclic("acyclic")
+	for _, p := range props {
+		if p.Expectation == rmAlways {
+			sys.Invariant(p.Name, func(s rmState) error {
+				if !p.Condition(s) {
+					return fmt.Errorf("invariant failed")
+				}
+				return nil
+			})
+		} else {
+			sys.Reachable(p.Name, p.Condition)
+		}
+	}
+	res := sys.Explore(modelcheck.Options{MaxStates: 5000000})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	return &rmResult{res, props}
 }
 
 // rmRequiredWitnesses are the reachability witnesses a scenario must reach,
@@ -2442,12 +2857,18 @@ func rmRequiredWitnesses(name string, kind HarnessKind) []string {
 func rmCheckScenario(t *testing.T, name string, model rmLogin, known []string) {
 	t.Helper()
 	kind := model.env.kind
-	modelAssertAcyclic(t, model)
-	properties := model.Properties()
+
+	properties := rmProperties(model)
 	faults := model.faultWitnesses()
-	checker := rmRun(model)
+	checker := rmRun(t, model)
+	if checker.result.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	if v, ok := checker.result.Violation("acyclic"); ok {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 	for _, property := range properties {
-		if property.Expectation == ModelAlways && !cuContains(known, property.Name) {
+		if property.Expectation == rmAlways && !cuContains(known, property.Name) {
 			checker.AssertNoDiscovery(t, property.Name)
 		}
 	}
@@ -2456,77 +2877,24 @@ func rmCheckScenario(t *testing.T, name string, model rmLogin, known []string) {
 			t.Errorf("scenario %s on %v never reaches %s", name, kind, witness)
 		}
 	}
-	t.Logf("%s on %v: %d states, %d unique", name, kind, checker.StateCount(), checker.UniqueStateCount())
+	t.Logf("%s on %v: %d states, %d unique", name, kind, checker.result.Edges, checker.result.States)
 }
 
-// rmShortest is the shortest run to a state that breaks property (or shows
-// it, for a witness), by breadth-first search. The checker's own path is a
-// valid one but not the shortest.
-func rmShortest(model rmLogin, name string) ([]rmAction, bool) {
-	var property ModelProperty[rmState]
-	found := false
-	for _, candidate := range model.Properties() {
-		if candidate.Name == name {
-			property, found = candidate, true
-			break
-		}
-	}
-	if !found {
-		return nil, false
-	}
-	hit := func(state rmState) bool {
-		if property.Expectation == ModelAlways {
-			return !property.Condition(state)
-		}
-		return property.Condition(state)
-	}
-	type node struct {
-		state  rmState
-		parent int
-		action *rmAction
-	}
-	seen := map[any]bool{}
-	var order []node
-	for _, init := range model.InitStates() {
-		if !seen[init] {
-			seen[init] = true
-			order = append(order, node{state: init, parent: -1})
-		}
-	}
-	for next := 0; next < len(order); next++ {
-		state := order[next].state
-		if hit(state) {
-			var path []rmAction
-			for at := next; order[at].action != nil; at = order[at].parent {
-				path = append(path, *order[at].action)
-			}
-			for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
-				path[i], path[j] = path[j], path[i]
-			}
-			return path, true
-		}
-		for _, action := range model.Actions(state) {
-			if successor, ok := model.NextState(state, action); ok && !seen[successor] {
-				seen[successor] = true
-				action := action
-				order = append(order, node{state: successor, parent: next, action: &action})
-			}
-		}
-	}
-	return nil, false
-}
-
-// rmFinds: the model finds a counterexample to property; print its shortest
-// run.
 func rmFinds(t *testing.T, name string, model rmLogin, property string) {
 	t.Helper()
-	checker := rmRun(model)
-	_ = checker.AssertAnyDiscovery(t, property).IntoActions()
-	path, ok := rmShortest(model, property)
-	if !ok {
-		t.Fatal("the checker found a run")
+	checker := rmRun(t, model)
+	if checker.result.Truncated {
+		t.Fatal("exploration truncated")
 	}
-	t.Logf("%s -> %s in %d steps: %v", name, property, len(path), path)
+	path, ok := checker.Discovery(property)
+	if !ok {
+		t.Fatalf("%s: no discovery for %s", name, property)
+	}
+	moves := make([]string, 0, len(path)-1)
+	for _, step := range path[1:] {
+		moves = append(moves, step.Move)
+	}
+	t.Logf("%s -> %s in %d steps: %v", name, property, len(moves), moves)
 }
 
 // No scenario or test can turn a fault off: the model refuses to start.
@@ -2784,13 +3152,13 @@ func TestLoginRefreshMachineMutants(t *testing.T) {
 	// The cache is runtime-only; compare the complete scenario inputs instead.
 	type baseline struct {
 		model   rmLogin
-		checker *ModelChecker[rmState, rmAction]
+		checker *rmResult
 	}
 	var baselines []baseline
 	for _, row := range rmMutants() {
 		model := row.scenario(rmMutantNone)
 		model.cache = nil
-		var checker *ModelChecker[rmState, rmAction]
+		var checker *rmResult
 		for _, b := range baselines {
 			if reflect.DeepEqual(b.model, model) {
 				checker = b.checker
@@ -2798,7 +3166,7 @@ func TestLoginRefreshMachineMutants(t *testing.T) {
 			}
 		}
 		if checker == nil {
-			checker = rmRun(row.scenario(rmMutantNone))
+			checker = rmRun(t, row.scenario(rmMutantNone))
 			baselines = append(baselines, baseline{model, checker})
 		}
 		checker.AssertNoDiscovery(t, row.property)
@@ -2814,7 +3182,7 @@ func TestLoginRefreshMachineMutants(t *testing.T) {
 // is verified that they run from a copy without one.
 func TestLoginRefreshMachineKnownDefectCopiesSpendTheRefreshTokenTwice(t *testing.T) {
 	t.Parallel()
-	rmRun(rmCopies(HarnessKindClaude, rmMutantNone)).AssertNoDiscovery(t, "refresh_token_spent_once")
+	rmRun(t, rmCopies(HarnessKindClaude, rmMutantNone)).AssertNoDiscovery(t, "refresh_token_spent_once")
 	for _, kind := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
 		rmFinds(t, "copies", rmCopies(kind, rmMutantNone), "refresh_token_spent_once")
 	}
@@ -2826,7 +3194,7 @@ func TestLoginRefreshMachineKnownDefectCopiesSpendTheRefreshTokenTwice(t *testin
 // Known defect #1830.
 func TestLoginRefreshMachineKnownDefectAnAccountSwitchIsUndoneByARefreshedCopy(t *testing.T) {
 	t.Parallel()
-	rmRun(rmSwitch(HarnessKindClaude, rmMutantNone)).
+	rmRun(t, rmSwitch(HarnessKindClaude, rmMutantNone)).
 		AssertNoDiscovery(t, "canonical_stays_on_the_signed_in_account")
 	for _, kind := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
 		rmFinds(t, "switch", rmSwitch(kind, rmMutantNone), "canonical_stays_on_the_signed_in_account")
@@ -2856,7 +3224,7 @@ func TestLoginRefreshMachineKnownDefectAnAdoptOverwritesALoginWrittenDuringIt(t 
 // must keep (its mutants are in rmMutants()).
 func TestLoginRefreshMachineCommitLockGuidance(t *testing.T) {
 	t.Parallel()
-	rmRun(rmSwitch(HarnessKindCodex, rmMutantNone).withCommitLock(rmCommitLockLocal)).
+	rmRun(t, rmSwitch(HarnessKindCodex, rmMutantNone).withCommitLock(rmCommitLockLocal)).
 		AssertNoDiscovery(t, "canonical_never_regresses")
 }
 
@@ -2866,7 +3234,7 @@ func TestLoginRefreshMachineCommitLockGuidance(t *testing.T) {
 // drops the new tokens instead. Known defect #1831.
 func TestLoginRefreshMachineKnownDefectALoginDuringARenewalIsOverwritten(t *testing.T) {
 	t.Parallel()
-	rmRun(rmRefreshingLogin(HarnessKindCodex, rmMutantNone)).AssertNoDiscovery(t, "canonical_never_regresses")
+	rmRun(t, rmRefreshingLogin(HarnessKindCodex, rmMutantNone)).AssertNoDiscovery(t, "canonical_never_regresses")
 	for _, kind := range []HarnessKind{HarnessKindClaude, HarnessKindKimi, HarnessKindMuse} {
 		rmFinds(t, "refreshing_login", rmRefreshingLogin(kind, rmMutantNone), "canonical_never_regresses")
 	}
@@ -2881,7 +3249,7 @@ func TestLoginRefreshMachineKnownDefectOtherHarnessesRetryARefusedToken(t *testi
 		if kind == HarnessKindClaude {
 			continue
 		}
-		checker := rmRun(rmSchedule(kind, rmMutantNone))
+		checker := rmRun(t, rmSchedule(kind, rmMutantNone))
 		if _, found := checker.Discovery("refused_refresh_token_is_not_retried"); !found {
 			t.Errorf("%v", kind)
 		}
@@ -2893,18 +3261,18 @@ func TestLoginRefreshMachineKnownDefectOtherHarnessesRetryARefusedToken(t *testi
 // until the stored login changes (#1832). A server error stops nothing.
 func TestLoginRefreshMachineARefusedRefreshTokenIsNotRetried(t *testing.T) {
 	t.Parallel()
-	require := func(checker *ModelChecker[rmState, rmAction], name string) {
+	require := func(checker *rmResult, name string) {
 		t.Helper()
 		if _, found := checker.Discovery(name); !found {
 			t.Fatalf("no discovery for %s", name)
 		}
 	}
-	checker := rmRun(rmSchedule(HarnessKindClaude, rmMutantNone))
+	checker := rmRun(t, rmSchedule(HarnessKindClaude, rmMutantNone))
 	checker.AssertNoDiscovery(t, "refused_refresh_token_is_not_retried")
 	checker.AssertNoDiscovery(t, "sign_in_notice_matches_the_login")
 	require(checker, "grant_lost_then_sign_in")
 	require(checker, "refused_token_is_skipped")
-	checker = rmRun(rmUsage(HarnessKindClaude, rmMutantNone))
+	checker = rmRun(t, rmUsage(HarnessKindClaude, rmMutantNone))
 	checker.AssertNoDiscovery(t, "refused_refresh_token_is_not_retried")
 	checker.AssertNoDiscovery(t, "sign_in_only_after_the_provider_refused")
 	require(checker, "usage_query_renews")
@@ -2918,7 +3286,7 @@ func TestLoginRefreshMachineWithoutRotationNoGrantIsLost(t *testing.T) {
 	t.Parallel()
 	model := rmCopies(HarnessKindCodex, rmMutantNone)
 	model.env.rotates = false
-	checker := rmRun(model)
+	checker := rmRun(t, model)
 	checker.AssertNoDiscovery(t, "refresh_token_spent_once")
 	checker.AssertNoDiscovery(t, "grant_lost_then_sign_in")
 }
@@ -2983,7 +3351,7 @@ func TestLoginRefreshMachineACrashBetweenSpendAndPersistEndsInSignInNeeded(t *te
 func TestLoginRefreshMachineCommitLockHeldAcrossIoLosesAGrant(t *testing.T) {
 	t.Parallel()
 	base := rmOutsider(HarnessKindCodex, rmMutantNone).withCommitLock(rmCommitLockLocal)
-	rmRun(base).AssertNoDiscovery(t, "commit_times_out")
+	rmRun(t, base).AssertNoDiscovery(t, "commit_times_out")
 	rmFinds(t, "across io",
 		rmOutsider(HarnessKindCodex, rmMutantCommitLockAcrossIo).withCommitLock(rmCommitLockLocal),
 		"commit_times_out")
@@ -3022,7 +3390,7 @@ func TestLoginRefreshMachineEveryPropertyHasAMutantOrAReason(t *testing.T) {
 		return false
 	}
 	for _, property := range rmProperties(rmRefreshScenario(HarnessKindClaude, rmMutantNone)) {
-		if property.Expectation == ModelSometimes {
+		if property.Expectation == rmSometimes {
 			continue
 		}
 		name := property.Name

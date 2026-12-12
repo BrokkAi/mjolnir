@@ -15,6 +15,10 @@ package core
 
 import (
 	"fmt"
+	"iter"
+	"strconv"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"testing"
 	"time"
 )
@@ -1323,103 +1327,103 @@ func (m dlComposed) NextState(state dlState, action dlAction) (dlState, bool) {
 	return state, true
 }
 
-func (m dlComposed) Properties() []ModelProperty[dlState] {
-	return []ModelProperty[dlState]{
-		ModelAlwaysProperty("no_late_server_after_absent_stop", func(state dlState) bool {
-			for i := 0; i < 4; i++ {
-				if state.absentMask&(1<<state.waiterLaunch[i]) != 0 && state.daemon[i] == dlDaemonServing {
-					return false
-				}
-			}
-			return true
-		}),
-		ModelAlwaysProperty("one_server", func(state dlState) bool {
-			serving := 0
-			for _, daemon := range state.daemon {
-				if daemon == dlDaemonServing {
-					serving++
-				}
-			}
-			return serving <= 1
-		}),
-		ModelAlwaysProperty("fence", func(state dlState) bool {
-			for i := 0; i < 4; i++ {
-				if state.daemon[i] == dlDaemonServing && !state.admitted[i] {
-					return false
-				}
-			}
-			return true
-		}),
-		ModelAlwaysProperty("late_waiters_harmless", func(state dlState) bool {
-			for i := 0; i < 4; i++ {
-				if state.waiterStartedAfterEnd[i] && state.daemon[i] == dlDaemonServing {
-					return false
-				}
-			}
-			return true
-		}),
-		ModelAlwaysProperty("launches_independent", func(state dlState) bool {
-			for i := 0; i < 4; i++ {
-				if state.waitingOn[i].some && state.waitingOn[i].value != state.waiterLaunch[i] {
-					return false
-				}
-			}
-			return true
-		}),
-		ModelAlwaysProperty("own_launch", func(state dlState) bool {
-			return !state.stopWaitedLaunch.some ||
-				(state.stopTarget.some && state.stopWaitedLaunch.is(state.waiterLaunch[state.stopTarget.value]))
-		}),
-		ModelAlwaysProperty("truthful_confirmed_stop", func(state dlState) bool {
-			if !state.stopResult.is(dlStopResultStopped) {
-				return true
-			}
-			if !(state.stopTarget.some && state.daemon[state.stopTarget.value] == dlDaemonDead && state.stopLaunch.some) {
+func (m dlComposed) system() *modelcheck.System[dlState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	dlInvariant(sys, "no_late_server_after_absent_stop", func(state dlState) bool {
+		for i := 0; i < 4; i++ {
+			if state.absentMask&(1<<state.waiterLaunch[i]) != 0 && state.daemon[i] == dlDaemonServing {
 				return false
 			}
-			id := state.stopLaunch.value
-			for i := 0; i < 4; i++ {
-				if state.waiterLaunch[i] == id &&
-					state.waiterStartedBeforeStopReturn[i] &&
-					(state.waiter[i] == dlWaiterStarting || state.waiter[i] == dlWaiterRunning) {
-					return false
-				}
+		}
+		return true
+	})
+	dlInvariant(sys, "one_server", func(state dlState) bool {
+		serving := 0
+		for _, daemon := range state.daemon {
+			if daemon == dlDaemonServing {
+				serving++
 			}
-			return true
-		}),
-		ModelAlwaysProperty("truthful_unconfirmed_stop", func(state dlState) bool {
-			return !state.stopResult.is(dlStopResultUnconfirmed) ||
-				(!state.stopLaunch.some &&
-					state.stopTarget.some && state.daemon[state.stopTarget.value] == dlDaemonDead)
-		}),
-		ModelAlwaysProperty("truthful_still_running", func(state dlState) bool {
-			return !state.stopResult.is(dlStopResultStillRunning) || state.aliveWhenReported
-		}),
-		ModelAlwaysProperty("launch_succeeds", func(state dlState) bool {
-			return !modelIsTerminal(m, state) ||
-				state.client != dlClientFailed ||
-				state.reliedFault ||
-				state.timedOutWhilePending ||
-				(state.currentLaunch == 0 && m.outcome == ServiceOutcomeUnknown && !m.accepted)
-		}),
-		ModelAlwaysProperty("everyone_settles", func(state dlState) bool {
-			if !modelIsTerminal(m, state) {
-				return true
-			}
-			if !(state.client == dlClientReady || state.client == dlClientFailed || state.client == dlClientKilled) {
+		}
+		return serving <= 1
+	})
+	dlInvariant(sys, "fence", func(state dlState) bool {
+		for i := 0; i < 4; i++ {
+			if state.daemon[i] == dlDaemonServing && !state.admitted[i] {
 				return false
 			}
-			if !(state.stop == dlStopNotStarted || state.stop == dlStopReturned) {
+		}
+		return true
+	})
+	dlInvariant(sys, "late_waiters_harmless", func(state dlState) bool {
+		for i := 0; i < 4; i++ {
+			if state.waiterStartedAfterEnd[i] && state.daemon[i] == dlDaemonServing {
 				return false
 			}
-			for _, waiting := range state.waitingOn {
-				if waiting.some {
-					return false
-				}
+		}
+		return true
+	})
+	dlInvariant(sys, "launches_independent", func(state dlState) bool {
+		for i := 0; i < 4; i++ {
+			if state.waitingOn[i].some && state.waitingOn[i].value != state.waiterLaunch[i] {
+				return false
 			}
+		}
+		return true
+	})
+	dlInvariant(sys, "own_launch", func(state dlState) bool {
+		return !state.stopWaitedLaunch.some ||
+			(state.stopTarget.some && state.stopWaitedLaunch.is(state.waiterLaunch[state.stopTarget.value]))
+	})
+	dlInvariant(sys, "truthful_confirmed_stop", func(state dlState) bool {
+		if !state.stopResult.is(dlStopResultStopped) {
 			return true
-		}),
-	}
+		}
+		if !(state.stopTarget.some && state.daemon[state.stopTarget.value] == dlDaemonDead && state.stopLaunch.some) {
+			return false
+		}
+		id := state.stopLaunch.value
+		for i := 0; i < 4; i++ {
+			if state.waiterLaunch[i] == id &&
+				state.waiterStartedBeforeStopReturn[i] &&
+				(state.waiter[i] == dlWaiterStarting || state.waiter[i] == dlWaiterRunning) {
+				return false
+			}
+		}
+		return true
+	})
+	dlInvariant(sys, "truthful_unconfirmed_stop", func(state dlState) bool {
+		return !state.stopResult.is(dlStopResultUnconfirmed) ||
+			(!state.stopLaunch.some &&
+				state.stopTarget.some && state.daemon[state.stopTarget.value] == dlDaemonDead)
+	})
+	dlInvariant(sys, "truthful_still_running", func(state dlState) bool {
+		return !state.stopResult.is(dlStopResultStillRunning) || state.aliveWhenReported
+	})
+	dlInvariant(sys, "launch_succeeds", func(state dlState) bool {
+		return !m.terminal(state) ||
+			state.client != dlClientFailed ||
+			state.reliedFault ||
+			state.timedOutWhilePending ||
+			(state.currentLaunch == 0 && m.outcome == ServiceOutcomeUnknown && !m.accepted)
+	})
+	dlInvariant(sys, "everyone_settles", func(state dlState) bool {
+		if !m.terminal(state) {
+			return true
+		}
+		if !(state.client == dlClientReady || state.client == dlClientFailed || state.client == dlClientKilled) {
+			return false
+		}
+		if !(state.stop == dlStopNotStarted || state.stop == dlStopReturned) {
+			return false
+		}
+		for _, waiting := range state.waitingOn {
+			if waiting.some {
+				return false
+			}
+		}
+		return true
+	})
+	return sys
 }
 
 // dlRun applies actions in order to state, failing the test when one is not
@@ -1574,16 +1578,11 @@ func dlCheckCandidate(t *testing.T, outcome ServiceOutcome, accepted, reachable,
 		ignoresSignal:             ignoresSignal,
 	}
 	start := time.Now()
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	t.Logf("outcome=%v accepted=%v reachable=%v pid_known=%v ignores=%v: %d states in %v",
-		outcome, accepted, reachable, pidKnown, ignoresSignal, checker.UniqueStateCount(), time.Since(start))
-	for _, property := range model.Properties() {
-		if path, found := checker.Discovery(property.Name); found {
-			t.Logf("%s: %v", property.Name, path)
-		}
+	res := model.system().Check(t, modelcheck.Options{MaxStates: 5_000_000})
+	if res.Truncated {
+		t.Error("exploration truncated")
 	}
-	checker.AssertProperties(t)
+	t.Logf("outcome=%v accepted=%v reachable=%v pid_known=%v ignores=%v: %d states in %v", outcome, accepted, reachable, pidKnown, ignoresSignal, res.States, time.Since(start))
 }
 
 func TestDaemonLaunchRejected(t *testing.T) {
@@ -1656,10 +1655,19 @@ func TestDaemonLaunchHistoricalMutantsAreDetected(t *testing.T) {
 				ignoresSignal:             tc.ignoresSignal,
 			}
 			start := time.Now()
-			modelAssertAcyclic(t, model)
-			checker := modelCheck(model, 0)
-			t.Logf("%v: %d states in %v: %v", tc.mutant, checker.UniqueStateCount(), time.Since(start),
-				checker.AssertAnyDiscovery(t, tc.property))
+			res := model.system().Explore(modelcheck.Options{MaxStates: 5_000_000})
+			if res.Truncated {
+				t.Fatal("exploration truncated")
+			}
+			if v, ok := res.Violation("acyclic"); ok {
+				t.Error(modelcheck.FormatViolation(v))
+			}
+			v, ok := res.Violation(tc.property)
+			if !ok {
+				t.Errorf("mutant did not violate %s", tc.property)
+			} else {
+				t.Logf("%v: %d states in %v: %s", tc.mutant, res.States, time.Since(start), modelcheck.FormatViolation(v))
+			}
 		})
 	}
 }
@@ -2002,8 +2010,380 @@ func TestDaemonLaunchStopReportsHungBootWithoutMetadata(t *testing.T) {
 	}
 }
 
-func (m dlComposed) Key(s dlState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m dlComposed) ValueKey(s dlState) any { return s }
+func (s dlState) Clone() dlState { return s }
+func (s dlState) Key() string {
+	b := make([]byte, 0, 2048)
+	b = append(b, "client= "...)
+	b = strconv.AppendInt(b, int64(s.client), 10)
+	b = append(b, '\n')
+	b = append(b, "currentLaunch= "...)
+	b = strconv.AppendInt(b, int64(s.currentLaunch), 10)
+	b = append(b, '\n')
+	b = append(b, "cleanupMask= "...)
+	b = strconv.AppendInt(b, int64(s.cleanupMask), 10)
+	b = append(b, '\n')
+	b = append(b, "clientUnlinkMask= "...)
+	b = strconv.AppendInt(b, int64(s.clientUnlinkMask), 10)
+	b = append(b, '\n')
+	b = append(b, "admission[0]= "...)
+	b = strconv.AppendBool(b, s.admission[0])
+	b = append(b, '\n')
+	b = append(b, "admission[1]= "...)
+	b = strconv.AppendBool(b, s.admission[1])
+	b = append(b, '\n')
+	b = append(b, "admission[2]= "...)
+	b = strconv.AppendBool(b, s.admission[2])
+	b = append(b, '\n')
+	b = append(b, "admissionFile[0]= "...)
+	b = strconv.AppendBool(b, s.admissionFile[0])
+	b = append(b, '\n')
+	b = append(b, "admissionFile[1]= "...)
+	b = strconv.AppendBool(b, s.admissionFile[1])
+	b = append(b, '\n')
+	b = append(b, "admissionFile[2]= "...)
+	b = strconv.AppendBool(b, s.admissionFile[2])
+	b = append(b, '\n')
+	b = append(b, "waiterFile[0]= "...)
+	b = strconv.AppendBool(b, s.waiterFile[0])
+	b = append(b, '\n')
+	b = append(b, "waiterFile[1]= "...)
+	b = strconv.AppendBool(b, s.waiterFile[1])
+	b = append(b, '\n')
+	b = append(b, "waiterFile[2]= "...)
+	b = strconv.AppendBool(b, s.waiterFile[2])
+	b = append(b, '\n')
+	b = append(b, "servicePending= "...)
+	b = strconv.AppendBool(b, s.servicePending)
+	b = append(b, '\n')
+	b = append(b, "managerReachable= "...)
+	b = strconv.AppendBool(b, s.managerReachable)
+	b = append(b, '\n')
+	b = append(b, "latestUnknown= "...)
+	b = strconv.AppendBool(b, s.latestUnknown)
+	b = append(b, '\n')
+	b = append(b, "waiter[0]= "...)
+	b = strconv.AppendInt(b, int64(s.waiter[0]), 10)
+	b = append(b, '\n')
+	b = append(b, "waiter[1]= "...)
+	b = strconv.AppendInt(b, int64(s.waiter[1]), 10)
+	b = append(b, '\n')
+	b = append(b, "waiter[2]= "...)
+	b = strconv.AppendInt(b, int64(s.waiter[2]), 10)
+	b = append(b, '\n')
+	b = append(b, "waiter[3]= "...)
+	b = strconv.AppendInt(b, int64(s.waiter[3]), 10)
+	b = append(b, '\n')
+	b = append(b, "daemon[0]= "...)
+	b = strconv.AppendInt(b, int64(s.daemon[0]), 10)
+	b = append(b, '\n')
+	b = append(b, "daemon[1]= "...)
+	b = strconv.AppendInt(b, int64(s.daemon[1]), 10)
+	b = append(b, '\n')
+	b = append(b, "daemon[2]= "...)
+	b = strconv.AppendInt(b, int64(s.daemon[2]), 10)
+	b = append(b, '\n')
+	b = append(b, "daemon[3]= "...)
+	b = strconv.AppendInt(b, int64(s.daemon[3]), 10)
+	b = append(b, '\n')
+	b = append(b, "admitted[0]= "...)
+	b = strconv.AppendBool(b, s.admitted[0])
+	b = append(b, '\n')
+	b = append(b, "admitted[1]= "...)
+	b = strconv.AppendBool(b, s.admitted[1])
+	b = append(b, '\n')
+	b = append(b, "admitted[2]= "...)
+	b = strconv.AppendBool(b, s.admitted[2])
+	b = append(b, '\n')
+	b = append(b, "admitted[3]= "...)
+	b = strconv.AppendBool(b, s.admitted[3])
+	b = append(b, '\n')
+	b = append(b, "exitCode[0]= "...)
+	b = strconv.AppendBool(b, s.exitCode[0].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.exitCode[0].value), 10)
+	b = append(b, '\n')
+	b = append(b, "exitCode[1]= "...)
+	b = strconv.AppendBool(b, s.exitCode[1].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.exitCode[1].value), 10)
+	b = append(b, '\n')
+	b = append(b, "exitCode[2]= "...)
+	b = strconv.AppendBool(b, s.exitCode[2].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.exitCode[2].value), 10)
+	b = append(b, '\n')
+	b = append(b, "exitCode[3]= "...)
+	b = strconv.AppendBool(b, s.exitCode[3].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.exitCode[3].value), 10)
+	b = append(b, '\n')
+	b = append(b, "exitRecorded[0]= "...)
+	b = strconv.AppendBool(b, s.exitRecorded[0])
+	b = append(b, '\n')
+	b = append(b, "exitRecorded[1]= "...)
+	b = strconv.AppendBool(b, s.exitRecorded[1])
+	b = append(b, '\n')
+	b = append(b, "exitRecorded[2]= "...)
+	b = strconv.AppendBool(b, s.exitRecorded[2])
+	b = append(b, '\n')
+	b = append(b, "exitRecorded[3]= "...)
+	b = strconv.AppendBool(b, s.exitRecorded[3])
+	b = append(b, '\n')
+	b = append(b, "waiterStartedAfterEnd[0]= "...)
+	b = strconv.AppendBool(b, s.waiterStartedAfterEnd[0])
+	b = append(b, '\n')
+	b = append(b, "waiterStartedAfterEnd[1]= "...)
+	b = strconv.AppendBool(b, s.waiterStartedAfterEnd[1])
+	b = append(b, '\n')
+	b = append(b, "waiterStartedAfterEnd[2]= "...)
+	b = strconv.AppendBool(b, s.waiterStartedAfterEnd[2])
+	b = append(b, '\n')
+	b = append(b, "waiterStartedAfterEnd[3]= "...)
+	b = strconv.AppendBool(b, s.waiterStartedAfterEnd[3])
+	b = append(b, '\n')
+	b = append(b, "waiterStartedBeforeStopReturn[0]= "...)
+	b = strconv.AppendBool(b, s.waiterStartedBeforeStopReturn[0])
+	b = append(b, '\n')
+	b = append(b, "waiterStartedBeforeStopReturn[1]= "...)
+	b = strconv.AppendBool(b, s.waiterStartedBeforeStopReturn[1])
+	b = append(b, '\n')
+	b = append(b, "waiterStartedBeforeStopReturn[2]= "...)
+	b = strconv.AppendBool(b, s.waiterStartedBeforeStopReturn[2])
+	b = append(b, '\n')
+	b = append(b, "waiterStartedBeforeStopReturn[3]= "...)
+	b = strconv.AppendBool(b, s.waiterStartedBeforeStopReturn[3])
+	b = append(b, '\n')
+	b = append(b, "waiterLaunch[0]= "...)
+	b = strconv.AppendInt(b, int64(s.waiterLaunch[0]), 10)
+	b = append(b, '\n')
+	b = append(b, "waiterLaunch[1]= "...)
+	b = strconv.AppendInt(b, int64(s.waiterLaunch[1]), 10)
+	b = append(b, '\n')
+	b = append(b, "waiterLaunch[2]= "...)
+	b = strconv.AppendInt(b, int64(s.waiterLaunch[2]), 10)
+	b = append(b, '\n')
+	b = append(b, "waiterLaunch[3]= "...)
+	b = strconv.AppendInt(b, int64(s.waiterLaunch[3]), 10)
+	b = append(b, '\n')
+	b = append(b, "store= "...)
+	b = strconv.AppendBool(b, s.store.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.store.value), 10)
+	b = append(b, '\n')
+	b = append(b, "fenceOwner= "...)
+	b = strconv.AppendBool(b, s.fenceOwner.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.fenceOwner.value.kind), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.fenceOwner.value.daemon), 10)
+	b = append(b, '\n')
+	b = append(b, "probeStoreHeld= "...)
+	b = strconv.AppendBool(b, s.probeStoreHeld)
+	b = append(b, '\n')
+	b = append(b, "stopStoreHeld= "...)
+	b = strconv.AppendBool(b, s.stopStoreHeld)
+	b = append(b, '\n')
+	b = append(b, "stopUnlinkMask= "...)
+	b = strconv.AppendInt(b, int64(s.stopUnlinkMask), 10)
+	b = append(b, '\n')
+	b = append(b, "deadStoreHeld= "...)
+	b = strconv.AppendBool(b, s.deadStoreHeld)
+	b = append(b, '\n')
+	b = append(b, "startupHeld= "...)
+	b = strconv.AppendBool(b, s.startupHeld)
+	b = append(b, '\n')
+	b = append(b, "deadStartupHeld= "...)
+	b = strconv.AppendBool(b, s.deadStartupHeld)
+	b = append(b, '\n')
+	b = append(b, "deadAdmissionHeld= "...)
+	b = strconv.AppendBool(b, s.deadAdmissionHeld.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.deadAdmissionHeld.value), 10)
+	b = append(b, '\n')
+	b = append(b, "firstLaunchCreated= "...)
+	b = strconv.AppendBool(b, s.firstLaunchCreated)
+	b = append(b, '\n')
+	b = append(b, "stop= "...)
+	b = strconv.AppendInt(b, int64(s.stop), 10)
+	b = append(b, '\n')
+	b = append(b, "stopLaunch= "...)
+	b = strconv.AppendBool(b, s.stopLaunch.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.stopLaunch.value), 10)
+	b = append(b, '\n')
+	b = append(b, "stopWaitedLaunch= "...)
+	b = strconv.AppendBool(b, s.stopWaitedLaunch.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.stopWaitedLaunch.value), 10)
+	b = append(b, '\n')
+	b = append(b, "stopResult= "...)
+	b = strconv.AppendBool(b, s.stopResult.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.stopResult.value), 10)
+	b = append(b, '\n')
+	b = append(b, "absentMask= "...)
+	b = strconv.AppendInt(b, int64(s.absentMask), 10)
+	b = append(b, '\n')
+	b = append(b, "stopLaunchMask= "...)
+	b = strconv.AppendInt(b, int64(s.stopLaunchMask), 10)
+	b = append(b, '\n')
+	b = append(b, "aliveWhenReported= "...)
+	b = strconv.AppendBool(b, s.aliveWhenReported)
+	b = append(b, '\n')
+	b = append(b, "waiterLock[0]= "...)
+	b = strconv.AppendBool(b, s.waiterLock[0].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.waiterLock[0].value), 10)
+	b = append(b, '\n')
+	b = append(b, "waiterLock[1]= "...)
+	b = strconv.AppendBool(b, s.waiterLock[1].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.waiterLock[1].value), 10)
+	b = append(b, '\n')
+	b = append(b, "waiterLock[2]= "...)
+	b = strconv.AppendBool(b, s.waiterLock[2].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.waiterLock[2].value), 10)
+	b = append(b, '\n')
+	b = append(b, "waitingOn[0]= "...)
+	b = strconv.AppendBool(b, s.waitingOn[0].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.waitingOn[0].value), 10)
+	b = append(b, '\n')
+	b = append(b, "waitingOn[1]= "...)
+	b = strconv.AppendBool(b, s.waitingOn[1].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.waitingOn[1].value), 10)
+	b = append(b, '\n')
+	b = append(b, "waitingOn[2]= "...)
+	b = strconv.AppendBool(b, s.waitingOn[2].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.waitingOn[2].value), 10)
+	b = append(b, '\n')
+	b = append(b, "waitingOn[3]= "...)
+	b = strconv.AppendBool(b, s.waitingOn[3].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.waitingOn[3].value), 10)
+	b = append(b, '\n')
+	b = append(b, "metadata= "...)
+	b = strconv.AppendBool(b, s.metadata.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.metadata.value.pid), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.metadata.value.launch), 10)
+	b = append(b, '\n')
+	b = append(b, "metadataSource= "...)
+	b = strconv.AppendBool(b, s.metadataSource.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.metadataSource.value), 10)
+	b = append(b, '\n')
+	b = append(b, "stopTarget= "...)
+	b = strconv.AppendBool(b, s.stopTarget.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.stopTarget.value), 10)
+	b = append(b, '\n')
+	b = append(b, "stopMetadata= "...)
+	b = strconv.AppendBool(b, s.stopMetadata.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.stopMetadata.value.pid), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.stopMetadata.value.launch), 10)
+	b = append(b, '\n')
+	b = append(b, "reliedFault= "...)
+	b = strconv.AppendBool(b, s.reliedFault)
+	b = append(b, '\n')
+	b = append(b, "hungBoot= "...)
+	b = strconv.AppendBool(b, s.hungBoot.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.hungBoot.value), 10)
+	b = append(b, '\n')
+	b = append(b, "faultBootHang= "...)
+	b = strconv.AppendBool(b, s.faultBootHang)
+	b = append(b, '\n')
+	b = append(b, "timedOutWhilePending= "...)
+	b = strconv.AppendBool(b, s.timedOutWhilePending)
+	b = append(b, '\n')
+	b = append(b, "sidecar= "...)
+	b = strconv.AppendBool(b, s.sidecar.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.sidecar.value.pid), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.sidecar.value.launch), 10)
+	b = append(b, '\n')
+	b = append(b, "pid[0]= "...)
+	b = strconv.AppendBool(b, s.pid[0].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.pid[0].value), 10)
+	b = append(b, '\n')
+	b = append(b, "pid[1]= "...)
+	b = strconv.AppendBool(b, s.pid[1].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.pid[1].value), 10)
+	b = append(b, '\n')
+	b = append(b, "pid[2]= "...)
+	b = strconv.AppendBool(b, s.pid[2].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.pid[2].value), 10)
+	b = append(b, '\n')
+	b = append(b, "pid[3]= "...)
+	b = strconv.AppendBool(b, s.pid[3].some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.pid[3].value), 10)
+	b = append(b, '\n')
+	b = append(b, "faultsOpen= "...)
+	b = strconv.AppendBool(b, s.faultsOpen)
+	b = append(b, '\n')
+	b = append(b, "secondClientStarted= "...)
+	b = strconv.AppendBool(b, s.secondClientStarted)
+	b = append(b, '\n')
+	b = append(b, "reusedWaiterPid= "...)
+	b = strconv.AppendBool(b, s.reusedWaiterPid.some)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.reusedWaiterPid.value), 10)
+	b = append(b, '\n')
+	b = append(b, "faultPidReuse= "...)
+	b = strconv.AppendBool(b, s.faultPidReuse)
+	b = append(b, '\n')
+	b = append(b, "faultManager= "...)
+	b = strconv.AppendBool(b, s.faultManager)
+	b = append(b, '\n')
+	b = append(b, "faultClient= "...)
+	b = strconv.AppendBool(b, s.faultClient)
+	b = append(b, '\n')
+	b = append(b, "faultWaiterBefore= "...)
+	b = strconv.AppendBool(b, s.faultWaiterBefore)
+	b = append(b, '\n')
+	b = append(b, "faultWaiterAfter= "...)
+	b = strconv.AppendBool(b, s.faultWaiterAfter)
+	b = append(b, '\n')
+	b = append(b, "faultDaemon= "...)
+	b = strconv.AppendBool(b, s.faultDaemon)
+	b = append(b, '\n')
+	return string(b)
+}
+func (m dlComposed) Name() string { return "launch" }
+func (m dlComposed) Moves(s dlState) iter.Seq2[string, dlState] {
+	return func(yield func(string, dlState) bool) {
+		for _, action := range m.Actions(s) {
+			if next, ok := m.NextState(s.Clone(), action); ok && !yield(action.String(), next) {
+				return
+			}
+		}
+	}
+}
+func (m dlComposed) terminal(s dlState) bool {
+	for _, action := range m.Actions(s) {
+		if _, ok := m.NextState(s, action); ok {
+			return false
+		}
+	}
+	return true
+}
+func dlInvariant(sys *modelcheck.System[dlState], name string, condition func(dlState) bool) {
+	sys.Invariant(name, func(s dlState) error {
+		if !condition(s) {
+			return fmt.Errorf("condition failed")
+		}
+		return nil
+	})
+}

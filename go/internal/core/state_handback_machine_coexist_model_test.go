@@ -6,6 +6,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"testing"
 )
@@ -295,68 +299,85 @@ func (m coexistModel) NextState(s coexState, action coexAction) (coexState, bool
 	return n, true
 }
 
-func (m coexistModel) Properties() []ModelProperty[coexState] {
-	props := []ModelProperty[coexState]{
-		ModelAlwaysProperty("both_keys_require_peer_and_unanswered", func(s coexState) bool {
-			return !(s.plain && s.correction) || (s.peerAccepted.containsKey(1) && s.unanswered)
-		}),
-		ModelSometimesProperty("both_keys_reachable", func(s coexState) bool { return s.plain && s.correction }),
+func (s coexState) Clone() coexState { return s }
+func (s coexState) Key() string {
+	return fmt.Sprintf("faults=%v\ncorrection=%v\nplain=%v\nplainAccepted=%v\nlaterRow=%v\nmarker=%v\npeerAccepted=%v\nreceipts=%v\nunanswered=%v\ndaemonUp=%v\nworkerUp=%v\npeerAttempted=%v\npeerInflight=%v\npeerReply=%v\nqueryReply=%v\nobservedRevision=%v\nobservedReceipt=%v\nworkerRevision=%v\naReply=%v\nbReply=%v\n", s.faults, s.correction, s.plain, s.plainAccepted, s.laterRow, s.marker, s.peerAccepted, s.receipts, s.unanswered, s.daemonUp, s.workerUp, s.peerAttempted, s.peerInflight, s.peerReply, s.queryReply, s.observedRevision, s.observedReceipt, s.workerRevision, s.aReply, s.bReply)
+}
+func (m coexistModel) Name() string { return "coexist" }
+func (m coexistModel) Moves(s coexState) iter.Seq2[string, coexState] {
+	return func(yield func(string, coexState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("action %v", action), next) {
+				return
+			}
+		}
 	}
+}
+func (m coexistModel) system() (*modelcheck.System[coexState], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	var faults []string
+
+	hbInvariant(sys, "both_keys_require_peer_and_unanswered", func(s coexState) bool {
+		return !(s.plain && s.correction) || (s.peerAccepted.containsKey(1) && s.unanswered)
+	})
+	sys.Reachable("both_keys_reachable", func(s coexState) bool { return s.plain && s.correction })
 	for _, entry := range coexActions {
 		for _, fault := range entry.faults {
 			switch fault {
 			case hbFaultDaemonCrash:
-				props = append(props, ModelSometimesProperty("daemon_crash_reachable", func(s coexState) bool {
+				faults = append(faults, "daemon_crash_reachable")
+				sys.Reachable("daemon_crash_reachable", func(s coexState) bool {
 					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
+				})
 			case hbFaultWorkerCrash:
-				props = append(props, ModelSometimesProperty("worker_crash_reachable", func(s coexState) bool {
+				faults = append(faults, "worker_crash_reachable")
+				sys.Reachable("worker_crash_reachable", func(s coexState) bool {
 					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
+				})
 			case hbFaultQuery:
-				props = append(props, ModelSometimesProperty("query_reply_loss_reachable", func(s coexState) bool {
+				faults = append(faults, "query_reply_loss_reachable")
+				sys.Reachable("query_reply_loss_reachable", func(s coexState) bool {
 					return s.faults.hasFired(hbFaultQuery)
-				}))
+				})
 			case hbFaultPeer:
-				props = append(props, ModelSometimesProperty("peer_reply_loss_reachable", func(s coexState) bool {
+				faults = append(faults, "peer_reply_loss_reachable")
+				sys.Reachable("peer_reply_loss_reachable", func(s coexState) bool {
 					return s.faults.hasFired(hbFaultPeer)
-				}))
+				})
 			case hbFaultCoexistA:
-				props = append(props, ModelSometimesProperty("original_commit_reply_loss_reachable", func(s coexState) bool {
+				faults = append(faults, "original_commit_reply_loss_reachable")
+				sys.Reachable("original_commit_reply_loss_reachable", func(s coexState) bool {
 					return s.faults.hasFired(hbFaultCoexistA)
-				}))
+				})
 			case hbFaultCoexistB:
-				props = append(props, ModelSometimesProperty("later_commit_reply_loss_reachable", func(s coexState) bool {
+				faults = append(faults, "later_commit_reply_loss_reachable")
+				sys.Reachable("later_commit_reply_loss_reachable", func(s coexState) bool {
 					return s.faults.hasFired(hbFaultCoexistB)
-				}))
+				})
 			default:
 				panic("fault is not used in coexist scenario")
 			}
 		}
 	}
-	return props
+	return sys, faults
 }
-
-func (m coexistModel) Key(s coexState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m coexistModel) ValueKey(s coexState) any { return s }
 
 func TestCorrectionAndConfirmedPeerReceiptCanCoexist(t *testing.T) {
 	t.Parallel()
 	model := coexistModel{fakeReceipt: false}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := (model).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 func TestFabricatedReceiptAllowsTwoRowsMutant(t *testing.T) {
 	t.Parallel()
-	checker := modelCheck(coexistModel{fakeReceipt: true}, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "both_keys_require_peer_and_unanswered").IntoActions())
+	sys, faults := (coexistModel{fakeReceipt: true}).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, "both_keys_require_peer_and_unanswered")
 }

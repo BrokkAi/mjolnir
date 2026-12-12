@@ -5,7 +5,11 @@
 package core
 
 import (
+	"fmt"
+	"iter"
 	"slices"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"testing"
 )
 
@@ -210,65 +214,93 @@ func (m orchestratorModel) NextState(s orchState, a orchAction) (orchState, bool
 	return n, true
 }
 
-func (m orchestratorModel) Properties() []ModelProperty[orchState] {
-	properties := []ModelProperty[orchState]{
-		ModelSometimesProperty("deferred_active", func(s orchState) bool { return s.deferredActive }),
-		ModelSometimesProperty("report_after_descendants", func(s orchState) bool { return s.reportAfterDescendants }),
-		ModelSometimesProperty("lost_query_retried", func(s orchState) bool { return s.retriedQuery }),
-		ModelSometimesProperty("park_after_descendants", func(s orchState) bool { return s.parkDecided && !s.active }),
-		ModelAlwaysProperty("descendants_hold_settlement", func(s orchState) bool { return !s.unsafeEffect }),
-		ModelAlwaysProperty("settled_after_descendants", func(s orchState) bool {
-			return !modelIsTerminal(m, s) || s.finished
-		}),
-	}
-	for _, action := range orchAllActions {
-		for _, fault := range action.faults() {
-			switch fault {
-			case hbFaultDaemonCrash:
-				properties = append(properties, ModelSometimesProperty("daemon_crash", func(s orchState) bool {
-					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
-			case hbFaultWorkerCrash:
-				properties = append(properties, ModelSometimesProperty("worker_crash", func(s orchState) bool {
-					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
-			case hbFaultQuery:
-				properties = append(properties, ModelSometimesProperty("query_reply_loss", func(s orchState) bool {
-					return s.faults.hasFired(hbFaultQuery)
-				}))
-			default:
-				panic("add a witness for each action fault")
+func (s orchState) Clone() orchState { return s }
+func (s orchState) Key() string {
+	return fmt.Sprintf("faults=%d/%d\nprocess=%t/%t active=%t\nreply=%t/%t observed=%t/%t\nfinished=%t unsafe=%t deferred=%t retried=%t reported=%t park=%t\n", s.faults.allowed, s.faults.fired, s.daemon, s.worker, s.active, s.reply.value, s.reply.some, s.observed.value, s.observed.some, s.finished, s.unsafeEffect, s.deferredActive, s.retriedQuery, s.reportAfterDescendants, s.parkDecided)
+}
+func (m orchestratorModel) Name() string { return "orchestrator" }
+func (m orchestratorModel) Moves(s orchState) iter.Seq2[string, orchState] {
+	return func(yield func(string, orchState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("action %d", action), next) {
+				return
 			}
 		}
 	}
-	return properties
 }
-
-func (m orchestratorModel) Key(s orchState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m orchestratorModel) ValueKey(s orchState) any { return s }
+func (m orchestratorModel) terminal(s orchState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m orchestratorModel) system() *modelcheck.System[orchState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	sys.Reachable("deferred_active", func(s orchState) bool { return s.deferredActive })
+	sys.Reachable("report_after_descendants", func(s orchState) bool { return s.reportAfterDescendants })
+	sys.Reachable("lost_query_retried", func(s orchState) bool { return s.retriedQuery })
+	sys.Reachable("park_after_descendants", func(s orchState) bool { return s.parkDecided && !s.active })
+	sys.Invariant("descendants_hold_settlement", func(s orchState) error {
+		if s.unsafeEffect {
+			return fmt.Errorf("unsafe effect")
+		}
+		return nil
+	})
+	sys.Invariant("settled_after_descendants", func(s orchState) error {
+		if m.terminal(s) && !s.finished {
+			return fmt.Errorf("not settled")
+		}
+		return nil
+	})
+	for _, action := range orchAllActions {
+		for _, fault := range action.faults() {
+			var name string
+			switch fault {
+			case hbFaultDaemonCrash:
+				name = "daemon_crash"
+			case hbFaultWorkerCrash:
+				name = "worker_crash"
+			case hbFaultQuery:
+				name = "query_reply_loss"
+			default:
+				panic("add a witness for each action fault")
+			}
+			sys.Reachable(name, func(s orchState) bool { return s.faults.hasFired(fault) })
+		}
+	}
+	return sys
+}
+func orchRequire(t *testing.T, res modelcheck.Result[orchState], property string) {
+	t.Helper()
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	for _, name := range []string{"daemon_crash", "worker_crash", "query_reply_loss"} {
+		if _, ok := res.Witness(name); !ok {
+			t.Errorf("missing fault witness %s", name)
+		}
+	}
+	if v, ok := res.Violation(property); !ok {
+		t.Fatalf("mutant survived %s", property)
+	} else {
+		t.Log(modelcheck.FormatViolation(v))
+	}
+}
 
 func TestOrchestratorWaitsForDescendants(t *testing.T) {
 	t.Parallel()
 	m := orchestratorModel{mutant: orchMutantNone}
-	modelAssertAcyclic(t, m)
-	c := modelCheck(m, 0)
-	t.Logf("model_metrics states=%d unique=%d", c.StateCount(), c.UniqueStateCount())
-	c.AssertProperties(t)
+	res := m.system().Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 func orchCaught(t *testing.T, mutant orchMutant) {
 	t.Helper()
-	c := modelCheck(orchestratorModel{mutant: mutant}, 0)
-	for _, p := range c.model.Properties() {
-		if p.Expectation == ModelSometimes &&
-			(p.Name == "daemon_crash" || p.Name == "worker_crash" || p.Name == "query_reply_loss") {
-			c.AssertAnyDiscovery(t, p.Name)
-		}
-	}
-	c.AssertAnyDiscovery(t, "descendants_hold_settlement")
+	res := (orchestratorModel{mutant: mutant}).system().Explore(modelcheck.Options{})
+	orchRequire(t, res, "descendants_hold_settlement")
 }
 
 func TestSkippingDescendantLookupMutant(t *testing.T) {
@@ -283,12 +315,6 @@ func TestIgnoringActiveDescendantsMutant(t *testing.T) {
 
 func TestSettlementStallsAfterDescendantsMutant(t *testing.T) {
 	t.Parallel()
-	c := modelCheck(orchestratorModel{mutant: orchMutantStall}, 0)
-	for _, p := range c.model.Properties() {
-		if p.Expectation == ModelSometimes &&
-			(p.Name == "daemon_crash" || p.Name == "worker_crash" || p.Name == "query_reply_loss") {
-			c.AssertAnyDiscovery(t, p.Name)
-		}
-	}
-	c.AssertAnyDiscovery(t, "settled_after_descendants")
+	res := (orchestratorModel{mutant: orchMutantStall}).system().Explore(modelcheck.Options{})
+	orchRequire(t, res, "settled_after_descendants")
 }
