@@ -6,6 +6,7 @@
 package mjimport
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -345,12 +346,9 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 	if !reflect.DeepEqual(resolution, BundleResolution(BundleResolutionExisting("multi"))) {
 		t.Logf("identities before resolution: %s", identitiesBefore)
 		t.Logf("identities after resolution: %s", importTestRootIdentities(targets.GitRoots))
-		configuredJSON, configuredErr := json.Marshal(bundle)
-		resolvedJSON, resolvedErr := json.Marshal(resolution)
-		if configuredErr != nil || resolvedErr != nil {
-			t.Fatalf("marshal diagnostic bundles: configured=%v resolved=%v", configuredErr, resolvedErr)
-		}
-		t.Fatalf("got %T %s, want %q; configured bundle=%s", resolution, resolvedJSON, "multi", configuredJSON)
+		// Bundles are summarized rather than printed: their repositories can
+		// carry a remote URL rewritten to include credentials.
+		t.Fatalf("got %T, want %q; configured bundle has %d repositories, primary %q", resolution, "multi", len(bundle.Repositories), bundle.PrimaryRepo)
 	}
 	appOnly := SessionEditTargets{
 		GitRoots:        []string{importTestCanonical(t, app)},
@@ -364,13 +362,20 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 }
 
 // importTestRootIdentities describes each root's repository identity for a
-// failure message. Identities hold an owner and name or a local path, never
-// a fetch URL, so no credentials from a runner's URL rewrites are printed.
+// failure message. A network identity carries its remote URL, which a
+// runner's url.insteadOf rule can rewrite to include credentials, so it is
+// printed only as a fingerprint; equal fingerprints still show the readings
+// agree.
 func importTestRootIdentities(roots []string) string {
 	var lines []string
 	for _, root := range roots {
 		identity, err := rootIdentity(root)
-		lines = append(lines, fmt.Sprintf("root=%q identity=%#v error=%v", root, identity, err))
+		description := fmt.Sprintf("%#v", identity)
+		if _, network := identity.(core.RepositoryIdentityNetwork); network {
+			sum := sha256.Sum256([]byte(identity.Key()))
+			description = fmt.Sprintf("network fingerprint %x", sum[:8])
+		}
+		lines = append(lines, fmt.Sprintf("root=%q identity=%s error=%v", root, description, err))
 	}
 	return strings.Join(lines, "; ")
 }
