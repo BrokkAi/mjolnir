@@ -4070,10 +4070,15 @@ func TestShortPreviewPickAfterLoadingClickIsNotARepeat(t *testing.T) {
 	if at != point(lines, "Beta") {
 		t.Fatalf("option moved on attach:\n%s", strings.Join(lines, "\n"))
 	}
+	// Attach late in the loading click's interval: the pick's own double-click
+	// runs past that interval and still counts once.
+	time.Sleep(chat.DoubleClickInterval * 4 / 5)
+	click()
+	time.Sleep(chat.DoubleClickInterval * 2 / 5)
 	click()
 	lines = terminal.drawPriority(d, chats)
 	if !anyLineContains(lines, "›  2  Beta") {
-		t.Fatalf("first actionable click did not pick:\n%s", strings.Join(lines, "\n"))
+		t.Fatalf("first actionable click did not pick, or its double-click undid it:\n%s", strings.Join(lines, "\n"))
 	}
 	noAnswer(t, answers)
 }

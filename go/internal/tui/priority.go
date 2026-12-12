@@ -102,6 +102,7 @@ type priorityState struct {
 	previews       map[priorityPreviewKey]*priorityPreview
 	previewGesture *priorityPreviewGesture
 	previewClick   *priorityPreviewClick
+	previewPick    *priorityPreviewPick
 }
 
 func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
@@ -122,8 +123,13 @@ type priorityPreviewClick struct {
 	key          priorityPreviewKey
 	completed    time.Time
 	transitioned bool
-	// option is the burst's latest preview option that was actually picked.
-	option *chat.ElicitationPreviewOption
+}
+
+// priorityPreviewPick is the latest option a preview click actually picked.
+type priorityPreviewPick struct {
+	key    priorityPreviewKey
+	option chat.ElicitationPreviewOption
+	at     time.Time
 }
 
 // prioritySnapshot is one frame's shared Priority work: the candidates,

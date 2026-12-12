@@ -102,29 +102,24 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, chats map[st
 		}
 		d.notifications.priority.current().reveal = true
 		d.focus = FocusNotifications
-		// One record per click burst on a card: its window runs from the
-		// burst's first click and is never renewed, and a repeat click on the
-		// same option within it counts as one pick, as in the live form.
+		// The handoff window runs from a burst's first click on the card and
+		// is never renewed. Repeat picks are timed from the pick itself: a
+		// second click on the option just picked counts once, as in the live
+		// form, and a click that picked nothing (while loading) never does.
 		now := time.Now()
-		last := state.previewClick
-		burst := last != nil && last.key == gesture.key && now.Sub(last.completed) <= chat.DoubleClickInterval
-		repeat := burst && gesture.option != nil && last.option != nil && *last.option == *gesture.option
-		var picked *chat.ElicitationPreviewOption
+		last := state.previewPick
+		repeat := gesture.option != nil && last != nil && last.key == gesture.key && last.option == *gesture.option &&
+			now.Sub(last.at) <= chat.DoubleClickInterval
 		if gesture.ready && gesture.option != nil && !repeat {
 			if active := chats[gesture.key.sessionID]; active != nil && active.HasLiveComposer() && d.ChatInputAvailable(gesture.key.sessionID) &&
 				active.PickElicitationPreviewOption(gesture.key.requestID, gesture.request, *gesture.option) {
-				picked = gesture.option
+				state.previewPick = &priorityPreviewPick{key: gesture.key, option: *gesture.option, at: now}
 			}
 		}
-		// Only a pick that happened can be repeated; a skipped one (while
-		// loading) leaves the next click on that option actionable.
-		if burst {
-			last.transitioned = last.transitioned || gesture.transitioned
-			if picked != nil {
-				last.option = picked
-			}
+		if click := state.previewClick; click != nil && click.key == gesture.key && now.Sub(click.completed) <= chat.DoubleClickInterval {
+			click.transitioned = click.transitioned || gesture.transitioned
 		} else {
-			state.previewClick = &priorityPreviewClick{key: gesture.key, completed: now, transitioned: gesture.transitioned, option: picked}
+			state.previewClick = &priorityPreviewClick{key: gesture.key, completed: now, transitioned: gesture.transitioned}
 		}
 		return true, nil
 	}
