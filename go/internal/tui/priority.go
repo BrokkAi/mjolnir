@@ -133,16 +133,14 @@ func (d *DashboardState) handoffPreview(control SurfaceControlPriority, option *
 		}
 		state.previewPress = nil
 		if preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(k.sessionID) && preview.active.SelectElicitationRequest(k.requestID) {
-			applied := false
-			if option == nil {
-				applied = preview.active.GuardElicitationPreviewClick(k.requestID, preview.request, mouse.X, mouse.Y, at)
-			} else {
-				applied = preview.active.PickElicitationPreviewOption(k.requestID, preview.request, *option, mouse.X, mouse.Y, at)
+			// A pick applies only to the request the preview showed; any
+			// other click, or a pick on a request that changed since, still
+			// guards the reflowed form under the pointer.
+			if option == nil || !preview.active.PickElicitationPreviewOption(k.requestID, preview.request, *option, mouse.X, mouse.Y, at) {
+				preview.active.GuardElicitationPreviewClick(k.requestID, mouse.X, mouse.Y, at)
 			}
-			if applied {
-				state.loadingGuard = nil
-				return
-			}
+			state.loadingGuard = nil
+			return
 		}
 		state.loadingGuard = &priorityPreviewGuard{key: k, x: mouse.X, y: mouse.Y, at: at}
 		return

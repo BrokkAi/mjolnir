@@ -353,9 +353,11 @@ func ElicitationPreview(request core.ElicitationRequest, draft *ElicitationDraft
 	return result
 }
 
-// GuardElicitationPreviewClick protects a preview action's handoff to the live form.
-func (c *ActiveChat) GuardElicitationPreviewClick(requestID string, request core.ElicitationRequest, x, y int, now time.Time) bool {
-	if !c.SelectElicitationRequest(requestID) || !c.elicitation.req.Equal(&request) {
+// GuardElicitationPreviewClick protects a preview click's handoff to the live
+// form. The guard is about where the pointer is, not what the request says, so
+// it holds even when the live form already shows a newer copy of the request.
+func (c *ActiveChat) GuardElicitationPreviewClick(requestID string, x, y int, now time.Time) bool {
+	if !c.SelectElicitationRequest(requestID) {
 		return false
 	}
 	d := c.elicitation

@@ -240,7 +240,7 @@ func TestPriorityHandoffGuardRunsBeforeSelectionRouting(t *testing.T) {
 	chats := map[string]*chat.ActiveChat{sessionID: active}
 	terminal := newDashboardTerminal(120, 40)
 	terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, dashboard, chats, map[tui.PaneId]string{}, false) })
-	if !active.GuardElicitationPreviewClick(request.ID, request, 1, 1, time.Now()) {
+	if !active.GuardElicitationPreviewClick(request.ID, 1, 1, time.Now()) {
 		t.Fatal("could not arm handoff guard")
 	}
 	context := &dashboardContext{dashboard: dashboard, chats: chats, selection: chat.NewSelectionState()}
@@ -264,7 +264,7 @@ func TestPriorityHandoffGuardRunsBeforeSelectionRouting(t *testing.T) {
 	}
 	context.selection.OnMouseDown(x, y, dashboard.FrameSurfaces())
 	context.selection.OnMouseDrag(x+1, y, dashboard.FrameSurfaces())
-	if !active.GuardElicitationPreviewClick(request.ID, request, x+1, y, time.Now()) {
+	if !active.GuardElicitationPreviewClick(request.ID, x+1, y, time.Now()) {
 		t.Fatal("could not rearm guard")
 	}
 	if _, ok := context.routeSelection(leftMouseUp(x+1, y)).(selectionRoutingCopy); !ok {

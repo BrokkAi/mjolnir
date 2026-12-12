@@ -4358,7 +4358,7 @@ func TestPriorityHandoffGuardLeavesNearbyOptionPicksActionable(t *testing.T) {
 		}
 	}
 	req := mutableSessionDetail(d, "q1").pendingElicitations[0]
-	if !chats["q1"].GuardElicitationPreviewClick(req.ID, req, first.X, first.Y, time.Now()) {
+	if !chats["q1"].GuardElicitationPreviewClick(req.ID, first.X, first.Y, time.Now()) {
 		t.Fatal("could not arm guard")
 	}
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
@@ -4403,8 +4403,12 @@ func TestLoadingPreviewHandoffGuardsReflowedButton(t *testing.T) {
 	if d.notifications.priority.current().active == nil || d.notifications.priority.current().active.sessionID != "q2" || !anyLineContains(lines, "Loading form…") {
 		t.Fatalf("clicked card did not show loading: %s", strings.Join(lines, "\n"))
 	}
+	// The attached chat can deliver a newer copy of the same request before
+	// the session detail does; the guard follows the request ID, not its text.
+	live := req
+	live.Message = "UNIQUE message line\n"
 	var answers *async.Unbounded[historyAnswer]
-	chats["q2"], answers = formChat("q2", req)
+	chats["q2"], answers = formChat("q2", live)
 	lines = terminal.drawPriority(d, chats)
 	if !strings.Contains(lines[at.Y], "Decline") {
 		t.Fatalf("live button did not reflow under click: %s", strings.Join(lines, "\n"))

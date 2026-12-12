@@ -501,16 +501,8 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		if pending.key.card != entry.key() || pending.key.requestID != requestID || pending.key.sessionID != sessionID {
 			dashboard.notifications.priority.loadingGuard = nil
 		} else if formOpen {
-			request := previewRequest
-			if request == nil {
-				if preview := dashboard.notifications.priority.previews[pending.key]; preview != nil {
-					request = &preview.request
-				}
-			}
-			if request != nil {
-				c.activeChat.GuardElicitationPreviewClick(requestID, *request, pending.x, pending.y, pending.at)
-				dashboard.notifications.priority.loadingGuard = nil
-			}
+			c.activeChat.GuardElicitationPreviewClick(requestID, pending.x, pending.y, pending.at)
+			dashboard.notifications.priority.loadingGuard = nil
 		}
 	}
 	// The request's title stays above its form while it is answered: the
