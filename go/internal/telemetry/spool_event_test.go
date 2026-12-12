@@ -216,3 +216,22 @@ func TestDiscardPendingDoesNotFollowLinks(t *testing.T) {
 		t.Fatalf("a file behind the link was removed: %v", err)
 	}
 }
+
+func TestFlushAfterWriterStops(t *testing.T) {
+	root := t.TempDir()
+	spool, err := OpenSpool(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := spool.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	event := Event{EventID: fmt.Sprintf("%032x", 42)}
+	spool.Queue(event, DestinationLocal)
+	spool.Flush()
+	if _, err := os.Stat(filepath.Join(root, "telemetry", "local", event.EventID+".json")); err != nil {
+		t.Fatal(err)
+	}
+}

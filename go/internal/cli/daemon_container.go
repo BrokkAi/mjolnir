@@ -1069,6 +1069,10 @@ func execContainerDaemon(ctx context.Context, program string, spec *containerSpe
 		"--env=MJ_DAEMON_TOKEN",
 	}
 	environment := [][2]string{{"MJ_DAEMON_TOKEN", token}}
+	if instance, ok := core.InstanceName(); ok {
+		args = append(args, "--env=MJ_INSTANCE")
+		environment = append(environment, [2]string{"MJ_INSTANCE", instance})
+	}
 	for _, name := range []string{"DO_NOT_TRACK", "CI"} {
 		if value, ok := os.LookupEnv(name); ok {
 			args = append(args, "--env="+name)

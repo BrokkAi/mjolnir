@@ -1206,13 +1206,14 @@ func TestContainerDaemonForwardsTelemetryEnvironment(t *testing.T) {
 	directory := t.TempDir()
 	capture := filepath.Join(directory, "capture")
 	engine := filepath.Join(directory, "engine")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" \"$DO_NOT_TRACK\" \"$CI\" > \"$MJ_TEST_CAPTURE\"\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" \"$DO_NOT_TRACK\" \"$CI\" \"$MJ_INSTANCE\" > \"$MJ_TEST_CAPTURE\"\n"
 	if err := os.WriteFile(engine, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("MJ_TEST_CAPTURE", capture)
 	t.Setenv("DO_NOT_TRACK", "1")
 	t.Setenv("CI", "true")
+	t.Setenv("MJ_INSTANCE", "example")
 	if err := execContainerDaemon(context.Background(), engine, &containerSpec{name: "test"}, "id", "token", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1220,9 +1221,20 @@ func TestContainerDaemonForwardsTelemetryEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"--env=DO_NOT_TRACK", "--env=CI", "\n1\ntrue\n"} {
+	for _, value := range []string{"--env=DO_NOT_TRACK", "--env=CI", "--env=MJ_INSTANCE", "\n1\ntrue\nexample\n"} {
 		if !strings.Contains(string(body), value) {
 			t.Fatalf("missing %q: %s", value, body)
 		}
+	}
+	t.Setenv("MJ_INSTANCE", "")
+	if err := execContainerDaemon(context.Background(), engine, &containerSpec{name: "test"}, "id", "token", nil); err != nil {
+		t.Fatal(err)
+	}
+	body, err = os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "--env=MJ_INSTANCE") {
+		t.Fatalf("unnamed instance forwarded: %s", body)
 	}
 }
