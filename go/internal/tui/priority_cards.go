@@ -53,7 +53,9 @@ func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessi
 	for y, line := range lines {
 		row := streamRow{text: line, paint: func(frame *chat.Frame, area uv.Rectangle) {
 			for x := range area.Dx() {
-				if cell := rendered.Buffer.CellAt(x, y); cell != nil {
+				// A wide glyph's continuation column (width 0) belongs to the
+				// glyph already copied; writing it would erase the glyph.
+				if cell := rendered.Buffer.CellAt(x, y); cell != nil && cell.Width > 0 {
 					frame.Buffer().SetCell(area.Min.X+x, area.Min.Y, cell)
 				}
 			}

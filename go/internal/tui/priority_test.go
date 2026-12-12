@@ -507,6 +507,8 @@ func expandedDecisionFixture() (*DashboardState, map[string]*chat.ActiveChat) {
 		req.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "first", Title: "First (recommended)"}, {Value: "second", Title: "Second"}}}
 		if id == "q2" {
 			req.ToolPermission = &core.ToolPermissionForm{Skip: true}
+			// Wide glyphs in a preview must survive the copy into the stream.
+			req.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "first", Title: "First (recommended)"}, {Value: "second", Title: "Second 第二"}}}
 		}
 		mutableSessionDetail(d, id).pendingElicitations = []core.ElicitationRequest{req}
 		form := wiretypes.CardFormElicitation(&req, 0)

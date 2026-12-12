@@ -253,7 +253,7 @@ Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u w
 ││                                                                                                                     │
 ││ Choose an option for q2                                                                                             │
 ││   1  First  recommended                                                                                             │
-││   2  Second                                                                                                         │
+││   2  Second 第 二                                                                                                     │
 ││   Confirm     Decline     Cancel turn                                                                               │
 ││ Click to answer                                                                                                     │
 ││  Go to Session   Skip                                                                                               │
