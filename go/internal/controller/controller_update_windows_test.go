@@ -29,6 +29,7 @@ func openWithoutSharing(t *testing.T, path string) windows.Handle {
 	return handle
 }
 
+// Hard-won: #1310: a permanently blocked fixture triggers Go deadlock detection.
 func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 	const fixtureEnv = "MJ_UPDATE_WINDOWS_RUNNING_FIXTURE"
 	if ready, fixture := os.LookupEnv(fixtureEnv); fixture {

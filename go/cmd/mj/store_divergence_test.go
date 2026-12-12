@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,9 +58,55 @@ image = "ubuntu:24.04"
 	return root, configDirectory, dataDirectory
 }
 
+// captureDaemonStderr keeps stderr readable while the daemon is still running.
+func captureDaemonStderr(t *testing.T, command *exec.Cmd, root string) string {
+	t.Helper()
+	path := filepath.Join(root, "daemon-stderr.log")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	command.Stderr = file
+	setEnv(command, "RUST_LOG", "info")
+	return path
+}
+
+func waitForDivergenceDaemon(t *testing.T, daemon *child, dataDirectory, stderrPath string) {
+	t.Helper()
+	metadata := filepath.Join(dataDirectory, "daemon.json")
+	deadline := time.Now().Add(metadataWait)
+	for time.Now().Before(deadline) && !exists(metadata) {
+		if daemon.tryWait() != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if exists(metadata) {
+		return
+	}
+	status := daemon.tryWait()
+	var diagnostics strings.Builder
+	fmt.Fprintf(&diagnostics, "daemon pid=%d alive=%t exit=%v\n", daemon.id(), status == nil, status)
+	paths, err := filepath.Glob(filepath.Join(dataDirectory, "logs", "mj-daemon-*.log"))
+	if err != nil {
+		fmt.Fprintf(&diagnostics, "find daemon logs: %v\n", err)
+	}
+	paths = append(paths, filepath.Join(dataDirectory, "daemon.log"), stderrPath)
+	for _, path := range paths {
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			fmt.Fprintf(&diagnostics, "%s: %v\n", path, err)
+		} else {
+			fmt.Fprintf(&diagnostics, "%s:\n%s\n", path, contents)
+		}
+	}
+	t.Fatalf("the daemon never published its endpoint:\n%s", diagnostics.String())
+}
+
 func TestDaemonSurvivesCompatibleMigrationThenExitsOnAnIncompatibleOne(t *testing.T) {
 	t.Parallel()
-	_, configDirectory, dataDirectory := configuredStorage(t)
+	root, configDirectory, dataDirectory := configuredStorage(t)
 
 	// No MJ_DAEMON_EXIT_WHEN_IDLE: an idle exit would end this process for a
 	// reason that has nothing to do with the store.
@@ -67,27 +114,19 @@ func TestDaemonSurvivesCompatibleMigrationThenExitsOnAnIncompatibleOne(t *testin
 	setEnv(command, "MJ_CONFIG_DIR", configDirectory)
 	setEnv(command, "MJ_DATA_DIR", dataDirectory)
 	unsetEnv(command, "MJ_DAEMON_EXIT_WHEN_IDLE")
+	stderrPath := captureDaemonStderr(t, command, root)
 	daemon := spawn(t, command)
 
 	// Metadata is only discovery. Readiness requires a complete management
 	// round trip, which also proves the event loop is accepting requests after
 	// all fallible store and runtime initialization has completed.
 	metadata := filepath.Join(dataDirectory, "daemon.json")
-	deadline := time.Now().Add(metadataWait)
-	for time.Now().Before(deadline) && !exists(metadata) {
-		if daemon.tryWait() != nil {
-			t.Fatal("the daemon exited before it was ready")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if !exists(metadata) {
-		t.Fatal("the daemon never published its endpoint")
-	}
+	waitForDivergenceDaemon(t, daemon, dataDirectory, stderrPath)
 	probe := ownTestDaemons(mjCommand(t, "daemon", "status"))
 	setEnv(probe, "MJ_CONFIG_DIR", configDirectory)
 	setEnv(probe, "MJ_DATA_DIR", dataDirectory)
 	readiness := spawn(t, probe)
-	deadline = time.Now().Add(metadataWait)
+	deadline := time.Now().Add(metadataWait)
 	var readinessStatus *os.ProcessState
 	for readinessStatus == nil {
 		if readinessStatus = readiness.tryWait(); readinessStatus != nil {
@@ -311,7 +350,7 @@ func TestConcurrentStartsWaitForControllerOwnershipBeforeLaunching(t *testing.T)
 // Hard-won: fb3c355f7d: The commit body reports test-process death left daemons and store locks behind; this checks owner death takes normal shutdown and removes daemon metadata.
 func TestDaemonExitsWhenItsOwnerProcessExits(t *testing.T) {
 	t.Parallel()
-	_, configDirectory, dataDirectory := configuredStorage(t)
+	root, configDirectory, dataDirectory := configuredStorage(t)
 
 	owner := spawn(t, newCommand("sleep", "300"))
 
@@ -320,23 +359,15 @@ func TestDaemonExitsWhenItsOwnerProcessExits(t *testing.T) {
 	setEnv(command, "MJ_DATA_DIR", dataDirectory)
 	setEnv(command, "MJ_DAEMON_OWNER_PID", fmt.Sprint(owner.id()))
 	unsetEnv(command, "MJ_DAEMON_EXIT_WHEN_IDLE")
+	stderrPath := captureDaemonStderr(t, command, root)
 	daemon := spawn(t, command)
 
 	metadata := filepath.Join(dataDirectory, "daemon.json")
-	deadline := time.Now().Add(metadataWait)
-	for time.Now().Before(deadline) && !exists(metadata) {
-		if daemon.tryWait() != nil {
-			t.Fatal("the daemon exited before it was ready")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if !exists(metadata) {
-		t.Fatal("the daemon never published its endpoint")
-	}
+	waitForDivergenceDaemon(t, daemon, dataDirectory, stderrPath)
 
 	owner.kill()
 
-	deadline = time.Now().Add(exitWait)
+	deadline := time.Now().Add(exitWait)
 	var status *os.ProcessState
 	for status = daemon.tryWait(); status == nil; status = daemon.tryWait() {
 		if !time.Now().Before(deadline) {
