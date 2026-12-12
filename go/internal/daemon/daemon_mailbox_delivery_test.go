@@ -1047,9 +1047,14 @@ func TestProcessPendingRunsWakeOffBatchWithoutBlockingUnrelatedDelivery(t *testi
 	}
 	close(recipient.gate)
 	wakes.wait()
-	done = sweep()
+	// A targeted pass (sweep=false) triggered by wake completion must release
+	// retry pacing immediately without waiting for the 5-second workerSweep.
+	targetedDone := make(chan error, 1)
+	go func() {
+		targetedDone <- processPending(ctx, recipient, manager.control, ctx, retries, []string{"wake-a"}, false, wakes)
+	}()
 	mailboxBatchAccept(t, manager, "wake-a")
-	await(done)
+	await(targetedDone)
 }
 
 func TestMailboxWakeHoldsAutoSuspendingRecipient(t *testing.T) {

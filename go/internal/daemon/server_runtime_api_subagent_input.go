@@ -767,6 +767,10 @@ func (a *ApiBackend) inputProgressAmong(ctx context.Context, parent string, snap
 }
 
 func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, message string, request *core.SubagentToolRequest, peerAccepted core.PeerEvidence) (subagentInputDelivery, error) {
+	return a.deliverSubagentInputWithDeadline(ctx, child, message, request, peerAccepted, startDeadline)
+}
+
+func (a *ApiBackend) deliverSubagentInputWithDeadline(ctx context.Context, child string, message string, request *core.SubagentToolRequest, peerAccepted core.PeerEvidence, waitWindow time.Duration) (subagentInputDelivery, error) {
 	peerBypass := core.PeerBypassesAdmission(peerAccepted)
 	pickedUp := time.Now()
 	if peerBypass {
@@ -780,13 +784,23 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		}
 		return subagentInputDeliveryMailbox{}, nil
 	}
+	// The window runs from this daemon's first look at the request. The
+	// request's own creation stamp is not the start: it comes from the
+	// parent's clock, and a request that waited in the durable queue while
+	// the daemon was away (#1445) has spent no time with a child yet.
+	deadline := pickedUp.Add(waitWindow)
+	waitCtx, cancelWait := context.WithDeadline(ctx, deadline)
+	defer cancelWait()
 	// Until the input is in the child's outbox or worker, a park would stop
 	// the child this delivery may wake for it.
 	release := a.exports.HoldChildInput(child)
 	defer release()
-	a.exports.CancelOrWaitIdleAutoSuspend(ctx, child)
+	a.exports.CancelOrWaitIdleAutoSuspend(waitCtx, child)
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if waitCtx.Err() != nil {
+		return nil, errors.New("child was not ready for queued message within 30 minutes")
 	}
 	record, life, _, found := a.exports.ChildParkSnapshot(child)
 	if !found {
@@ -846,18 +860,19 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		return subagentInputDeliveryMailbox{}, nil
 	}
 
-	// The window runs from this daemon's first look at the request. The
-	// request's own creation stamp is not the start: it comes from the
-	// parent's clock, and a request that waited in the durable queue while
-	// the daemon was away (#1445) has spent no time with a child yet.
-	deadline := pickedUp.Add(startDeadline)
 	for {
 		// Rust's futures stop where they await when the caller drops them;
 		// a cancelled context ends the loop here.
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		a.exports.CancelOrWaitIdleAutoSuspend(ctx, child)
+		a.exports.CancelOrWaitIdleAutoSuspend(waitCtx, child)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if waitCtx.Err() != nil {
+			return nil, errors.New("child was not ready for queued message within 30 minutes")
+		}
 		record, life, _, found := a.exports.ChildParkSnapshot(child)
 		if life == core.ChildLifeClosing {
 			return nil, errors.New("child session is closing; queued message was not delivered")
@@ -881,25 +896,29 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 			return nil, errors.New("child was not ready for queued message within 30 minutes")
 		}
 		if _, pending := start.(sessionruntime.StartStatusPending); pending {
-			sleepUnlessDone(ctx, inputPoll)
+			sleepUnlessDone(waitCtx, inputPoll)
 			continue
 		}
 		if core.UpgradeIsDraining() {
-			sleepUnlessDone(ctx, 250*time.Millisecond)
+			sleepUnlessDone(waitCtx, 250*time.Millisecond)
 			continue
 		}
 		if life == core.ChildLifeAutoSuspending {
-			sleepUnlessDone(ctx, inputPoll)
+			sleepUnlessDone(waitCtx, inputPoll)
 			continue
 		}
 		if life.WantsWake() {
-			_, err := a.unparkChild(ctx, child)
+			_, err := a.unparkChild(waitCtx, child)
 			var notReady *wakeNotReady
 			switch {
 			case err == nil:
+			case ctx.Err() != nil:
+				return nil, ctx.Err()
+			case waitCtx.Err() != nil:
+				return nil, errors.New("child was not ready for queued message within 30 minutes")
 			case isUpgradeHandoffRefusal(err):
 				slog.Debug("child wake admission deferred; retaining queued input", "child_session_id", child, "error", err)
-				sleepUnlessDone(ctx, 250*time.Millisecond)
+				sleepUnlessDone(waitCtx, 250*time.Millisecond)
 			// The wake was accepted and the child is starting under
 			// its durable boot intent; slow readiness is not a failed
 			// delivery. Wait for it within the delivery deadline. A
@@ -907,7 +926,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 			// rather than restarting the worker in a tight loop.
 			case errors.As(err, &notReady):
 				slog.Debug("accepted child wake is not ready yet; retaining queued input", "child_session_id", child, "error", err)
-				sleepUnlessDone(ctx, inputPoll)
+				sleepUnlessDone(waitCtx, inputPoll)
 			default:
 				return nil, err
 			}
@@ -918,7 +937,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 			return nil, err
 		}
 		if handlePtr == nil {
-			sleepUnlessDone(ctx, 250*time.Millisecond)
+			sleepUnlessDone(waitCtx, 250*time.Millisecond)
 			continue
 		}
 		handle := *handlePtr

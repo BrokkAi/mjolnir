@@ -327,11 +327,18 @@ type mailboxWakeRunner struct {
 	mu       sync.Mutex
 	inFlight map[string]struct{}
 	backoff  map[string]mailboxWakeBackoff
+	ready    map[string]struct{}
 	wg       sync.WaitGroup
 }
 
 func newMailboxWakeRunner(ctx context.Context, now func() time.Time) *mailboxWakeRunner {
-	return &mailboxWakeRunner{ctx: ctx, now: now, inFlight: make(map[string]struct{}), backoff: make(map[string]mailboxWakeBackoff)}
+	return &mailboxWakeRunner{
+		ctx:      ctx,
+		now:      now,
+		inFlight: make(map[string]struct{}),
+		backoff:  make(map[string]mailboxWakeBackoff),
+		ready:    make(map[string]struct{}),
+	}
 }
 
 func (w *mailboxWakeRunner) schedule(sessionID string, state mailboxRecipients) (string, bool) {
@@ -344,6 +351,7 @@ func (w *mailboxWakeRunner) schedule(sessionID string, state mailboxRecipients) 
 		w.mu.Unlock()
 		return "recipient wake is backing off after failure", false
 	}
+	delete(w.ready, sessionID)
 	w.inFlight[sessionID] = struct{}{}
 	w.wg.Add(1)
 	w.mu.Unlock()
@@ -367,6 +375,7 @@ func (w *mailboxWakeRunner) schedule(sessionID string, state mailboxRecipients) 
 		w.mu.Lock()
 		if done {
 			delete(w.backoff, sessionID)
+			w.ready[sessionID] = struct{}{}
 		} else if w.ctx.Err() == nil {
 			b := w.backoff[sessionID]
 			b.failures++
@@ -378,6 +387,16 @@ func (w *mailboxWakeRunner) schedule(sessionID string, state mailboxRecipients) 
 		notify = done
 	}()
 	return "waking recipient session", true
+}
+
+func (w *mailboxWakeRunner) takeReady(sessionID string) bool {
+	w.mu.Lock()
+	_, ok := w.ready[sessionID]
+	if ok {
+		delete(w.ready, sessionID)
+	}
+	w.mu.Unlock()
+	return ok
 }
 
 func (w *mailboxWakeRunner) clearBackoff(sessionID string) {
@@ -393,11 +412,15 @@ func (w *mailboxWakeRunner) prune(targets []string, bySession map[string][]store
 		if _, pending := bySession[id]; !pending {
 			if _, active := w.inFlight[id]; !active {
 				delete(w.backoff, id)
+				delete(w.ready, id)
 			}
 		}
 	}
 	if targets == nil {
 		for id := range w.backoff {
+			prune(id)
+		}
+		for id := range w.ready {
 			prune(id)
 		}
 	} else {
@@ -892,7 +915,8 @@ func processPending(ctx context.Context, state mailboxRecipients, sessions sessi
 				machine = core.DeliveryRecover(sessionID, rows)
 			}
 			core.DeliveryStep(&machine, core.DeliveryEventRefresh{Rows: rows})
-			if paced := core.DeliveryStep(&machine, core.DeliveryEventPace{Sweep: sweep}); len(paced) == 1 {
+			sessionSweep := sweep || (wakes != nil && wakes.takeReady(sessionID))
+			if paced := core.DeliveryStep(&machine, core.DeliveryEventPace{Sweep: sessionSweep}); len(paced) == 1 {
 				if _, deferred := paced[0].(core.DeliveryEffectDeferred); deferred {
 					retries[sessionID] = machine
 					continue
