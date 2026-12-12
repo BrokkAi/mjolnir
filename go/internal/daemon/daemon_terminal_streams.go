@@ -591,7 +591,11 @@ func spawnAdoptionOperation[T any](operation func(ctx context.Context) (T, error
 			return async.Result[T]{Value: value, Err: err}
 		}()
 		if result.Err != nil {
-			slog.Error("adoption controller task failed", "error", errorChainText(result.Err))
+			if errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(result.Err) {
+				slog.Debug("adoption controller task failed", "error", errorChainText(result.Err))
+			} else {
+				slog.Error("adoption controller task failed", "error", errorChainText(result.Err))
+			}
 		}
 		return result
 	})

@@ -9,6 +9,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -785,5 +787,28 @@ func TestOnDemandBrowserReads(t *testing.T) {
 	sameKeyDelta := jsonBody(t, request(resetApp.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=8&presentation_key=g2:k", cookieHeader(resetCookie), ""))
 	if sameKeyDelta["reset"] != false || len(sameKeyDelta["entries"].([]any)) != 1 {
 		t.Fatalf("matching generation key delta: %v", sameKeyDelta)
+	}
+}
+
+func TestConversationCancellationLogging(t *testing.T) {
+	log := &lockedLog{}
+	if !globalLogInIsolatedChild(t, "server::tests", "TestConversationCancellationLogging", slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})) {
+		return
+	}
+	app := newPlainViewerApp(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app.server.options.browser.ProjectConversation = func(ctx context.Context, id string) (*client.WebBrowserTranscript, error) {
+		cancel()
+		return nil, fmt.Errorf("projection stopped: %w", ctx.Err())
+	}
+	app.handler = serve(app.server.options)
+	cookie := loginCookie(t, app.handler)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/session-1", nil).WithContext(ctx)
+	req.Header.Set("Cookie", cookie)
+	response := httptest.NewRecorder()
+	app.handler.ServeHTTP(response, req)
+	if got := log.String(); !strings.Contains(got, "level=DEBUG msg=\"could not project conversation\"") {
+		t.Fatalf("unexpected log: %s", got)
 	}
 }

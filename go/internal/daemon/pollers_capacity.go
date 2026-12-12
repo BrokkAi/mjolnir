@@ -487,7 +487,11 @@ func collectLocalCapacityWith(ctx context.Context, collect func() (core.Deployme
 		return result.usage, result.err
 	case <-timeout.C:
 		if result, err := sample.Join(ctx); err != nil {
-			slog.Error("timed-out capacity probe task failed", "error", err)
+			if errors.Is(err, context.Canceled) || core.IsRuntimeShuttingDown(err) {
+				slog.Debug("timed-out capacity probe task failed", "error", err)
+			} else {
+				slog.Error("timed-out capacity probe task failed", "error", err)
+			}
 		} else if result.err != nil {
 			slog.Warn("timed-out capacity probe failed", "error", result.err)
 		}

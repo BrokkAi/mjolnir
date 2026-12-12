@@ -1161,7 +1161,11 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if transcript == nil && state.browser.ProjectConversation != nil {
 		transcript, err = state.browser.ProjectConversation(ctx, sessionID)
 		if err != nil {
-			slog.Error("could not project conversation", "error", err)
+			if errors.Is(err, context.Canceled) || core.IsRuntimeShuttingDown(err) {
+				slog.Debug("could not project conversation", "error", err)
+			} else {
+				slog.Error("could not project conversation", "error", err)
+			}
 			return nil, newApiErrorf(http.StatusInternalServerError, "could not create conversation")
 		}
 		projectedOnDemand = transcript != nil

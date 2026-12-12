@@ -21,7 +21,7 @@ Static audit of current checkout. Four calls in `controller_move_session_test_fi
 | `go/internal/daemon/daemon_diagnostics.go:222`: daemon progress reporter panicked | ERROR | Recovered panic indicates a broken task or handler invariant. |
 | `go/internal/daemon/daemon_diagnostics.go:231`: daemon progress heartbeat panicked | ERROR | Recovered panic indicates a broken task or handler invariant. |
 | `go/internal/daemon/daemon_diagnostics.go:277`: daemon progress reporter failed during shutdown | ERROR | Thread join failure is a panic; it is not the ordinary stop signal. |
-| `go/internal/daemon/daemon_lifecycle.go:1156`: Move prompt disposition remains saved | ERROR | Persistence failure leaves queued input unsettled; open question: blocking join may wrap shutdown cancellation and needs typed classification. |
+| `go/internal/daemon/daemon_lifecycle.go:1156`: Move prompt disposition remains saved | ERROR / DEBUG | Blocking cancellation or runtime shutdown is DEBUG; other settlement failures remain ERROR. |
 | `go/internal/daemon/daemon_mailbox_delivery.go:835`: mailbox outbox row contains an invalid event | ERROR | Invalid durable row survives the in-memory skip and can recur; repeats; tracked in #2070. |
 | `go/internal/daemon/daemon_mailbox_delivery.go:1257`: finished key retirement task panicked | ERROR | Panic releases the in-flight slot and a later sweep can retry the same parent; repeats; tracked in #2081. |
 | `go/internal/daemon/daemon_pprof.go:27`: MJ_DAEMON_PPROF_ADDR must be a loopback IP address and port such as 127.0.0.1:6061; pprof is off | WARN | Invalid optional profiler configuration disables profiling; the daemon continues. |
@@ -41,7 +41,7 @@ Static audit of current checkout. Four calls in `controller_move_session_test_fi
 | `go/internal/daemon/daemon_process_refresher.go:365`: credential staging observation stopped | ERROR | Essential task or feed failed without a successful replacement; investigation is needed. |
 | `go/internal/daemon/daemon_process_refresher.go:411`: daemon configuration reader failed | ERROR | Essential task or feed failed without a successful replacement; investigation is needed. |
 | `go/internal/daemon/daemon_process_run.go:866`: session CPU publication channel closed | ERROR | Unexpected publisher loss stops the CPU feed; shutdown cancellation is excluded. |
-| `go/internal/daemon/daemon_serve.go:110`: Web Push service stopped | ERROR | Push service is not restarted; open question: startup store calls can return typed shutdown cancellation and need conditional classification. |
+| `go/internal/daemon/daemon_serve.go:110`: Web Push service stopped | ERROR / DEBUG | Startup cancellation or runtime shutdown is DEBUG; other service failures remain ERROR and are not restarted. |
 | `go/internal/daemon/daemon_state.go:1606`: prompt history could not be stored | Removed | The audited message is absent from this checkout; no current call remains at this site. |
 | `go/internal/daemon/daemon_state.go:1685`: could not read the startup step to abandon | ERROR | Abandonment failure leaves a step unsettled and the drain retries; repeats; tracked in #2077. |
 | `go/internal/daemon/daemon_state.go:1732`: could not fail an abandoned startup group | ERROR | Abandonment failure leaves a step unsettled and the drain retries; repeats; tracked in #2077. |
@@ -53,11 +53,11 @@ Static audit of current checkout. Four calls in `controller_move_session_test_fi
 | `go/internal/daemon/daemon_state.go:2181`: the startup delivery task panicked | ERROR | Recovered panic indicates a broken task or handler invariant. |
 | `go/internal/daemon/daemon_state.go:2327`: a background task panicked | ERROR | Recovered panic indicates a broken task or handler invariant. |
 | `go/internal/daemon/daemon_terminal_streams.go:586`: adoption controller task panicked | ERROR | Recovered panic indicates a broken task or handler invariant. |
-| `go/internal/daemon/daemon_terminal_streams.go:594`: adoption controller task failed | ERROR | Background adoption result is returned to its caller; open question: operation errors can include cancellation and need typed classification. |
+| `go/internal/daemon/daemon_terminal_streams.go:594`: adoption controller task failed | ERROR / DEBUG | Typed cancellation or runtime shutdown is DEBUG; other adoption failures remain ERROR and reach the caller. |
 | `go/internal/daemon/pollers_capacity.go:216`: capacity probe task failed during shutdown | ERROR | JoinSet panic is distinct from aborted shutdown tasks, which are excluded. |
-| `go/internal/daemon/pollers_capacity.go:490`: timed-out capacity probe task failed | ERROR | A timed-out probe join can return shutdown cancellation or a repeated panic; repeats; tracked in #2080. |
+| `go/internal/daemon/pollers_capacity.go:490`: timed-out capacity probe task failed | ERROR / DEBUG | Cancelled or shutdown join is DEBUG; other join failures remain ERROR and may repeat, tracked in #2080. |
 | `go/internal/daemon/pollers_quota.go:519`: a Claude grant renewal task failed; it is not restarted until its profile changes | ERROR | A panicked renewal task remains registered and cannot renew until profile changes. |
-| `go/internal/daemon/pollers_quota.go:535`: a Claude grant renewal task failed | ERROR | JoinSet failure on drain indicates a panic; cancellation may yield ErrAborted: open question whether this drain can receive it. |
+| `go/internal/daemon/pollers_quota.go:535`: a Claude grant renewal task failed | ERROR / DEBUG | Aborted or cancelled drain tasks are DEBUG; other join failures remain ERROR. |
 | `go/internal/daemon/pollers_quota.go:770`: refusing a second concurrent quota check | ERROR | Caller invariant forbids concurrent checks for one profile; the duplicate is rejected. |
 | `go/internal/daemon/pollers_quota.go:819`: a quota check finished that the poller never started | ERROR | Unexpected state violates an ownership or service invariant. |
 | `go/internal/daemon/pollers_runtime_feed.go:232`: runtime feed stopped | ERROR | Non-cancellation reader failure terminates the feed and is sent to its consumer; context cancellation is DEBUG. |
@@ -75,7 +75,7 @@ Static audit of current checkout. Four calls in `controller_move_session_test_fi
 | `go/internal/server/server_handlers.go:175`: could not project browser detail row | INFO | Request read or projection failed and the handler returns HTTP 500 to the caller. |
 | `go/internal/server/server_handlers.go:183`: could not project browser detail row | INFO | Request read or projection failed and the handler returns HTTP 500 to the caller. |
 | `go/internal/server/server_handlers.go:319`: could not read the notification message | INFO | Request read or projection failed and the handler returns HTTP 500 to the caller. |
-| `go/internal/server/server_handlers.go:815`: could not project conversation | ERROR | Projection failure returns HTTP 500; open question: request cancellation can reach projection and needs conditional DEBUG. |
+| `go/internal/server/server_handlers.go:815`: could not project conversation | ERROR / DEBUG | Request cancellation or runtime shutdown is DEBUG; other projection failures remain ERROR and return HTTP 500. |
 | `go/internal/server/server_handlers.go:1493`: could not encode browser publication | ERROR | A failed publication closes the stream and reconnect can repeat it; repeats; tracked in #2073. |
 | `go/internal/daemon/daemon_lifecycle.go`: lifecycle operation outcome lines | Settled by #1989 | Lifecycle outcome ownership and cancellation classification were reworked by #1989. |
 

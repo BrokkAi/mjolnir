@@ -107,7 +107,11 @@ func joinPush(push *core.JoinHandle[error]) {
 		result = fmt.Errorf("Web Push task failed: %w", err)
 	}
 	if result != nil {
-		slog.Error("Web Push service stopped", "error", result.Error())
+		if errors.Is(result, context.Canceled) || core.IsRuntimeShuttingDown(result) {
+			slog.Debug("Web Push service stopped", "error", result.Error())
+		} else {
+			slog.Error("Web Push service stopped", "error", result.Error())
+		}
 	}
 }
 

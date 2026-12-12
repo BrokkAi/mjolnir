@@ -532,7 +532,11 @@ func spawnClaudeGrantRefresher(batches *async.WatchReceiver[QuotaRefreshBatch], 
 				return
 			}
 			if joined.Err != nil {
-				slog.Error("a Claude grant renewal task failed", "error", joined.Err)
+				if errors.Is(joined.Err, async.ErrAborted) || errors.Is(joined.Err, context.Canceled) {
+					slog.Debug("a Claude grant renewal task failed", "error", joined.Err)
+				} else {
+					slog.Error("a Claude grant renewal task failed", "error", joined.Err)
+				}
 			}
 		}
 	})
