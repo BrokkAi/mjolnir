@@ -609,6 +609,9 @@ func leaseUnverifiedOnce(t *testing.T, actor *sessionActor, releases *async.Unbo
 // it is out.
 func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 	root := t.TempDir()
+	// The stand-in relay logs its methods into a temporary directory and can
+	// still be writing when the test returns.
+	smRemoveTempDirsAfterRelayProxies(t)
 	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -780,6 +783,9 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 // and the actor serves the next lease normally.
 func TestLeaseUnverifiedAbandonedRequesterReleasesBarrier(t *testing.T) {
 	root := t.TempDir()
+	// The stand-in relay logs its methods into a temporary directory and can
+	// still be writing when the test returns.
+	smRemoveTempDirsAfterRelayProxies(t)
 	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -911,6 +917,9 @@ func TestLeaseUnverifiedAbandonedRequesterReleasesBarrier(t *testing.T) {
 // EOF, so the test does not depend on cancellation beating a delay.
 func TestLeaseUnverifiedRequesterGoneDuringStatusSkipsReserve(t *testing.T) {
 	root := t.TempDir()
+	// The stand-in relay logs its methods into a temporary directory and can
+	// still be writing when the test returns.
+	smRemoveTempDirsAfterRelayProxies(t)
 	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
 		t.Fatal(err)
