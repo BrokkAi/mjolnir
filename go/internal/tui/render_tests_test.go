@@ -4382,6 +4382,7 @@ func TestFailedTransitionSummaryDoesNotRenderControls(t *testing.T) {
 		"",
 		&session,
 		"session",
+		"",
 		core.SessionTransitionKindResuming,
 		nil,
 		0,
@@ -4421,5 +4422,24 @@ func TestContainerSessionBadgeUsesRecordedPolicyAfterSettingChanges(t *testing.T
 	session.TargetRuntime = &changed
 	if badge := sessionPermissionBadge(&session, nil, &testConfig); badge != nil {
 		t.Fatalf("badge = %+v", badge)
+	}
+}
+
+func TestRoleBadgeNeverCostsSiblingsTheirNames(t *testing.T) {
+	titleText := func(role, name string, cpu *CpuShare, width int) string {
+		var text strings.Builder
+		for _, span := range sessionTitleSpans("", role, name, chat.Style{}, nil, cpu, width) {
+			text.WriteString(span.Content)
+		}
+		return text.String()
+	}
+	if got := titleText("straightforward", "build-one", nil, 40); got != "[straightforward] build-one" {
+		t.Fatalf("roomy title = %q", got)
+	}
+	// Too narrow for the role and twelve cells of name: the name wins.
+	for _, name := range []string{"build-one-alpha", "build-two-alpha"} {
+		if got := titleText("straightforward", name, nil, 24); got != truncateToCells(name, 24, TruncatePlain) {
+			t.Fatalf("narrow title for %q = %q", name, got)
+		}
 	}
 }
