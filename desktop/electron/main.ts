@@ -7,10 +7,11 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
-import { findMj, type Fetch } from './daemon.ts';
+import { findMj, installerDirectory, type Fetch } from './daemon.ts';
 import { installerFor, installMjolnir } from './installer.ts';
 import { activeLanguage, setLanguage, t, tc, tf } from './l10n.ts';
 import { forward, isDaemonPath } from './proxy.ts';
+import { MjUpdater } from './updates.ts';
 
 const SCHEME = 'mj';
 const APP_ORIGIN = `${SCHEME}://app`;
@@ -399,13 +400,8 @@ function registerIpc(): void {
     await connections.remove(id);
     if (wasActive) window?.webContents.reload();
   });
-  // One installation at a time: a second click joins the one that is running.
-  let installing: Promise<string | null> | null = null;
   ipcMain.handle('mj:install', async () => {
-    installing ??= installMjolnir(daemonFetch, installerFor(process.platform), process.env, line => send('mj:install-output', line)).finally(() => {
-      installing = null;
-    });
-    const failure = await installing;
+    const failure = await runInstaller();
     if (failure === null) {
       await connections.select('local');
       window?.webContents.reload();
@@ -437,6 +433,12 @@ function registerIpc(): void {
     Menu.setApplicationMenu(buildMenu());
     saveLanguage(activeLanguage());
   });
+  // A window that loads after the download finished still learns of it.
+  ipcMain.handle('mj:app-update', () => appUpdate);
+  ipcMain.on('mj:restart-to-update', () => {
+    // Without a question, and opening the app again afterwards.
+    if (appUpdate !== null) autoUpdater.quitAndInstall(true, true);
+  });
   ipcMain.on('mj:notify', (_event, input: unknown) => {
     const { title, body, sessionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown };
     if (typeof title !== 'string' || typeof body !== 'string' || typeof sessionId !== 'string') return;
@@ -447,20 +449,69 @@ function registerIpc(): void {
   });
 }
 
-/**
- * Installed builds update themselves from the GitHub release: the new version
- * downloads in the background and is installed when the app next quits. A
- * build run from a checkout has nothing to update. A failed check (offline, or
- * a macOS build that is not signed) is logged and never interrupts the person.
- */
-function checkForUpdates(): void {
-  if (!app.isPackaged) return;
-  autoUpdater.on('error', error => console.warn('Update check failed:', error.message));
-  autoUpdater.on('update-downloaded', info => {
-    if (!Notification.isSupported()) return;
-    new Notification({ title: t('Mjolnir update ready'), body: tf('Version %s installs when you quit Mjolnir.', info.version) }).show();
+// One installation at a time: a second request joins the one that is running.
+let installing: Promise<string | null> | null = null;
+
+/** Run the project's installer. Resolves with what went wrong, or null. */
+function runInstaller(): Promise<string | null> {
+  installing ??= installMjolnir(daemonFetch, installerFor(process.platform), process.env, line => send('mj:install-output', line)).finally(() => {
+    installing = null;
   });
-  void autoUpdater.checkForUpdates().catch(() => undefined);
+  return installing;
+}
+
+/**
+ * How often the app looks for a new release while it stays open. Releases
+ * are at most daily, and one check is two small requests to GitHub.
+ */
+const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+
+/** The version of this app that is downloaded and installs on the next restart, if any. */
+let appUpdate: string | null = null;
+
+const mjUpdater = new MjUpdater({
+  findLocal: async () => ({ path: await findMj(process.env), prefix: instanceArgument() }),
+  env: process.env,
+  installerDirectory: installerDirectory(process.env),
+  install: runInstaller,
+  // The window follows a daemon that restarts, so it needs no reload.
+  reconnect: () => connections.refreshLocal(),
+  notify: notice => send('mj:notice', notice),
+});
+
+/**
+ * The app and the `mj` it drives both follow the GitHub release, at launch
+ * and then hourly, so a window left open for days is not left behind.
+ * `MJOLNIR_NO_UPDATE_CHECK` turns both off, as it does for `mj`.
+ *
+ * The app: an installed build downloads the new version in the background
+ * and installs it when the app next quits, or at once from the title bar's
+ * "Restart to update". A build run from a checkout has nothing to update. A
+ * failed check (offline, or a macOS build that is not signed) is logged and
+ * never interrupts the person.
+ *
+ * `mj`: see updates.ts. Only the `mj` on this computer, and only while the
+ * window shows its daemon.
+ */
+function keepUpdated(): void {
+  if (process.env.MJOLNIR_NO_UPDATE_CHECK !== undefined) return;
+  if (app.isPackaged) {
+    autoUpdater.on('error', error => console.warn('Update check failed:', error.message));
+    autoUpdater.on('update-downloaded', info => {
+      appUpdate = info.version;
+      send('mj:app-update', appUpdate);
+      if (!Notification.isSupported()) return;
+      new Notification({ title: t('Mjolnir update ready'), body: tf('Version %s installs when you restart or quit Mjolnir.', info.version) }).show();
+    });
+  }
+  const check = () => {
+    if (app.isPackaged) void autoUpdater.checkForUpdates().catch(() => undefined);
+    // After the daemon is found with the `mj` that is here now: an update
+    // never delays the first connection, and replaces the daemon after it.
+    void connections.settled().then(() => (connections.activeIsLocal ? mjUpdater.check() : undefined));
+  };
+  check();
+  setInterval(check, UPDATE_CHECK_INTERVAL_MS);
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -512,6 +563,6 @@ if (!app.requestSingleInstanceLock()) {
     // the daemon must not hold up the first paint.
     void connections.start();
     createWindow();
-    checkForUpdates();
+    keepUpdated();
   });
 }

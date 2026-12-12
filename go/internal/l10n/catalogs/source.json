@@ -8981,6 +8981,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Install the latest Mjolnir release without asking, the way this mj was installed": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Install the official signed package: %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -11940,6 +11945,11 @@
     "Print help for the subcommand(s)": {
       "in": [
         "internal/cli/clapparse.go"
+      ]
+    },
+    "Print one JSON object that says what happened, for a program": {
+      "in": [
+        "internal/cli/update_command.go"
       ]
     },
     "Print only the API bearer token for external HTTP clients": {
@@ -17337,6 +17347,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Updated mj from %s to %s.": {
+      "in": [
+        "internal/cli/update_command.go"
+      ]
+    },
     "Updating goal…": {
       "in": [
         "internal/chat/chat_remote.go"
@@ -18106,6 +18121,11 @@
     "Your changes have not been saved.": {
       "in": [
         "internal/chat/components_dialog_core.go"
+      ]
+    },
+    "Your daemon runs over SSH on %s, which must also be updated to %s to connect.": {
+      "in": [
+        "internal/cli/update_command.go"
       ]
     },
     "ZONE": {
@@ -20573,6 +20593,21 @@
     "missing Git repo": {
       "in": [
         "internal/cli/import_dashboard.go"
+      ]
+    },
+    "mj %s is a development build. Build it again to update it.": {
+      "in": [
+        "internal/cli/update_command.go"
+      ]
+    },
+    "mj %s is available; this is %s. Run: %s": {
+      "in": [
+        "internal/cli/update_command.go"
+      ]
+    },
+    "mj %s is up to date.": {
+      "in": [
+        "internal/cli/update_command.go"
       ]
     },
     "mj go needs an interactive terminal": {

@@ -70,6 +70,13 @@ export interface DesktopBridge {
    * process draws its menus, and the messages it sends, in it too.
    */
   setLanguage(language: string): void;
+  /** The version of this app that is downloaded and installs on the next restart, or null. */
+  appUpdate(): Promise<string | null>;
+  onAppUpdate(handler: (version: string | null) => void): () => void;
+  /** Quit, install the downloaded version and open the app again. Sessions keep running in the daemon. */
+  restartToUpdate(): void;
+  /** Something the main process tells the person once, such as an update of Mjolnir on this computer. */
+  onNotice(handler: (notice: { kind: 'info' | 'error'; text: string }) => void): () => void;
 }
 
 declare global {
