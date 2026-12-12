@@ -244,11 +244,7 @@ func (h *heldTar) ExecuteWithStdinWithoutDeadline(c *core.CommandSpec, input io.
 func (h *heldTar) ExecuteWithStdin(c *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	if c.Purpose == "send profile content" {
 		h.reached <- struct{}{}
-		select {
-		case <-h.release:
-		case <-time.After(20 * time.Second):
-			panic("test did not release transfer")
-		}
+		<-h.release
 	}
 	return h.systemTar.ExecuteWithStdin(c, input)
 }
@@ -281,33 +277,45 @@ func TestDistinctProfileContentTransfersOverlapAndIdenticalContentIsSentOnce(t *
 	reached := make(chan struct{}, 1)
 	release := make(chan struct{}, 1)
 	var group sync.WaitGroup
+	heldResult := make(chan error, 1)
 	group.Add(1)
 	go func() {
 		defer group.Done()
 		held := &heldTar{systemTar: newSystemTar(home), reached: reached, release: release}
-		if err := uploadLegacyProfileArchive(held, &ssh, first, filepath.Join(home, "held"), plugins); err != nil {
-			t.Errorf("held upload: %v", err)
+		err := uploadLegacyProfileArchive(held, &ssh, first, filepath.Join(home, "held"), plugins)
+		heldResult <- err
+		if err != nil {
 			return
 		}
 		if len(held.uploads[0]) <= 64*1024 {
 			t.Errorf("held upload sent only %d bytes", len(held.uploads[0]))
 		}
 	}()
+	// A transfer that queues behind the held one fails the test with nine
+	// tenths of the time left before go test's deadline, after the held
+	// transfer is released so every upload ends. No deadline (-timeout 0)
+	// waits as long as it takes.
+	var expired <-chan time.Time
+	if deadline, ok := t.Deadline(); ok {
+		expired = time.After(time.Until(deadline) * 9 / 10)
+	}
 	select {
 	case <-reached:
-	case <-time.After(5 * time.Second):
+	case err := <-heldResult:
+		t.Fatalf("held upload ended before transfer: %v", err)
+	case <-expired:
+		// release holds one value, so this never blocks; the upload takes
+		// it if it reaches the gate late, and is joined before failing.
+		release <- struct{}{}
+		group.Wait()
 		t.Fatal("the held transfer never started")
 	}
-	done := make(chan struct{}, 1)
+	done := make(chan error, 1)
 	group.Add(2)
 	go func() {
 		defer group.Done()
 		tar := newSystemTar(home)
-		if err := uploadLegacyProfileArchive(tar, &ssh, second, filepath.Join(home, "independent"), plugins); err != nil {
-			t.Errorf("independent upload: %v", err)
-			return
-		}
-		done <- struct{}{}
+		done <- uploadLegacyProfileArchive(tar, &ssh, second, filepath.Join(home, "independent"), plugins)
 	}()
 	go func() {
 		defer group.Done()
@@ -322,57 +330,71 @@ func TestDistinctProfileContentTransfersOverlapAndIdenticalContentIsSentOnce(t *
 			}
 		}
 	}()
-	overlapped := false
+	var err error
+	queued := false
 	select {
-	case <-done:
-		overlapped = true
-	case <-time.After(10 * time.Second):
+	case err = <-done:
+	case <-expired:
+		queued = true
 	}
 	release <- struct{}{}
 	group.Wait()
-	if !overlapped {
+	if queued {
 		t.Fatal("unrelated content queued behind a held transfer")
+	}
+	if err != nil {
+		t.Fatalf("independent upload: %v", err)
+	}
+	if err := <-heldResult; err != nil {
+		t.Fatalf("held upload: %v", err)
 	}
 
 	// Already cached shared content must not serialize private archives,
 	// even when both profiles have the exact same content-key set.
 	reached = make(chan struct{}, 1)
 	release = make(chan struct{}, 1)
+	heldResult = make(chan error, 1)
 	group.Add(1)
 	go func() {
 		defer group.Done()
 		held := &heldTar{systemTar: newSystemTar(home), reached: reached, release: release}
-		if err := uploadLegacyProfileArchive(held, &ssh, first, filepath.Join(home, "cached-held"), plugins); err != nil {
-			t.Errorf("cached held upload: %v", err)
-		}
+		heldResult <- uploadLegacyProfileArchive(held, &ssh, first, filepath.Join(home, "cached-held"), plugins)
 	}()
 	select {
 	case <-reached:
-	case <-time.After(5 * time.Second):
+	case err := <-heldResult:
+		t.Fatalf("cached held upload ended before transfer: %v", err)
+	case <-expired:
+		// release holds one value, so this never blocks; the upload takes
+		// it if it reaches the gate late, and is joined before failing.
+		release <- struct{}{}
+		group.Wait()
 		t.Fatal("the cached held transfer never started")
 	}
-	done = make(chan struct{}, 1)
+	done = make(chan error, 1)
 	group.Add(1)
 	go func() {
 		defer group.Done()
 		tar := newSystemTar(home)
-		if err := uploadLegacyProfileArchive(tar, &ssh, first, filepath.Join(home, "cached-parallel"), plugins); err != nil {
-			t.Errorf("cached parallel upload: %v", err)
-			return
-		}
-		done <- struct{}{}
+		done <- uploadLegacyProfileArchive(tar, &ssh, first, filepath.Join(home, "cached-parallel"), plugins)
 	}()
-	overlapped = false
 	select {
-	case <-done:
-		overlapped = true
-	case <-time.After(10 * time.Second):
+	case err = <-done:
+	case <-expired:
+		queued = true
 	}
 	release <- struct{}{}
 	group.Wait()
-	if !overlapped {
+	if queued {
 		t.Fatal("cached private archives queued behind each other")
 	}
+	if err != nil {
+		t.Fatalf("cached parallel upload: %v", err)
+	}
+	if err := <-heldResult; err != nil {
+		t.Fatalf("cached held upload: %v", err)
+	}
+
 	if got, want := profileSnapshot(t, filepath.Join(home, "same")), profileSnapshot(t, first); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the same profile arrived changed: %v", got)
 	}

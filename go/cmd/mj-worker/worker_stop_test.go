@@ -239,7 +239,30 @@ func TestStoppingALiveWorkerFreesItsLockAndLeavesNoProcess(t *testing.T) {
 	root := filepath.Join(scratch, "worker")
 	running := startRealWorker(t, root, scratch)
 	cleanup(t, []int{running.Process.Pid}, nil)
-	waitFor(t, filepath.Join(root, "control.sock"))
+	workerExit := make(chan error, 1)
+	go func() { workerExit <- running.Wait() }()
+	socket := filepath.Join(root, "control.sock")
+	// A worker that hangs before opening its socket fails the test with
+	// nine tenths of the time left before go test's deadline, so cleanup
+	// still stops it. No deadline (-timeout 0) waits as long as it takes.
+	var expired <-chan time.Time
+	if deadline, ok := t.Deadline(); ok {
+		expired = time.After(time.Until(deadline) * 9 / 10)
+	}
+	for {
+		if _, err := os.Stat(socket); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stat worker control socket: %v", err)
+		}
+		select {
+		case err := <-workerExit:
+			t.Fatalf("worker exited before opening control socket: %v", err)
+		case <-expired:
+			t.Fatal("worker never opened its control socket")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	if output, _ := hel(t, []string{"liveness"}, root); token(output) != "alive" {
 		t.Fatalf("liveness %v", output)
 	}
@@ -254,7 +277,7 @@ func TestStoppingALiveWorkerFreesItsLockAndLeavesNoProcess(t *testing.T) {
 	}
 	// The worker is a child of this test, so a reaped exit proves it is
 	// gone.
-	_ = running.Wait()
+	<-workerExit //nolint:errcheck // The stop may terminate the worker by signal.
 	acquireAndRelease(t, root)
 	if output, _ := hel(t, []string{"liveness"}, root); token(output) != "dead" {
 		t.Fatalf("liveness %v", output)
