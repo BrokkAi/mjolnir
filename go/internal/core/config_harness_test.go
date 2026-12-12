@@ -17,19 +17,15 @@ func TestOpencodeProviderEnvironmentWasGeneratedFromThePinnedOpencode(t *testing
 	}
 }
 
-// Hard-won: 07c1bee37: cached Muse efforts survived the managed harness upgrade.
-func TestAManagedHarnessUpgradeInvalidatesDiscoveredCapabilities(t *testing.T) {
-	profile := NewHarnessProfile(HarnessKindMuse, "/profiles/muse")
-	inputs := profile.DiscoveryInputs()
-	if inputs.ManagedInstall != Pin(HarnessKindMuse).InstallID {
-		t.Fatalf("managed install %q", inputs.ManagedInstall)
-	}
-	if profile.CapabilitiesKey("muse") != inputs.CapabilitiesKey("muse", true) {
-		t.Fatal("the profile's key is its inputs' key")
-	}
-	upgraded := inputs
-	upgraded.ManagedInstall = "muse-acp-next_muse-next"
-	if inputs.CapabilitiesKey("muse", true) == upgraded.CapabilitiesKey("muse", true) {
-		t.Fatal("a new managed installation advertises new models and efforts")
+// Hard-won: b50ff0048: a dashboard started before a Codex pin bump showed every Codex profile as discovery pending.
+func TestCapabilitiesKeysDoNotDependOnThisBuildsHarnessPins(t *testing.T) {
+	for _, kind := range HarnessKindAll {
+		inputs, err := serdeJSON(NewHarnessProfile(kind, "/profiles/"+string(kind)).DiscoveryInputs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if install := Pin(kind).InstallID; install != "" && strings.Contains(string(inputs), install) {
+			t.Fatalf("%s discovery inputs name this build's pin %q: %s", kind, install, inputs)
+		}
 	}
 }
