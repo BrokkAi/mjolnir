@@ -602,6 +602,12 @@ func TestGoldenSettingsSearch(t *testing.T) {
 }
 
 func TestGoldenGlobalSubagentDiscoveryAndSave(t *testing.T) {
+	var output strings.Builder
+	pending := setupAt(t, "subagents")
+	if _, ok := pending.takeProfileHydration().(DashboardActionDraftProfileCapabilities); !ok {
+		t.Fatal("pending draft request missing")
+	}
+	appendSetupState(&output, "discovery pending", pending, 140, 40)
 	dashboard := setupAt(t, "subagents")
 	choice := func(value string) core.SessionConfigChoice {
 		return core.SessionConfigChoice{Value: value, Name: value}
@@ -622,7 +628,7 @@ func TestGoldenGlobalSubagentDiscoveryAndSave(t *testing.T) {
 		}
 		index++
 		selected := model
-		profiles[profile.CapabilitiesKey(id)] = core.ProfileCapabilities{
+		profiles[testProfileKey(id, profile)] = core.ProfileCapabilities{
 			Choices: core.CapabilityState[core.ProfileConfig]{
 				Kind: core.CapabilityStateReady,
 				Value: core.ProfileConfig{
@@ -639,10 +645,10 @@ func TestGoldenGlobalSubagentDiscoveryAndSave(t *testing.T) {
 		}
 	}
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{Profiles: profiles})
+	resolveDraftKeysForTest(t, dashboard)
 	if setupDialog(t, dashboard).isDirty() {
 		t.Fatal("filling the choices dirtied the draft")
 	}
-	var output strings.Builder
 	appendSetupState(&output, "global task choices", dashboard, 140, 40)
 	for _, task := range []string{"primary", "straightforward", "subtle", "oracle"} {
 		if entries := setupValuePath(setupDialog(t, dashboard).draft, "subagents", task); !setupValueEqual(entries, []any{}) {
@@ -684,6 +690,7 @@ func TestGoldenGlobalSubagentDiscoveryAndSave(t *testing.T) {
 			t.Fatalf("shared is offered %d times", shared)
 		}
 		setupSelectChoice(t, dashboard, model)
+		resolveDraftKeysForTest(t, dashboard)
 		setupDialog(t, dashboard).focusPath([]string{"subagents", task, "0", "effort"})
 		dashboard.HandleKey(key(tea.KeyEnter))
 		setupSelectChoice(t, dashboard, "high")
@@ -693,12 +700,14 @@ func TestGoldenGlobalSubagentDiscoveryAndSave(t *testing.T) {
 			dashboard.HandleKey(key('a'))
 			dashboard.HandleKey(key(tea.KeyEnter))
 			setupSelectChoice(t, dashboard, "smarter")
+			resolveDraftKeysForTest(t, dashboard)
 			appendSetupState(&output, task, dashboard, 140, 40)
 			setupDialog(t, dashboard).focusPath([]string{"subagents", task, "1"})
 			dashboard.HandleKey(key(tea.KeyEnter))
 			if entries, _ := setupValueArray(setupValuePath(setupDialog(t, dashboard).draft, "subagents", task)); len(entries) != 1 {
 				t.Fatalf("%d entries remain", len(entries))
 			}
+			resolveDraftKeysForTest(t, dashboard)
 		} else {
 			appendSetupState(&output, task, dashboard, 140, 40)
 		}

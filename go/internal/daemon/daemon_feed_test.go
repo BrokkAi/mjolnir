@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -2288,4 +2289,90 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 		}
 	})
 	waitForGateQueues(0, 0)
+}
+
+// The terminal draft route mints keys from the daemon's resolved environment.
+func TestDraftCapabilityKeysResolveDaemonEnvironment(t *testing.T) {
+	if isolateRuntimeFeedTest(t, feedTestModule) {
+		return
+	}
+	t.Setenv("MJ_DRAFT_GATEWAY_KEY", "daemon-secret")
+	home := filepath.Join(t.TempDir(), "opencode")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "opencode.json"), []byte(`{"provider":{"custom":{"env":["MJ_DRAFT_GATEWAY_KEY"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	profile := core.NewHarnessProfile(core.HarnessKindOpenCode, home)
+	profile.InheritProviderKey()
+	config.Profiles["draft"] = profile
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	_, draft := client.DraftOpen(&config)
+	projected, err := client.ConfigFromDraft(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projected.Profiles["draft"].CapabilitiesKey("draft") == profile.CapabilitiesKey("draft") {
+		t.Fatal("draft unexpectedly inherited daemon environment")
+	}
+	raw, err := json.Marshal(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: core.NewStateState()})
+	var calls atomic.Int64
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(&calls))
+	if !state.profileCatalog.Set(catalog) {
+		t.Fatal("profile catalog already installed")
+	}
+	held := weak.Make(state)
+	catalog.SetPublisher(func() {
+		if live := held.Value(); live != nil {
+			live.publishRevision()
+		}
+	})
+	var replica wiretypes.RuntimeReplica
+	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
+	metadata := &replica.Projection.Metadata
+	view := core.ProfileCapabilitiesView{Snapshot: metadata.ProfileCapabilities.Get(), Config: metadata.Config.Get(), Keys: metadata.ProfileCapabilityKeys}
+	if view.Options(nil) != nil {
+		t.Fatal("unsynced catalog should be pending")
+	}
+	cursor := feedCursor(&replica)
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	// A draft that is not an object is a client error, never a panic.
+	for invalid, status := range map[string]int{"[]": 400, "null": 422} {
+		_, err := api.HTTP.DraftProfileCapabilities(t.Context(), json.RawMessage(invalid))
+		requireHTTPStatus(t, err, status)
+	}
+	// A hand edit that breaks config.toml leaves the daemon on its last good
+	// configuration; a draft without hidden values still resolves.
+	if err := os.WriteFile(core.ConfigPath(), []byte("profiles = [unterminated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	response, err := api.HTTP.DraftProfileCapabilities(t.Context(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := response.Keys["draft"]
+	if key != profile.CapabilitiesKey("draft") {
+		t.Fatalf("key %q did not match daemon config", key)
+	}
+	if _, ok := catalog.Snapshot().Get().Profiles[key]; !ok {
+		t.Fatalf("returned key %q did not find catalog entry", key)
+	}
+	if _, err := catalog.OptionsFor(t.Context(), &config, "draft", nil); err != nil {
+		t.Fatal(err)
+	}
+	feedApply(t, &replica, feedMustChanges(t, state, cursor, false))
+	metadata = &replica.Projection.Metadata
+	view = core.ProfileCapabilitiesView{Snapshot: metadata.ProfileCapabilities.Get(), Config: metadata.Config.Get(), Keys: metadata.ProfileCapabilityKeys}
+	if view.Options(nil) == nil {
+		t.Fatal("catalog catch-up did not fill captured config keys")
+	}
 }
