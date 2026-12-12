@@ -563,51 +563,21 @@ type WrappedTextRow struct {
 	Continuation bool
 }
 
-// WrappedTextRows returns the same unstyled rows the wrapped paragraph paints.
-func (p Paragraph) WrappedTextRows(width int) []WrappedTextRow {
+// transcriptTextRows wraps text with the selectable transcript layout, so
+// each painted row and the logical line it copies come from one layout.
+func transcriptTextRows(text Text, width int) []WrappedTextRow {
 	if width < 1 {
 		return nil
 	}
 	var rows []WrappedTextRow
-	for _, logical := range p.Text.Lines {
-		paragraph := NewParagraph(TextFrom(logical)).WithWrap(Wrap{Trim: p.Wrap != nil && p.Wrap.Trim})
-		wrapper := newWordWrapper(paragraph.styledLines(p.Text.Style), width, paragraph.Wrap.Trim)
-		continuation := false
-		for {
-			graphemes, _, _, ok := wrapper.nextLine()
-			if !ok {
-				break
+	for _, logical := range text.Lines {
+		for index, line := range WrapStyledLine(logical, width, 0) {
+			row := WrappedTextRow{Paint: line.String(), Continuation: index > 0}
+			if index == 0 {
+				row.Text = logical.String()
 			}
-			var line strings.Builder
-			for _, grapheme := range graphemes {
-				if displayWidth(grapheme.symbol) > 0 {
-					line.WriteString(grapheme.symbol)
-				}
-			}
-			text := ""
-			if !continuation {
-				text = logical.String()
-			}
-			rows = append(rows, WrappedTextRow{Paint: strings.TrimRight(line.String(), " "), Text: text, Continuation: continuation})
-			continuation = true
+			rows = append(rows, row)
 		}
-	}
-	return rows
-}
-
-// WrappedStyledRows retains the styles of the rows a wrapped paragraph paints.
-func (p Paragraph) WrappedStyledRows(width int) []Line {
-	if width < 1 {
-		return nil
-	}
-	wrapper := newWordWrapper(p.styledLines(p.Text.Style), width, p.Wrap != nil && p.Wrap.Trim)
-	var rows []Line
-	for {
-		graphemes, _, alignment, ok := wrapper.nextLine()
-		if !ok {
-			break
-		}
-		rows = append(rows, styledParagraphRow(graphemes, alignment))
 	}
 	return rows
 }

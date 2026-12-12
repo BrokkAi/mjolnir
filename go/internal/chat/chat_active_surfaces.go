@@ -343,7 +343,7 @@ func ElicitationPreview(request core.ElicitationRequest, draft *ElicitationDraft
 		}
 	}
 
-	message := NewParagraph(RawText(d.promptText())).WithWrap(Wrap{Trim: true}).WrappedTextRows(width)
+	message := transcriptTextRows(RawText(d.promptText()), width)
 	if len(message) == 0 {
 		message = []WrappedTextRow{{}}
 	}

@@ -505,7 +505,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			height = min(max(natural, minimum), available)
 		}
 	}
-	showPreview := height == 0 && previewRequest != nil && (!active || !formOpen)
+	showPreview := height == 0 && previewRequest != nil
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		badge := " " + l10n.T("QUESTION") + " "
 		badgeStyle := chat.FocusControl()

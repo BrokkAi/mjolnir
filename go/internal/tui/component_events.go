@@ -106,7 +106,12 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, chats map[st
 				active.PickElicitationPreviewOption(gesture.key.requestID, gesture.request, *gesture.option)
 			}
 		}
-		state.previewClick = &priorityPreviewClick{key: gesture.key, completed: time.Now(), transitioned: gesture.transitioned}
+		now := time.Now()
+		if last := state.previewClick; last != nil && last.key == gesture.key && now.Sub(last.completed) <= chat.DoubleClickInterval {
+			last.transitioned = last.transitioned || gesture.transitioned
+		} else {
+			state.previewClick = &priorityPreviewClick{key: gesture.key, completed: now, transitioned: gesture.transitioned}
+		}
 		return true, nil
 	}
 	return false, nil

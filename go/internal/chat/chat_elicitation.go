@@ -2445,7 +2445,7 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 				preview.FocusContinuation = append(preview.FocusContinuation, false)
 			}
 			for i, line := range focus.lines {
-				wrapped := NewParagraph(TextFrom(line)).WithWrap(Wrap{Trim: false}).WrappedStyledRows(inner.Dx())
+				wrapped := WrapStyledLine(line, max(inner.Dx(), 1), 0)
 				for rowIndex, row := range wrapped {
 					index := len(preview.Focus)
 					preview.Focus = append(preview.Focus, row)
