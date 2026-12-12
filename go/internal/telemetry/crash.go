@@ -33,13 +33,17 @@ func NewCrashHeader(process, launch string) CrashHeader {
 	// core.BuildID is the identity this process installed at start (a fixed
 	// one in tests): the package version, `+`, and the commit.
 	_, revision, _ := strings.Cut(core.BuildID(), "+")
+	return CrashHeader{Schema: 1, Process: process, Version: core.PackageVersion, Revision: revision, Channel: buildChannel(), OS: runtime.GOOS, Arch: runtime.GOARCH, Launch: launch, Capture: "off"}
+}
+
+func buildChannel() string {
 	channel := "checkout"
 	if core.IsDevelopmentBuild() {
 		channel = "development"
 	} else if buildid.IsReleaseBuild() {
 		channel = "release"
 	}
-	return CrashHeader{Schema: 1, Process: process, Version: core.PackageVersion, Revision: revision, Channel: channel, OS: runtime.GOOS, Arch: runtime.GOARCH, Launch: launch, Capture: "off"}
+	return channel
 }
 
 // OpenCrashFile registers a fresh crash file or reopens one after re-exec.
