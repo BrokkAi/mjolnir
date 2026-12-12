@@ -301,6 +301,53 @@ func (d *DashboardState) PriorityWaiting() int {
 	return all
 }
 
+// newestDecisionPreview is the Priority band's second row: the newest
+// waiting decision's headline (a Decision Card's, or a question's title or
+// first message line) and time. The band draws with every frame, so it finds
+// it in one pass over the lightweight candidates instead of building and
+// ordering the Decisions deck.
+func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64, ok bool) {
+	var newest *priorityCandidate
+	var newestRec uint64
+	newestKey := ""
+	candidates := d.priorityCandidates()
+	for index := range candidates {
+		candidate := &candidates[index]
+		if !d.candidateIsDecision(candidate) {
+			continue
+		}
+		rec, key := uint64(0), candidate.id
+		if candidate.decision != nil {
+			rec, key = uint64(max(candidate.decision.CreatedAtMs, 0)), candidate.decision.DecisionID
+		} else {
+			rec = d.elicitationRecency(candidate.id, nil, candidate.published)
+		}
+		if newest == nil || cmp.Or(cmp.Compare(rec, newestRec), strings.Compare(newestKey, key)) > 0 {
+			newest, newestRec, newestKey = candidate, rec, key
+		}
+	}
+	if newest == nil {
+		return "", 0, false
+	}
+	if newest.decision != nil {
+		return newest.decision.Headline, int64(newestRec), true
+	}
+	entry := NotificationEntry{sessionID: newest.id, level: newest.level, published: newest.published}
+	requestID, _ := d.elicitationRequestID(newest.id, newest.level, newest.published)
+	if question := d.entryElicitationRequest(d.notificationFormDestination(&entry), requestID); question != nil {
+		if question.Title != nil {
+			title = *question.Title
+		}
+		if title == "" {
+			title = strings.SplitN(question.Message, "\n", 2)[0]
+		}
+	}
+	if title == "" && newest.published != nil && newest.published.Form != nil {
+		title = strings.SplitN(newest.published.Form.Message, "\n", 2)[0]
+	}
+	return title, int64(newestRec), true
+}
+
 // prioritySidebarVisible is whether the Sessions pane shows its pinned
 // Priority row at all: inside a subagent or reviewer virtual workspace the
 // pane lists one parent's children, and Priority belongs to the top level.

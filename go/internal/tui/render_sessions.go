@@ -1758,28 +1758,8 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		}
 	}
 	if area.Dy() >= 2 && decisions > 0 {
-		deck := dashboard.priorityEntries(PriorityTabDecisions)
-		if len(deck) > 0 {
-			entry := &deck[len(deck)-1]
-			title := ""
-			if entry.decision != nil {
-				title = entry.decision.Headline
-			} else {
-				sessionID := dashboard.notificationFormDestination(entry)
-				requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
-				if question := dashboard.entryElicitationRequest(sessionID, requestID); question != nil {
-					if question.Title != nil {
-						title = *question.Title
-					}
-					if title == "" {
-						title = strings.SplitN(question.Message, "\n", 2)[0]
-					}
-				}
-				if title == "" && entry.published != nil && entry.published.Form != nil {
-					title = strings.SplitN(entry.published.Form.Message, "\n", 2)[0]
-				}
-			}
-			text := decisionAge(dashboard.now().UnixMilli(), int64(entry.recency)) + "  " + strings.Join(strings.Fields(core.SanitizeTerminalLine(title)), " ")
+		if title, recencyMs, ok := dashboard.newestDecisionPreview(); ok {
+			text := decisionAge(dashboard.now().UnixMilli(), recencyMs) + "  " + strings.Join(strings.Fields(core.SanitizeTerminalLine(title)), " ")
 			frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(text, area.Dx(), TruncatePlain))).WithStyle(bandStyle), uv.Rect(area.Min.X, area.Min.Y+1, area.Dx(), 1))
 		}
 	}
