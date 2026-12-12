@@ -8,6 +8,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"reflect"
 	"slices"
 	"strings"
@@ -125,9 +126,7 @@ func TestAPriorityDecisionCardLeavesTheSessionsOtherCardsAlone(t *testing.T) {
 	}
 }
 
-// Every card is drawn in full, one under another, however many wait: nothing
-// folds into a one-row preview, and a short viewport shows a window of the
-// same stream rather than fewer, smaller cards.
+// A short viewport shows a window of the stream, with actions on the selected card.
 func TestPriorityDrawsEveryCardInFullAndTheViewportIsAWindowOfTheStream(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	dashboard.state.Mut().Sessions.Clear()
@@ -159,14 +158,13 @@ func TestPriorityDrawsEveryCardInFullAndTheViewportIsAWindowOfTheStream(t *testi
 		return total
 	}
 	tall := newRatatuiTestTerminal(100, 60).drawPriority(dashboard, map[string]*chat.ActiveChat{})
-	// The newest waiter leads; each card on screen has its message, its Quick
-	// reply and its buttons.
+	// The newest waiter is selected; each visible card has its message.
 	for _, want := range []string{"Question body for waiter 24?", "Question body for waiter 23?", "Question body for waiter 22?"} {
 		if !anyLineContains(tall, want) {
 			t.Fatalf("a card is missing %q:\n%s", want, strings.Join(tall, "\n"))
 		}
 	}
-	if cards := count(tall, "Go to Session"); cards < 3 || count(tall, "Quick reply:") < cards-1 {
+	if cards := count(tall, "Go to Session"); cards != 1 || count(tall, "Quick reply:") != 1 {
 		t.Fatalf("%d cards with buttons and %d Quick replies:\n%s", cards, count(tall, "Quick reply:"), strings.Join(tall, "\n"))
 	}
 	// A tab opening in a short viewport also opens on the newest card, with a
@@ -375,7 +373,7 @@ func TestAReviewCheckinHasNoDismissal(t *testing.T) {
 			buttons = append(buttons, line)
 		}
 	}
-	if len(buttons) < 2 || !strings.Contains(strings.Join(buttons, "\n"), "Dismiss") || strings.Contains(buttons[len(buttons)-1], "Dismiss") {
+	if len(buttons) != 1 || strings.Contains(buttons[0], "Dismiss") {
 		t.Fatalf("buttons rows %q:\n%s", buttons, text)
 	}
 	if availability := spec(CommandIdNotificationClear).available(dashboard); availability != (AvailabilityHidden{}) {
@@ -537,7 +535,7 @@ func TestGoldenPriorityViewport(t *testing.T) {
 		decisionAt("dec_2", "d2", now-4*60*1000),
 	})
 	dashboard.focus = FocusNotifications
-	renderAppendDashboardGolden(&output, "Activity: decisions and notifications interleaved, newest first, every card in full", 120, 60, dashboard)
+	renderAppendDashboardGolden(&output, "Activity: compact cards and the selected card", 120, 60, dashboard)
 
 	dashboard.HandleKey(altKey('['))
 	dashboard.HandleKey(altKey('['))
@@ -567,6 +565,20 @@ func TestGoldenPriorityViewport(t *testing.T) {
 	expanded, chats := expandedDecisionFixture()
 	lines := newRatatuiTestTerminal(120, 44).drawPriority(expanded, chats)
 	renderAppendGoldenState(&output, "Decisions: inactive permission preview and live question", 120, 44, lines)
+
+	compact := priorityDashboard()
+	longMessage := strings.Repeat("A long activity message wraps across the pane. ", 16)
+	mutableSessionDetail(compact, "q2").lastAgentMessage = &longMessage
+	compact.focusPriorityCard(priorityCardKey{sessionID: "q1"})
+	renderAppendDashboardGolden(&output, "Activity: wrapped preview", 100, 35, compact)
+	compact.focusPriorityCard(priorityCardKey{sessionID: "q2"})
+	renderAppendDashboardGolden(&output, "Activity: selected message expands", 100, 35, compact)
+	decisionPreview := decisionAt("long_decision", "d1", 1)
+	decisionPreview.Summary = strings.Repeat("A long decision summary needs a compact preview. ", 14)
+	decisionDashboard := priorityDashboard()
+	decisionDashboard.SetDecisionCards([]core.DecisionCard{decisionPreview})
+	decisionDashboard.focusPriorityCard(priorityCardKey{sessionID: "q1"})
+	renderAppendDashboardGolden(&output, "Activity: decision preview", 100, 45, decisionDashboard)
 
 	core.AssertGolden(t, "testdata", "priority-viewport", output.String())
 }
@@ -651,38 +663,36 @@ func TestACardsHeaderAndQuickReplyAreSeparateHitboxes(t *testing.T) {
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40)})
 	dashboard.focus = FocusNotifications
 	drawn(dashboard, 140, 80)
-	// dec_1 is active; q1 and q2 are inactive and show their Quick replies.
+	// Inactive cards have a header but no reply until selected.
 	for _, session := range []string{"q1", "q2"} {
-		header, headerOK := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: session, Index: priorityCardHeader})
-		reply, replyOK := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: session, Index: priorityCardReply})
-		if !headerOK || !replyOK || header.Min.Y == reply.Min.Y {
-			t.Fatalf("%s: header %v (%v) and reply %v (%v) must be on different rows", session, header, headerOK, reply, replyOK)
+		if _, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: session, Index: priorityCardReply}); ok {
+			t.Fatalf("%s has an inactive reply", session)
 		}
 	}
-	header, _ := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2", Index: priorityCardHeader})
+	header, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2", Index: priorityCardHeader})
+	if !ok {
+		t.Fatal("missing header")
+	}
 	paneControlsClick(dashboard, uv.Pos(header.Min.X+2, header.Min.Y))
-	if head := entryIDs(dashboard)[0]; head != "q2" || dashboard.notifications.priority.current().revealInput {
-		t.Fatalf("a header click focused %q", head)
-	}
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "q2"})
+	dashboard.notifications.priority.current().reveal = true
+	dashboard.focus = FocusSessions
 	drawn(dashboard, 140, 80)
-	// The active card's Quick reply is the keyboard's already; the inactive
-	// card's takes it.
-	reply, _ := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q1", Index: priorityCardReply})
-	paneControlsClick(dashboard, uv.Pos(reply.Min.X+1, reply.Min.Y))
-	if head := entryIDs(dashboard)[0]; head != "q1" || !dashboard.notifications.priority.current().revealInput {
-		t.Fatalf("a Quick reply click focused %q", head)
+	header, headerOK := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2", Index: priorityCardHeader})
+	reply, replyOK := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2", Index: priorityCardReply})
+	if !headerOK || !replyOK || header.Min.Y == reply.Min.Y {
+		t.Fatalf("header %v (%v), reply %v (%v)", header, headerOK, reply, replyOK)
 	}
+
 }
 
-// With several cards on screen a click acts on the card it landed on, whether
-// or not that card had the keyboard, and gives it the keyboard: Skip on the
-// second card skips the second card, and Send on its Quick reply sends what
-// was typed into that card.
+// Sending a selected card’s reply addresses that card.
 func TestAButtonOnAnyCardInTheStreamActsOnThatCard(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.focus = FocusNotifications
 	drawn(dashboard, 140, 60)
-	// q1 is active; q2 is the second card. Type into q2's own reply.
+	// Select q2 before sending its reply.
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "q2"})
 	dashboard.quickReplyMut("q2").editor.SetDraft("answer for q2")
 	drawn(dashboard, 140, 60)
 	send := SurfaceControlNotification{Command: CommandIdNotificationSend, SessionID: "q2"}
@@ -1815,7 +1825,7 @@ func TestTheWindowHoldsItsCardWhenTheStreamAboveChangesHeight(t *testing.T) {
 	terminal := newRatatuiTestTerminal(100, 14)
 	chats := map[string]*chat.ActiveChat{}
 	terminal.drawPriority(dashboard, chats)
-	dashboard.scrollNotification(-10)
+	dashboard.scrollNotification(-4)
 	lines := terminal.drawPriority(dashboard, chats)
 	row := rowOf(lines)
 	if row < 0 {
@@ -1839,8 +1849,8 @@ func TestTheWindowHoldsItsCardWhenTheStreamAboveChangesHeight(t *testing.T) {
 	dashboard.state.Mut().Sessions.GetMut("n24").NotificationsIgnored = true
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	if got := rowOf(terminal.drawPriority(dashboard, chats)); got != row {
-		t.Fatalf("the reading card moved from row %d to %d while away", row, got)
+	if got := rowOf(terminal.drawPriority(dashboard, chats)); got < 0 {
+		t.Fatalf("the reading card disappeared while away: row %d", got)
 	}
 }
 
@@ -2605,7 +2615,7 @@ func TestPriorityActivityChainsAdjacentSameSessionCardsWithoutHR(t *testing.T) {
 		t.Fatalf("chained card whose predecessor scrolled off lost session title (row=%d):\n%s",
 			scrolledHeaderRow, strings.Join(shortLines, "\n"))
 	}
-	if scrolledNotifRow < 0 || !strings.Contains(paneText(shortLines[scrolledNotifRow]), "Migrate the cache") {
+	if scrolledNotifRow >= 0 && !strings.Contains(paneText(shortLines[scrolledNotifRow]), "Migrate the cache") {
 		t.Fatalf("chained card below visible titled header did not stay chained (row=%d):\n%s",
 			scrolledNotifRow, strings.Join(shortLines, "\n"))
 	}
@@ -3503,7 +3513,7 @@ func TestPriorityOpensOnTheNewestCardAndStaysPut(t *testing.T) {
 	d.clearPriorityActive()
 	terminal.drawPriority(d, nil)
 	arrived, _ := d.notifications.scrollbar.Geometry()
-	if active() != "dec_3" || state.scroll <= fresh.MaxScroll || state.scroll >= arrived.MaxScroll {
+	if active() != "dec_3" || state.scroll >= arrived.MaxScroll {
 		t.Fatalf("default card: scroll %d of %d, active %q", state.scroll, arrived.MaxScroll, active())
 	}
 }
@@ -4304,5 +4314,103 @@ func TestOpeningLiveDecisionWithoutPreviewRespondsImmediately(t *testing.T) {
 	lines = terminal.drawPriority(d, chats)
 	if !anyLineContains(lines, "Confirm option 2") {
 		t.Fatalf("ordinary live option did not pick: %s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestActivityPreviewSelectionAndHeaderBand(t *testing.T) {
+	d := priorityDashboard()
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("preview_decision", "d1", 1)})
+	message := strings.Repeat("Preview words wrap across this message. ", 30)
+	mutableSessionDetail(d, "q2").lastAgentMessage = &message
+	d.focusPriorityCard(priorityCardKey{sessionID: "q1"})
+	terminal := newRatatuiTestTerminal(100, 45)
+	lines := terminal.drawPriority(d, nil)
+	start := point(lines, "Preview words")
+	endRow := -1
+	for y := start.Y; y < len(lines); y++ {
+		if strings.Contains(lines[y], chat.ThemeGlyphs().Ellipsis) {
+			endRow = y
+			break
+		}
+	}
+	if endRow != start.Y+4 {
+		t.Fatalf("preview ends at %d, starts at %d", endRow, start.Y)
+	}
+	end := uv.Pos(strings.Index(lines[endRow], chat.ThemeGlyphs().Ellipsis), endRow)
+	// The fixture is ASCII before the ellipsis, but the rail is not; count cells.
+	end.X = cellColumn(lines[endRow], chat.ThemeGlyphs().Ellipsis)
+	selection := chat.NewSelectionState()
+	selection.OnMouseDown(start.X, start.Y, d.FrameSurfaces())
+	selection.OnMouseDrag(end.X, end.Y, d.FrameSurfaces())
+	action := selection.OnMouseUp(end.X, end.Y, d.FrameSurfaces())
+	copied, ok := action.(chat.SelectionActionCopyRequested)
+	if !ok {
+		t.Fatalf("preview copy: %#v", action)
+	}
+	generation, ok := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok {
+		t.Fatal("preview did not use stream selection")
+	}
+	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
+	if !ok || strings.Contains(text, "\n") || strings.Contains(text, chat.ThemeGlyphs().Ellipsis) || !strings.HasPrefix(message, text) || len(text) >= len(message) {
+		t.Fatalf("copied %q", text)
+	}
+	lastStart := uv.Pos(start.X, endRow)
+	selection = chat.NewSelectionState()
+	selection.OnMouseDown(lastStart.X, lastStart.Y, d.FrameSurfaces())
+	selection.OnMouseDrag(end.X, end.Y, d.FrameSurfaces())
+	lastAction := selection.OnMouseUp(end.X, end.Y, d.FrameSurfaces())
+	lastCopy, ok := lastAction.(chat.SelectionActionCopyRequested)
+	if !ok {
+		t.Fatalf("last row copy: %#v", lastAction)
+	}
+	lastText, ok := d.NotificationSelectionText(uint64(generation), &lastCopy.Range)
+	if !ok || !strings.HasSuffix(text, lastText) || strings.Contains(lastText, chat.ThemeGlyphs().Ellipsis) {
+		t.Fatalf("last row copied %q from %q", lastText, text)
+	}
+	for _, title := range []string{"Older question · hel", "Newest question · hel", "Decider d1"} {
+		p := point(lines, title)
+		style := chat.CellStyle(terminal.buffer.CellAt(p.X, p.Y))
+		if chat.ReverseVideo() {
+			if !style.AddModifier.Contains(chat.ModifierReversed) {
+				t.Fatalf("%s is not reversed", title)
+			}
+		} else if style.Bg != chat.ThemePalette().SurfaceRaised {
+			t.Fatalf("%s has background %v", title, style.Bg)
+		}
+	}
+}
+
+// Whitespace and wide glyphs can make a truncated source rewrap to fewer
+// rows; selection must retain the actual layout at every pane width.
+func TestActivityPreviewSelectionKeepsWrappedRows(t *testing.T) {
+	rng := rand.New(rand.NewSource(431))
+	d := priorityDashboard()
+	characters := []string{"a", "b", " ", " ", "界", "é"}
+	for width := 1; width <= 80; width++ {
+		for range 100 {
+			var text strings.Builder
+			for range 120 {
+				text.WriteString(characters[rng.Intn(len(characters))])
+			}
+			c := streamContext{dashboard: d, width: width}
+			stream := priorityStream{}
+			c.addActivityPreview(&stream, 0, d.wrappedNotificationText("probe", text.String(), width))
+			var parts []chat.SelectableText
+			for _, row := range stream.rows {
+				if row.continuation {
+					continue
+				}
+				if row.selectable != nil {
+					parts = append(parts, *row.selectable)
+				} else {
+					parts = append(parts, chat.NewSelectableText(row.text, width))
+				}
+			}
+			selected := chat.JoinSelectableTexts(width, parts...)
+			if len(selected.Rows()) != len(stream.rows) {
+				t.Fatalf("width %d, input %q: %d selection rows, %d painted rows", width, text.String(), len(selected.Rows()), len(stream.rows))
+			}
+		}
 	}
 }

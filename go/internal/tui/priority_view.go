@@ -11,7 +11,6 @@ package tui
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -69,8 +68,10 @@ type streamRow struct {
 	// can be selected and copied. A line that wraps takes several rows: the
 	// first carries the text and the rest are continuation rows, so a copy
 	// joins what wrapping split.
-	text         string
-	continuation bool
+	text           string
+	continuation   bool
+	selectable     *chat.SelectableText
+	selectionWidth int
 	// paint draws the row into the one-row rectangle of the stream's text
 	// column. It runs only for a row in view, so the controls it registers are
 	// the controls on screen.
@@ -129,6 +130,7 @@ func (s *priorityStream) appendRow(row streamRow) {
 	} else {
 		mixByte(0)
 	}
+	mixUint(uint64(row.selectionWidth))
 	mixUint(uint64(len(row.text)))
 	for index := range len(row.text) {
 		mixByte(row.text[index])
@@ -646,17 +648,19 @@ func registerPriorityText(frame *chat.Frame, dashboard *DashboardState, stream *
 	pane := &dashboard.notifications
 	if pane.textRows == nil || !pane.textSignatureValid ||
 		pane.textSignature != stream.signature || pane.textSignatureWidth != area.Dx() {
-		var source strings.Builder
+		var parts []chat.SelectableText
 		selectable := false
 		for index := range stream.rows {
-			if stream.rows[index].continuation {
+			row := &stream.rows[index]
+			if row.continuation {
 				continue
 			}
-			if index > 0 {
-				source.WriteByte('\n')
+			if row.selectable != nil {
+				parts = append(parts, *row.selectable)
+			} else {
+				parts = append(parts, chat.NewSelectableText(row.text, area.Dx()))
 			}
-			source.WriteString(stream.rows[index].text)
-			selectable = selectable || stream.rows[index].text != ""
+			selectable = selectable || row.text != ""
 		}
 		if !selectable {
 			pane.textRows = nil
@@ -664,7 +668,7 @@ func registerPriorityText(frame *chat.Frame, dashboard *DashboardState, stream *
 			return
 		}
 		pane.textGeneration++
-		rows := chat.NewSelectableText(source.String(), area.Dx())
+		rows := chat.JoinSelectableTexts(area.Dx(), parts...)
 		pane.textRows = &rows
 		pane.textSignature = stream.signature
 		pane.textSignatureWidth = area.Dx()

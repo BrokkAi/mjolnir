@@ -1,6 +1,5 @@
 // The cards of the Priority stream: how a Decision Card and an ordinary
-// notification card lay out as rows. Every card is drawn in full; only the
-// active card draws a cursor.
+// notification card lay out as rows. Activity cards preview their message unless active.
 
 package tui
 
@@ -145,6 +144,9 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	cardControl := c.cardControl(entry)
 
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		if dashboard.PriorityTab() == PriorityTabActivity {
+			drawActivityHeaderBand(frame, row)
+		}
 		palette := chat.ThemePalette()
 		// Header: badge, where it is from (unless a visible predecessor already named the session), how old it is, and the live state.
 		workspace := entry.project
@@ -182,8 +184,12 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 				meta = " " + age
 			}
 		}
+		badgeStyle := chat.FocusControl()
+		if dashboard.PriorityTab() == PriorityTabActivity {
+			badgeStyle = chat.Style{}.Foreground(palette.Accent).Add(chat.ModifierBold)
+		}
 		left := chat.LineFrom(
-			chat.StyledSpan(badge, chat.FocusControl()),
+			chat.StyledSpan(badge, badgeStyle),
 			chat.StyledSpan(meta, chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)),
 		)
 		if omitTitle || titleVisiblyShown(cellWidth(badge)+cellWidth(prefix), cellWidth(entry.title), left.Width(), leftWidth, true) {
@@ -199,6 +205,23 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 			)
 		}
 	})
+
+	if dashboard.PriorityTab() == PriorityTabActivity && !active {
+		text := card.Headline
+		if card.Summary != "" {
+			text += "\n" + card.Summary
+		}
+		wrapped := dashboard.wrappedNotificationText(entry.sessionID, text, c.width)
+		wrapped.lines = append([][]chat.Line(nil), wrapped.lines...)
+		for group := range strings.Split(card.Headline, "\n") {
+			wrapped.lines[group] = append([]chat.Line(nil), wrapped.lines[group]...)
+			for i := range wrapped.lines[group] {
+				wrapped.lines[group][i] = wrapped.lines[group][i].WithStyle(chat.Style{}.Add(chat.ModifierBold))
+			}
+		}
+		c.addActivityPreview(stream, index, wrapped)
+		return -1
+	}
 
 	for _, body := range dashboard.decisionBody(card, c.width) {
 		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
@@ -368,7 +391,11 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	sessionID := dashboard.notificationDestination(entry)
 	formRequested := dashboard.cardFormRequested(entry)
 
+	activity := dashboard.PriorityTab() == PriorityTabActivity
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		if activity {
+			drawActivityHeaderBand(frame, row)
+		}
 		now := uint64(max(c.now.Unix(), 0))
 		recencySeconds := entry.recency / 1_000
 		age := l10n.T("age unknown")
@@ -401,6 +428,11 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			area,
 		)
 	})
+
+	if activity && !active {
+		c.addActivityPreview(stream, index, dashboard.wrappedNotificationText(entry.sessionID, c.notificationCardText(entry, active, false, false, true), c.width))
+		return -1
+	}
 
 	// The form is answered inline only on the active card, only when the
 	// holder chat has the published request selected, and only when it fits
@@ -578,6 +610,56 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		c.drawButtons(frame, row, entry, buttons)
 	})
 	return -1
+}
+
+func drawActivityHeaderBand(frame *chat.Frame, row uv.Rectangle) {
+	style := chat.Style{}.Background(chat.ThemePalette().SurfaceRaised)
+	if chat.ReverseVideo() {
+		style = chat.Style{}.Add(chat.ModifierReversed)
+	}
+	frame.RenderWidget(chat.NewParagraph(chat.RawText(strings.Repeat(" ", row.Dx()))).WithStyle(style), row)
+}
+
+// addActivityPreview preserves the full layout's logical lines and soft wraps.
+// The ellipsis is paint only, so selection never copies it or hidden text.
+func (c *streamContext) addActivityPreview(stream *priorityStream, card int, wrapped wrappedTextEntry) {
+	total := 0
+	for _, lines := range wrapped.lines {
+		total += len(lines)
+	}
+	remaining := min(total, 5)
+	for group, lines := range wrapped.lines {
+		if remaining == 0 {
+			break
+		}
+		count := min(len(lines), remaining)
+		cut := total > 5 && count == remaining
+		logical := wrapped.logical[group]
+		full := chat.NewSelectableText(logical, c.width)
+		selected := full.Prefix(count)
+		paintLines := append([]chat.Line(nil), lines[:count]...)
+		selectionWidth := c.width
+		if cut {
+			marker := chat.ClipLineToWidth(chat.RawLine(chat.ThemeGlyphs().Ellipsis), c.width)
+			selectionWidth = max(c.width-marker.Width(), 0)
+			last := chat.ClipLineToWidth(paintLines[count-1], selectionWidth)
+			last.Spans = append(last.Spans, marker.Spans...)
+			paintLines[count-1] = last
+			selected = selected.ClipLastRow(selectionWidth)
+		}
+		for i, line := range paintLines {
+			row := streamRow{card: card, continuation: i > 0, paint: func(frame *chat.Frame, row uv.Rectangle) {
+				frame.RenderWidget(chat.NewParagraph(chat.TextFrom(line)), row)
+			}}
+			if i == 0 {
+				row.text = logical
+				row.selectable = &selected
+				row.selectionWidth = selectionWidth
+			}
+			stream.appendRow(row)
+		}
+		remaining -= count
+	}
 }
 
 // addWrappedText adds text as wrapped rows that can be selected, reusing
