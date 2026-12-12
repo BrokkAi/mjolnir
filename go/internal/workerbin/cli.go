@@ -609,6 +609,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var prepareHarness workerCommandPrepareHarness
 	var windowsStore workerCommandWindowsStore
 	var writePrivate workerCommandWritePrivateFile
+	var publishLaunch workerCommandPublishLaunch
+	var revokeLaunch workerCommandRevokeLaunch
 	var ensureDirectory workerCommandEnsureDirectory
 	var clearProfile workerCommandClearWindowsProfile
 	var proxy workerCommandProxy
@@ -715,6 +717,19 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				repeated(flags, &clearProfile.clear, "clear", "clear", "", false)
 				repeated(flags, &clearProfile.protected, "protected", "protected", "", false)
 			}, func() workerCommand { return clearProfile }),
+		leaf("publish-launch", "Publish a worker launch", true, func(flags *pflag.FlagSet) {
+			path(flags, &publishLaunch.root, "root", "")
+			text(flags, &publishLaunch.operationID, "operation_id", "")
+			text(flags, &publishLaunch.revision, "expected_revision", "")
+			text(flags, &publishLaunch.state, "expected_state", "")
+			text(flags, &publishLaunch.digest, "build_digest", "")
+			path(flags, &publishLaunch.inputs, "boot_inputs", "")
+		}, func() workerCommand { return publishLaunch }),
+		leaf("revoke-launch", "Revoke a worker launch", true, func(flags *pflag.FlagSet) {
+			path(flags, &revokeLaunch.root, "root", "")
+			text(flags, &revokeLaunch.operationID, "operation_id", "")
+			text(flags, &revokeLaunch.revision, "expected_revision", "")
+		}, func() workerCommand { return revokeLaunch }),
 		leaf("ensure-directory", "Create a target directory", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &ensureDirectory.path, "path", "")
