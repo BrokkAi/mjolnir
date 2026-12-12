@@ -202,6 +202,17 @@ func (c *RelayClient) callBulk(ctx context.Context, request core.RelayRequest) (
 	})
 }
 
+func (c *RelayClient) CrashReports(ctx context.Context, acknowledge []string, after string) (core.RelayResponsePayloadCrashReports, error) {
+	payload, err := c.Call(ctx, core.RelayRequestCrashReports{Acknowledge: acknowledge, After: after})
+	if err != nil {
+		return core.RelayResponsePayloadCrashReports{}, err
+	}
+	if reports, ok := payload.(core.RelayResponsePayloadCrashReports); ok {
+		return reports, nil
+	}
+	return core.RelayResponsePayloadCrashReports{}, errors.New("relay returned an unexpected crash reports response")
+}
+
 func (c *RelayClient) CPUUsage(ctx context.Context) (*core.SessionCpuUsage, error) {
 	if !core.RelayRequestSupportedAt(core.RelayRequestCpuUsage{}, c.protocolVersion) {
 		return nil, nil

@@ -1218,8 +1218,8 @@ pull_policy = "never"
             raise ScenarioFailure(f"session row returned {status}: {value!r}")
         return value["row"]
 
-    def suspend_when_quiet(self, session_id: str) -> None:
-        """Suspend without interrupting, waiting out work that is settling.
+    def suspend_when_quiet(self, session_id: str, *, interrupt: bool = False) -> None:
+        """Suspend, waiting out work that is settling.
 
         Suspend refuses a session that is still busy with the documented
         "retry later" hint (the reason before it names the busy fact), so
@@ -1231,7 +1231,7 @@ pull_policy = "never"
             status, value = self.request(
                 "POST",
                 "/api/v1/actions",
-                {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False},
+                {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False, "interrupt": interrupt},
             )
             if status == 202:
                 return

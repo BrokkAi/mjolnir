@@ -176,6 +176,9 @@ func WorkerBuildStamp(literal string) string {
 	return literal
 }
 
+// IsReleaseBuild reports whether this build was stamped as a release.
+func IsReleaseBuild() bool { return buildChannel == "release" }
+
 // ReleaseImageCarriesWorker reports whether this is a release build whose
 // container image carries its own worker. The release workflow publishes
 // that image with the worker built from the same commit, whose identity
@@ -184,7 +187,7 @@ func WorkerBuildStamp(literal string) string {
 // identity fell back to the commit, which can never match the image's.
 func ReleaseImageCarriesWorker() bool {
 	identity := resolved()
-	return buildChannel == "release" && identity.workerInputs != identity.revision
+	return IsReleaseBuild() && identity.workerInputs != identity.revision
 }
 
 // Identity is what a program installs at startup.

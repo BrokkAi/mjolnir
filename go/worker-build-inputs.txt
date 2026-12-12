@@ -21,6 +21,7 @@ go/internal/review
 go/internal/serdejson
 go/internal/store
 go/internal/targets
+go/internal/telemetry
 go/internal/transcript
 go/internal/wiretypes
 go/internal/worker

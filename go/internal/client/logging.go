@@ -36,10 +36,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/logfmt"
 )
 
-const retainedLogs = 10
+// RetainedLogs is the minimum number of logs retained per kind.
+const RetainedLogs = 10
 
 // recentLogWindow: logs started within this window are kept beyond
-// retainedLogs, up to recentLogLimit of a kind. Scripts and agents start a
+// RetainedLogs, up to recentLogLimit of a kind. Scripts and agents start a
 // CLI command every second or so; a newest-ten window then lost the log of
 // a command that ran a minute ago, such as the one whose slow daemon upgrade
 // needed explaining.
@@ -302,7 +303,7 @@ func (f *rotatingLogFile) Write(b []byte) (int, error) {
 		f.mu.Lock()
 		f.path = path
 		f.mu.Unlock()
-		if pruneErr := pruneLogsForRotation(f.directory, retainedLogs-1, path); pruneErr != nil {
+		if pruneErr := pruneLogsForRotation(f.directory, RetainedLogs-1, path); pruneErr != nil {
 			core.DiagnosticStderr("Mjolnir could not prune diagnostic logs: %s", pruneErr)
 		}
 	}
@@ -326,7 +327,7 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 		if pid, ok := currentDaemonPID(dataDir); ok {
 			protected = &pid
 		}
-		if err := pruneLogs(directory, retainedLogs-1, protected); err != nil {
+		if err := pruneLogs(directory, RetainedLogs-1, protected); err != nil {
 			prepared = fmt.Errorf("prune diagnostic logs in %s: %w", directory, err)
 		}
 	}

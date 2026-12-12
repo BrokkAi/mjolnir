@@ -201,7 +201,18 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		}
 		return err
 	}
-	defer guard.Drop()
+	// Release the store only when this run returns, never while a panic
+	// unwinds: Go writes the crash file after deferred calls run, and a
+	// successor that owned the store before then would find the file
+	// header-only and delete it. The operating system releases the lock when
+	// the process exits, after the crash file is written. The worker keeps
+	// its root the same way.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			panic(recovered)
+		}
+		guard.Drop()
+	}()
 	// Reopen by path: unlinking admission while the store was being acquired
 	// must supersede this launch before it can serve.
 	if err := checkLaunchAdmission(&layout, launchID); err != nil {
@@ -215,6 +226,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		panic("admitted launch decision")
 	}
 	fence.Drop()
+	setupDaemonCrashCapture(layout.LogsDir(), logFile)
 	sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()
 	var previousLaunch *core.DaemonLaunch
 	switch bytes, readErr := os.ReadFile(sidecar); {

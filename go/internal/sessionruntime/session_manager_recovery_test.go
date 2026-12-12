@@ -351,6 +351,7 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(host, 40<<30, 40<<30)}, now+1)
 	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
 	mustExist(t, restarted, "recovery did not resume once space was free")
+
 }
 
 func ptrTo[T any](value T) *T { return &value }

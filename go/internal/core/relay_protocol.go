@@ -1088,6 +1088,8 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "install_file_attachment"
 	case RelayRequestReadFileAttachment:
 		return "read_file_attachment"
+	case RelayRequestCrashReports:
+		return "crash_reports"
 	case RelayRequestCpuUsage:
 		return "cpu_usage"
 	case RelayRequestSessionTerminal:
@@ -1183,6 +1185,8 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayAwsCredentialsRemovalProtocol
 	case RelayRequestSlopcopLoginState, RelayRequestInstallSlopcopLogin, RelayRequestRemoveSlopcopLogin:
 		return RelaySlopcopLoginProtocol
+	case RelayRequestCrashReports:
+		return RelayCrashReportsProtocol
 	case RelayRequestCpuUsage:
 		return RelayCpuUsageProtocol
 	case RelayRequestSessionTerminal:
@@ -3101,6 +3105,17 @@ func (v *RelayRequestProjectMemoryTransfer) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type RelayRequestCrashReports struct {
+	Acknowledge []string `json:"acknowledge"`
+	After       string   `json:"after,omitempty"`
+}
+
+func (RelayRequestCrashReports) isRelayRequest() {}
+func (v RelayRequestCrashReports) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestCrashReports
+	return relayAdjacentJSON("method", "params", "crash_reports", plain(v))
+}
+
 // Connection-only CPU measurement; never journaled.
 type RelayRequestCpuUsage struct{}
 
@@ -3706,6 +3721,7 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"install_project_memory_snapshot": relayRequiredVariant[RelayRequestInstallProjectMemorySnapshot, RelayRequest](),
 	"replace_project_memory_tree":     relayRequiredVariant[RelayRequestReplaceProjectMemoryTree, RelayRequest](),
 	"project_memory_transfer":         relayRequiredVariant[RelayRequestProjectMemoryTransfer, RelayRequest](),
+	"crash_reports":                   relayRequiredVariant[RelayRequestCrashReports, RelayRequest](),
 	"cpu_usage":                       relayRequiredVariant[RelayRequestCpuUsage, RelayRequest](),
 	"session_terminal":                relayRequiredVariant[RelayRequestSessionTerminal, RelayRequest](),
 	"credential_state":                relayRequiredVariant[RelayRequestCredentialState, RelayRequest](),
@@ -4761,6 +4777,21 @@ func (v RelayResponsePayloadSessionTerminal) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "session_terminal", plain(v))
 }
 
+type RelayCrashReport struct {
+	Attempt string `json:"attempt"`
+	Sample  string `json:"sample"`
+}
+type RelayResponsePayloadCrashReports struct {
+	Reports      []RelayCrashReport `json:"reports"`
+	Acknowledged []string           `json:"acknowledged"`
+}
+
+func (RelayResponsePayloadCrashReports) isRelayResponsePayload() {}
+func (v RelayResponsePayloadCrashReports) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadCrashReports
+	return relayAdjacentJSON("type", "data", "crash_reports", plain(v))
+}
+
 type RelayResponsePayloadCpuUsage struct {
 	Usage *SessionCpuUsage `json:"usage"`
 }
@@ -5180,6 +5211,7 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"project_memory_snapshot_installed":        relayVariant[RelayResponsePayloadProjectMemorySnapshotInstalled, RelayResponsePayload](false),
 	"project_memory_tree_replaced":             relayVariant[RelayResponsePayloadProjectMemoryTreeReplaced, RelayResponsePayload](false),
 	"project_memory_transfer":                  relayVariant[RelayResponsePayloadProjectMemoryTransfer, RelayResponsePayload](false),
+	"crash_reports":                            relayVariant[RelayResponsePayloadCrashReports, RelayResponsePayload](false),
 	"cpu_usage":                                relayVariant[RelayResponsePayloadCpuUsage, RelayResponsePayload](false),
 	"session_terminal":                         relayVariant[RelayResponsePayloadSessionTerminal, RelayResponsePayload](false),
 	"credential_state":                         relayVariant[RelayResponsePayloadCredentialState, RelayResponsePayload](false),
