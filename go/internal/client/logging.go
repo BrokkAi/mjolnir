@@ -844,8 +844,10 @@ func OldestRetainedDaemonLog(directory string) (time.Time, error) {
 	}
 	var oldest time.Time
 	for _, entry := range entries {
+		// A crashed daemon's log is archived and kept by the pruner too;
+		// its launch's events stay as long as that log does.
 		kind, _, ok := parseLogFilename(entry.Name())
-		if !ok || kind != ProcessKindDaemon {
+		if !ok || (kind != ProcessKindDaemon && kind != ProcessKindCrashedDaemon) {
 			continue
 		}
 		parsed := core.ParseLogName(entry.Name())

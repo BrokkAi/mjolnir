@@ -727,3 +727,22 @@ func TestPruneLogsPreservesNewestSidecarSegment(t *testing.T) {
 	}
 
 }
+
+func TestOldestRetainedDaemonLogCountsCrashedDaemonArchives(t *testing.T) {
+	directory := t.TempDir()
+	for _, name := range []string{
+		"mj-daemon-20261106T163501.626Z-42.crashed.log",
+		"mj-daemon-20261108T090000.000Z-43.log",
+	} {
+		if err := os.WriteFile(filepath.Join(directory, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldest, err := OldestRetainedDaemonLog(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 11, 6, 16, 35, 1, 626_000_000, time.UTC); !oldest.Equal(want) {
+		t.Fatalf("oldest = %v, want %v", oldest, want)
+	}
+}
