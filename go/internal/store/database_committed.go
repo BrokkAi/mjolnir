@@ -942,8 +942,8 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 	sortedRelations := slices.Sorted(maps.Keys(relations))
 	for _, key := range sortedRelations {
 		var text, category *string
-		err := transaction.QueryRow(`SELECT c.record_json, a.category FROM subagent_sessions c
-             LEFT JOIN subagent_accounting a USING (child_session_id) WHERE c.child_session_id=?1`, key).Scan(&text, &category)
+		err := transaction.QueryRow(`SELECT c.record_json, `+storedSubagentCategorySQL+`
+             FROM subagent_sessions c WHERE c.child_session_id=?1`, key).Scan(&text, &category)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}

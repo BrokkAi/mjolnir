@@ -434,8 +434,8 @@ func LoadStateWith(connection Queryer, sessionsRoot string) (core.StateState, er
 	// Rust's cfg(test) hook between the two reads.
 	afterStateSessionsRead()
 	err = func() error {
-		rows, err := connection.Query(`SELECT c.child_session_id, c.record_json, a.category FROM subagent_sessions c
-             LEFT JOIN subagent_accounting a USING (child_session_id) ORDER BY c.child_session_id`)
+		rows, err := connection.Query(`SELECT c.child_session_id, c.record_json, ` + storedSubagentCategorySQL + `
+             FROM subagent_sessions c ORDER BY c.child_session_id`)
 		if err != nil {
 			return err
 		}
@@ -2771,6 +2771,16 @@ func sqlRowStorageClass(value any) string {
 	}
 	return fmt.Sprintf("%T", value)
 }
+
+// storedSubagentCategorySQL is the category stored for the child in the row
+// `c` of subagent_sessions: the accounting row's, or for a child from before
+// accounting kept one, its latest recorded turn selection's. It is the lookup
+// LoadSubagentCategory makes for one child.
+const storedSubagentCategorySQL = `COALESCE(
+    (SELECT category FROM subagent_accounting WHERE child_session_id=c.child_session_id),
+    (SELECT category FROM session_turn_selections
+     WHERE session_id=c.child_session_id AND category IS NOT NULL
+     ORDER BY rowid DESC LIMIT 1))`
 
 // subagentMetadataWithCategory is the record's published metadata. A record
 // from before it carried its task type takes the category accounting stored

@@ -265,11 +265,6 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 			if dashboard.goMode != nil {
 				displayName = dashboard.GoConversationTitle(session.ID)
 			}
-			// A sub-agent's name is led by its role, so a list of children
-			// says which is the oracle or the orchestrator.
-			if relation, isChild := dashboard.state.Get().Subagents.Get(session.ID); isChild {
-				displayName = "[" + relation.Role() + "] " + displayName
-			}
 			detail := (*dashboard.sessionDetails.Get())[session.ID]
 			reviews := dashboard.sessionReviews(session.ID)
 			_, unreachable := (*dashboard.unreachableSessions.Get())[session.ID]
@@ -351,6 +346,14 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 			if kind, ok := dashboard.waitingChildKind(session.ID); ok {
 				waitingChild = &kind
 			}
+			// A sub-agent's title row is led by its role, so a list of
+			// children says which is the oracle or the orchestrator. The
+			// repair and transition rows keep the bare name: they have one
+			// line of room for it.
+			titleName := displayName
+			if relation, isChild := dashboard.state.Get().Subagents.Get(session.ID); isChild {
+				titleName = "[" + relation.Role() + "] " + displayName
+			}
 			switch form := presentation.form.(type) {
 			case SessionRowFormRepair:
 				errorStyle := chat.Style{}.Foreground(chat.ThemePalette().SessionError)
@@ -373,11 +376,11 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 						nil, nowEpochSeconds, target, width, session.LastError))
 				}
 			case SessionRowFormExpanded:
-				expandedSessionLines(&lines, session, displayName, detail, reviews, unreachable, diskFull,
+				expandedSessionLines(&lines, session, titleName, detail, reviews, unreachable, diskFull,
 					attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission, width,
 					titleWidth, prefix, spinner, config.Advanced.DetailedActivityClocks, git)
 			case SessionRowFormCompact:
-				compactSessionLines(&lines, prefix, session, displayName, detail, reviews, unreachable,
+				compactSessionLines(&lines, prefix, session, titleName, detail, reviews, unreachable,
 					diskFull, attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission,
 					spinner, width, titleWidth)
 			}
