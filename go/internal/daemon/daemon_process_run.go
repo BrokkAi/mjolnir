@@ -215,6 +215,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		panic("admitted launch decision")
 	}
 	fence.Drop()
+	setupDaemonCrashCapture(layout.LogsDir(), logFile)
 	sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()
 	var previousLaunch *core.DaemonLaunch
 	switch bytes, readErr := os.ReadFile(sidecar); {
