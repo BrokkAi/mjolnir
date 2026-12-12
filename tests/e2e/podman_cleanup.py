@@ -36,14 +36,23 @@ def remove_isolated_podman_overlay(store: Path, env: dict[str, str], *, private_
             raise RuntimeError(result.stderr.strip() or result.stdout.strip()
                                or f"podman {args[0]} exited {result.returncode}")
 
-    try:
-        if overlay.is_dir():
+    # Attempt both steps and report every failure: the pause process must stop
+    # even when the removal failed, and neither error may hide the other.
+    errors = []
+    if overlay.is_dir():
+        try:
             # Enumerate after unshare starts: Podman may create more children
             # during startup, and overlay itself can be a namespace mount.
             run("unshare", "find", str(overlay), "-mindepth", "1", "-maxdepth", "1",
                 "-exec", "rm", "-rf", "--", "{}", "+")
-    finally:
-        if pause is not None and pause.exists():
+        except Exception as error:
+            errors.append(f"remove overlay: {error}")
+    if pause is not None and pause.exists():
+        try:
             run("system", "migrate")
             if pause.exists():
                 raise RuntimeError(f"Podman pause process still recorded at {pause}")
+        except Exception as error:
+            errors.append(f"stop pause process: {error}")
+    if errors:
+        raise RuntimeError("; ".join(errors))
