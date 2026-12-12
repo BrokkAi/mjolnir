@@ -437,6 +437,12 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 		}
 	}
 	reportWorkerCrashes(ctx, client, sessionID)
+	// A report that timed out or was cancelled left its reply in flight, so
+	// this connection cannot be used: fail the attachment as a timed-out
+	// Status would, and the next attachment reads the crashes again.
+	if client.abandoned != nil {
+		return nil, errors.New(*client.abandoned)
+	}
 	connected = true
 	return connection, nil
 }

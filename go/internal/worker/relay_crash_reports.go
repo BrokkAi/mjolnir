@@ -12,10 +12,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 )
 
-// crashReports answers crash_reports. Acknowledged attempts' files become
-// worker-crash.previous.txt; the rename decides which caller logs a crash,
-// so two attachments at once cannot both log it. Then it reports the other
-// attempts' files that hold a crash and deletes those with only a header.
+// crashReports answers crash_reports. A call that acknowledges does only
+// that: each acknowledged attempt's file becomes worker-crash.previous.txt,
+// and the rename decides which caller logs a crash, so two attachments at
+// once cannot both log it, and nothing after a rename can fail the call. A
+// call with nothing to acknowledge reports the other attempts' files that
+// hold a crash and deletes those with only a header.
 func (r *DurableRelay) crashReports(ack []string) (core.RelayResponsePayloadCrashReports, error) {
 	result := core.RelayResponsePayloadCrashReports{Reports: []core.RelayCrashReport{}, Acknowledged: []string{}}
 	current := ""
@@ -37,6 +39,9 @@ func (r *DurableRelay) crashReports(ack []string) (core.RelayResponsePayloadCras
 			continue
 		}
 		result.Acknowledged = append(result.Acknowledged, id)
+	}
+	if len(ack) > 0 {
+		return result, nil
 	}
 	entries, err := os.ReadDir(r.root)
 	if err != nil {
