@@ -444,7 +444,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 			if len(idleReplacementBlockers) > 0 {
 				previous, known := owner.backgroundPolicies[sessionID]
 				if !known || !slices.Equal(previous.idleReplacementBlockers, idleReplacementBlockers) {
-					slog.Info("an idle worker is not replaced",
+					slog.Debug("an idle worker is not replaced",
 						"session_id", sessionID,
 						"harness", session.HarnessKind,
 						"worker_build", snapshot.WorkerBuild,

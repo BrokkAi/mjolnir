@@ -1443,7 +1443,7 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 	if since != nil {
 		sinceText = fmt.Sprintf("Some(%d)", *since)
 	}
-	slog.Info("SessionWiki sync started", "generation", generation, "full", full, "since", sinceText)
+	slog.Debug("SessionWiki sync started", "generation", generation, "full", full, "since", sinceText)
 	cache := i.nativeScanCache
 	_, err := runAbandonable(func() (struct{}, error) {
 		return struct{}{}, syncBlocking(since, cache, i)
@@ -1467,7 +1467,7 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 	if failed, ok := outcome.(client.WikiSyncOutcomeFailed); ok {
 		outcomeText = "Failed(" + core.RustDebugString(failed.Reason) + ")"
 	}
-	slog.Info("SessionWiki sync finished",
+	slog.Debug("SessionWiki sync finished",
 		"generation", generation,
 		"duration_ms", time.Since(started).Milliseconds(),
 		"mjolnir_sessions", mjolnirSessions,
