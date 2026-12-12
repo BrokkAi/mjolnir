@@ -37,8 +37,13 @@ func (s SettingsText) FillSubagentOptions(draft *any, capabilities *core.Profile
 	if err != nil {
 		return nil, err
 	}
+	return s.FillSubagentOptionsForConfig(draft, capabilities, &config), nil
+}
+
+// FillSubagentOptionsForConfig uses a configuration already resolved by the daemon.
+func (s SettingsText) FillSubagentOptionsForConfig(draft *any, capabilities *core.ProfileCapabilitiesSnapshot, config *core.Config) *string {
 	var unreachable *string
-	baseModels := capabilities.Options(&config, nil)
+	baseModels := capabilities.Options(config, nil)
 	root := jsonvalue.Object{}
 	for _, task := range settingsTasks {
 		taskOptions := jsonvalue.Object{}
@@ -51,7 +56,7 @@ func (s SettingsText) FillSubagentOptions(draft *any, capabilities *core.Profile
 				options := cloneSubagentOptions(baseModels)
 				effortsPending := false
 				if options != nil {
-					if efforts := capabilities.Options(&config, model); efforts != nil {
+					if efforts := capabilities.Options(config, model); efforts != nil {
 						options.TakeEffortsFrom(efforts)
 					} else {
 						effortsPending = true
@@ -76,7 +81,7 @@ func (s SettingsText) FillSubagentOptions(draft *any, capabilities *core.Profile
 		root.Set(task, taskOptions)
 	}
 	settingsSet(draft, root, "_subagent_options")
-	return unreachable, nil
+	return unreachable
 }
 
 // cloneSubagentOptions is Option<SubagentOptions>::clone.
@@ -131,11 +136,17 @@ func FillReviewerOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 	if err != nil {
 		return err
 	}
+	FillReviewerOptionsForConfig(draft, capabilities, &config)
+	return nil
+}
+
+// FillReviewerOptionsForConfig uses a configuration already resolved by the daemon.
+func FillReviewerOptionsForConfig(draft *any, capabilities *core.ProfileCapabilitiesSnapshot, config *core.Config) {
 	reviewers, ok := settingsArray(settingsPath(*draft, "review", "reviewers"))
 	if !ok {
-		return nil
+		return
 	}
-	models := capabilities.Options(&config, nil)
+	models := capabilities.Options(config, nil)
 	options := jsonvalue.Object{}
 	for index, reviewer := range reviewers {
 		var model *string
@@ -144,7 +155,7 @@ func FillReviewerOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 		}
 		current := cloneSubagentOptions(models)
 		if current != nil {
-			efforts := capabilities.Options(&config, model)
+			efforts := capabilities.Options(config, model)
 			if efforts == nil {
 				value := subagentOptionsValue(current).(jsonvalue.Object)
 				value.Set(EffortsPending, true)
@@ -162,5 +173,4 @@ func FillReviewerOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 		options.Set(strconv.Itoa(index), value)
 	}
 	settingsSet(draft, options, "_reviewer_options")
-	return nil
 }

@@ -389,7 +389,7 @@ func discover(settings client.SettingsText, draft *any, capabilities *core.Profi
 		if _, err := client.Restore(&real, stored); err != nil {
 			return false
 		}
-		config, err := client.ConfigFromDraft(cloneValue(real))
+		config, err := client.ResolvedConfigFromDraft(real)
 		if err != nil {
 			return false
 		}
@@ -416,13 +416,8 @@ func discover(settings client.SettingsText, draft *any, capabilities *core.Profi
 				reason = loc.T("Autoconfigure unavailable: no supported models")
 			}
 		}
-		missed, err := settings.FillSubagentOptions(&real, current)
-		if err != nil {
-			return false
-		}
-		if err := client.FillReviewerOptions(&real, current); err != nil {
-			return false
-		}
+		missed := settings.FillSubagentOptionsForConfig(&real, current, &config)
+		client.FillReviewerOptionsForConfig(&real, current, &config)
 		options = valueMember(real, "_subagent_options")
 		reviewerOptions = valueMember(real, "_reviewer_options")
 		actionReason = reason
@@ -788,7 +783,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, settings cli
 	if _, err := settings.Restore(&draft, stored); err != nil {
 		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
 	}
-	config, err := client.ConfigFromDraft(draft)
+	config, err := client.ResolvedConfigFromDraft(draft)
 	if err != nil {
 		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
 	}

@@ -88,6 +88,15 @@ func DraftOpen(config *core.Config) (original, draft any) {
 // ConfigFromDraft reads a draft back as a configuration, leaving draft
 // unchanged.
 func ConfigFromDraft(draft any) (core.Config, error) {
+	return configFromDraft(draft, false)
+}
+
+// ResolvedConfigFromDraft resolves credentials for daemon-side discovery.
+func ResolvedConfigFromDraft(draft any) (core.Config, error) {
+	return configFromDraft(draft, true)
+}
+
+func configFromDraft(draft any, resolve bool) (core.Config, error) {
 	draft = settingsClone(draft)
 	root := draft.(jsonvalue.Object)
 	root.SwapDelete("_subagent_options")
@@ -158,13 +167,16 @@ func ConfigFromDraft(draft any) (core.Config, error) {
 		}
 		settingsSet(&draft, targets, "targets")
 	}
-	// UI projections inspect sources only. Saving/warming serializes those
-	// sources for credential resolution in the background request.
-	return core.WithEnvironmentSourcesOnly(func() configResult {
+	// UI projections inspect sources only; daemon-side discovery resolves them.
+	decode := func() configResult {
 		var config core.Config
 		err := settingsFromValue(draft, &config)
 		return configResult{config: config, err: err}
-	}).unpack()
+	}
+	if resolve {
+		return decode().unpack()
+	}
+	return core.WithEnvironmentSourcesOnly(decode).unpack()
 }
 
 // configResult carries a decoded configuration out of a scoped read.
