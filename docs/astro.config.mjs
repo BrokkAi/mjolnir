@@ -148,6 +148,7 @@ export default defineConfig({
             { label: 'HTTP API reference', translations: tr("Référence de l'API HTTP", 'Referencia de la API HTTP', 'Referência da API HTTP'), slug: 'api-reference' },
             { label: 'ACP agent', translations: tr('Agent ACP', 'Agente ACP', 'Agente ACP'), slug: 'acp-agent' },
             { label: 'Security boundaries', translations: tr('Limites de sécurité', 'Límites de seguridad', 'Limites de segurança'), slug: 'security' },
+            { label: 'Error reporting', translations: tr("Rapports d'erreurs", 'Informes de errores', 'Relatórios de erros'), slug: 'telemetry' },
             { label: 'Troubleshooting', translations: tr('Dépannage', 'Solución de problemas', 'Solução de problemas'), slug: 'troubleshooting' },
           ],
         },
