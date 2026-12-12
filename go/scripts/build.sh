@@ -192,6 +192,8 @@ fi
 if ! $optimize; then
 	build_flags+=(-gcflags="all=-N -l -dwarf=false")
 	ldflags+=(-w)
+else
+	build_flags+=(-trimpath)
 fi
 read -r -a packages <<<"${MJ_GO_PACKAGES:-./cmd/...}"
 build_flags+=(-ldflags "${ldflags[*]}" -o "$output/" "${packages[@]}")

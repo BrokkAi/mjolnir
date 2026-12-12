@@ -133,7 +133,7 @@ mj_build_all() {
   # The helper with a prerequisite outside Go goes first, so a missing C
   # compiler fails before the long builds.
   env -u GOOS -u GOARCH CGO_ENABLED=1 \
-    go -C "$repo_root/go/voice-worker" build -buildvcs=true -o "$output/mj-voice-worker" .
+    go -C "$repo_root/go/voice-worker" build -buildvcs=true -trimpath -o "$output/mj-voice-worker" .
 
   mj_go_build "$output" "./cmd/mj ./cmd/mj-worker"
 

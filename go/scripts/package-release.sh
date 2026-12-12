@@ -237,7 +237,7 @@ for target in $archives; do
 	command -v "${cc%% *}" >/dev/null || fail "${cc%% *} is needed to build mj-voice-worker for $goos/$goarch"
 	say "building mj-voice-worker for $goos/$goarch"
 	CGO_ENABLED=1 GOOS="$goos" GOARCH="$goarch" CC="$cc" \
-		go -C "$go_dir/voice-worker" build -buildvcs=true -o "$bundle/mj-voice-worker$exe" .
+		go -C "$go_dir/voice-worker" build -buildvcs=true -trimpath -o "$bundle/mj-voice-worker$exe" .
 	check "$bundle/mj-voice-worker$exe" "$goos" "$goarch"
 
 	for worker in "$workers"/mj-worker-*; do
