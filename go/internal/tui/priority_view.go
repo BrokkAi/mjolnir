@@ -306,6 +306,9 @@ func (d *DashboardState) settlePriorityView(
 	focused bool,
 ) (int, *streamContext, *priorityStream, int, int) {
 	state := d.notifications.priority.current()
+	if state.reveal {
+		state.collapsed = false
+	}
 	// Whether the person is still on the card they chose, and whether they
 	// asked the window to move, decide below what a window that has left
 	// the active card does.
@@ -316,6 +319,7 @@ func (d *DashboardState) settlePriorityView(
 	// below must not take its place.
 	if key := deck[active].key(); state.active != nil && *state.active != key {
 		state.active = &key
+		state.collapsed = false
 	}
 	height := inner.Dy()
 	layout := func(active int) (*streamContext, *priorityStream) {
@@ -330,14 +334,18 @@ func (d *DashboardState) settlePriorityView(
 		if session, ok := d.NotificationFormSession(); ok {
 			context.activeChat = chats[session]
 		}
-		return context, layoutPriorityStream(context, deck, active)
+		selected := active
+		if state.collapsed {
+			selected = -1
+		}
+		return context, layoutPriorityStream(context, deck, selected)
 	}
 	context, stream := layout(active)
 
 	// The active card's live form replaced its preview (unless the person
 	// scrolled in this same frame): below, the window moves once, as little
 	// as the form itself needs to be wholly in view.
-	handoff := state.previewed != nil && *state.previewed == deck[active].key() && stream.block != nil && !scrolled
+	handoff := !state.collapsed && state.previewed != nil && *state.previewed == deck[active].key() && stream.block != nil && !scrolled
 	// A tab opens on its newest card, the last.
 	opening := !state.opened
 	if opening {
@@ -402,14 +410,14 @@ func (d *DashboardState) settlePriorityView(
 	// the window follows it back into view: a keystroke never lands on a card
 	// they did not choose. When they scrolled away, or the card resolved, the
 	// topmost card in view takes over.
-	if span := stream.spans[active]; !revealed && live && !scrolled && (span.end <= state.scroll || span.start >= state.scroll+height) {
+	if span := stream.spans[active]; !state.collapsed && !revealed && live && !scrolled && (span.end <= state.scroll || span.start >= state.scroll+height) {
 		if span.end-span.reveal <= height {
 			state.scroll = min(max(state.scroll, span.end-height), span.reveal)
 		} else {
 			state.scroll = span.reveal
 		}
 		state.scroll = min(max(state.scroll, 0), maxScroll)
-	} else if span := stream.spans[active]; !revealed && (span.end <= state.scroll || span.start >= state.scroll+height) {
+	} else if span := stream.spans[active]; !state.collapsed && !revealed && (span.end <= state.scroll || span.start >= state.scroll+height) {
 		next := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll })
 		if next < 0 {
 			next = len(deck) - 1
@@ -480,7 +488,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if last := pane.priority.previewClick; last != nil && (len(deck) == 0 || deck[active].key() != last.card) {
 		pane.priority.previewClick = nil
 	}
-	if len(deck) > 0 {
+	if len(deck) > 0 && !pane.priority.current().collapsed {
 		dashboard.syncNotificationSelection(&deck[active])
 	} else {
 		dashboard.syncNotificationSelection(nil)
@@ -502,7 +510,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		context.chainTitled = make([]bool, len(deck))
 	}
 	presentation := notificationPresentation{selectionRevision: pane.selectionRevision, shown: true}
-	if len(deck) > 0 {
+	if len(deck) > 0 && !pane.priority.current().collapsed {
 		presentation.sessionID, presentation.decisionID = deck[active].sessionID, deck[active].decisionID()
 	}
 	pane.renderedPresentation = &presentation
@@ -626,7 +634,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		row := &stream.rows[top+offset]
 		if row.card >= 0 {
 			rail, style := "│ ", chat.Muted()
-			if row.card == active {
+			if row.card == active && !pane.priority.current().collapsed {
 				rail, style = "┃ ", chat.Style{}.Foreground(chat.ThemePalette().Secondary)
 				if focused {
 					style = chat.Style{}.Foreground(chat.ThemePalette().Accent).Add(chat.ModifierBold)

@@ -1691,7 +1691,11 @@ func (d *DashboardState) WantedNotificationMessage() *NotificationReadRequest {
 		return nil
 	}
 	active := d.priorityActiveIndex(deck)
-	d.syncNotificationSelection(&deck[active])
+	if d.notifications.priority.current().collapsed {
+		d.syncNotificationSelection(nil)
+	} else {
+		d.syncNotificationSelection(&deck[active])
+	}
 	// What a card remembers outlives a visit to the other tab, which lists
 	// only some of the cards: it is kept for every card that can be shown.
 	every := d.displayableNotificationEntries()

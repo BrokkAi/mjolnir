@@ -63,6 +63,8 @@ type priorityCardKey struct {
 type priorityTabState struct {
 	// active is the card the keyboard is on; nil while the stream's last card is.
 	active *priorityCardKey
+	// collapsed keeps the last active position without selecting a card.
+	collapsed bool
 	// scroll is the first virtual row of the stream the viewport shows.
 	scroll int
 	// reveal asks the next frame to bring the active card into view, once.
@@ -590,6 +592,9 @@ func (d *DashboardState) priorityActiveIndex(deck []NotificationEntry) int {
 // one owner.
 func (d *DashboardState) notificationEntries() []NotificationEntry {
 	deck := d.priorityDeck()
+	if d.notifications.priority.current().collapsed {
+		return nil
+	}
 	if active := d.priorityActiveIndex(deck); active > 0 {
 		head := deck[active]
 		copy(deck[1:active+1], deck[:active])
@@ -610,6 +615,7 @@ func (d *DashboardState) focusPriorityCard(key priorityCardKey) bool {
 		d.notifications.decisions.qaArmed = false
 	}
 	state.active = &key
+	state.collapsed = false
 	return true
 }
 
@@ -631,6 +637,7 @@ func (d *DashboardState) movePriorityCard(delta int) {
 func (d *DashboardState) clearPriorityActive() {
 	state := d.notifications.priority.current()
 	state.active = nil
+	state.collapsed = false
 	state.reveal = true
 }
 
@@ -658,6 +665,16 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 	switch control.Kind {
 	case priorityControlCard:
 		key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}
+		state := d.notifications.priority.current()
+		deck := d.priorityDeck()
+		if d.PriorityTab() == PriorityTabActivity && control.Index == priorityCardHeader && !state.collapsed && len(deck) > 0 && deck[d.priorityActiveIndex(deck)].key() == key {
+			state.active = &key
+			state.collapsed = true
+			state.reveal, state.revealInput = false, false
+			d.syncNotificationSelection(nil)
+			d.focus = FocusNotifications
+			return DashboardActionNone{}
+		}
 		if d.focusPriorityCard(key) {
 			state := d.notifications.priority.current()
 			state.reveal = true
