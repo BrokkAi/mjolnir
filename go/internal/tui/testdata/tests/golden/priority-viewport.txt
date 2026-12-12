@@ -360,6 +360,42 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then
 │ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+=== Activity: no selected card (100x35) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
+│ default ?2                         ≡ ││ Activity (3)   Decisions (0)                             │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                  │
+│ Create   Open   Filter: _____________│││ Which approach should we take?                          │
+│› ? Priority                3 sessions│││ The question stays here until you answer or clear it.   │
+│  <age>       Newest question         ││                                                          │
+│                                      │││ ? Older question · hel · age unknown                    │
+│hel ──────────────────────────────────│││ A long activity message wraps across the pane. A long   │
+│  ! Important update                ⋯ │││ activity message wraps across the pane. A long activity │
+│  Idle  podman [1]  codex-1           │││ message wraps across the pane. A long activity message  │
+│  │ No messages yet                   │││ wraps across the pane. A long activity message wraps    │
+│  │                                   │││ across the pane. A long activity message wraps across…  │
+│                                      ││                                                          │
+│  ? Newest question                 ⋯ │││ ? Newest question · hel · age unknown                   │
+│  Question  podman [2]  codex-1       │││ Which approach should we take?                          │
+│  │ No messages yet                   │││ The question stays here until you answer or clear it.   │
+│  │                                   ││                                                          │
+│                                      ││                                                          │
+│  ? Older question                  ⋯ ││                                                          │
+│  Question  podman [3]  codex-1       ││                                                          │
+│  │ No messages yet                   ││                                                          │
+│  │                                   ││                                                          │
+│                                      ││                                                          │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  Host / fleet  Targets  CPU  RAM                                                     Add machine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · : / ? palette
 === Activity: decision preview (100x45) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
 │ default ?3                         ≡ ││ Activity (4)   Decisions (1)                             │
