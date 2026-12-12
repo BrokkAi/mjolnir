@@ -98,7 +98,7 @@ func acquireRootOwner(root string, _ *int32, _ bool) (*worker.WorkerRootOwner, e
 		return nil, err
 	}
 	owner.ClearStartupRecords()
-	owner.PrepareCrashOutput(false)
+	owner.PrepareCrashOutput()
 	return owner, nil
 }
 

@@ -43,7 +43,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Release()
-	owner.PrepareCrashOutput(false)
+	owner.PrepareCrashOutput()
 	current := owner.Attempt()
 	path := func(id string) string { return filepath.Join(root, "worker-crash-"+id+".txt") }
 	currentBefore, err := os.ReadFile(path(current))
