@@ -455,7 +455,11 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 				}
 			}
 		} else if event.Supervisor {
-			slog.Error("could not persist supervisor review check-in", "session_id", event.SessionID, "error", event.Err)
+			if errors.Is(event.Err, context.Canceled) || errors.Is(event.Err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(event.Err) {
+				slog.Debug("supervisor review check-in persistence stopped", "session_id", event.SessionID, "error", event.Err)
+			} else {
+				slog.Error("could not persist supervisor review check-in", "session_id", event.SessionID, "error", event.Err)
+			}
 		}
 		if event.Proposal != nil {
 			event.Proposal.Reply.Send(async.Result[store.ProposeDecisionOutcome]{Value: event.ProposalOutcome, Err: event.Err})

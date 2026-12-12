@@ -246,7 +246,8 @@ func SpawnGCOn(ctx context.Context, root string, harness core.HarnessKind) <-cha
 				return collectObsoleteInstalls(filepath.Join(root, harness.ID()), core.Pin(harness).InstallID)
 			}).Join(ctx)
 			if err != nil {
-				if ctx.Err() != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err) {
+					slog.Debug("managed harness garbage collection task stopped", "error", err, "harness", harness.ID())
 					return
 				}
 				slog.Error("managed harness garbage collection task failed", "error", err, "harness", harness.ID())
