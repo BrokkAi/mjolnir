@@ -196,7 +196,7 @@ elif op == 'allocate-address':
     response = {'AllocationId':'eipalloc-test','PublicIp':'192.0.2.7','Tags':request['TagSpecifications'][0]['Tags']}
     (resources/'address.json').write_text(json.dumps(response))
 elif op == 'associate-address':
-    address=json.loads((resources/'address.json').read_text());address['AssociationId']='eipassoc-test';(resources/'address.json').write_text(json.dumps(address))
+    address=json.loads((resources/'address.json').read_text());address['AssociationId']='eipassoc-test';address['InstanceId']=request['InstanceId'];(resources/'address.json').write_text(json.dumps(address))
 elif op == 'describe-spot-instance-requests':
     response = {'SpotInstanceRequests':[json.loads((resources/'spot.json').read_text())] if (resources/'spot.json').exists() and not (root/'hide-spot').exists() else []}
 elif op == 'cancel-spot-instance-requests':
@@ -205,7 +205,7 @@ elif op == 'cancel-spot-instance-requests':
 elif op == 'describe-addresses':
     response={'Addresses':[json.loads((resources/'address.json').read_text())] if (resources/'address.json').exists() else []}
 elif op == 'disassociate-address':
-    address=json.loads((resources/'address.json').read_text());address.pop('AssociationId');(resources/'address.json').write_text(json.dumps(address))
+    address=json.loads((resources/'address.json').read_text());address.pop('AssociationId');address.pop('InstanceId',None);(resources/'address.json').write_text(json.dumps(address))
 elif op == 'release-address': (resources/'address.json').unlink()
 elif op == 'terminate-instances':
     if (root/'fail-terminate').exists(): sys.exit('termination refused')

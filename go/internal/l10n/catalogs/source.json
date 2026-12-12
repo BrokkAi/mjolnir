@@ -2621,7 +2621,7 @@
     },
     "%s exited with %s: %s%s": {
       "in": [
-        "internal/cli/ec2_aws.go"
+        "internal/controller/ec2_aws.go"
       ]
     },
     "%s fable cap": {
@@ -3373,6 +3373,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "--auto-replace requires --spot and --runtime podman": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "--bundle ID or --project-directory PATH": {
       "in": [
         "internal/cli/api_commands.go"
@@ -3675,6 +3680,11 @@
     "AWS account profile": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "AWS caller account does not match EC2 host record": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "AWS credentials for profile %s": {
@@ -4126,6 +4136,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Another operation remains; clean it up with mj ec2 destroy %s --region %s.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Answer failed: %s": {
       "in": [
         "internal/daemon/server_runtime_phone_actions.go"
@@ -4452,6 +4467,11 @@
     "Automatic review is off; /review reviews commits": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "Automatically replace an interrupted Podman Spot host": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "Available logical CPUs": {
@@ -6974,7 +6994,7 @@
     },
     "Destroying %s and its sessions, disks, and owned cloud resources.": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "Destroy…": {
@@ -7455,7 +7475,7 @@
     },
     "EC2 record has mismatched operation ID": {
       "in": [
-        "internal/cli/ec2_record.go"
+        "internal/controller/ec2_record.go"
       ]
     },
     "EC2 selector changed targets while waiting for its lock": {
@@ -7547,6 +7567,11 @@
     "Elapsed: %s · Profile: %s": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "Elastic IP allocation outcome is uncertain for operation %s; inspect AWS before cleanup": {
+      "in": [
+        "internal/controller/ec2_address.go"
       ]
     },
     "Email:": {
@@ -8204,7 +8229,7 @@
     },
     "Forgot %d snapshot cache copy on the destroyed host.": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ],
       "other": "Forgot %d snapshot cache copies on the destroyed host."
     },
@@ -17699,7 +17724,7 @@
     },
     "Warning: could not forget the destroyed host's snapshot cache copies: %s": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.": {
@@ -19453,7 +19478,7 @@
     },
     "decode AWS CLI JSON response: %w": {
       "in": [
-        "internal/cli/ec2_aws.go"
+        "internal/controller/ec2_aws.go"
       ]
     },
     "decode blocker remediation result: %w": {
@@ -19852,7 +19877,7 @@
     },
     "generate EC2 operation ID: %w": {
       "in": [
-        "internal/cli/ec2_record.go"
+        "internal/controller/ec2_record.go"
       ]
     },
     "generate the daemon token: %v": {
@@ -20120,7 +20145,7 @@
     },
     "instance ownership does not match provisioning record": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "instance type does not support Ubuntu amd64 or arm64": {
@@ -20180,7 +20205,7 @@
     },
     "invalid managed EC2 operation ID %s": {
       "in": [
-        "internal/cli/ec2_record.go"
+        "internal/controller/ec2_record.go"
       ]
     },
     "invalid project_directory: %v": {
@@ -20287,17 +20312,17 @@
     },
     "launch outcome is uncertain; instance client-token and operation tags and spot request operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "launch outcome is uncertain; instance client-token and operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "launch outcome is uncertain; no spot request was found by operation tags. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "launch with IAM instance profile %s was denied: %s: %w": {
@@ -20475,7 +20500,7 @@
     },
     "machine or target %s was added concurrently; the VM is retained": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_register.go"
       ]
     },
     "machine request cancelled": {
@@ -21287,9 +21312,14 @@
         "internal/tui/actions.go"
       ]
     },
+    "operation %s owns more than one Elastic IP; inspect its AWS tags": {
+      "in": [
+        "internal/controller/ec2_address.go"
+      ]
+    },
     "operation %s owns more than one VM; inspect its AWS tags before destroying it": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "operation cancelled": {
@@ -21778,7 +21808,7 @@
     "read %s: %w": {
       "in": [
         "internal/cli/app_command.go",
-        "internal/cli/ec2_record.go"
+        "internal/controller/ec2_record.go"
       ]
     },
     "read attachment %s: %s": {
@@ -22006,7 +22036,7 @@
     },
     "remove local EC2 keys %s: %w": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "remove stale daemon admission %s: %w": {
@@ -22339,19 +22369,24 @@
         "internal/cli/go.go"
       ]
     },
+    "saved Elastic IP allocation %s is not visible; retry later": {
+      "in": [
+        "internal/controller/ec2_address.go"
+      ]
+    },
     "saved instance %s exists without expected ownership tags; restore its tags before destroying it": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "saved instance %s matched more than one EC2 instance; inspect its AWS tags before destroying it": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "saving container settings for %s": {
@@ -22730,7 +22765,7 @@
     },
     "spot request has an unknown state; retain the operation for inspection": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "ssh reported \"Host key verification failed\": the machine's host key is not in %s, and its ssh options require a known key. Add the host key (for example with `ssh-keyscan`, after checking the fingerprint), or put `-o StrictHostKeyChecking=accept-new` in the machine's extra_args, and try again.": {

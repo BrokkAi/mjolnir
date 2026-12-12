@@ -547,8 +547,10 @@ func toldByFoldedMarker(connection Queryer, parent, child string, reported, fini
 // SubagentFinishReport is one finished child's report for
 // EnqueueSubagentReports, with the finish identity it tells.
 type SubagentFinishReport struct {
-	Identity core.SubagentFinishIdentity
-	Report   core.SubagentFinishedReport
+	ObservedState     core.SessionState
+	ObservedUpdatedAt string
+	Identity          core.SubagentFinishIdentity
+	Report            core.SubagentFinishedReport
 }
 
 // unansweredKeysListedInReports is the keys already named in durable finish
@@ -665,9 +667,33 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			identity := finished.Identity
 			childID := finished.Report.ChildSessionID
 			var stored string
-			if err := transaction.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=?1 AND parent_session_id=?2",
-				childID, parent).Scan(&stored); err != nil {
+			var parkedSuppressed bool
+			if err := transaction.QueryRow("SELECT record_json, parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?1 AND parent_session_id=?2",
+				childID, parent).Scan(&stored, &parkedSuppressed); err != nil {
 				return false, err
+			}
+			current, err := loadSessionWith(transaction, childID, configuredSessionsRoot())
+			if err != nil {
+				return false, err
+			}
+			if current == nil {
+				continue
+			}
+			observedState, observedVersion := finished.ObservedState, finished.ObservedUpdatedAt
+			hasObservation := observedState != "" || observedVersion != ""
+			if observedState == "" && observedVersion == "" {
+				observedState, observedVersion = current.State, current.UpdatedAt
+			}
+			pending, err := pendingEc2AutoResume(transaction, childID, current.UpdatedAt)
+			if err != nil {
+				return false, err
+			}
+			if ((hasObservation && finished.Identity.Kind == core.SubagentFinishIdentityTerminal) || observedState == core.SessionStateError || observedState == core.SessionStateLost || observedState == core.SessionStateStopped || observedState == core.SessionStateDestroyedWithDataLoss) && !core.Ec2ShouldDeliverChildFinish(core.Ec2ChildFinishDeliveryInput{
+				ObservedState: observedState, CurrentState: current.State,
+				ObservedVersion: observedVersion, CurrentVersion: current.UpdatedAt,
+				ParkedSuppressed: parkedSuppressed && current.State == core.SessionStateLost, PendingAutoResumeMatch: pending,
+			}) {
+				continue
 			}
 			var relation core.SubagentRecord
 			if err := json.Unmarshal([]byte(stored), &relation); err != nil {

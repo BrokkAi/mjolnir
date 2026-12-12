@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -67,6 +68,99 @@ func ec2TestRecords(t *testing.T, root string) []ec2Record {
 	saved, err := ec2Records(root)
 	check(t, err)
 	return saved
+}
+
+func TestEc2TombstonesSurviveSaveAndDestroy(t *testing.T) {
+	for _, state := range []ec2RecordState{ec2RecordStateActive, ec2RecordStateCleanedUp} {
+		t.Run(string(state), func(t *testing.T) {
+			root := t.TempDir()
+			old := ec2Record{Operation: strings.Repeat("a", 32), Target: "builder", Region: "us-east-1", Account: "123", State: state, ReplacementTombstone: true, InstanceTerminated: true}
+			check(t, ec2SaveAttempt(&old, root))
+			dir, err := old.Directory(root)
+			check(t, err)
+			check(t, os.WriteFile(filepath.Join(dir, "id_ed25519"), []byte("key"), 0o600))
+			newRecord := ec2Record{Operation: strings.Repeat("b", 32), Target: "builder", Region: "us-east-1", Account: "123", State: ec2RecordStatePreparing}
+			check(t, ec2SaveAttempt(&newRecord, root))
+			if state == ec2RecordStateCleanedUp {
+				check(t, ec2TestDestroy(root, old.Operation, false))
+			}
+			records := ec2TestRecords(t, root)
+			var found *ec2Record
+			for i := range records {
+				if records[i].Operation == old.Operation {
+					found = &records[i]
+				}
+			}
+			if found == nil || !found.ReplacementTombstone || found.State != state {
+				t.Fatalf("lost tombstone: %+v", found)
+			}
+			if state == ec2RecordStateCleanedUp && !found.DestroyRequested {
+				t.Fatal("destroy request was not saved")
+			}
+		})
+	}
+}
+
+func TestEc2AutoReplaceRejectsUnsupportedHosts(t *testing.T) {
+	for _, tc := range []struct {
+		spot    bool
+		runtime ec2Runtime
+	}{{false, ec2RuntimePodman}, {true, ec2RuntimeNitro}} {
+		args := ec2TestCreateArgs()
+		args.autoReplace, args.spot, args.runtime = true, tc.spot, tc.runtime
+		if err := ec2Create(args, t.TempDir()); err == nil || !strings.Contains(err.Error(), "--auto-replace") {
+			t.Fatalf("spot=%v runtime=%s: %v", tc.spot, tc.runtime, err)
+		}
+	}
+}
+
+func TestEc2FindRecordSelectsConfiguredOperation(t *testing.T) {
+	if ec2FixtureChild(t, "") {
+		return
+	}
+	root := core.Ec2RecordsDir()
+	check(t, ec2Create(ec2TestCreateArgs(), root))
+	current := ec2TestLatest(t, root)
+	other, err := ec2NewRecord(current.Target, current.Region, current.AwsProfile, nil)
+	check(t, err)
+	check(t, ec2SaveAttempt(&other, root))
+	found, err := ec2FindRecord(root, current.Target)
+	check(t, err)
+	if found == nil || found.Operation != current.Operation {
+		t.Fatalf("target selected %+v", found)
+	}
+	found, err = ec2FindRecord(root, other.Operation)
+	check(t, err)
+	if found == nil || found.Operation != other.Operation {
+		t.Fatalf("operation selected %+v", found)
+	}
+}
+
+func TestEc2DestroyPreservesActiveTombstone(t *testing.T) {
+	if ec2FixtureChild(t, "") {
+		return
+	}
+	root := core.Ec2RecordsDir()
+	check(t, ec2Create(ec2TestCreateArgs(), root))
+	record := ec2TestLatest(t, root)
+	record.ReplacementTombstone = true
+	check(t, record.Save(root))
+	check(t, ec2TestDestroy(root, record.Operation, false))
+	got := ec2TestLatest(t, root)
+	if !got.ReplacementTombstone || !got.InstanceTerminated || !got.DestroyRequested || got.State != ec2RecordStateCleanedUp {
+		t.Fatalf("cleanup did not preserve tombstone: %+v", got)
+	}
+	dir, err := got.Directory(root)
+	check(t, err)
+	key := filepath.Join(dir, "id_ed25519")
+	if _, err := os.Stat(key); !os.IsNotExist(err) {
+		t.Fatalf("private key remains: %v", err)
+	}
+	session := &core.SessionRecord{TargetRuntime: &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{IdentityFile: &key}}}}
+	instance, found := controller.RecordedEc2HostForSession(session, root)
+	if !found || !instance.ConfirmedTerminated || instance.InstanceID != "i-test" {
+		t.Fatalf("destroyed operation did not retain recorded loss evidence: %+v, %v", instance, found)
+	}
 }
 
 // ec2TestInventory is the rows `inventory` returns for the default AWS
@@ -173,8 +267,13 @@ func TestSpotLaunchInventoryAndDestroyCancelRequest(t *testing.T) {
 	root := core.Ec2RecordsDir()
 	args := ec2TestCreateArgs()
 	args.spot = true
+	args.autoReplace = true
 	args.spotMaxPrice = pointer("1.23")
 	check(t, ec2Create(args, root))
+	record := ec2TestLatest(t, root)
+	if !record.AutoReplace || record.LaunchSpec == nil || record.LaunchSpec.CreatedZone != "us-east-1a" || record.LaunchSpec.SSHCIDR == nil || record.EipAllocationID == nil || record.EipAllocationPending || !record.HostReady {
+		t.Fatalf("incomplete durable launch state: %+v", record)
+	}
 	calls := ec2FixtureCalls(t, filepath.Join(fixture, "bin"))
 	launch := ec2TestFirstCall(t, calls, "run-instances")
 	if got := ec2TestPath(launch, "request", "InstanceMarketOptions", "MarketType"); !valueIs(got, "spot") {
@@ -289,7 +388,7 @@ func TestUncertainLaunchRetainsRecordUntilDiscoveryOrExplicitForget(t *testing.T
 		if !strings.Contains(err.Error(), "uncertain") {
 			t.Fatalf("%s: %v", mode, err)
 		}
-		directory, err := record.directory(root)
+		directory, err := record.Directory(root)
 		check(t, err)
 		if !ec2FixtureExists(directory) {
 			t.Fatalf("%s: the record's directory is gone", mode)
@@ -372,7 +471,7 @@ func TestDestroyRetainsAnAcknowledgedInstanceEc2DoesNotList(t *testing.T) {
 	if !record.InstanceMissing || record.InstanceTerminated {
 		t.Fatalf("missing %v terminated %v", record.InstanceMissing, record.InstanceTerminated)
 	}
-	directory, err := record.directory(root)
+	directory, err := record.Directory(root)
 	check(t, err)
 	if !ec2FixtureExists(directory) {
 		t.Fatal("the record's directory is gone")
@@ -550,7 +649,7 @@ func TestRecordsWrittenBeforeAbsentInstanceRetentionFinishCleanup(t *testing.T) 
 	// Records from before the retention check have no launch window to
 	// protect. The instance was terminated, and EC2 has forgotten it.
 	record := ec2TestLatest(t, root)
-	directory, err := record.directory(root)
+	directory, err := record.Directory(root)
 	check(t, err)
 	path := filepath.Join(directory, "resources.json")
 	stored, ok := ec2FixtureJSON(t, path).(jsonvalue.Object)
@@ -895,7 +994,7 @@ func TestCapacityPreferencesCleanRefusalsSkipRegionsAndPreserveInventoryHistory(
 	check(t, ec2List(ec2CommandList{json: false}, root))
 	// Snapshot copies cached on the host die with it; another host's stay.
 	latest := ec2TestLatest(t, root)
-	directory, err := latest.directory(root)
+	directory, err := latest.Directory(root)
 	check(t, err)
 	key := filepath.Join(directory, "id_ed25519")
 	for _, entry := range []struct{ session, identity string }{
@@ -950,7 +1049,7 @@ func TestDestroyResolvesAReplacedTargetRecordAfterTakingOwnership(t *testing.T) 
 	// create lock, then destroy's ownership and current-record selection.
 	ec2FixtureRemove(t, filepath.Join(bin, "fail-launch"))
 	check(t, ec2Create(ec2TestCreateArgs(), root))
-	supersededDirectory, err := superseded.directory(root)
+	supersededDirectory, err := superseded.Directory(root)
 	check(t, err)
 	if ec2FixtureExists(supersededDirectory) {
 		t.Fatal("the superseded record's directory remains")
@@ -974,7 +1073,7 @@ func TestDestroyResolvesAReplacedTargetRecordAfterTakingOwnership(t *testing.T) 
 		t.Fatal("the target remains")
 	}
 	ec2TestExpectInstanceState(t, bin, "terminated")
-	currentDirectory, err := current.directory(root)
+	currentDirectory, err := current.Directory(root)
 	check(t, err)
 	if ec2FixtureExists(currentDirectory) {
 		t.Fatal("the current record's directory remains")
@@ -1008,7 +1107,7 @@ func TestCleanupFailureStopsCapacityFallbackAndRetainsRecoveryKeys(t *testing.T)
 	if !strings.Contains(err.Error(), record.Operation) {
 		t.Fatalf("the error does not name the operation: %v", err)
 	}
-	directory, err2 := record.directory(root)
+	directory, err2 := record.Directory(root)
 	check(t, err2)
 	if !ec2FixtureExists(filepath.Join(directory, "id_ed25519")) {
 		t.Fatal("the recovery key is gone")
@@ -1049,7 +1148,7 @@ func TestUncertainLaunchAndErrorsAfterAcceptanceNeverLaunchAnotherCandidate(t *t
 		if (record.InstanceID == nil) != uncertain {
 			t.Fatalf("uncertain %v, instance %v", uncertain, record.InstanceID)
 		}
-		directory, err := record.directory(root)
+		directory, err := record.Directory(root)
 		check(t, err)
 		if !ec2FixtureExists(filepath.Join(directory, "id_ed25519")) {
 			t.Fatal("the recovery key is gone")
@@ -1120,7 +1219,7 @@ func TestAwsCliContractPreservesConfigurationAndKeysUntilTerminationSucceeds(t *
 	}
 	legacy.Delete("state")
 	legacy.Delete("attempts")
-	directory, err := record.directory(root)
+	directory, err := record.Directory(root)
 	check(t, err)
 	ec2FixtureWrite(t, filepath.Join(directory, "resources.json"), string(ec2Marshal(t, legacy)))
 	// Hard-won: #1481: a terminated VM with the same target blocked teardown.
@@ -1170,6 +1269,9 @@ func TestAwsCliContractPreservesConfigurationAndKeysUntilTerminationSucceeds(t *
 	ec2FixtureWrite(t, filepath.Join(bin, "fail-terminate"), "")
 	if err := ec2TestMustFail(t, ec2TestDestroy(root, "builder", false)); !strings.Contains(err.Error(), "terminate-instances") {
 		t.Fatalf("%v", err)
+	}
+	if !ec2TestLatest(t, root).DestroyRequested {
+		t.Fatal("failed teardown did not retain the destroy request")
 	}
 	if _, found := ec2TestConfig(t).Targets["builder"]; !found {
 		t.Fatal("the target was removed before termination")
@@ -1495,7 +1597,7 @@ func TestRefusedLaunchIsCleanedAndHistoryDoesNotBlockAnotherCreate(t *testing.T)
 	if record.Attempts[0].Reason == nil || !strings.Contains(*record.Attempts[0].Reason, "InsufficientInstanceCapacity") {
 		t.Fatalf("reason %v", record.Attempts[0].Reason)
 	}
-	directory, err := record.directory(root)
+	directory, err := record.Directory(root)
 	check(t, err)
 	if ec2FixtureExists(filepath.Join(directory, "id_ed25519")) {
 		t.Fatal("the refused attempt kept its key")
@@ -1762,7 +1864,7 @@ func TestImageDownloadFailureWarnsAndRegistersTheUsableHost(t *testing.T) {
 	if record.InstanceID == nil || *record.InstanceID != "i-test" {
 		t.Fatalf("instance %v", record.InstanceID)
 	}
-	directory, err := record.directory(root)
+	directory, err := record.Directory(root)
 	check(t, err)
 	if !ec2FixtureExists(filepath.Join(directory, "id_ed25519")) {
 		t.Fatal("the key is gone")

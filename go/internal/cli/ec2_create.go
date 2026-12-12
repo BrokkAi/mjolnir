@@ -6,6 +6,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -178,6 +179,13 @@ func (l *ec2CreateLookups) call(cloud *ec2Cloud, service, operation string, inpu
 // ec2Create launches one host, trying the requested regions, then instance
 // types, then zones.
 func ec2Create(args ec2CommandCreate, root string) error {
+	return ec2CreateContext(context.Background(), args, root)
+}
+
+func ec2CreateContext(ctx context.Context, args ec2CommandCreate, root string) error {
+	if args.autoReplace && (!args.spot || args.runtime != ec2RuntimePodman) {
+		return l10n.Errorf("--auto-replace requires --spot and --runtime podman")
+	}
 	if args.runtime == ec2RuntimePodman && (args.mbxRemote != nil || args.mbxRemoteRegion != nil) {
 		fmt.Fprintln(os.Stderr, l10n.T("Warning: --mbx-remote and --mbx-remote-region apply only to Nitro hosts. Ignoring them for Podman."))
 		args.mbxRemote = nil
@@ -221,7 +229,7 @@ func ec2Create(args ec2CommandCreate, root string) error {
 		return err
 	}
 	// One owner serializes the entire request, including refusal cleanup.
-	lock, err := ec2LockTarget(root, target)
+	lock, err := ec2LockTargetContext(ctx, root, target)
 	if err != nil {
 		return err
 	}
@@ -307,11 +315,20 @@ func ec2Create(args ec2CommandCreate, root string) error {
 					return err
 				}
 				record.Spot = args.spot
+				if args.autoReplace {
+					record.AutoReplace = true
+					record.LaunchSpec = &ec2LaunchSpec{
+						InstanceTypes: append([]string(nil), types...), Zones: append([]string(nil), location.zones...),
+						Runtime: controller.Ec2Runtime(args.runtime), CPUs: *args.cpus, MemoryGiB: *args.memoryGiB, DiskGiB: *args.diskGiB,
+						DiskMbps: args.diskMbps, DiskIops: args.diskIops, ZFSCache: args.zfsCache,
+						Subnet: args.subnet, SSHCIDR: args.sshCIDR, SpotMaxPrice: args.spotMaxPrice,
+					}
+				}
 				if err := ec2SaveAttempt(&record, root); err != nil {
 					return err
 				}
 				fmt.Fprintln(os.Stderr, l10n.F("Trying %s in %s (%s).", instanceType, zone, region))
-				host, err := ec2CreateAttempt(&args, ec2Placement{instanceType: instanceType, zone: zone}, cloud, &record, root, &lock, &lookups)
+				host, err := ec2CreateAttempt(ctx, &args, ec2Placement{instanceType: instanceType, zone: zone}, cloud, &record, root, &lock, &lookups)
 				if err == nil {
 					// ec2CreateAttempt saves the success before releasing its lock.
 					attemptsValue, err := ec2AttemptsValue(record.Attempts)
@@ -350,7 +367,7 @@ func ec2Create(args ec2CommandCreate, root string) error {
 				}
 				reason := err.Error()
 				last.Reason = &reason
-				if err := record.save(root); err != nil {
+				if err := record.Save(root); err != nil {
 					return err
 				}
 				ec2ReportAttempts(record.Attempts[len(record.Attempts)-1:])
@@ -358,11 +375,11 @@ func ec2Create(args ec2CommandCreate, root string) error {
 					return l10n.Errorf("provisioning resources were retained for inspection; %s: %w", ec2CleanupCommand(&record), err)
 				}
 				if record.State == ec2RecordStateActive {
-					if cleanupErr := ec2CleanupRecord(cloud, &record, root); cleanupErr != nil {
+					if cleanupErr := ec2CleanupRecordContext(ctx, cloud, &record, root); cleanupErr != nil {
 						return l10n.Errorf("refusal cleanup failed; %s; no further launches attempted: %w", ec2CleanupCommand(&record), cleanupErr)
 					}
 				} else {
-					directory, err := record.directory(root)
+					directory, err := record.Directory(root)
 					if err != nil {
 						return err
 					}
@@ -620,6 +637,7 @@ const ec2NitroVerifyCommand = `set -eu; version=$(uname -r | cut -d- -f1); print
 // registers it as a machine and target. The caller's lock is released once
 // the host is registered.
 func ec2CreateAttempt(
+	ctx context.Context,
 	args *ec2CommandCreate,
 	placement ec2Placement,
 	cloud *ec2Cloud,
@@ -768,18 +786,25 @@ func ec2CreateAttempt(
 	if err != nil {
 		return nil, err
 	}
+	if record.Account != "" && record.Account != account {
+		return nil, l10n.Errorf("AWS caller account does not match EC2 host record")
+	}
 	record.Account = account
 	record.State = ec2RecordStateActive
-	if err := record.save(root); err != nil {
+	if err := record.Save(root); err != nil {
 		return nil, err
 	}
-	directory, err := record.directory(root)
+	directory, err := record.Directory(root)
 	if err != nil {
 		return nil, err
 	}
 	fmt.Fprintln(os.Stderr, l10n.F("Creating %s. Recovery/cleanup: %s", record.Target, ec2CleanupCommand(record)))
 	key := filepath.Join(directory, "id_ed25519")
-	if _, err := ec2Checked(exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key), nil); err != nil {
+	if _, err := os.Stat(key); errors.Is(err, os.ErrNotExist) {
+		if _, err := ec2Checked(exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key), nil); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
 		return nil, err
 	}
 	keyName := "mj-ec2-" + record.Operation
@@ -901,7 +926,7 @@ func ec2CreateAttempt(
 			var failure *ec2AwsFailure
 			errors.As(err, &failure)
 			var action strings.Builder
-			for _, part := range strings.Split(failure.operation, "-") {
+			for _, part := range strings.Split(failure.Operation, "-") {
 				if part == "" {
 					continue
 				}
@@ -914,7 +939,7 @@ func ec2CreateAttempt(
 		}
 	}
 	record.LaunchUncertain = true
-	if err := record.save(root); err != nil {
+	if err := record.Save(root); err != nil {
 		return nil, err
 	}
 	launched, remoteEnabled, err := ec2LaunchInstance(cloud, launchRequest, profile)
@@ -927,6 +952,9 @@ func ec2CreateAttempt(
 		return nil, err
 	}
 	record.InstanceID = &id
+	if record.LaunchSpec != nil {
+		record.LaunchSpec.CreatedZone = placement.zone
+	}
 	// The launch is acknowledged by this build: until termination is confirmed,
 	// an empty inventory can be its post-launch consistency window.
 	record.LaunchAcknowledged = true
@@ -937,7 +965,7 @@ func ec2CreateAttempt(
 		}
 	}
 	record.LaunchUncertain = args.spot && record.SpotRequestID == nil
-	if err := record.save(root); err != nil {
+	if err := record.Save(root); err != nil {
 		return nil, err
 	}
 	if record.LaunchUncertain {
@@ -1014,20 +1042,11 @@ func ec2CreateAttempt(
 	// Attach the persistent address after cloud-init's package downloads
 	// finish: associating an EIP replaces the auto-assigned public IPv4 and
 	// drops in-flight outbound connections from apt-get/dnf.
-	address, err := cloud.ec2("allocate-address", ec2Object(
-		"Domain", "vpc", "TagSpecifications", []any{ec2Tags(record, "elastic-ip")},
-	))
+	allocation, address, err := controller.Ec2AllocateAddressLocked(cloud.cloud(), record, root)
 	if err != nil {
 		return nil, err
 	}
-	allocation, err := requiredString(valueMember(address, "AllocationId"), "AWS returned no Elastic IP allocation ID")
-	if err != nil {
-		return nil, err
-	}
-	host, err = requiredString(valueMember(address, "PublicIp"), "AWS returned no Elastic IP address")
-	if err != nil {
-		return nil, err
-	}
+	host = address
 	if _, err := cloud.ec2("associate-address", ec2Object("InstanceId", id, "AllocationId", allocation)); err != nil {
 		return nil, err
 	}
@@ -1057,63 +1076,20 @@ func ec2CreateAttempt(
 			return nil, err
 		}
 	}
-	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
-		_, machineExists := config.Machines[core.MachineID(record.Target)]
-		_, targetExists := config.Targets[record.Target]
-		if machineExists || targetExists {
-			return struct{}{}, l10n.Errorf("machine or target %s was added concurrently; the VM is retained", core.RustDebugString(record.Target))
-		}
-		machineID, err := core.NewMachineID(record.Target)
-		if err != nil {
-			return struct{}{}, err
-		}
-		if config.Machines == nil {
-			config.Machines = map[core.MachineID]core.Machine{}
-		}
-		if config.Targets == nil {
-			config.Targets = map[string]core.TargetTemplate{}
-		}
-		if config.DisabledTargets == nil {
-			config.DisabledTargets = map[string]struct{}{}
-		}
-		config.Machines[machineID] = machine
-		cpus := strconv.FormatUint(uint64(*args.cpus), 10)
-		memory := strconv.FormatUint(uint64(*args.memoryGiB), 10) + "g"
-		container := core.ContainerTemplate{
-			Image:            core.DefaultSessionImage,
-			PullPolicy:       core.ImagePullPolicyAuto,
-			Platform:         &platform,
-			CPUs:             &cpus,
-			Memory:           &memory,
-			WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
-		}
-		switch args.runtime {
-		case ec2RuntimePodman:
-			config.Targets[record.Target] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: container}
-		case ec2RuntimeNitro:
-			config.Targets[record.Target] = core.TargetTemplateSshNitro{SSH: ssh, ContainerTemplate: container}
-		}
-		// A configured disabled kind suppresses runtime discovery, so a
-		// Podman or Nitro host never acquires a second, usable bare target.
-		prefix := []rune(record.Target)
-		if len(prefix) > 60 {
-			prefix = prefix[:60]
-		}
-		raw := core.UniqueConfigID(config.Targets, string(prefix)+"-raw")
-		config.Targets[raw] = core.TargetTemplateSshBare{
-			SSH:             machine.SSH,
-			Permissions:     core.PermissionModeGuardian,
-			WorkspacePrefix: machine.WorkspacePrefix,
-		}
-		config.DisabledTargets[raw] = struct{}{}
-		return struct{}{}, nil
-	}); err != nil {
+	record.Platform = &platform
+	record.LocalNVMe = localNVMe
+	record.HostReady = true
+	if err := record.Save(root); err != nil {
 		return nil, err
 	}
+	if err := controller.Ec2RegisterHostLocked(ctx, core.ConfigPath(), record.Target, machine, controller.Ec2Runtime(args.runtime), *args.cpus, *args.memoryGiB, platform); err != nil {
+		return nil, err
+	}
+
 	// Provisioning is complete. Image warming owns only its image gate,
 	// so destroying the registered host never waits for this download.
 	record.Attempts[len(record.Attempts)-1].Outcome = "created"
-	if err := record.save(root); err != nil {
+	if err := record.Save(root); err != nil {
 		return nil, err
 	}
 	if *lock != nil {
