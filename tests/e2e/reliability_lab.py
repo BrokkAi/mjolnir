@@ -1374,18 +1374,27 @@ pull_policy = "never"
     def remove_runtime(self) -> None:
         if not self.runtime_root.exists():
             return
-        # Stop first, remove second: a process that outlived cleanup may still
-        # use these files, Podman layers included. Keep them, since they help
-        # explain the leak, and fail the run on it. On a run that has already
-        # failed, the original error stays attached as this one's context.
-        if leaks := self.leak_report():
-            raise ScenarioFailure(f"kept {self.runtime_root}: {leaks}")
-        store = self.runtime_root / "home" / ".local" / "share" / "containers" / "storage"
-        if store.exists():
-            # The lab shares the host user's Podman runtime directory, so its
-            # pause process is the user's and stays.
-            remove_isolated_podman_overlay(store, self.environment(), private_runtime=False)
-        shutil.rmtree(self.runtime_root)
+        try:
+            # Stop first, remove second: a process that outlived cleanup may
+            # still use these files, Podman layers included. Keep them, since
+            # they help explain the leak, and fail the run on it.
+            if leaks := self.leak_report():
+                raise ScenarioFailure(f"kept {self.runtime_root}: {leaks}")
+            store = self.runtime_root / "home" / ".local" / "share" / "containers" / "storage"
+            if store.exists():
+                # The lab shares the host user's Podman runtime directory, so
+                # its pause process is the user's and stays.
+                remove_isolated_podman_overlay(store, self.environment(), private_runtime=False)
+            shutil.rmtree(self.runtime_root)
+        except Exception as error:
+            # A run may already have saved "passed". A failed teardown fails
+            # it, recorded apart from any failure or abandonment saved first,
+            # as ssh_docker_acceptance records its cleanup errors.
+            if self.trace.get("outcome") not in ("failed", "abandoned"):
+                self.trace["outcome"] = "failed"
+            self.trace["cleanup_error"] = str(error)
+            self.write_trace()
+            raise
 
     def integrity(self) -> None:
         database = self.data / "mj.sqlite3"
