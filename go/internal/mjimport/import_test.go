@@ -339,7 +339,23 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	importTestEqual(t, resolution, BundleResolution(BundleResolutionExisting("multi")))
+	if !reflect.DeepEqual(resolution, BundleResolution(BundleResolutionExisting("multi"))) {
+		for _, root := range targets.GitRoots {
+			for _, args := range [][]string{{"remote"}, {"remote", "get-url", "origin"}, {"rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"}} {
+				cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+				out, err := cmd.CombinedOutput()
+				t.Logf("root=%q git %q output=%q error=%v", root, args, out, err)
+			}
+			identity, identityErr := rootIdentity(root)
+			t.Logf("root=%q identity=%#v error=%v", root, identity, identityErr)
+		}
+		configuredJSON, configuredErr := json.Marshal(bundle)
+		resolvedJSON, resolvedErr := json.Marshal(resolution)
+		if configuredErr != nil || resolvedErr != nil {
+			t.Fatalf("marshal diagnostic bundles: configured=%v resolved=%v", configuredErr, resolvedErr)
+		}
+		t.Fatalf("got %T %s, want %q; configured bundle=%s", resolution, resolvedJSON, "multi", configuredJSON)
+	}
 	appOnly := SessionEditTargets{
 		GitRoots:        []string{importTestCanonical(t, app)},
 		ScratchGitRoots: []string{},
