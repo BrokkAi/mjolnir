@@ -304,6 +304,10 @@ func TestDistinctProfileContentTransfersOverlapAndIdenticalContentIsSentOnce(t *
 	case err := <-heldResult:
 		t.Fatalf("held upload ended before transfer: %v", err)
 	case <-expired:
+		// release holds one value, so this never blocks; the upload takes
+		// it if it reaches the gate late, and is joined before failing.
+		release <- struct{}{}
+		group.Wait()
 		t.Fatal("the held transfer never started")
 	}
 	done := make(chan error, 1)
@@ -361,6 +365,10 @@ func TestDistinctProfileContentTransfersOverlapAndIdenticalContentIsSentOnce(t *
 	case err := <-heldResult:
 		t.Fatalf("cached held upload ended before transfer: %v", err)
 	case <-expired:
+		// release holds one value, so this never blocks; the upload takes
+		// it if it reaches the gate late, and is joined before failing.
+		release <- struct{}{}
+		group.Wait()
 		t.Fatal("the cached held transfer never started")
 	}
 	done = make(chan error, 1)
