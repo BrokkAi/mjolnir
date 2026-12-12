@@ -50,15 +50,18 @@ type lastSyncError struct {
 }
 
 type liveSyncErrorKind struct {
-	typ  reflect.Type
-	code core.RelayErrorCode
+	rejected bool
+	code     core.RelayErrorCode
+	text     string
 }
 
-func (s *lastSyncError) report(sessionID string, err error) {
+func (s *lastSyncError) report(sessionID string, err error, coversLive bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err == nil {
-		delete(s.seen, sessionID)
+		if coversLive {
+			delete(s.seen, sessionID)
+		}
 		return
 	}
 	if isSyncCancelled(err) {
@@ -69,12 +72,9 @@ func (s *lastSyncError) report(sessionID string, err error) {
 	var rejected *RelayRejected
 	var kind liveSyncErrorKind
 	if errors.As(err, &rejected) {
-		kind = liveSyncErrorKind{typ: reflect.TypeOf(rejected), code: rejected.Err.Code}
+		kind = liveSyncErrorKind{rejected: true, code: rejected.Err.Code}
 	} else {
-		for errors.Unwrap(err) != nil {
-			err = errors.Unwrap(err)
-		}
-		kind.typ = reflect.TypeOf(err)
+		kind.text = err.Error()
 	}
 	if s.seen == nil {
 		s.seen = make(map[string]map[liveSyncErrorKind]struct{})
@@ -719,6 +719,7 @@ func (a *sessionActor) beginPass() bool {
 		historyOnly = a.finalPending[0].historyOnly
 		finalCoversLive = !historyOnly && selectedRepositories == nil
 	}
+	coversLive := len(a.finalPending) == 0 || finalCoversLive
 	if a.liveSyncReady(time.Now()) {
 		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol, caller: caller}, a.memorySlot, &a.memory, pendingTrigger,
 			func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
@@ -756,7 +757,7 @@ func (a *sessionActor) beginPass() bool {
 				// The receipt carries the exclusion on; every other end releases
 				// it here, as dropping the guard does.
 				// Record the outcome while this sync still owns the exclusion.
-				a.liveLastError.report(target.SessionID, err)
+				a.liveLastError.report(target.SessionID, err, coversLive)
 				sent := resultTx.Send(async.Result[*FinalSyncReceipt]{Value: receipt, Err: err})
 				if receipt == nil || !sent {
 					guard.Release()

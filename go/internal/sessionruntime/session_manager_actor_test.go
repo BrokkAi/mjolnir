@@ -58,15 +58,26 @@ func TestLiveSyncErrorKindsDeduplicatedUntilSuccess(t *testing.T) {
 	invalid := &RelayRejected{Err: core.RelayProtocolError{Code: core.RelayErrorCodeInvalidState}}
 	dead := NewRelayTransportDead("disconnected")
 	for range 2 {
-		state.report("session", invalid)
-		state.report("session", dead)
+		state.report("session", invalid, true)
+		state.report("session", dead, true)
 	}
 	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 2 {
 		t.Fatalf("warnings before success = %d", got)
 	}
-	state.report("session", nil)
-	state.report("session", errors.Join(invalid))
-	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 3 {
+	state.report("session", errors.New("first"), true)
+	state.report("session", errors.New("second"), true)
+	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 4 {
+		t.Fatalf("different errors of the same type: warnings = %d", got)
+	}
+	state.report("session", nil, false)
+	state.report("session", errors.Join(invalid), true)
+	state.report("session", errors.New("first"), true)
+	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 4 {
+		t.Fatalf("partial sync cleared warning history: warnings = %d", got)
+	}
+	state.report("session", nil, true)
+	state.report("session", errors.Join(invalid), true)
+	if got := bytes.Count(output.Bytes(), []byte("live sync failed")); got != 5 {
 		t.Fatalf("warnings after success = %d", got)
 	}
 }

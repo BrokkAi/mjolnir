@@ -79,6 +79,7 @@ type liveSyncRealWorkerActor struct {
 	retirement *async.WatchSender[bool]
 	views      *async.WatchReceiver[client.ManagedSessionView]
 	slot       *core.ProjectMemorySyncSlot
+	errors     *lastSyncError
 	done       chan struct{}
 }
 
@@ -93,6 +94,7 @@ func liveSyncRealWorkerStartActor(t *testing.T, target sessiontypes.RelaySession
 	actor := &liveSyncRealWorkerActor{
 		returns: async.NewUnbounded[ReturnedConnection](),
 		slot:    updates.SessionGate.ProjectMemorySyncSlot(SessionID),
+		errors:  updates.liveSyncErrors,
 		done:    make(chan struct{}),
 	}
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
@@ -360,7 +362,7 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 			func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
 				defer guard.Release()
 				_, err := RunLiveSync(ctx, &target, guard, trigger, SyncInputs{Repositories: repositories})
-				lastError.report(target.SessionID, err)
+				lastError.report(target.SessionID, err, true)
 				return err
 			})
 		// Aborting the actor drops its cancellation guard.
@@ -776,6 +778,7 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 	if _, _, ok := actor.slot.StartTurn(); ok {
 		t.Fatal("the receipt did not hold the sync slot")
 	}
+	actor.errors.report(SessionID, errors.New("test failure retained across partial sync"), true)
 	first.SyncExclusion.Release()
 	second := liveSyncRealWorkerReceipt(t, secondResponse)
 	if second.Generation <= firstGeneration {
@@ -785,10 +788,19 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 	if currentManifest.Trigger != "empty-selection" {
 		t.Fatalf("trigger %q, want empty-selection", currentManifest.Trigger)
 	}
-	second.SyncExclusion.Release()
+	actor.errors.mu.Lock()
+	retained := len(actor.errors.seen[SessionID])
+	actor.errors.mu.Unlock()
+	if retained != 1 {
+		t.Fatalf("selected-repository sync cleared warning history: %d", retained)
+	}
 	// A history-only final generation followed by a retained worker reattach
 	// must be replaced by the ordinary attach sync with Git included.
 	historyResponse := actor.finalLiveSync(t, "history-only", true, &empty)
+	if err := actor.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	second.SyncExclusion.Release()
 	history := liveSyncRealWorkerReceipt(t, historyResponse)
 	_, native := liveSyncRealWorkerPublished(t)
 	if !native.HistoryOnly {
@@ -796,6 +808,12 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 	}
 	if !liveSyncRealWorkerGitFree(native) {
 		t.Fatal("the history-only generation carries Git files")
+	}
+	actor.errors.mu.Lock()
+	retained = len(actor.errors.seen[SessionID])
+	actor.errors.mu.Unlock()
+	if retained != 1 {
+		t.Fatalf("history-only sync cleared warning history: %d", retained)
 	}
 	historyGeneration := history.Generation
 	history.SyncExclusion.Release()
