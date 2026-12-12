@@ -2153,8 +2153,9 @@ func (s *QuotaTelemetryStore) refreshProjectionsAndReservesWithLoaders(
 			maxDelta = schedulerMax(maxDelta, math.Abs(reservedPct(plan.Pools, pool)-reservedPct(previous.Pools, pool)))
 		}
 	}
-	{
-		level := reserveRefreshLevel(maxDelta, plan.ConnectedShortfallsUsd, previous.ConnectedShortfallsUsd)
+	// Build the record only when its level is logged: a quiet refresh runs
+	// on every quota update.
+	if level := reserveRefreshLevel(maxDelta, plan.ConnectedShortfallsUsd, previous.ConnectedShortfallsUsd); slog.Default().Enabled(context.Background(), level) {
 		var reserved []string
 		for _, pool := range slices.SortedFunc(maps.Keys(plan.Pools), PoolIdentity.Compare) {
 			if allocation := plan.Pools[pool]; allocation.TotalReservedPct > 0.0 {

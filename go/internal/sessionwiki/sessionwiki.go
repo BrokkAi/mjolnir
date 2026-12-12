@@ -1467,7 +1467,13 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 	if failed, ok := outcome.(client.WikiSyncOutcomeFailed); ok {
 		outcomeText = "Failed(" + core.RustDebugString(failed.Reason) + ")"
 	}
-	slog.Debug("SessionWiki sync finished",
+	// A full reindex is a completed operation someone asked for; a routine
+	// incremental pass every few minutes is background detail.
+	level := slog.LevelDebug
+	if full {
+		level = slog.LevelInfo
+	}
+	slog.Log(context.Background(), level, "SessionWiki sync finished",
 		"generation", generation,
 		"duration_ms", time.Since(started).Milliseconds(),
 		"mjolnir_sessions", mjolnirSessions,
