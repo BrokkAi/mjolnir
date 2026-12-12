@@ -2215,8 +2215,8 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 					rows.Close()
 					return core.SessionRecord{}, err
 				}
-				switch state {
-				case "provisioning", "running", "disconnected", "checkpointing", "closing", "destroying":
+				parsed, ok := core.SessionStateFromStored(state)
+				if !ok || parsed.IsActive() {
 					rows.Close()
 					return core.SessionRecord{}, ErrIdleParkedNotEligible
 				}

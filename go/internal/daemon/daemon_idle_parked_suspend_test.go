@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -1041,4 +1042,194 @@ func TestIdleParkedHungCandidateDoesNotBlockOthers(t *testing.T) {
 	<-doneCancel
 	cancelSweep()
 	s.wg.Wait()
+}
+
+type reconcileTestExports struct{ delegationExports }
+
+func (reconcileTestExports) ChildReview(context.Context, string) childReview {
+	return childReviewClosed
+}
+
+func TestAutoSuspendReconcileDeliversFailedDeliveryNotice(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	base, err := store.LoadSubagent("child-1")
+	if err != nil || base == nil {
+		t.Fatal(err)
+	}
+	root := core.ShortTempDir(t)
+	setupChild := func(id string, autoSuspend bool, lastError *string) {
+		t.Helper()
+		record := apiParentRecord(id, "profile")
+		record.State = core.SessionStateParked
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, id)}
+		relation := *base
+		relation.Kind = core.SubagentKindWorker
+		relation.ChildSessionID = id
+		relation.ParentSessionID = "parent-1"
+		relation.RequestKey = "request-" + id
+		relation.ProfileID = "profile"
+		relation.Orchestrator = true
+		resumeRegisterSubagent(t, &record, relation, true)
+		if err := store.SaveParkedSubagentSession(&record, record.UpdatedAt); err != nil {
+			t.Fatal(err)
+		}
+		conversation := core.MaterializedSessionEmpty(id)
+		conversation.AppliedEventOrdinal = 9
+		conversation.AppliedEventDigest = fmt.Sprintf("%064x", 9)
+		turn := finishedTurnOutcome("task")
+		conversation.LastTurnOutcome = &turn
+		if err := store.SaveMaterializedSession(&conversation); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.RecordSubagentHandback(id, &core.SubagentHandback{CommandID: "task", Message: "done", RecordedAtMs: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if autoSuspend {
+			if _, err := store.SaveIdleParkedSuspensionIntentWithCommit(&record, &core.SuspendConsent{}, nil, record.UpdatedAt, func() error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			record.State = core.SessionStateStopped
+			record.Target = nil
+			record.LastError = lastError
+			if err := store.SaveSuspendedSessionWithCloseKind(&record, core.CloseKindSuspend); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := store.SaveSuspensionIntentWithOriginsWithCommit(&record, nil, &core.SuspendConsent{}, nil, false, nil, core.CloseKindClose, func() error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			record.State = core.SessionStateStopped
+			record.Target = nil
+			record.LastError = lastError
+			if err := store.SaveSuspendedSessionWithCloseKind(&record, core.CloseKindClose); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	setupChild("auto-failed-mail", true, nil)
+	setupChild("closed-failed-mail", false, nil)
+	resumeErr := "resume failed: target offline"
+	setupChild("auto-failed-wake", true, &resumeErr)
+	enqueueFailed := func(id, req string, viaPeer bool) {
+		t.Helper()
+		event := core.MailboxEvent{Key: core.ParentMessageEventKey(req), Source: "parent", Wake: true, CreatedAtMs: 10, Body: core.MailboxEventBodyParentMessage{Text: "follow up"}}
+		encoded, err := core.SerdeJSON(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if viaPeer {
+			if _, err := store.EnqueuePeerMailboxEvent(event.Key, id, string(encoded), true, true, req); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := store.EnqueueMailboxEvent(event.Key, id, string(encoded), true, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.MarkMailboxEventFailed(event.Key, "resume failed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueueFailed("auto-failed-mail", "req-auto", false)
+	enqueueFailed("closed-failed-mail", "req-closed", true)
+	state := testRuntimeStateLoadingTheStore(t)
+	backend := NewApiBackend(client.NewSessionControl(parkingViewControl{id: "parent-1", view: continuationTestView("parent-1", false)}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, reconcileTestExports{delegationExports{RuntimeState: state}})
+	res, err := backend.reconcileExamined(t.Context(), "parent-1", []string{"auto-failed-mail", "closed-failed-mail", "auto-failed-wake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoNoticeKey, err := core.FailedDeliveryKey("parent-1", "auto-failed-mail", "req-auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedNoticeKey, err := core.FailedDeliveryKey("parent-1", "closed-failed-mail", "req-closed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.PendingMailboxEvents(20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var autoNoticeJSON string
+	for _, entry := range pending {
+		if entry.EventKey == autoNoticeKey {
+			autoNoticeJSON = entry.EventJSON
+		}
+		if entry.EventKey == closedNoticeKey {
+			t.Fatalf("unexpected failed-delivery notice for closed child: %s", entry.EventJSON)
+		}
+	}
+	if autoNoticeJSON == "" {
+		t.Fatalf("missing failed-delivery notice for auto-suspended child: res=%#v", res)
+	}
+	if !strings.Contains(autoNoticeJSON, `"parked":true`) {
+		t.Fatalf("failed-delivery notice for auto-suspended child should keep parked=true: %s", autoNoticeJSON)
+	}
+	_, children, err := backend.notificationChildren(t.Context(), "parent-1", []string{"auto-failed-wake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(children) != 1 || children[0].state != "failed" || children[0].output == nil || !strings.Contains(*children[0].output, "target offline") {
+		t.Fatalf("failed auto-suspend wake should surface resume error, got %#v", children)
+	}
+}
+
+func TestAutoSuspendMailboxWakeDoesNotGateOnSiblingSlotCap(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	config := core.DefaultConfig()
+	config.Subagents.MaxConcurrent = 1
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Auto wake slot parity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		parentID  = "11111111111111111111111111111111"
+		targetID  = "22222222222222222222222222222222"
+		siblingID = "33333333333333333333333333333333"
+	)
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	sibling := runtimeTestSession(siblingID, workspace.ID, core.SessionStateRunning)
+	resumeRegisterSubagent(t, &sibling, runtimeTestSubagent(siblingID, parentID), false)
+	child := runtimeTestSession(targetID, workspace.ID, core.SessionStateParked)
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(core.ShortTempDir(t), targetID)}
+	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	relation := runtimeTestSubagent(targetID, parentID)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, &child, relation, true)
+	if err := store.SaveParkedSubagentSession(&child, child.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveIdleParkedSuspensionIntentWithCommit(&child, &core.SuspendConsent{}, nil, child.UpdatedAt, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	child.State = core.SessionStateStopped
+	child.Target = nil
+	if err := store.SaveSuspendedSessionWithCloseKind(&child, core.CloseKindSuspend); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := targetID
+	if slotErr := loaded.EnsureSubagentSlotAvailable(parentID, &target); slotErr == nil {
+		t.Fatal("expected sibling to fill the delegation slot cap")
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	// Mailbox wake uses UnparkSubagent -> resumeAutoSuspendedChild directly;
+	// even when siblings fill the delegation slot cap it must not fail on the
+	// slot limit (matching parked child mailbox wake).
+	err = state.resumeAutoSuspendedChild(t.Context(), targetID)
+	if err != nil && strings.Contains(strings.ToLower(errorChainText(err)), "limit") {
+		t.Fatalf("mailbox wake unexpectedly gated on slot limit: %v", err)
+	}
 }

@@ -2800,6 +2800,7 @@ func TestAutoSuspendAtomicEligibilityAndRollback(t *testing.T) {
 	child.State = core.SessionStateParked
 	child.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/child")}
 	relation := testSubagent("parent", "child")
+	relation.Orchestrator = true
 	mailboxTestMust(t, SaveSubagentSession(&child, &relation))
 	episode := child.UpdatedAt
 	mailboxTestMust(t, SaveParkedSubagentSession(&child, episode))
@@ -2816,6 +2817,18 @@ func TestAutoSuspendAtomicEligibilityAndRollback(t *testing.T) {
 		t.Fatalf("pending message: %v", err)
 	}
 	mailboxTestExec(t, conn, `DELETE FROM mailbox_outbox WHERE event_key='queued'`)
+	borrower := session("borrower", "project")
+	borrower.State = core.SessionStateStopped
+	borrowerRelation := testSubagent("child", "borrower")
+	mailboxTestMust(t, SaveSubagentSession(&borrower, &borrowerRelation))
+	mailboxTestExec(t, conn, `UPDATE environment_bindings SET environment_id='auto-env' WHERE session_id='borrower'`)
+	for _, state := range []core.SessionState{core.SessionStateParked, core.SessionStateStartupCleanup, core.SessionStateError} {
+		mailboxTestExec(t, conn, `UPDATE sessions SET state=?1 WHERE session_id='borrower'`, state.AsStr())
+		if _, err := SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, episode, func() error { return nil }); !errors.Is(err, ErrIdleParkedNotEligible) {
+			t.Fatalf("active borrower state %s: %v", state, err)
+		}
+	}
+	mailboxTestExec(t, conn, `UPDATE sessions SET state='stopped' WHERE session_id='borrower'`)
 	previous, err := SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, episode, func() error { return nil })
 	mailboxTestMust(t, err)
 	snap, err := ActorSubmissionCheck(child.ID, nil)

@@ -830,13 +830,14 @@ func (o childLifecycleObservation) isTransparentlyParked() bool {
 }
 
 type notificationChildSnapshot struct {
-	relation core.SubagentRecord
-	progress childProgress
-	record   *core.SessionRecord
-	state    string
-	output   *string
-	finished bool
-	identity *core.SubagentFinishIdentity
+	relation    core.SubagentRecord
+	progress    childProgress
+	observation childLifecycleObservation
+	record      *core.SessionRecord
+	state       string
+	output      *string
+	finished    bool
+	identity    *core.SubagentFinishIdentity
 }
 
 //sumtype:decl
@@ -1848,7 +1849,7 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 	deliveries := make(map[string][]store.ProjectedMailboxDelivery, len(ids))
 	summarize := func(snapshots map[string]store.ChildProgressSnapshot) ([]childSummary, error) {
 		summaries := make([]childSummary, 0, len(ids))
-		for _, id := range ids {
+		for index, id := range ids {
 			snapshot, found := snapshots[id]
 			if !found {
 				return nil, fmt.Errorf("missing child snapshot for %s", id)
@@ -1862,13 +1863,17 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 			liveness := live[id]
 			progress := childProgressFromSnapshot(&snapshot, &liveness)
 			// A caller that decided from a captured lifecycle
-			// observation (list_agents) reads the wake error from
-			// that observation's record, not from the store record
-			// the snapshot loaded; the two may disagree if the
-			// record changed since the observation was taken.
+			// observation (list_agents or notificationChildren) reads the
+			// wake error from that observation's record, not from the store
+			// record the snapshot loaded; the two may disagree if the record
+			// changed since the observation was taken.
 			if captured, ok := lifecycle[id]; ok {
 				progress.wakeError = nil
-				if message, found := childWakeError(captured.record); found {
+				if message, found := childWakeErrorObserved(captured.record, captured.isAutoSuspended()); found {
+					progress.wakeError = &message
+				}
+			} else if obs := observations[index]; obs.life != nil && *obs.life == core.ChildLifeAutoSuspended {
+				if message, found := childWakeErrorObserved(snapshot.Session, true); found {
 					progress.wakeError = &message
 				}
 			}
@@ -2206,6 +2211,24 @@ func (a *ApiBackend) describeChildProfileFailure(ctx context.Context, id string,
 // `among` names the children to resolve; nil resolves every child of the
 // parent. A parent can hold thousands, so the reconcile names only those it
 // must examine.
+func (a *ApiBackend) observeChildLifecycle(id string) childLifecycleObservation {
+	parkRecord, parkLife, closeRequested, known := a.exports.ChildParkSnapshot(id)
+	if known {
+		return childLifecycleObservation{record: &parkRecord, life: &parkLife, closeRequested: closeRequested}
+	}
+	var record *core.SessionRecord
+	if held, found := a.exports.SessionRecord(id); found {
+		record = &held
+	}
+	closeRequested = a.exports.CloseIsRequested(id)
+	var lifePtr *core.ChildLife
+	if record != nil {
+		_, derived := childParkView(*record, false, closeRequested)
+		lifePtr = &derived
+	}
+	return childLifecycleObservation{record: record, life: lifePtr, closeRequested: closeRequested}
+}
+
 func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string, among []string) (inputProgress, []notificationChildSnapshot, error) {
 	listed := among
 	if listed == nil {
@@ -2218,11 +2241,14 @@ func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string, 
 		}
 	}
 	ids := make([]string, 0, len(listed))
+	lifecycle := make(map[string]childLifecycleObservation, len(listed))
 	for _, id := range listed {
-		if record, found := a.exports.SessionRecord(id); found && record.IsCleanlyStopped() {
+		obs := a.observeChildLifecycle(id)
+		if obs.record != nil && obs.record.IsCleanlyStopped() && !obs.isAutoSuspended() {
 			continue
 		}
 		ids = append(ids, id)
+		lifecycle[id] = obs
 	}
 	relations, err := apiBlocking(ctx, "load the parent's reportable children", func() ([]core.SubagentRecord, error) {
 		return store.ListSubagentsAmong(parentID, ids)
@@ -2242,7 +2268,7 @@ func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string, 
 	if found {
 		inputs = inputProgressFromSnapshot(&snapshot)
 	}
-	observed, starts, deliveries, err := a.childSnapshotsWithDeliveries(ctx, reportable, nil)
+	observed, starts, deliveries, err := a.childSnapshotsWithDeliveries(ctx, reportable, lifecycle)
 	if err != nil {
 		return inputProgress{}, nil, err
 	}
@@ -2272,29 +2298,28 @@ func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string, 
 			panic("child snapshots include every registered child")
 		}
 		delete(byID, id)
-		var record *core.SessionRecord
-		if held, found := a.exports.SessionRecord(id); found {
-			record = &held
-		}
-		state, output, finished := subagentStatus(record, child.summary, starts[id], nil, a.exports.CloseIsRequested(id), &child.progress)
+		obs := lifecycle[id]
+		record := obs.record
+		state, output, finished := subagentStatus(record, child.summary, starts[id], nil, obs.closeRequested, &child.progress, obs.isAutoSuspended())
 		state, output, finished = inputs.Status(id, record, struct {
 			V0 string
 			V1 *string
 			V2 bool
-		}{state, output, finished})
+		}{state, output, finished}, obs.isAutoSuspended())
 		var identity *core.SubagentFinishIdentity
 		if finished {
 			held := finishIdentity(state, output, &child.progress)
 			identity = &held
 		}
 		children = append(children, notificationChildSnapshot{
-			relation: relation,
-			progress: child.progress,
-			record:   record,
-			state:    state,
-			output:   output,
-			finished: finished,
-			identity: identity,
+			relation:    relation,
+			progress:    child.progress,
+			observation: obs,
+			record:      record,
+			state:       state,
+			output:      output,
+			finished:    finished,
+			identity:    identity,
 		})
 	}
 	return inputs, children, nil
@@ -2571,7 +2596,7 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		switch {
 		case child.relation.Kind == core.SubagentKindReviewer:
 			disposition = childDispositionNotNews{value: "a reviewer is reported by its review"}
-		case a.exports.CloseIsRequested(id):
+		case child.observation.closeRequested:
 			reconciledChildren.memory[id] = struct{}{}
 			disposition = childDispositionNotNews{value: "a close of the child was requested"}
 		case child.state == "stopping" || child.state == "stopped":
@@ -2808,8 +2833,8 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		entry.Set("child_name", liveChildName(child.record, child.relation.TaskName))
 		entry.Set("task_name", child.relation.TaskName)
 		inputs.Annotate(id, entry)
-		markParked(entry, child.record)
-		markPromptable(entry, child.state, &child.progress, child.record)
+		markParkedObserved(entry, child.observation)
+		markPromptable(entry, child.state, &child.progress, child.record, child.observation.isAutoSuspended())
 		reportHasFacts := child.finished && !oracle
 		encoded, err := jsonvalue.Marshal(*entry)
 		if err != nil {
@@ -3318,8 +3343,8 @@ func failedDeliveryNotice(inputs *inputProgress, child *notificationChildSnapsho
 		{Key: "report_dir", Value: nil},
 	}
 	inputs.AnnotatePending(id, entry)
-	markParked(entry, child.record)
-	markPromptable(entry, child.state, &child.progress, child.record)
+	markParkedObserved(entry, child.observation)
+	markPromptable(entry, child.state, &child.progress, child.record, child.observation.isAutoSuspended())
 	report, err := finishedReportOf(entry)
 	if err != nil {
 		return store.FailedDeliveryNotice{}, err
@@ -3774,7 +3799,14 @@ func childProgressFromSnapshot(snapshot *store.ChildProgressSnapshot, liveness *
 
 // A failed wake owns the failure even if an earlier turn delivered a report.
 func childWakeError(record *core.SessionRecord) (string, bool) {
-	if record == nil || record.State != core.SessionStateParked || record.LastError == nil {
+	return childWakeErrorObserved(record, false)
+}
+
+func childWakeErrorObserved(record *core.SessionRecord, autoSuspended bool) (string, bool) {
+	if record == nil || record.LastError == nil {
+		return "", false
+	}
+	if record.State != core.SessionStateParked && !(autoSuspended && record.State == core.SessionStateStopped) {
 		return "", false
 	}
 	return *record.LastError, true
@@ -4101,22 +4133,14 @@ func liveChildName(record *core.SessionRecord, taskName string) string {
 	return record.MessageName()
 }
 
-// Say in a notification or `list_agents` entry that the child is parked: its turn
-// ended and its worker is stopped, so it holds no processes, and the next
-// `send_message` starts it again. Its state is reported as for any finished
-// child; only a parked child carries the field.
-func markParked(entry any, record *core.SessionRecord) {
-	if record != nil && record.State == core.SessionStateParked {
-		jsonObjectSet(entry, "parked", true)
-	}
-}
-
-// markParkedObserved is markParked for a `list_agents` entry, whose
-// facts come from the one lifecycle observation captured for the
-// child: the entry is parked only when that observation's record is
-// parked with no close requested, so a child whose close is
-// registered reads stopping without also carrying parked, and a
-// child merely parking (record still running) is not parked yet.
+// markParkedObserved says in a notification or `list_agents` entry that the
+// child is parked (or transparently auto-suspended), using the one lifecycle
+// observation captured for the child: its turn ended and it holds no
+// processes, and the next `send_message` starts it again. The entry is parked
+// only when that observation's record is parked or transparently auto-suspended
+// with no close requested, so a child whose close is registered reads stopping
+// without also carrying parked, and a child merely parking (record still
+// running) is not parked yet.
 func markParkedObserved(entry any, observation childLifecycleObservation) {
 	if observation.record != nil && (observation.isTransparentlyParked() || observation.record.State == core.SessionStateParked) && !observation.closeRequested {
 		jsonObjectSet(entry, "parked", true)

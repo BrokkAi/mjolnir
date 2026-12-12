@@ -1597,12 +1597,8 @@ func (r *RuntimeState) resumeAutoSuspendedChild(ctx context.Context, childSessio
 		if err != nil {
 			return nil, err
 		}
-		relation, found := loaded.State.Subagents.Get(childSessionID)
-		if !found {
+		if _, found := loaded.State.Subagents.Get(childSessionID); !found {
 			return nil, errors.New("child relationship no longer exists")
-		}
-		if err := loaded.EnsureSubagentSlotAvailable(relation.ParentSessionID, &childSessionID); err != nil {
-			return nil, err
 		}
 		record := loaded.State.Sessions.GetShared(childSessionID)
 		if record == nil {
