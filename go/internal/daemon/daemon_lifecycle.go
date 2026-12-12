@@ -836,6 +836,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	held.disarm()
 	task := &lifecycleTask{
 		state:                   r,
+		idleAutoSuspend:         start.idleAutoSuspend,
 		sessionID:               sessionID,
 		kind:                    kind,
 		origin:                  origin,
@@ -905,6 +906,7 @@ type lifecycleOutcome struct {
 // it, and publishes the result. It is owned by the daemon, not by whoever
 // requested the lifecycle, so the operation finishes if the requester leaves.
 type lifecycleTask struct {
+	idleAutoSuspend         bool
 	state                   *RuntimeState
 	sessionID               string
 	kind                    lifecycleKind
@@ -1144,6 +1146,9 @@ func (t *lifecycleTask) run() {
 			slog.Info("suspend refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", outcomeFailure.detail)
 		case !lifecycleWasAccepted && outcomeFailure.refusal != nil:
 			slog.Debug("lifecycle operation refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", outcomeFailure.detail)
+		case t.idleAutoSuspend:
+			// The sweeper owns reporting and retrying this failure.
+			slog.Debug("idle auto-suspend lifecycle failed", "session_id", sessionID, "error", outcomeFailure.detail)
 		case kind == lifecycleKindArchiveStopped:
 			// The archive batch reports errors, including those
 			// raised before a lifecycle operation is started.

@@ -445,3 +445,60 @@ func TestAPathSpecificRemovalFailureOnAReachableHostDoesNotStarveItsOtherRows(t 
 		t.Fatalf("rows = %v", got)
 	}
 }
+
+func TestHostSweepFailureTransitionsAndIdentityGate(t *testing.T) {
+	clearHostSweepBackoffForTest()
+	t.Cleanup(clearHostSweepBackoffForTest)
+	now := time.Now()
+	key := "test-host-transition"
+	identity := filepath.Join(t.TempDir(), "identity")
+	if !recordHostSweepFailure(key, now, "unreachable", identity) || recordHostSweepFailure(key, now, "unreachable", identity) {
+		t.Fatal("failure must be reported once")
+	}
+	if !hostSweepIdentityBlocked(key) {
+		t.Fatal("missing identity did not block retry")
+	}
+	if err := os.WriteFile(identity, []byte("key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if hostSweepIdentityBlocked(key) || hostIsBackedOff(key, now) {
+		t.Fatal("restored identity did not clear gate and backoff")
+	}
+	if !recordHostSweepFailure(key, now, "unreachable", "") || !recordHostSweepFailure(key, now, "different", "") {
+		t.Fatal("recovery or different error must be reported")
+	}
+	clearHostSweepBackoff(key)
+	if !recordHostSweepFailure(key, now, "different", "") {
+		t.Fatal("success must reset reporting")
+	}
+}
+
+func TestHostSweepWaitsForMissingIdentity(t *testing.T) {
+	if !hostCacheInIsolatedStore(t, "MJ_HOST_SWEEP_IDENTITY_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	clearHostSweepBackoffForTest()
+	now := time.Now()
+	identity := filepath.Join(t.TempDir(), "identity")
+	locator := hostCacheSSHBare(core.SshTarget{Destination: "identity.example", SSHArgs: []string{"-i", identity}}, "/work", nil)
+	_, err := store.RecordHostSnapshotCacheEntry("identity-session", HostCacheKey(locator), "sha", "/cache/archive", core.FormatChronoRFC3339(now.Add(-49*time.Hour)))
+	requireNoError(t, err)
+	hosts := newSweepHosts(t)
+	hosts.setFailing("identity.example", true)
+	sweep := func(at time.Time) { SweepExpiredHostSnapshotCache(hosts, at, func() bool { return false }) }
+	sweep(now)
+	sweep(now.Add(2 * time.Hour))
+	if got := hosts.callsTo("identity.example"); got != 1 {
+		t.Fatalf("calls while key absent = %d", got)
+	}
+	if leftoverRows(t, "identity-session") != 1 {
+		t.Fatal("failed cleanup discarded row")
+	}
+	requireNoError(t, os.WriteFile(identity, []byte("key"), 0600))
+	hosts.setFailing("identity.example", false)
+	sweep(now.Add(2 * time.Hour))
+	if hosts.callsTo("identity.example") != 2 || leftoverRows(t, "identity-session") != 0 {
+		t.Fatal("restored key did not retry and remove row")
+	}
+}

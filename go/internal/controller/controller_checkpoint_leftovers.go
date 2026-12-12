@@ -230,8 +230,10 @@ func checkpointCommandRunning(root string, running []string) bool {
 var hostSweepBackoffSeconds = []int64{60, 120, 240, 480, 900, 1800}
 
 type hostSweepBackoff struct {
-	failures int
-	retryAt  time.Time
+	failures        int
+	retryAt         time.Time
+	errorText       string
+	missingIdentity string
 }
 
 // hostSweepLedgerKey names a host within one data directory.
@@ -267,7 +269,7 @@ func hostIsBackedOff(host string, now time.Time) bool {
 	return ok && backoff.retryAt.After(now)
 }
 
-func recordHostSweepFailure(host string, now time.Time) {
+func recordHostSweepFailure(host string, now time.Time, failure string, missingIdentity string) bool {
 	ledger := leftoversHostSweepBackoff()
 	entries := ledger.Lock()
 	defer ledger.Unlock()
@@ -277,9 +279,13 @@ func recordHostSweepFailure(host string, now time.Time) {
 		backoff = hostSweepBackoff{failures: 0, retryAt: now}
 	}
 	delay := hostSweepBackoffSeconds[min(backoff.failures, len(hostSweepBackoffSeconds)-1)]
+	report := backoff.errorText != failure || backoff.missingIdentity != missingIdentity
+	backoff.errorText = failure
+	backoff.missingIdentity = missingIdentity
 	backoff.failures++
 	backoff.retryAt = now.Add(time.Duration(delay) * time.Second)
 	(*entries)[key] = backoff
+	return report
 }
 
 func clearHostSweepBackoff(host string) {
@@ -287,6 +293,23 @@ func clearHostSweepBackoff(host string) {
 	entries := ledger.Lock()
 	defer ledger.Unlock()
 	delete(*entries, hostSweepLedgerKeyOf(host))
+}
+
+// A missing explicitly configured identity cannot recover until the file returns.
+func hostSweepIdentityBlocked(host string) bool {
+	ledger := leftoversHostSweepBackoff()
+	entries := ledger.Lock()
+	defer ledger.Unlock()
+	key := hostSweepLedgerKeyOf(host)
+	entry := (*entries)[key]
+	if entry.missingIdentity == "" {
+		return false
+	}
+	if _, err := os.Stat(entry.missingIdentity); errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	delete(*entries, key)
+	return false
 }
 
 // Remove one host's overdue copies in order. An SSH host that fails once is
@@ -327,23 +350,29 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 			}
 			continue
 		}
-		slog.Warn("could not remove overdue host snapshot cache file; keeping row for retry",
-			"row_id", entry.ID,
-			"host", entry.Host,
-			"path", entry.Path,
-			"error", alternateErrorText(err))
-		if _, ssh := host.(hostCacheTargetSsh); ssh {
+		key := pathKey
+		missing := ""
+		if ssh, ok := host.(hostCacheTargetSsh); ok {
 			var pathFailure *hostCachePathFailure
-			if errors.As(err, &pathFailure) {
-				// The host answered; only this path failed. Its other
-				// rows are still worth trying.
-				clearHostSweepBackoff(hostKey)
-				recordHostSweepFailure(pathKey, now)
+			if !errors.As(err, &pathFailure) {
+				key = hostKey
+				identities := core.SSHIdentityFiles(&ssh.value)
+				if len(identities) == 1 {
+					if _, statErr := os.Stat(identities[0]); errors.Is(statErr, fs.ErrNotExist) {
+						missing = identities[0]
+					}
+				}
 			} else {
-				recordHostSweepFailure(hostKey, now)
-				return swept
+				clearHostSweepBackoff(hostKey)
 			}
 		}
+		if recordHostSweepFailure(key, now, alternateErrorText(err), missing) {
+			slog.Warn("could not remove overdue host snapshot cache file; keeping row for retry", "row_id", entry.ID, "host", entry.Host, "path", entry.Path, "error", alternateErrorText(err), "missing_identity", missing)
+		}
+		if key == hostKey {
+			return swept
+		}
+
 	}
 	return swept
 }
@@ -371,7 +400,7 @@ func SweepExpiredHostSnapshotCache(executor core.CommandExecutor, now time.Time,
 	}
 	hosts := make([]string, 0, len(groups))
 	for host := range groups {
-		if !hostIsBackedOff(host, now) {
+		if !hostSweepIdentityBlocked(host) && !hostIsBackedOff(host, now) {
 			hosts = append(hosts, host)
 		}
 	}
