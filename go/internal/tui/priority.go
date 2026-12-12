@@ -102,22 +102,20 @@ type priorityState struct {
 	tab          PriorityTab
 	tabs         [2]priorityTabState
 	previews     map[priorityPreviewKey]*priorityPreview
-	loadingGuard *priorityPreviewGuard
 	previewPress *priorityPreviewPress
 }
 
 func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
 
+// priorityPreviewPress is the latest left press on a preview. It starts the
+// click burst the live form must guard, whether that form opens before the
+// release, after it, or while the conversation loads, and it holds the
+// request the user saw when pressing, which a pick must still match.
 type priorityPreviewPress struct {
-	key  priorityPreviewKey
-	x, y int
-	at   time.Time
-}
-
-type priorityPreviewGuard struct {
-	key  priorityPreviewKey
-	x, y int
-	at   time.Time
+	key     priorityPreviewKey
+	request core.ElicitationRequest
+	x, y    int
+	at      time.Time
 }
 
 func (d *DashboardState) handoffPreview(control SurfaceControlPriority, option *chat.ElicitationPreviewOption, mouse tea.Mouse) {
@@ -127,22 +125,24 @@ func (d *DashboardState) handoffPreview(control SurfaceControlPriority, option *
 		if k.card != key || k.requestID != control.RequestID {
 			continue
 		}
-		at := time.Now()
-		if press := state.previewPress; press != nil && press.key == k && press.x == mouse.X && press.y == mouse.Y {
-			at = press.at
-		}
-		state.previewPress = nil
-		if preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(k.sessionID) && preview.active.SelectElicitationRequest(k.requestID) {
-			// A pick applies only to the request the preview showed; any
-			// other click, or a pick on a request that changed since, still
-			// guards the reflowed form under the pointer.
-			if option == nil || !preview.active.PickElicitationPreviewOption(k.requestID, preview.request, *option, mouse.X, mouse.Y, at) {
-				preview.active.GuardElicitationPreviewClick(k.requestID, mouse.X, mouse.Y, at)
-			}
-			state.loadingGuard = nil
+		press := state.previewPress
+		if press == nil || press.key != k || press.x != mouse.X || press.y != mouse.Y {
+			// Without its press this release is no click burst to carry.
 			return
 		}
-		state.loadingGuard = &priorityPreviewGuard{key: k, x: mouse.X, y: mouse.Y, at: at}
+		if preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(k.sessionID) && preview.active.SelectElicitationRequest(k.requestID) {
+			state.previewPress = nil
+			// A pick applies only when the preview still shows the request
+			// that was pressed, and the live form still holds it. Any other
+			// click, or a pick on a request that changed since the press,
+			// only guards the reflowed form under the pointer.
+			if option == nil || !press.request.Equal(&preview.request) ||
+				!preview.active.PickElicitationPreviewOption(k.requestID, press.request, *option, mouse.X, mouse.Y, press.at) {
+				preview.active.GuardElicitationPreviewClick(k.requestID, mouse.X, mouse.Y, press.at)
+			}
+		}
+		// Otherwise the press stays: the card hands it to the form as a
+		// guard when the form opens.
 		return
 	}
 }

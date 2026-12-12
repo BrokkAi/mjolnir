@@ -29,7 +29,9 @@ func (d *DashboardState) RouteQuestionPress(selection *chat.SelectionState, chat
 		if !d.ModalOpen() {
 			for _, card := range d.notifications.previewTextCards {
 				if uv.Pos(mouse.X, mouse.Y).In(card.area) {
-					d.notifications.priority.previewPress = &priorityPreviewPress{key: card.key, x: mouse.X, y: mouse.Y, at: time.Now()}
+					if preview := d.notifications.priority.previews[card.key]; preview != nil {
+						d.notifications.priority.previewPress = &priorityPreviewPress{key: card.key, request: preview.request, x: mouse.X, y: mouse.Y, at: time.Now()}
+					}
 					break
 				}
 			}

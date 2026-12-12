@@ -497,13 +497,13 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			}
 		}
 	}
-	if pending := dashboard.notifications.priority.loadingGuard; active && pending != nil {
-		if pending.key.card != entry.key() || pending.key.requestID != requestID || pending.key.sessionID != sessionID {
-			dashboard.notifications.priority.loadingGuard = nil
-		} else if formOpen {
-			c.activeChat.GuardElicitationPreviewClick(requestID, pending.x, pending.y, pending.at)
-			dashboard.notifications.priority.loadingGuard = nil
+	// A press on this card's preview, released or not, starts a click burst
+	// the form must guard once it opens in the preview's place.
+	if press := dashboard.notifications.priority.previewPress; active && formOpen && press != nil && press.key.card == entry.key() {
+		if press.key.requestID == requestID && press.key.sessionID == sessionID {
+			c.activeChat.GuardElicitationPreviewClick(requestID, press.x, press.y, press.at)
 		}
+		dashboard.notifications.priority.previewPress = nil
 	}
 	// The request's title stays above its form while it is answered: the
 	// borderless form draws the field and message, not the request title.
