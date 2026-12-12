@@ -6,6 +6,7 @@
 package harnessinstall
 
 import (
+	"context"
 	"errors"
 	"os"
 	"syscall"
@@ -47,10 +48,10 @@ func harnessRename(oldPath, newPath string) error {
 	return nil
 }
 
-// publishRefusalHolders is Windows only: a Unix rename does not refuse a
-// directory because a file in it is open.
-func publishRefusalHolders(string, string) string {
-	return ""
+// renameWhenReleased is a plain rename on Unix, which does not refuse to
+// rename a directory because a file in it is open.
+func renameWhenReleased(_ context.Context, source, destination string) (holders string, err error) {
+	return "", harnessRename(source, destination)
 }
 
 // harnessLock waits for file's lock.
