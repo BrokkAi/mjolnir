@@ -30,13 +30,16 @@ type CrashHeader struct {
 
 // NewCrashHeader identifies this process with capture disabled.
 func NewCrashHeader(process, launch string) CrashHeader {
+	// core.BuildID is the identity this process installed at start (a fixed
+	// one in tests): the package version, `+`, and the commit.
+	_, revision, _ := strings.Cut(core.BuildID(), "+")
 	channel := "checkout"
 	if core.IsDevelopmentBuild() {
 		channel = "development"
 	} else if buildid.IsReleaseBuild() {
 		channel = "release"
 	}
-	return CrashHeader{Schema: 1, Process: process, Version: core.PackageVersion, Revision: buildid.Revision(), Channel: channel, OS: runtime.GOOS, Arch: runtime.GOARCH, Launch: launch, Capture: "off"}
+	return CrashHeader{Schema: 1, Process: process, Version: core.PackageVersion, Revision: revision, Channel: channel, OS: runtime.GOOS, Arch: runtime.GOARCH, Launch: launch, Capture: "off"}
 }
 
 // OpenCrashFile registers a fresh crash file or reopens one after re-exec.
