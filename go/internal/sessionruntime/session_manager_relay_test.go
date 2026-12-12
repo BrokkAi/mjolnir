@@ -51,7 +51,17 @@ func smRunInIsolatedChild(t *testing.T, marker string, test string) {
 func smRelayRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	// Registered after the root, so it runs before the root is removed.
+	smRemoveTempDirsAfterRelayProxies(t)
+	return root
+}
+
+// smRemoveTempDirsAfterRelayProxies holds the removal of every t.TempDir()
+// of this test until each relay proxy this process started has ended, for a
+// test whose stand-in relay writes into one of them. Call it after the
+// test's first t.TempDir(), which registers that removal, and before it
+// starts an actor, whose own cleanup must run first.
+func smRemoveTempDirsAfterRelayProxies(t *testing.T) {
+	t.Helper()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
@@ -59,7 +69,6 @@ func smRelayRoot(t *testing.T) string {
 			t.Errorf("relay proxies were still running a minute after the test ended: %v", err)
 		}
 	})
-	return root
 }
 
 // smIsChild is whether this process is the isolated child for marker.

@@ -29,4 +29,8 @@ contextBridge.exposeInMainWorld('mjDesktop', {
   onCommand: (handler: (command: string) => void) => listen('mj:command', handler),
   setTerminalFocus: (focused: boolean) => ipcRenderer.send('mj:terminal-focus', focused),
   setLanguage: (language: string) => ipcRenderer.send('mj:language', language),
+  appUpdate: () => ipcRenderer.invoke('mj:app-update'),
+  onAppUpdate: (handler: (version: string | null) => void) => listen('mj:app-update', handler),
+  restartToUpdate: () => ipcRenderer.send('mj:restart-to-update'),
+  onNotice: (handler: (notice: unknown) => void) => listen('mj:notice', handler),
 });

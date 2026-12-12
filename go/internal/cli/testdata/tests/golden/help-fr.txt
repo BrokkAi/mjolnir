@@ -8,6 +8,7 @@ Commandes :
   go                 Travailler dans un dossier avec les paramètres de compte et de cible mémorisés
   simple             Ouvrir une session locale minimale avec des commandes directes par touches Ctrl
   app                Ouvrir l'application de bureau Mjolnir, en téléchargeant d'abord son programme d'installation lorsqu'elle n'est pas installée
+  update             Installer la dernière version de Mjolnir sans poser de question, de la façon dont ce mj a été installé
   workspaces         Ouvrir le sélecteur d'espaces de travail même lorsque Mjolnir pourrait se rattacher automatiquement, ou lister et créer des espaces de travail sans terminal
   daemon             Inspecter ou contrôler le démon persistant propre à chaque utilisateur
   migrate            Déplacer ce stockage Mjolnir vers un autre hôte Unix

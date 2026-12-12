@@ -6,6 +6,7 @@
 package mjimport
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -326,20 +327,32 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 	}
 	synthesized, ok := resolution.(BundleResolutionSynthesized)
 	if !ok {
-		t.Fatalf("expected synthesized bundle: %#v", resolution)
+		// Summarized, not printed: bundles can carry a rewritten remote URL.
+		t.Fatalf("expected synthesized bundle, got %T", resolution)
 	}
 	bundle := synthesized.Bundle
 	if len(bundle.Repositories) != 2 || bundle.PrimaryRepo != "app" {
-		t.Fatalf("%#v", bundle)
+		t.Fatalf("synthesized bundle has %d repositories, primary %q", len(bundle.Repositories), bundle.PrimaryRepo)
 	}
 
 	config = core.DefaultConfig()
 	config.Bundles = map[string]core.ProjectBundle{"multi": bundle}
+	// Identities read just before and just after the resolution, so a
+	// failure shows whether a lookup was transiently wrong (#1310).
+	identitiesBefore := importTestRootIdentities(targets.GitRoots)
 	resolution, err = ResolveBundle(&config, app, &targets, nil)
 	if err != nil {
+		t.Logf("identities before resolution: %s", identitiesBefore)
+		t.Logf("identities after resolution: %s", importTestRootIdentities(targets.GitRoots))
 		t.Fatal(err)
 	}
-	importTestEqual(t, resolution, BundleResolution(BundleResolutionExisting("multi")))
+	if !reflect.DeepEqual(resolution, BundleResolution(BundleResolutionExisting("multi"))) {
+		t.Logf("identities before resolution: %s", identitiesBefore)
+		t.Logf("identities after resolution: %s", importTestRootIdentities(targets.GitRoots))
+		// Bundles are summarized rather than printed: their repositories can
+		// carry a remote URL rewritten to include credentials.
+		t.Fatalf("got %T, want %q; configured bundle has %d repositories, primary %q", resolution, "multi", len(bundle.Repositories), bundle.PrimaryRepo)
+	}
 	appOnly := SessionEditTargets{
 		GitRoots:        []string{importTestCanonical(t, app)},
 		ScratchGitRoots: []string{},
@@ -349,6 +362,25 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 	if _, err := ResolveBundle(&config, app, &appOnly, &multi); err == nil {
 		t.Fatal("expected an error")
 	}
+}
+
+// importTestRootIdentities describes each root's repository identity for a
+// failure message. A network identity carries its remote URL, which a
+// runner's url.insteadOf rule can rewrite to include credentials, so it is
+// printed only as a fingerprint; equal fingerprints still show the readings
+// agree.
+func importTestRootIdentities(roots []string) string {
+	var lines []string
+	for _, root := range roots {
+		identity, err := rootIdentity(root)
+		description := fmt.Sprintf("%#v", identity)
+		if _, network := identity.(core.RepositoryIdentityNetwork); network {
+			sum := sha256.Sum256([]byte(identity.Key()))
+			description = fmt.Sprintf("network fingerprint %x", sum[:8])
+		}
+		lines = append(lines, fmt.Sprintf("root=%q identity=%s error=%v", root, description, err))
+	}
+	return strings.Join(lines, "; ")
 }
 
 // importTestInitializeLocalRepository makes a repository without a remote,

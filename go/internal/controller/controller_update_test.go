@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -330,7 +332,7 @@ func TestNpmUpgradeRestartsAfterTheRunningPackageIsRemoved(t *testing.T) {
 	}
 	const fixtureEnv = "MJ_UPDATE_RESTART_FIXTURE"
 	if _, fixture := os.LookupEnv(fixtureEnv); fixture {
-		target, err := runManagedUpgrade(mustSemver(t, "9.9.9"), InstallMethodNpm{})
+		target, err := runManagedUpgrade(InstallMethodNpm{}, os.Stdout)
 		if err != nil {
 			t.Fatalf("fake npm upgrade: %v", err)
 		}
@@ -799,4 +801,68 @@ func TestDirectInstallsReadTheReleaseEndpoint(t *testing.T) {
 	if info.checksumAsset.Name != "brokk-mjolnir-v9.9.9-x86_64-unknown-linux-gnu.tar.gz.sha256" {
 		t.Fatalf("checksum asset = %q", info.checksumAsset.Name)
 	}
+}
+
+// `mj update` is the update for a caller with no terminal, such as the desktop
+// app: the release's archive is installed without a question, the process is
+// not restarted, and what the download prints goes where the caller says, so
+// standard output is left for its report.
+func TestUpdateNowInstallsTheLatestReleaseWithoutAskingOrRestarting(t *testing.T) {
+	hostPlatform, err := currentPlatform()
+	requireNoError(t, err)
+	archiveName := releaseArchiveName("v9.9.9", &hostPlatform)
+	executableName := binName
+	if hostPlatform.osFamily == "windows" {
+		executableName = windowsBinName
+	}
+	// Larger than a pipe buffer.
+	newBinary := bytes.Repeat([]byte{'n'}, 128*1024)
+	entries := []releaseEntry{{"release/" + executableName, newBinary}}
+	archive := releaseTar(t, entries)
+	if strings.HasSuffix(archiveName, ".zip") {
+		archive = releaseZip(t, entries)
+	}
+	latest := "v9.9.9"
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/release":
+			_, _ = fmt.Fprintf(response, `{"tag_name":%q,"assets":[{"name":%q,"browser_download_url":%q},{"name":%q,"browser_download_url":%q}]}`,
+				latest, archiveName, server.URL+"/archive", archiveName+".sha256", server.URL+"/checksum")
+		case "/archive":
+			_, _ = response.Write(archive)
+		case "/checksum":
+			_, _ = fmt.Fprintf(response, "%s  %s\n", sha256Hex(archive), archiveName)
+		default:
+			http.NotFound(response, request)
+		}
+	}))
+	t.Cleanup(server.Close)
+	sources := updateSources{latestRelease: server.URL + "/release"}
+	root := t.TempDir()
+	executable := filepath.Join(root, executableName)
+	requireNoError(t, os.WriteFile(executable, []byte("old controller"), 0o666))
+	progress, err := os.Create(filepath.Join(t.TempDir(), "progress"))
+	requireNoError(t, err)
+	t.Cleanup(func() { _ = progress.Close() })
+
+	outcome, err := updateNow(context.Background(), &sources, InstallMethodDirect{}, executable, progress)
+	requireNoError(t, err)
+	if outcome != (UpdateOutcomeUpdated{Latest: "9.9.9"}) {
+		t.Fatalf("outcome = %#v", outcome)
+	}
+	if got, err := os.ReadFile(executable); err != nil || !bytes.Equal(got, newBinary) {
+		t.Fatalf("controller = %d bytes, %v", len(got), err)
+	}
+	requireFileText(t, progress.Name(), "mj: downloading v9.9.9 ("+archiveName+")\n")
+
+	// A release that is not ahead of this build changes nothing.
+	latest = "v0.0.1"
+	requireNoError(t, os.WriteFile(executable, []byte("current controller"), 0o666))
+	outcome, err = updateNow(context.Background(), &sources, InstallMethodDirect{}, executable, progress)
+	requireNoError(t, err)
+	if outcome != (UpdateOutcomeUpToDate{}) {
+		t.Fatalf("outcome = %#v", outcome)
+	}
+	requireFileText(t, executable, "current controller")
 }

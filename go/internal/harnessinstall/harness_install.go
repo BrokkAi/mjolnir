@@ -2665,7 +2665,13 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 	if renameErr == nil {
 		return nil
 	}
-	if _, err := os.Lstat(install); err == nil {
+	_, destinationErr := os.Lstat(install)
+	var errno syscall.Errno
+	if errors.As(renameErr, &errno) {
+		renameErr = fmt.Errorf("OS error code %d: %w", errno, renameErr)
+	}
+	renameErr = fmt.Errorf("rename %s to %s (destination stat: %v): %w", extracted, install, destinationErr, renameErr)
+	if destinationErr == nil {
 		health, err := managedNodePublishedHealth(ctx, install, environment, minimumVersion)
 		if err != nil {
 			return err

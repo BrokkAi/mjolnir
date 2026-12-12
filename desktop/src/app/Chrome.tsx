@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { BarChart3, Bell, CircleHelp, Columns2, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
+import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
@@ -64,6 +64,33 @@ const THEME_NAME: Record<Theme, () => string> = {
   light: () => tc('theme', 'Light'),
 };
 
+/** The title bar's update control: there once a newer version of this app is downloaded, one click to move to it. */
+function UpdateButton() {
+  const [version, setVersion] = useState<string | null>(null);
+  useEffect(() => {
+    if (!bridge) return;
+    let live = true;
+    // A download reported while this was on its way is newer; keep it.
+    void bridge.appUpdate().then(now => live && setVersion(current => current ?? now));
+    const off = bridge.onAppUpdate(setVersion);
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
+  if (!version) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => bridge?.restartToUpdate()}
+      title={tf('Version %s of this app is downloaded. Restarting installs it. Your sessions keep running.', version)}
+      className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-accent px-2 text-[12px] font-medium text-accent hover:bg-raised"
+    >
+      <Download size={13} aria-hidden /> {t('Restart to update')}
+    </button>
+  );
+}
+
 export function TitleBar() {
   const sidebarOpen = useDesktop(state => state.sidebarOpen);
   const panel = useDesktop(state => state.panel);
@@ -89,6 +116,7 @@ export function TitleBar() {
         <Search size={13} aria-hidden /> {t('Search sessions and commands')}
         <span className="ml-auto"><kbd>{shortcutKeys('palette')}</kbd></span>
       </button>
+      <UpdateButton />
       <AwayButton shortcut={shortcutKeys('go-afk')} />
       <span className="relative">
         <IconButton title={t('Priority')} active={route === 'priority'} onClick={() => navigate({ name: 'priority' })}><Bell size={15} /></IconButton>

@@ -1098,6 +1098,8 @@ func commandName(parsed command) string {
 		return "simple"
 	case commandApp:
 		return "app"
+	case commandUpdate:
+		return "update"
 	case commandWorkspaces:
 		return "workspaces"
 	case commandDaemon:
@@ -1311,6 +1313,8 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return printSetupInstructions(parsed.args.command)
 	case commandApp:
 		return runApp(ctx, parsed.args)
+	case commandUpdate:
+		return runUpdate(ctx, parsed.args)
 	case commandImport:
 		workspaceID, err := resolveStoreWorkspace(ctx, parsed.args.workspace().or(requestedWorkspace))
 		if err != nil {

@@ -106,6 +106,8 @@ When `mj` finds the daemon running a different build, it replaces the daemon onl
 
 The check contacts the channel's own endpoint — GitHub Releases, the npm registry, or the Homebrew tap on GitHub — and it is skipped entirely for non-interactive commands, development builds, or when `MJOLNIR_NO_UPDATE_CHECK` is set. Set that variable to disable automatic update checks altogether.
 
+`mj update` runs the same upgrade without asking, for a script or another program: it installs the newer release for your install method and exits, without restarting anything. The next `mj` command that connects replaces the running daemon. On an `npx` run it prints the command to run, and on a development build it changes nothing. `mj update --json` prints one JSON object instead of a sentence: `outcome` (`up_to_date`, `updated`, `manual` or `development_build`), `current`, and, when there is a newer release, `latest` and for `manual` the `command`. The [desktop app](/desktop/#updates) runs it every hour, so an `mj` that is only ever used through the app stays current. Because you ask for it by name, `mj update` runs even when `MJOLNIR_NO_UPDATE_CHECK` is set.
+
 ## npm or npx
 
 The npm package requires Node.js 18 or newer and supports macOS and glibc-based Linux on x86_64 and ARM64. A WSL2 Linux environment is supported when it meets those requirements.

@@ -44,16 +44,18 @@ function outdated(): string {
 /** No `mj` command exists on this computer, which the app can fix by installing it. */
 export class NotInstalledError extends DaemonError {}
 
+/** The `mj` on this computer is from before `mj update`, so it cannot update itself for the app. */
+export class CannotUpdateError extends DaemonError {}
+
 const EXECUTABLE = process.platform === 'win32' ? 'mj.exe' : 'mj';
 
 /**
  * Directories `mj` is installed to that a desktop launch may not have on its
  * PATH. A macOS or Linux app started from the dock gets the login PATH, not
  * the shell's, so the installers' own destinations are listed here:
- * ~/.local/bin (install.sh and scripts/install.sh), Cargo's bin (where
+ * the release installer's (`installerDirectory`), Cargo's bin (where
  * scripts/install.sh installed before, and an install from one of those runs
- * may still be), Homebrew, and %LOCALAPPDATA%\Programs\Mjolnir\bin
- * (install.ps1).
+ * may still be), and Homebrew.
  */
 function installDirectories(env: NodeJS.ProcessEnv): string[] {
   const home = homedir();
@@ -65,6 +67,17 @@ function installDirectories(env: NodeJS.ProcessEnv): string[] {
   ];
   if (env.LOCALAPPDATA) list.push(join(env.LOCALAPPDATA, 'Programs', 'Mjolnir', 'bin'));
   return list;
+}
+
+/**
+ * Where the release installer puts `mj` when nothing tells it otherwise:
+ * ~/.local/bin (install.sh, and scripts/install.sh) or
+ * %LOCALAPPDATA%\Programs\Mjolnir\bin (install.ps1). An `mj` found there is
+ * the installer's own file, which running the installer again replaces.
+ */
+export function installerDirectory(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== 'win32') return join(homedir(), '.local', 'bin');
+  return env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Programs', 'Mjolnir', 'bin') : null;
 }
 
 async function isExecutable(path: string): Promise<boolean> {
@@ -162,6 +175,53 @@ export function parseEndpoint(output: string): LocalDaemon {
 /** Start the daemon if needed and wait until it serves; `onLine` hears what `mj` reports meanwhile. */
 export async function discoverLocal(command: MjCommand, env: NodeJS.ProcessEnv = process.env, onLine?: (line: string) => void): Promise<LocalDaemon> {
   return parseEndpoint(await run(command, ['daemon', 'endpoint', '--json'], env, onLine));
+}
+
+/**
+ * What `mj update --json` reports: `mj` is current, was replaced by `latest`,
+ * can only be updated by the person running `command`, or is a development
+ * build that its developer rebuilds.
+ */
+export type MjUpdate =
+  | { outcome: 'up_to_date' | 'development_build'; current: string }
+  | { outcome: 'updated'; current: string; latest: string }
+  | { outcome: 'manual'; current: string; latest: string; command: string };
+
+/** The report from the one line `mj update --json` prints. */
+export function parseUpdate(output: string): MjUpdate {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(output);
+  } catch {
+    parsed = null;
+  }
+  const unreadable = () => new DaemonError(tf('`%s` printed something this app cannot read:\n%s', 'mj update --json', output.trim().slice(0, 400)));
+  if (parsed === null || typeof parsed !== 'object') throw unreadable();
+  const { outcome, current, latest, command } = parsed as { outcome?: unknown; current?: unknown; latest?: unknown; command?: unknown };
+  if (typeof current !== 'string') throw unreadable();
+  if (outcome === 'up_to_date' || outcome === 'development_build') return { outcome, current };
+  if (outcome === 'updated' && typeof latest === 'string') return { outcome, current, latest };
+  if (outcome === 'manual' && typeof latest === 'string' && typeof command === 'string') return { outcome, current, latest, command };
+  throw unreadable();
+}
+
+/**
+ * Have `mj` install the latest release of the channel it came from, without
+ * asking: a release install replaces its own files, and an npm or Homebrew
+ * install runs its package manager. It restarts nothing; `discoverLocal`
+ * afterwards replaces the running daemon with the new build. What `mj`
+ * prints while it works is passed to `onLine`.
+ */
+export async function updateMj(command: MjCommand, env: NodeJS.ProcessEnv = process.env, onLine?: (line: string) => void): Promise<MjUpdate> {
+  let output: string;
+  try {
+    output = await run(command, ['update', '--json'], env, onLine);
+  } catch (error) {
+    // Exit status 2 is an `mj` that does not know the command.
+    if (error instanceof OutdatedError) throw new CannotUpdateError(error.message);
+    throw error;
+  }
+  return parseUpdate(output);
 }
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;

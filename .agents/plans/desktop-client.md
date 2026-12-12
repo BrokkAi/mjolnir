@@ -23,6 +23,7 @@ After this work a person installs "Mjolnir Desktop", opens it, and sees every se
 - [x] (2026-12-09) First run without Mjolnir: the app offers to install it by running the project's own `install.sh` or `install.ps1` (`desktop/electron/installer.ts`). Verified from an empty home directory against the real 3.0.0 release.
 - [x] (2026-12-09) `mj app` in both implementations (`mj-cli/src/app_command.rs`, `go/internal/cli/app_command.go`): opens the installed app with `MJ_BIN` set to itself, or downloads the installer, verifies its SHA-512 against the release's update manifest, and opens it. Verified on Linux for both builds against a local copy of a release.
 - [x] (2026-12-10) Session actions from the sidebar: one menu (`desktop/src/app/SessionMenu.tsx`) opened by the … handle on a row, a right-click on a row, the … in a conversation's header and the `.` key, as the terminal dashboard's row menu is. It acts on the row's session without opening it and adds Dismiss notification and Ignore notifications. Driven in Chrome against the web viewer's mock daemon (`tests/e2e/web/dist-server.js`); no checked-in renderer test exists yet.
+- [x] (2026-12-12) Updates while the app stays open: the app checks for its own release at launch and hourly, and offers "Restart to update" in the title bar; on the same schedule it runs the new `mj update --json` (`go/internal/cli/update_command.go`, `desktop/electron/updates.ts`) and finds the daemon again, which replaces it. Unit tests on both sides share `desktop/test/fixtures/mj-update-reports.jsonl`. Not exercised against a real release: no release carries `mj update` yet.
 - [ ] Not verified here: the macOS and Windows installers (no such machine in this session; the workflow builds them on a release), and Apple signing (needs the secrets named in `RELEASING.md`).
 - [ ] Later: one API contract with generated types (Milestone 1 below), several daemons merged in one inbox, a terminal and commit/pull-request actions that need new routes in both daemons (Milestone 7 below).
 
@@ -116,6 +117,18 @@ After this work a person installs "Mjolnir Desktop", opens it, and sees every se
 - Decision: The product is named "Mjolnir Desktop".
   Rationale: A per-user Windows install of "Mjolnir" would use `%LOCALAPPDATA%\Programs\Mjolnir`, the parent of the folder `install.ps1` puts `mj` in, and uninstalling the app would remove `mj`.
   Date/Author: 2026-12-09 / Claude.
+
+- Decision: The app updates `mj` by running `mj update`, a new non-interactive command, and does not run the installer for an `mj` that has it.
+  Rationale: `mj` already knows how it was installed (release archive, npm, Homebrew, npx) and how to upgrade each; the installer knows only the release archive and would leave a second copy beside an npm or Homebrew install. The command restarts nothing, and the app's next `mj daemon endpoint` replaces the daemon, the path every other client uses.
+  Date/Author: 2026-12-12 / Claude.
+
+- Decision: An `mj` from before `mj update` (exit status 2) is replaced by the installer only when it sits in the installer's own directory and `MJ_BIN` is unset, once per run of the app; otherwise the person is told to open `mj` in a terminal once.
+  Rationale: Every desktop-only install so far was made by the app's Install button, which is that directory, so those installs reach `mj update` unattended. Anywhere else the installer would write a second copy that the app or the person's shell may not pick up.
+  Date/Author: 2026-12-12 / Claude.
+
+- Decision: The update of `mj` runs after the first connection, not before it, and a failure is a toast said once per distinct message.
+  Rationale: The window must not wait on a network check to show sessions. The daemon is replaced by the handoff the app already follows without a reload. A check that fails the same way every hour would otherwise repeat itself.
+  Date/Author: 2026-12-12 / Claude.
 
 ## Outcomes & Retrospective
 

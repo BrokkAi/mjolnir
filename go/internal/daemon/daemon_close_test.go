@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -195,8 +196,18 @@ func TestPhoneCancelUsesTheRestartLifecycleCancellabilityGuard(t *testing.T) {
 	}
 }
 
+// Hard-won: #1310: the 2s bound raced the cold-store schema migrations a
+// cancelled create's settlement pays on its result path; open the store first.
 func TestCloseWaitsForCancelledOrCommittedProvisioningToReleaseOwnership(t *testing.T) {
 	isolateTestStore(t)
+	// failUnfinishedProvisioning settles a cancelled create through
+	// ControllerLoad; on a cold store that open runs the schema migrations,
+	// which take seconds on a loaded host and were charged to the close wait
+	// below. A daemon opens its store at startup, so open it here before the
+	// timed section.
+	if _, err := controller.ControllerLoad(); err != nil {
+		t.Fatal(err)
+	}
 	for _, committed := range []bool{false, true} {
 		state := testRuntimeState(t)
 		control := NewLifecycleControl()

@@ -99,6 +99,15 @@ Doctor checks configuration compatibility, harness authentication, worker binari
 
 `--json` emits a machine-readable array. `--smoke` adds real disposable pull/run probes where a target supports them; run it after resolving ordinary fixable checks because it can download an image and provision short-lived resources.
 
+## Update Mjolnir
+
+```text
+mj update
+mj update --json
+```
+
+Installs the latest release of the channel this `mj` was installed from, without asking: the same upgrade the startup check offers. It restarts nothing; the next `mj` command that connects replaces the running daemon. `--json` prints one JSON object that says what happened. See [Keeping Mjolnir current](/install/#keeping-mjolnir-current).
+
 ## Authenticate a profile
 
 ```text

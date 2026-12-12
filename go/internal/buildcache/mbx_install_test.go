@@ -821,6 +821,7 @@ else:
 	}
 }
 
+// Hard-won: #1310: a failed assertion must release the lock before TempDir cleanup.
 // Hard-won: 7f871fd03: inherited fixture writers made the shell probe silently select the wrong profile.
 func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T) {
 	type profileCase struct {
@@ -913,6 +914,7 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(profileLock.release)
 		firstUpdate, err := executor.Execute(&update)
 		if err != nil {
 			t.Fatal(err)
@@ -955,7 +957,6 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 				t.Fatalf("%s: %s", check.name, profile)
 			}
 		}
-		profileLock.release()
 	}
 }
 
