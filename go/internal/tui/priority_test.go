@@ -495,6 +495,31 @@ func TestAShowSessionRequestWithAPlacementShowsTheSessionInTheOneViewport(t *tes
 	}
 }
 
+func expandedDecisionFixture() (*DashboardState, map[string]*chat.ActiveChat) {
+	d := priorityDashboard()
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	chats := make(map[string]*chat.ActiveChat)
+	for _, id := range []string{"q1", "q2"} {
+		req := question(id)
+		req.Message = "Choose an option for " + id
+		req.Fields[0].Required = true
+		req.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "first", Title: "First (recommended)"}, {Value: "second", Title: "Second"}}}
+		if id == "q2" {
+			req.ToolPermission = &core.ToolPermissionForm{Skip: true}
+		}
+		mutableSessionDetail(d, id).pendingElicitations = []core.ElicitationRequest{req}
+		form := wiretypes.CardFormElicitation(&req, 0)
+		cards.Insert(id, wiretypes.NotificationCard{Badge: core.NotificationKindNeedsInput, Form: &form})
+		chats[id], _ = formChat(id, req)
+	}
+	d.SetNotificationCards(&cards)
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	d.focusPriorityCard(priorityCardKey{sessionID: "q1"})
+	return d, chats
+}
+
 // The checked-in golden: the Activity stream of full cards with its rail, the
 // Decisions tab grouped by session, the empty Decisions hint, a review
 // check-in, and a conversation carrying the waiting chip.
@@ -535,6 +560,10 @@ func TestGoldenPriorityViewport(t *testing.T) {
 	empty := dashboardWithSession(runningSession())
 	empty.ShowPriority()
 	renderAppendDashboardGolden(&output, "nothing waits", 100, 20, empty)
+
+	expanded, chats := expandedDecisionFixture()
+	lines := newRatatuiTestTerminal(120, 44).drawPriority(expanded, chats)
+	renderAppendGoldenState(&output, "Decisions: inactive permission preview and live question", 120, 44, lines)
 
 	core.AssertGolden(t, "testdata", "priority-viewport", output.String())
 }
@@ -1015,7 +1044,7 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	firstKind.Options[0].Preview = &longPreview
 	request.Fields[0].Kind = firstKind
 	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
-	mutableSessionDetail(dashboard, other.ID).pendingElicitations = []core.ElicitationRequest{secondRequest}
+	// Keep the second request in the compact fallback while the first reflows.
 	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
 	firstForm := wiretypes.CardFormElicitation(&request, 10)
 	secondForm := wiretypes.CardFormElicitation(&secondRequest, 20)
@@ -3417,8 +3446,8 @@ func TestPriorityScrollbarStaysAtBottomWhenSeekingExpandsInlineForm(t *testing.T
 	if !ok {
 		t.Fatal("missing scrollbar after drag")
 	}
-	if after.MaxScroll <= before.MaxScroll {
-		t.Fatalf("expected inline form activation to grow maxScroll: before=%d after=%d", before.MaxScroll, after.MaxScroll)
+	if after.MaxScroll == before.MaxScroll {
+		t.Fatalf("expected the active form to change maxScroll: before=%d after=%d", before.MaxScroll, after.MaxScroll)
 	}
 	if got := d.notifications.priority.current().scroll; got != after.MaxScroll {
 		t.Fatalf("scroll = %d, want bottom %d after inline form expansion", got, after.MaxScroll)
@@ -3631,5 +3660,31 @@ func TestDecisionsNarrowSuspendedCardKeepsGoToSession(t *testing.T) {
 	area, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "q1"})
 	if !ok || area.Dx() == 0 {
 		t.Fatal("Go to Session is not visible on the narrow suspended card")
+	}
+}
+
+func TestDecisionsPreviewBecomesLiveOnClick(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	terminal := newRatatuiTestTerminal(120, 44)
+	terminal.drawPriority(d, chats)
+	if _, routed := d.HandleNotificationFormEvent(chats, altKey('1')); !routed {
+		t.Fatal("active question did not receive Alt+1")
+	}
+	lines := terminal.drawPriority(d, chats)
+	at := point(lines, "Choose an option for q2")
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		d.HandleMouse(mouseAt(kind, at))
+	}
+	terminal.drawPriority(d, chats)
+	if d.notifications.formArea == nil {
+		t.Fatal("clicked preview did not become live")
+	}
+	if _, routed := d.HandleNotificationFormEvent(chats, altKey('1')); !routed {
+		t.Fatal("new active form did not receive Alt+1")
+	}
+	lines = terminal.drawPriority(d, chats)
+	q1 := point(lines, "Choose an option for q1")
+	if q1.Y+1 >= len(lines) || !strings.Contains(lines[q1.Y+1], "›  1  First") || !anyLineContains(lines, "Confirm option 1") {
+		t.Fatalf("previous pick is not visible: %s", strings.Join(lines, "\n"))
 	}
 }

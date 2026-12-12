@@ -12,6 +12,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -375,10 +376,12 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	headline := ""
 	role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
 	found := false
+	var previewRequest *core.ElicitationRequest
 	if detail := (*dashboard.sessionDetails.Get())[sessionID]; detail != nil {
 		for _, request := range detail.pendingElicitations {
 			if request.ID == requestID || reviewer && request.ID == inner {
 				permission = request.ToolPermission != nil
+				previewRequest = &request
 				if request.Title != nil {
 					headline = *request.Title
 				}
@@ -390,6 +393,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	if !found && reviewer {
 		if request := dashboard.sessionReviewerQuestion(sessionID, role, inner); request != nil {
 			permission = request.ToolPermission != nil
+			previewRequest = request
 			if request.Title != nil {
 				headline = *request.Title
 			}
@@ -432,7 +436,9 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		age := decisionAge(c.now.UnixMilli(), int64(entry.recency))
 		left := chat.LineFrom(chat.StyledSpan(badge, badgeStyle), chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", entry.project, entry.title, age), chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold)))
 		area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
-		dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
+		if active || previewRequest == nil {
+			dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
+		}
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, leftWidth))), area)
 		if statusWidth > 0 {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(status, statusWidth-1, TruncatePlain), style))), uv.Rect(row.Max.X-statusWidth+1, row.Min.Y, statusWidth-1, 1))
@@ -443,6 +449,21 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	}
 	if height > 0 {
 		c.addCardFormBlock(stream, index, entry, sessionID, height, true)
+	} else if !active && previewRequest != nil {
+		if stream.previews == nil {
+			stream.previews = make(map[int]*NotificationEntry)
+		}
+		stream.previews[index] = entry
+		preview := chat.ElicitationPreview(*previewRequest, c.chats[sessionID], requestID, c.width)
+		for y := range preview.Bounds().Dy() {
+			stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+				for x := range row.Dx() {
+					if cell := preview.CellAt(x, y); cell != nil {
+						frame.Buffer().SetCell(row.Min.X+x, row.Min.Y, cell)
+					}
+				}
+			})
+		}
 	} else {
 		c.addWrappedText(stream, index, entry.sessionID, c.notificationCardText(entry, active, false, formOpen, false))
 	}

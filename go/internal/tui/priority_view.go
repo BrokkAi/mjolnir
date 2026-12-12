@@ -87,9 +87,10 @@ type streamBlock struct {
 
 // priorityStream is the whole stream, laid out.
 type priorityStream struct {
-	rows  []streamRow
-	spans []streamSpan
-	block *streamBlock
+	rows     []streamRow
+	spans    []streamSpan
+	block    *streamBlock
+	previews map[int]*NotificationEntry
 	// signature hashes every row's card, continuation flag and text as the
 	// stream is laid out, so registering the stream's text can tell an
 	// unchanged deck from a changed one without rescanning it.
@@ -145,6 +146,7 @@ type streamContext struct {
 	focused bool
 	// activeChat is the warm chat of the active card's form, or nil.
 	activeChat *chat.ActiveChat
+	chats      map[string]*chat.ActiveChat
 	now        time.Time
 	// chainTitled records, during top-to-bottom viewport painting, whether card
 	// index (or an earlier visible card in its same-session Activity chain)
@@ -289,6 +291,7 @@ func (d *DashboardState) settlePriorityView(
 	layout := func(active int) (*streamContext, *priorityStream) {
 		context := &streamContext{
 			dashboard: d,
+			chats:     chats,
 			width:     max(inner.Dx()-priorityRailWidth-priorityRightMargin, 1),
 			height:    height,
 			focused:   focused,
@@ -543,6 +546,13 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		pane.formText = nil
 	}
 	registerPriorityText(frame, dashboard, stream, uv.Rect(textX, streamArea.Min.Y, context.width, height), top)
+	for index, entry := range stream.previews {
+		span := stream.spans[index]
+		first, last := max(span.start, top), min(span.end, top+height)
+		if first < last {
+			dashboard.surfaceForm.Register(context.cardControl(entry), chat.ControlKindButton{}, uv.Rect(textX, streamArea.Min.Y+first-top, context.width, last-first), true)
+		}
+	}
 	for offset := range min(height, total-top) {
 		y := streamArea.Min.Y + offset
 		row := &stream.rows[top+offset]

@@ -227,7 +227,7 @@ func (c *ActiveChat) DrawElicitationCardIn(frame *Frame, area uv.Rectangle, focu
 		rendered := area
 		d.view.renderedArea = &rendered
 		d.view.form.BeginFrame()
-		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion)
+		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion, false)
 		d.finishSurface()
 	}
 	return surfaces
@@ -286,4 +286,25 @@ func (c *ActiveChat) AutoscrollSelection(surface SurfaceId, direction int) {
 		}
 	default:
 	}
+}
+
+// ElicitationPreview renders a private snapshot of a request without controls.
+func ElicitationPreview(request core.ElicitationRequest, active *ActiveChat, requestID string, width int) *uv.Buffer {
+	d := newElicitationDialog(request)
+	if active != nil && active.elicitation != nil {
+		current := active.elicitation
+		role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
+		matches := current.req.ID == requestID || (reviewer && current.req.ID == inner && (!active.elicitationIsReviewers || active.elicitationRole != nil && *active.elicitationRole == role))
+		if matches && current.req.Equal(&request) {
+			draft := current.draft()
+			if restored := elicitationDialogFromDraft(request, draft); restored != nil {
+				d = restored
+			}
+		}
+	}
+	height := max(d.naturalHeight(width+2)-2, 0)
+	buffer := uv.NewBuffer(width, height)
+	surfaces := NewFrameSurfaces()
+	renderElicitationBody(NewFrame(buffer), d, &surfaces, uv.Rect(0, 0, width, height), false, elicitationFocusContent(d), d.currentQuestion, true)
+	return buffer
 }

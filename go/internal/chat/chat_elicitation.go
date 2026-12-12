@@ -2227,7 +2227,7 @@ func renderElicitationAt(frame *Frame, dialog *elicitationDialog, surfaces *Fram
 		frame.RenderWidget(NewParagraph(TextFrom(header)), uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 1))
 		inner.Min.Y++
 	}
-	renderElicitationBody(frame, dialog, surfaces, inner, focused, focus, focusedField)
+	renderElicitationBody(frame, dialog, surfaces, inner, focused, focus, focusedField, false)
 }
 
 // rectUnion is ratatui's Rect::union: the smallest rectangle holding both,
@@ -2304,7 +2304,7 @@ func (d *elicitationDialog) cardMinimum(width int) int {
 	}
 }
 
-func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *FrameSurfaces, inner uv.Rectangle, focused bool, focus focusContent, focusedField int) {
+func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *FrameSurfaces, inner uv.Rectangle, focused bool, focus focusContent, focusedField int, inert bool) {
 	naturalFocusHeight := focus.wrappedHeight(inner.Dx())
 	prompt := dialog.promptText()
 	naturalMessageHeight := max(min(NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16), 1)
@@ -2368,8 +2368,10 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	frame.RenderWidget(message.WithScroll(messageScroll, 0), chunks[0])
 	// The message pane scrolls its own rows, so it registers in content
 	// space: a drag can reach the plan text above and below the viewport.
-	surfaces.Push(SurfaceFrameScrollable(SurfaceIdElicitationMessage{}, chunks[0], messageScroll, totalLines))
-	surfaces.Push(SurfaceFrameFixed(SurfaceIdModalBody{}, chunks[1]))
+	if !inert {
+		surfaces.Push(SurfaceFrameScrollable(SurfaceIdElicitationMessage{}, chunks[0], messageScroll, totalLines))
+		surfaces.Push(SurfaceFrameFixed(SurfaceIdModalBody{}, chunks[1]))
+	}
 	// The field title stays outside the scrolled field body, so scrolling to
 	// a control or a distant option can never hide the question it answers.
 	// A single remaining row belongs to the control itself.
@@ -2380,7 +2382,7 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	}
 	fieldIndex := min(focusedField, max(len(dialog.displayFields)-1, 0))
 	form := dialog.view.form
-	if !dialog.confirmingUnanswered && focusedField < len(dialog.displayFields) {
+	if !inert && !dialog.confirmingUnanswered && focusedField < len(dialog.displayFields) {
 		display := dialog.displayFields[focusedField]
 		form.Register(elicitationControlField(focusedField),
 			displayControlKind(&dialog.req, dialog.values, dialog.optionCursors, display), focusArea, true)
@@ -2405,13 +2407,15 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 		display := dialog.displayFields[focusedField]
 		id := elicitationControlField(fieldIndex)
 		_, isSelect := selectOptionCount(&dialog.req.Fields[display.field])
-		if isSelect {
+		if inert {
+			renderFocus(frame, focusArea, &focus, focusScroll, false)
+		} else if isSelect {
 			ChoiceListRenderWrapped(frame, focusArea, focus.lines, focus.optionRows,
 				dialog.optionCursors[display.field], focusScroll, form, id)
 		} else {
 			renderFocus(frame, focusArea, &focus, focusScroll, focused && form.IsFocused(id))
 		}
-		if focus.textCursor != nil {
+		if !inert && focus.textCursor != nil {
 			prefix := paragraphLineCount(focus.lines[:focus.textCursor.line], focusArea.Dx())
 			// The editor is a single row; scrolling belongs to the field,
 			// while the surrounding option descriptions keep their wrapping.
@@ -2432,7 +2436,7 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 					TextFieldRenderInline(frame, area, &input.Input, dialog.req.Fields[field].Secret, focused, form, id)
 				}
 			}
-		} else if _, boolean := dialog.values[display.field].(*fieldValueBoolean); boolean {
+		} else if _, boolean := dialog.values[display.field].(*fieldValueBoolean); boolean && !inert {
 			// The title and description label this boolean too: clicking any
 			// of them toggles the same control as clicking its mark.
 			area := rectUnion(chunks[0], chunks[1])
@@ -2464,10 +2468,20 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 			if row >= firstRow && row < firstRow+buttonsHeight {
 				area = uv.Rect(chunks[2].Min.X, chunks[2].Min.Y+row-firstRow, chunks[2].Dx(), 1)
 			}
-			ButtonRowRender(frame, area, buttons, form)
+			if inert {
+				labels := make([]string, len(buttons))
+				for i, button := range buttons {
+					labels[i] = button.Label
+				}
+				ButtonRowRenderInert(frame, area, labels)
+			} else {
+				ButtonRowRender(frame, area, buttons, form)
+			}
 		}
 	}
-	if dialog.confirmingUnanswered {
+	if inert {
+		// The preview has no controls to finish.
+	} else if dialog.confirmingUnanswered {
 		form.EndFrame(elicitationControlPrevious)
 	} else {
 		form.EndFrame(elicitationControlField(dialog.currentQuestion))

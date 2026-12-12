@@ -243,3 +243,48 @@ Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u w
 │OPENAI                                                                                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
+=== Decisions: inactive permission preview and live question (120x44) ===
+╭ Priority ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Activity (2)   Decisions (2)                                                                                 ‹ 2/2 › │
+│                                                                                                                      │
+│  Older question · hel (1)                                                                                            │
+││  PERMISSION  hel · Older question · <age>                                                                           │
+││ path (required)                                                                                                     │
+││                                                                                                                     │
+││ Choose an option for q2                                                                                             │
+││   1  First  recommended                                                                                             │
+││   2  Second                                                                                                         │
+││                                                                                                                     │
+││   Confirm     Decline     Cancel turn                                                                               │
+││ Click to answer                                                                                                     │
+││  Go to Session   Skip                                                                                               │
+│                                                                                                                      │
+│  Newest question · hel (1)                                                                                           │
+│┃  QUESTION  hel · Newest question · <age>                                                                            │
+│┃ path (required)                                                                                                     │
+│┃                                                                                                                     │
+│┃ Choose an option for q1                                                                                             │
+│┃   1  First  recommended                                                                                             │
+│┃   2  Second                                                                                                         │
+│┃                                                                                                                     │
+│┃   Confirm     Decline     Cancel                                                                                    │
+│┃ Alt+1-9 or Space choose option · Enter confirms                                                                     │
+│┃  Go to Session   Skip                                                                                               │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
