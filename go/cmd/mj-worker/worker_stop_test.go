@@ -242,6 +242,13 @@ func TestStoppingALiveWorkerFreesItsLockAndLeavesNoProcess(t *testing.T) {
 	workerExit := make(chan error, 1)
 	go func() { workerExit <- running.Wait() }()
 	socket := filepath.Join(root, "control.sock")
+	// A worker that hangs before opening its socket fails the test with
+	// nine tenths of the time left before go test's deadline, so cleanup
+	// still stops it. No deadline (-timeout 0) waits as long as it takes.
+	var expired <-chan time.Time
+	if deadline, ok := t.Deadline(); ok {
+		expired = time.After(time.Until(deadline) * 9 / 10)
+	}
 	for {
 		if _, err := os.Stat(socket); err == nil {
 			break
@@ -251,6 +258,8 @@ func TestStoppingALiveWorkerFreesItsLockAndLeavesNoProcess(t *testing.T) {
 		select {
 		case err := <-workerExit:
 			t.Fatalf("worker exited before opening control socket: %v", err)
+		case <-expired:
+			t.Fatal("worker never opened its control socket")
 		case <-time.After(10 * time.Millisecond):
 		}
 	}

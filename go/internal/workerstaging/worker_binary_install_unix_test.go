@@ -291,10 +291,20 @@ func TestDistinctProfileContentTransfersOverlapAndIdenticalContentIsSentOnce(t *
 			t.Errorf("held upload sent only %d bytes", len(held.uploads[0]))
 		}
 	}()
+	// A transfer that queues behind the held one fails the test with nine
+	// tenths of the time left before go test's deadline, after the held
+	// transfer is released so every upload ends. No deadline (-timeout 0)
+	// waits as long as it takes.
+	var expired <-chan time.Time
+	if deadline, ok := t.Deadline(); ok {
+		expired = time.After(time.Until(deadline) * 9 / 10)
+	}
 	select {
 	case <-reached:
 	case err := <-heldResult:
 		t.Fatalf("held upload ended before transfer: %v", err)
+	case <-expired:
+		t.Fatal("the held transfer never started")
 	}
 	done := make(chan error, 1)
 	group.Add(2)
@@ -316,9 +326,18 @@ func TestDistinctProfileContentTransfersOverlapAndIdenticalContentIsSentOnce(t *
 			}
 		}
 	}()
-	err := <-done
+	var err error
+	queued := false
+	select {
+	case err = <-done:
+	case <-expired:
+		queued = true
+	}
 	release <- struct{}{}
 	group.Wait()
+	if queued {
+		t.Fatal("unrelated content queued behind a held transfer")
+	}
 	if err != nil {
 		t.Fatalf("independent upload: %v", err)
 	}
@@ -341,6 +360,8 @@ func TestDistinctProfileContentTransfersOverlapAndIdenticalContentIsSentOnce(t *
 	case <-reached:
 	case err := <-heldResult:
 		t.Fatalf("cached held upload ended before transfer: %v", err)
+	case <-expired:
+		t.Fatal("the cached held transfer never started")
 	}
 	done = make(chan error, 1)
 	group.Add(1)
@@ -349,9 +370,16 @@ func TestDistinctProfileContentTransfersOverlapAndIdenticalContentIsSentOnce(t *
 		tar := newSystemTar(home)
 		done <- uploadLegacyProfileArchive(tar, &ssh, first, filepath.Join(home, "cached-parallel"), plugins)
 	}()
-	err = <-done
+	select {
+	case err = <-done:
+	case <-expired:
+		queued = true
+	}
 	release <- struct{}{}
 	group.Wait()
+	if queued {
+		t.Fatal("cached private archives queued behind each other")
+	}
 	if err != nil {
 		t.Fatalf("cached parallel upload: %v", err)
 	}
