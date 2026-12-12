@@ -62,3 +62,90 @@ func waitForCrashLog(t *testing.T, path, marker string) []byte {
 	}, "daemon log did not contain "+marker)
 	return contents
 }
+
+// The real daemon consumes a local crash once and honors an opt-out on restart.
+func TestDaemonTelemetryCrashCollection(t *testing.T) {
+	t.Setenv("CI", "false")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MJ_TELEMETRY_DSN", "https://example.invalid/1")
+	storage := upgradeStorage(t)
+	data := filepath.Join(storage.path(), "data")
+	logs := filepath.Join(data, "logs")
+	if err := os.MkdirAll(logs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storage.path(), "config", "config.toml"), []byte("version = 1\n[phone]\nenabled = false\n[telemetry]\nenabled = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeCrash := func(name, capture string) {
+		t.Helper()
+		consent := ""
+		if capture == "upload" {
+			b, err := os.ReadFile(filepath.Join(data, "telemetry", "consent"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			consent = string(b)
+		}
+		sample := `mj-crash {"schema":1,"process":"daemon","version":"1.2.3","revision":"abcdef1234567","channel":"development","os":"linux","arch":"amd64","launch":"` + name + `","capture":"` + capture + `","consent":"` + consent + `"}` + "\npanic: runtime error: invalid memory address or nil pointer dereference\n"
+		if err := os.WriteFile(filepath.Join(logs, name+".crash"), []byte(sample), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := func() []string {
+		t.Helper()
+		paths, err := filepath.Glob(filepath.Join(data, "telemetry", "local", "*.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return paths
+	}
+	stop := func() {
+		t.Helper()
+		result := runCaptured(t, upgradeCommand(t, storage, "daemon", "stop"))
+		if !result.Status.Success() {
+			t.Fatalf("stop: %s", result.Stderr)
+		}
+	}
+	name := "mj-daemon-20261211T000000Z-123"
+	writeCrash(name, "local")
+	first := startHostDaemon(t, storage)
+	content := waitForCrashLog(t, daemonDiagnosticLog(t, data, first.Pid), "previous daemon crashed")
+	if !strings.Contains(string(content), "telemetry decided") || len(files()) != 1 || !exists(filepath.Join(logs, name+".crash.handled")) {
+		t.Fatalf("crash not collected: %s files=%v", content, files())
+	}
+	event, err := os.ReadFile(files()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(event), "runtime_error/nil_pointer") {
+		t.Fatalf("event: %s", event)
+	}
+	stop()
+	second := startHostDaemon(t, storage)
+	content = waitForCrashLog(t, daemonDiagnosticLog(t, data, second.Pid), "the daemon is serving")
+	if strings.Contains(string(content), "previous daemon crashed") || len(files()) != 1 {
+		t.Fatalf("duplicate crash: %s", content)
+	}
+	stop()
+	pending := filepath.Join(data, "telemetry", "pending", "test.json")
+	if err := os.WriteFile(pending, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DO_NOT_TRACK", "1")
+	name = "mj-daemon-20261211T000000Z-124"
+	writeCrash(name, "upload")
+	third := startHostDaemon(t, storage)
+	content = waitForCrashLog(t, daemonDiagnosticLog(t, data, third.Pid), "previous daemon crashed")
+	if !strings.Contains(string(content), "DO_NOT_TRACK") || len(files()) != 1 || exists(pending) {
+		t.Fatalf("opt-out failed: %s", content)
+	}
+	stop()
+	t.Setenv("DO_NOT_TRACK", "0")
+	fourth := startHostDaemon(t, storage)
+	content = waitForCrashLog(t, daemonDiagnosticLog(t, data, fourth.Pid), "the daemon is serving")
+	if strings.Contains(string(content), "previous daemon crashed") || len(files()) != 1 || exists(pending) {
+		t.Fatalf("opt-in resurrected crash: %s", content)
+	}
+	stop()
+}

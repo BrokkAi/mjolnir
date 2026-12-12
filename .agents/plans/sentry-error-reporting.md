@@ -22,7 +22,7 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
 - [x] (2026-12-11 21:00Z) Oracle review of the third draft: approve with one required change (upload consent across an opt-out cycle); applied with a consent generation.
 - [x] (2026-12-11 23:30Z) Milestone 1: every ERROR call that runs in the daemon follows the logging policy (d6ad51594, 3a11149b2). Decisions per site are in `.agents/docs/error-audit-2026-12.md`. Sites that repeat because of a retry or panic-restart loop keep their level; each loop has its own issue, #2070 through #2081, named in the audit row. Worker and dashboard sites are in #2069. Lifecycle outcome lines were settled by #1989.
 - [x] (2026-12-12 11:28Z) Milestone 2: daemon and worker crashes are written to files with a Mjolnir header, found once, and logged once (aa45aea93 through the commit that records this). `-trimpath` moved to #2082 (see Decision Log). The daemon's crash file and scan are in `go/internal/daemon/daemon_crash.go`. Each worker attempt writes `worker-crash-<attempt>.txt` (`go/internal/worker/worker_crash.go`); the daemon reads, acknowledges and logs earlier attempts' crashes on every attachment through relay protocol 119 (`go/internal/worker/relay_crash_reports.go`, `reportWorkerCrashes` in `go/internal/sessionruntime/session_manager_standalone.go`), replacing the take in dead-worker recovery (Decision Log, 2026-12-12). The Windows and macOS runs wait for the nightly lanes.
-- [ ] Milestone 3: the daemon writes events in the fixed schema to a local spool (no network).
+- [x] (2026-12-12 23:23Z) Milestone 3: the daemon writes events in the fixed schema to a local spool (no network). Types in `go/internal/telemetry/event.go`; decision and consent in `decision.go`; log events in `handler.go`; crash events in `crash_event.go`; the spool in `spool.go`; wiring at daemon start in `go/internal/daemon/daemon_process_run.go` and in `go/internal/client/logging.go`. The `[telemetry]` setting defaults to off. See the Decision Log for changes from this plan's first text.
 - [ ] Milestone 4: pilot on the owner's install, local only, and count a day of events (needs the owner's approval).
 - [ ] Milestone 5: the daemon uploads spooled events to Sentry (needs the DSN, the default decision and approval of the first upload).
 - [x] (2026-12-11 21:15Z) Filed follow-up issues: worker ERROR records (#2039); TUI and CLI crashes (#2040); a status surface showing the telemetry decision (#2041); crash stack frames checked against the crashing build's own symbols (#2042).
@@ -164,6 +164,26 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
   Rationale: review round 9 found that one reply holding every unreported crash exceeds the relay's 8 MiB frame after about 1,800 crashes with no successful attachment; the worker then drops the connection, the attachment fails, and every retry meets the same backlog, so the session could never attach. A cursor rather than stopping when a page acknowledges nothing (the oracle's condition) keeps a file that cannot be renamed from hiding the rest. The cost is that attaching waits while a large backlog drains.
   Date/Author: 2026-12-12, owner, at the third Milestone 2 review check-in.
 
+- Decision: pending events live under their consent generation, `pending/<generation>/<event id>.json`, and the daemon deletes every other generation at start; the spool writer does not hold shutdown or upgrade admission.
+  Rationale: log events carry no consent of their own, so an old daemon's writer finishing after its successor discarded pending (collection turned off) could leave an event that a later uploading daemon would send. Waiting for the writer at shutdown would let a stalled disk delay daemon handoff. With generations, a late write can only land in a generation that no consent will match again, because an opt-out deletes the consent file and the next opt-in creates a new one.
+  Date/Author: 2026-12-13, Milestone 3 integration.
+
+- Decision: telemetry never stops the daemon from starting. A consent file that cannot be written lowers the decision to collecting without upload; a spool that cannot be opened lowers it to no collection, and only a deliberate "off" discards unsent events.
+  Rationale: AGENTS.md, never leave the user stuck; telemetry is optional and its failures are reported at WARN.
+  Date/Author: 2026-12-13, Milestone 3 integration.
+
+- Decision: the spool is pruned by the launch time of the oldest retained daemon log, which the shared log pruner's file names give, not by a log file's modification time.
+  Rationale: a retained log is modified after events are written, so its modification time deleted a fresh event on the next start (found by the integration test).
+  Date/Author: 2026-12-13, Milestone 3 integration.
+
+- Decision: the `operation` field list follows the exported lifecycle kinds (`wiretypes.RuntimeLifecycleKind`); the daemon's ERROR records that carry `operation` already use those names, and lifecycle failures carry `kind`, which is not reported. The settings reference is the embedded `go/internal/core/assets/skills/mj/references/configuration.md`; the docs page of that name is generated from it. Only the unnamed default instance can upload; an instance named `default` counts as named.
+  Rationale: facts found while implementing; recorded so Milestone 5 does not rely on the first text.
+  Date/Author: 2026-12-13, Milestone 3.
+
+- Decision: two consent tests from the Tests paragraph are covered at unit level rather than with real processes: a daemon killed between WriteNow and the rename (`TestDaemonCrashScanAfterEventWritten`, the scan with real files and an event already written), and a worker recovered under a newer generation (`TestCrashEventBoundary/old_consent` and `TestConsentGeneration`). The end-to-end check uses a crash sample with a real nil-pointer trace in a real isolated daemon (`TestDaemonTelemetryCrashCollection`); `TestCrashFiles/nil` proves a real panic writes that format.
+  Rationale: the process-level versions need failpoint and worker-restart harness work out of proportion to what they add over these.
+  Date/Author: 2026-12-13, Milestone 3.
+
 - Decision: the daemon prunes `.crash.handled` files to `client.RetainedLogs`, the count the shared log pruner keeps, exported for this; the daemon's crash file is named from the launch key it reads from its own log file name.
   Rationale: one owner for the retention count and for the launch key.
   Date/Author: 2026-12-11, Milestone 2.
@@ -255,7 +275,7 @@ Crash events. `telemetry.CrashEvent(sample, process, current Decision)` reads th
 
 Ingestion points. The daemon's crash scan (Milestone 2) calls `CrashEvent` for each unhandled file with content and writes the event with `Spool.WriteNow` before it renames the file, and logs after the rename; when there is no event it still renames and logs. The daemon's report on attach writes the event for each crash the worker reports, with an event ID derived from the attempt, before it acknowledges, and logs after the acknowledgement; a lost acknowledgement repeats only a write that is a no-op.
 
-Spool. `telemetry.Spool` owns `<data dir>/telemetry/` with subdirectories `local`, `pending`, `sent` and `rejected`, created owner-only like the logs directory. Each event is the file `<event id>.json`, written atomically with mode 0600 through the existing confined atomic-write helper (`core.ConfinedDirOpenRoot(...).WriteAtomically...`). Writing an event whose file already exists in any subdirectory is a no-op. Log events go to the spool through an unbounded queue drained by one supervised writer goroutine that the daemon starts after it owns the store; crash events are written synchronously by `WriteNow`. A failure to write (full disk, permissions) is logged at WARN with the directory; WARN records are never reported, so this cannot recurse. At daemon start, files in `local`, `sent` and `rejected` older than the oldest retained daemon log are deleted.
+Spool. `telemetry.Spool` owns `<data dir>/telemetry/` with subdirectories `local`, `pending`, `sent` and `rejected`, created owner-only like the logs directory. Each event is the file `<event id>.json` (in `pending/`, under `pending/<consent generation>/`), written atomically with mode 0600 through the existing confined atomic-write helper (`core.ConfinedDirOpenRoot(...).WriteAtomically...`). Writing an event whose file already exists in any subdirectory is a no-op. Log events go to the spool through an unbounded queue drained by one supervised writer goroutine that the daemon starts after it owns the store; crash events are written synchronously by `WriteNow`. A failure to write (full disk, permissions) is logged at WARN with the directory; WARN records are never reported, so this cannot recurse. At daemon start, files in `local`, `sent` and `rejected` older than the launch time of the oldest retained daemon log are deleted, and every `pending/<generation>` other than the current one is deleted (all of them when not uploading). Milestone 5's sender reads only `pending/<current generation>`.
 
 Docs: a new page `docs/src/content/docs/telemetry.md`, listed under Security in `docs/astro.config.mjs`, and a row in `security.md`'s table. They say what an event contains and never contains (with an example of each kind), where the spool is and that users can read it, how to turn collection off (`[telemetry] enabled = false`, `DO_NOT_TRACK=1`), that turning it off discards unsent events at the next daemon start, that crashes captured while it was off or local-only are never uploaded, that Sentry sees the sending IP address and what the project stores, the accepted gaps from the Decision Log, and that the Jev classifier is the other path that sends text.
 
@@ -351,7 +371,7 @@ In `go/internal/telemetry`:
     func CrashEvent(sample []byte, process string, current Decision) (event Event, destination string, ok bool)
     type Event struct{ /* schema version 1 */ }
     type Spool struct{ /* owns <data dir>/telemetry */ }
-    func OpenSpool(dataDir string) (*Spool, error)
+    func OpenSpool(dataDir string, consent string) (*Spool, error) // consent: the current generation, for pending/<generation>
     func (s *Spool) WriteNow(e Event, destination string) error // synchronous, for crashes
     func (s *Spool) Queue(e Event, destination string)          // unbounded queue, for log events
     func (s *Spool) Run(ctx context.Context) error

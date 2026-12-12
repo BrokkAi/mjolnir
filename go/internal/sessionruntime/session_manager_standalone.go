@@ -267,8 +267,11 @@ func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID str
 			for _, report := range found.Reports {
 				attempts = append(attempts, report.Attempt)
 				samples[report.Attempt] = report.Sample
+				if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", telemetry.StartDecision()); ok {
+					// A lost event must not turn into a repeated log line.
+					telemetry.WriteActive(event, destination)
+				}
 			}
-			// Milestone 3 writes the crash event before acknowledging it.
 			acknowledged, err := client.CrashReports(ctx, attempts, "")
 			if err != nil {
 				return err
@@ -276,7 +279,7 @@ func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID str
 			for _, id := range acknowledged.Acknowledged {
 				if sample, ok := samples[id]; ok {
 					category, _ := telemetry.CrashCategory([]byte(sample))
-					slog.Error("session worker crashed", "session_id", sessionID, "category", category)
+					slog.Error("session worker crashed", slog.String("session_id", sessionID), slog.String("category", category), telemetry.DoNotReport())
 				}
 			}
 			cursor = found.Reports[len(found.Reports)-1].Attempt

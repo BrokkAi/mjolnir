@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -27,6 +28,7 @@ type queuedEvent struct {
 // Spool owns event files and the in-memory queue for log events.
 type Spool struct {
 	root    string
+	consent string
 	writeMu sync.Mutex
 	queueMu sync.Mutex
 	queue   []queuedEvent
@@ -34,7 +36,7 @@ type Spool struct {
 }
 
 // OpenSpool creates the private spool directories.
-func OpenSpool(dataDir string) (*Spool, error) {
+func OpenSpool(dataDir, consent string) (*Spool, error) {
 	root := filepath.Join(dataDir, "telemetry")
 	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
 		return nil, err
@@ -44,7 +46,7 @@ func OpenSpool(dataDir string) (*Spool, error) {
 			return nil, err
 		}
 	}
-	return &Spool{root: root, wake: make(chan struct{}, 1)}, nil
+	return &Spool{root: root, consent: consent, wake: make(chan struct{}, 1)}, nil
 }
 
 // WriteNow publishes an event once across all spool directories.
@@ -63,7 +65,17 @@ func (s *Spool) WriteNow(e Event, destination string) (err error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	name := e.EventID + ".json"
-	for _, dir := range spoolDirs {
+	dirs := []string{DestinationLocal, "sent", "rejected", DestinationPending}
+	entries, err := os.ReadDir(filepath.Join(s.root, DestinationPending))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && ValidConsent(entry.Name()) {
+			dirs = append(dirs, filepath.Join(DestinationPending, entry.Name()))
+		}
+	}
+	for _, dir := range dirs {
 		_, statErr := os.Lstat(filepath.Join(s.root, dir, name))
 		if statErr == nil {
 			return nil
@@ -76,7 +88,17 @@ func (s *Spool) WriteNow(e Event, destination string) (err error) {
 	if err != nil {
 		return err
 	}
-	dir, err := core.ConfinedDirOpenRoot(filepath.Join(s.root, destination))
+	path := filepath.Join(s.root, destination)
+	if destination == DestinationPending {
+		if !ValidConsent(s.consent) {
+			return fmt.Errorf("invalid pending consent generation")
+		}
+		path = filepath.Join(path, s.consent)
+		if err := core.CreateOwnerOnlyDirectory(path); err != nil {
+			return err
+		}
+	}
+	dir, err := core.ConfinedDirOpenRoot(path)
 	if err != nil {
 		return err
 	}
@@ -137,7 +159,24 @@ func (s *Spool) Prune(cutoff time.Time) error {
 }
 
 // DiscardPending removes unsent events after collection is disabled.
-func (s *Spool) DiscardPending() error { return s.removeFiles([]string{DestinationPending}, nil) }
+func (s *Spool) DiscardPending() error {
+	entries, err := os.ReadDir(filepath.Join(s.root, DestinationPending))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if s.consent != "" && entry.Name() == s.consent && entry.IsDir() {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(s.root, DestinationPending, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (s *Spool) removeFiles(dirs []string, cutoff *time.Time) error {
 	s.writeMu.Lock()
@@ -165,4 +204,44 @@ func (s *Spool) removeFiles(dirs []string, cutoff *time.Time) error {
 		}
 	}
 	return nil
+}
+
+// activeSpool is published only after the start decision and spool are ready.
+type activeSpool struct {
+	spool       *Spool
+	destination string
+}
+
+var active atomic.Pointer[activeSpool]
+
+func SetActiveSpool(s *Spool, destination string) {
+	if s == nil {
+		active.Store(nil)
+		return
+	}
+	active.Store(&activeSpool{s, destination})
+}
+
+// QueueActive drops records before the daemon has decided to collect them.
+// Like the in-memory queue, this is an accepted best-effort gap.
+func QueueActive(e Event) {
+	if a := active.Load(); a != nil {
+		a.spool.Queue(e, a.destination)
+	}
+}
+func WriteActive(e Event, destination string) {
+	if a := active.Load(); a != nil {
+		_ = a.spool.WriteNow(e, destination)
+	}
+}
+
+// DiscardPendingExisting does not create a spool when collection is disabled.
+func DiscardPendingExisting(dataDir, consent string) error {
+	root := filepath.Join(dataDir, "telemetry")
+	if _, err := os.Stat(filepath.Join(root, DestinationPending)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return (&Spool{root: root, consent: consent}).DiscardPending()
 }

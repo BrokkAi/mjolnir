@@ -73,13 +73,19 @@ func TestCrashEventBoundary(t *testing.T) {
 
 func TestSpoolPersistence(t *testing.T) {
 	root := t.TempDir()
-	s, err := OpenSpool(root)
+	s, err := OpenSpool(root, strings.Repeat("a", 32))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, dir := range spoolDirs {
 		id := fmt.Sprintf("%032x", i+1)
 		path := filepath.Join(root, "telemetry", dir, id+".json")
+		if dir == DestinationPending {
+			path = filepath.Join(root, "telemetry", dir, strings.Repeat("b", 32), id+".json")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := os.WriteFile(path, []byte("existing"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -127,11 +133,66 @@ func TestSpoolPersistence(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("old file remains: %v", err)
 	}
+	if err := s.WriteNow(Event{EventID: fmt.Sprintf("%032x", 999)}, DestinationPending); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DiscardPending(); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(filepath.Join(root, "telemetry", "pending"))
-	if err != nil || len(entries) != 0 {
+	if err != nil || len(entries) != 1 || entries[0].Name() != s.consent {
 		t.Fatalf("pending: %v %v", entries, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "telemetry", "pending", s.consent, fmt.Sprintf("%032x.json", 999))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPendingConsentGeneration(t *testing.T) {
+	root := t.TempDir()
+	old := strings.Repeat("a", 32)
+	current := strings.Repeat("b", 32)
+	previous, err := OpenSpool(root, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := OpenSpool(root, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldEvent := Event{EventID: fmt.Sprintf("%032x", 1)}
+	currentEvent := Event{EventID: fmt.Sprintf("%032x", 2)}
+	if err := previous.WriteNow(oldEvent, DestinationPending); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.WriteNow(currentEvent, DestinationPending); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.DiscardPending(); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(root, "telemetry", "pending", old, oldEvent.EventID+".json")
+	currentPath := filepath.Join(root, "telemetry", "pending", current, currentEvent.EventID+".json")
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("old event remains: %v", err)
+	}
+	if _, err := os.Stat(currentPath); err != nil {
+		t.Fatal(err)
+	}
+	// An old writer that finishes after cleanup can only recreate its old generation.
+	if err := previous.WriteNow(oldEvent, DestinationPending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(oldPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.DiscardPending(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("late old event remains: %v", err)
+	}
+	if _, err := os.Stat(currentPath); err != nil {
+		t.Fatal(err)
 	}
 }

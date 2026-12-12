@@ -34,6 +34,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -226,6 +227,64 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		panic("admitted launch decision")
 	}
 	fence.Drop()
+	// Telemetry never stops the daemon from starting: a step that fails
+	// lowers the decision (no upload, then no collection) and says so.
+	cfg, configErr := core.ConfigLoad()
+	instance, named := core.InstanceName()
+	if !named {
+		instance = ""
+	}
+	decision := telemetry.Decide(cfg.Telemetry, configErr, os.Getenv, core.IsDevelopmentBuild(), instance, telemetry.CompiledDSN)
+	if consented, err := telemetry.UpdateConsent(layout.Root(), decision); err != nil {
+		slog.Warn("could not record telemetry upload consent; collecting without upload", "error", err)
+		decision.Upload, decision.Consent = false, ""
+		decision.Destination = telemetry.DestinationFor(decision.Capture())
+		decision.Reason = "consent not recorded"
+	} else {
+		decision = consented
+	}
+	var spool *telemetry.Spool
+	choseCollection := decision.Collect
+	if decision.Collect {
+		opened, err := telemetry.OpenSpool(layout.Root(), decision.Consent)
+		if err != nil {
+			slog.Warn("could not open the telemetry spool; not collecting", "error", err)
+			decision = telemetry.Decision{Reason: "spool not opened"}
+			decision.Destination = telemetry.DestinationFor(decision.Capture())
+		} else {
+			spool = opened
+		}
+	}
+	telemetry.SetStartDecision(decision)
+	telemetry.SetActiveSpool(nil, "")
+	slog.Info("telemetry decided", "collect", decision.Collect, "upload", decision.Upload, "reason", decision.Reason)
+	if spool != nil {
+		if err := spool.DiscardPending(); err != nil {
+			slog.Warn("could not discard pending telemetry", "error", err)
+		}
+		oldest, err := client.OldestRetainedDaemonLog(layout.LogsDir())
+		if err != nil {
+			slog.Warn("could not inspect retained daemon logs", "error", err)
+		} else if !oldest.IsZero() {
+			if err := spool.Prune(oldest); err != nil {
+				slog.Warn("could not prune telemetry spool", "error", err)
+			}
+		}
+		spoolCtx, stopSpool := context.WithCancel(ctx)
+		go func() {
+			if err := spool.Run(spoolCtx); err != nil {
+				slog.Warn("telemetry spool stopped", "error", err)
+			}
+		}()
+		telemetry.SetActiveSpool(spool, decision.Destination)
+		defer func() { telemetry.SetActiveSpool(nil, ""); stopSpool() }()
+	} else if !choseCollection {
+		// Only collection turned off discards unsent events; a spool that
+		// failed to open keeps them for a later start.
+		if err := telemetry.DiscardPendingExisting(layout.Root(), ""); err != nil {
+			slog.Warn("could not discard pending telemetry", "error", err)
+		}
+	}
 	setupDaemonCrashCapture(layout.LogsDir(), logFile)
 	sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()
 	var previousLaunch *core.DaemonLaunch

@@ -24,7 +24,10 @@ func setupDaemonCrashCapture(logs string, logFile *string) {
 	} else {
 		key := fmt.Sprintf("mj-daemon-%s-%d", parsed.Started, *parsed.Pid)
 		current = key + ".crash"
-		if err := telemetry.OpenCrashFile(filepath.Join(logs, current), telemetry.NewCrashHeader("daemon", key), false); err != nil {
+		header := telemetry.NewCrashHeader("daemon", key)
+		decision := telemetry.StartDecision()
+		header.Capture, header.Consent = decision.Capture(), decision.Consent
+		if err := telemetry.OpenCrashFile(filepath.Join(logs, current), header, false); err != nil {
 			slog.Warn("could not set up daemon crash capture", "error", err)
 		}
 	}
@@ -66,13 +69,17 @@ func setupDaemonCrashCapture(logs string, logFile *string) {
 				}
 				continue
 			}
+			if event, destination, ok := telemetry.CrashEvent(sample, "daemon", telemetry.StartDecision()); ok {
+				// A lost event must not turn into a repeated log line.
+				telemetry.WriteActive(event, destination)
+			}
 			if err := os.Rename(path, path+".handled"); err != nil {
 				slog.Warn("could not mark daemon crash file handled", "file", path, "error", err)
 				continue
 			}
 			name += ".handled"
 			path += ".handled"
-			slog.Error("previous daemon crashed", "file", path, "category", category)
+			slog.Error("previous daemon crashed", slog.String("file", path), slog.String("category", category), telemetry.DoNotReport())
 		}
 		if strings.HasSuffix(name, ".crash.handled") {
 			info, err := os.Stat(path)
