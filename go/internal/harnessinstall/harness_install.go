@@ -1528,12 +1528,16 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		return err
 	}
 	kept = true
-	renameErr := publishRename(staging, finalPath)
+	renameErr := publishRename(ctx, staging, finalPath)
 	if renameErr == nil {
 		if err := validateEntrypoint(finalPath, selected, harness); err != nil {
 			return fmt.Errorf("validate relocated managed harness: %w", err)
 		}
 		return nil
+	}
+	if core.IsPreparationCancelled(renameErr) || ctx.Err() != nil {
+		// The staging tree is left to removeAbandonedStaging.
+		return renameErr
 	}
 	if _, err := os.Lstat(finalPath); err == nil {
 		outcome, err := core.RemoveDirAll(staging)
@@ -1549,15 +1553,17 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	return fmt.Errorf("publish managed harness %s: %w", finalPath, renameErr)
 }
 
-// publishRename moves a complete staging tree to its published name. A
+// publishRename moves a complete staging tree to its published name. On
+// Windows it waits while another process has a file of the tree open, as a
+// scanner does just after the files are written (renameWhenReleased). A
 // refusal names the OS error code, the destination's state and, on Windows,
-// the processes that hold a file of either tree open: Windows refuses to
-// rename a folder while any file in it is open, and its error alone does not
-// say whose handle that is.
-func publishRename(source, destination string) error {
-	renameErr := harnessRename(source, destination)
-	if renameErr == nil {
-		return nil
+// the processes that hold a file of either tree open, because Windows' error
+// alone does not say whose handle stopped it. Cancellation comes back as it
+// is.
+func publishRename(ctx context.Context, source, destination string) error {
+	holders, renameErr := renameWhenReleased(ctx, source, destination)
+	if renameErr == nil || core.IsPreparationCancelled(renameErr) || ctx.Err() != nil {
+		return renameErr
 	}
 	details := []string{}
 	var errno syscall.Errno
@@ -1572,7 +1578,7 @@ func publishRename(source, destination string) error {
 	default:
 		details = append(details, fmt.Sprintf("the destination cannot be read: %v", err))
 	}
-	if holders := publishRefusalHolders(source, destination); holders != "" {
+	if holders != "" {
 		details = append(details, holders)
 	}
 	return fmt.Errorf("%w (%s)", renameErr, strings.Join(details, "; "))
@@ -2690,9 +2696,9 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 		return err
 	}
 	leaseFile.Close() //nolint:errcheck // lease file: only created here; nothing is written
-	renameErr := publishRename(extracted, install)
-	if renameErr == nil {
-		return nil
+	renameErr := publishRename(ctx, extracted, install)
+	if renameErr == nil || core.IsPreparationCancelled(renameErr) || ctx.Err() != nil {
+		return renameErr
 	}
 	if _, destinationErr := os.Lstat(install); destinationErr == nil {
 		health, err := managedNodePublishedHealth(ctx, install, environment, minimumVersion)
