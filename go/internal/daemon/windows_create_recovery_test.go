@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -674,6 +676,8 @@ esac
 	}
 }
 
+// Hard-won: #2063: the preparation's Join returns before the killed
+// subprocess is reaped, so waiting only for the slot leaked `sleep 60`.
 func TestWindowsStartupCleanupPreparationStopsOnDaemonShutdown(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -689,7 +693,7 @@ func TestWindowsStartupCleanupPreparationStopsOnDaemonShutdown(t *testing.T) {
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *tar.exe*) cat >/dev/null; : > "$MJ_TEST_CLEANUP_SHUTDOWN/upload-started"; exec sleep 60;;
+ *tar.exe*) cat >/dev/null; : > "$MJ_TEST_CLEANUP_SHUTDOWN/upload-started"; echo $$ > "$MJ_TEST_CLEANUP_SHUTDOWN/upload-pid"; exec sleep 60;;
  *--hel-run*) exit 1;;
  *) exit 0;;
 esac
@@ -732,6 +736,19 @@ esac
 		}
 		attempt.Release()
 		return true
+	})
+	// Releasing the slot only starts the executor's kill; wait until the
+	// fake upload subprocess is actually gone so it cannot outlive the test.
+	pidText, err := os.ReadFile(filepath.Join(root, "upload-pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadPID, err := strconv.Atoi(strings.TrimSpace(string(pidText)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, daemonTestWait, "cancelled cleanup subprocess exited", func() bool {
+		return errors.Is(syscall.Kill(uploadPID, 0), syscall.ESRCH)
 	})
 	if admitted := withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[session.ID] != nil }); admitted {
 		t.Fatal("cleanup lifecycle was admitted after shutdown")
