@@ -4246,6 +4246,11 @@ func TestScrolledLoadingPreviewRevealsItsLiveForm(t *testing.T) {
 	if d.notifications.formArea == nil {
 		t.Fatalf("the first live frame left the form out of view:\n%s", strings.Join(lines, "\n"))
 	}
+	// The window moved only as far as the form needs: coming from below, the
+	// form's first row is the window's first, with none of the card above it.
+	if above := lines[d.notifications.formArea.Min.Y-1]; strings.Contains(above, "┃") {
+		t.Fatalf("the handoff scrolled past the form to its heading:\n%s", strings.Join(lines, "\n"))
+	}
 	noAnswer(t, answers)
 }
 
