@@ -97,3 +97,42 @@ func TestTransitionsMoveMembershipAndDeletionRemovesEveryReference(t *testing.T)
 		t.Fatal("bundles must be empty after deletion")
 	}
 }
+
+func TestReportParentsKeepsAutoSuspendedChildUntilPermanentClose(t *testing.T) {
+	before := core.NewStateState()
+	child := ownerTestSession("child", "workspace", core.SessionStateStopped)
+	before.Sessions.Insert(child.ID, child)
+	before.Subagents.Insert(child.ID, core.SubagentMetadata{
+		ParentSessionID: "parent",
+		AutoSuspended:   true,
+	})
+	before.CloseKinds.Insert(child.ID, core.CloseKindSuspend)
+
+	indexes := recordIndexesBootstrap(&before)
+	if !indexes.reportParents.ContainsKey("parent") {
+		t.Fatal("bootstrap must keep parent reportable while its child is auto-suspended")
+	}
+
+	// Changing CloseKind alone (even if AutoSuspended has not cleared yet) drops
+	// the parent once the child is no longer auto-suspended.
+	afterKind := before
+	afterKind.CloseKinds.Insert(child.ID, core.CloseKindClose)
+	indexes.apply(&before, &afterKind)
+	if indexes.reportParents.ContainsKey("parent") {
+		t.Fatal("promoting close_kind to close must remove cleanly stopped child from reportParents")
+	}
+
+	// Restoring CloseKindSuspend re-adds the parent, then clearing AutoSuspended removes it again.
+	restored := afterKind
+	restored.CloseKinds.Insert(child.ID, core.CloseKindSuspend)
+	indexes.apply(&afterKind, &restored)
+	if !indexes.reportParents.ContainsKey("parent") {
+		t.Fatal("restoring auto-suspended close_kind must re-add parent to reportParents")
+	}
+	cleared := restored
+	cleared.Subagents.GetMut(child.ID).AutoSuspended = false
+	indexes.apply(&restored, &cleared)
+	if indexes.reportParents.ContainsKey("parent") {
+		t.Fatal("clearing auto_suspended on a stopped child must remove parent from reportParents")
+	}
+}

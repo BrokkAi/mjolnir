@@ -3,7 +3,11 @@
 package core
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -17,19 +21,55 @@ func TestOpencodeProviderEnvironmentWasGeneratedFromThePinnedOpencode(t *testing
 	}
 }
 
-// Hard-won: 07c1bee37: cached Muse efforts survived the managed harness upgrade.
-func TestAManagedHarnessUpgradeInvalidatesDiscoveredCapabilities(t *testing.T) {
-	profile := NewHarnessProfile(HarnessKindMuse, "/profiles/muse")
-	inputs := profile.DiscoveryInputs()
-	if inputs.ManagedInstall != Pin(HarnessKindMuse).InstallID {
-		t.Fatalf("managed install %q", inputs.ManagedInstall)
+// Hard-won: b50ff0048: a dashboard started before a Codex pin bump showed every Codex profile as discovery pending.
+func TestCapabilitiesKeysDoNotDependOnThisBuildsHarnessPins(t *testing.T) {
+	for _, kind := range HarnessKindAll {
+		inputs, err := serdeJSON(NewHarnessProfile(kind, "/profiles/"+string(kind)).DiscoveryInputs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if install := Pin(kind).InstallID; install != "" && strings.Contains(string(inputs), install) {
+			t.Fatalf("%s discovery inputs name this build's pin %q: %s", kind, install, inputs)
+		}
 	}
-	if profile.CapabilitiesKey("muse") != inputs.CapabilitiesKey("muse", true) {
-		t.Fatal("the profile's key is its inputs' key")
+}
+
+func TestCapabilityKeysGolden(t *testing.T) {
+	keys := map[string]string{}
+	for _, kind := range HarnessKindAll {
+		p := NewHarnessProfile(kind, "/profiles/"+string(kind))
+		keys[string(kind)] = p.CapabilitiesKey(string(kind))
 	}
-	upgraded := inputs
-	upgraded.ManagedInstall = "muse-acp-next_muse-next"
-	if inputs.CapabilitiesKey("muse", true) == upgraded.CapabilitiesKey("muse", true) {
-		t.Fatal("a new managed installation advertises new models and efforts")
+	p := NewHarnessProfile(HarnessKindOpenCode, "/profiles/sources")
+	p.Environment = EnvironmentFromSources(map[string]EnvironmentValue{"API_KEY": EnvironmentValueFromEnv{Value: "PROVIDER_KEY"}, "TOKEN": EnvironmentValueFromSecret{Value: "TOKEN"}})
+	keys["sources"] = p.CapabilitiesKey("sources")
+	p = NewHarnessProfile(HarnessKindCodex, "/profiles/codex-profile")
+	profile := "work"
+	p.CodexProfile = &profile
+	keys["codex_profile"] = p.CapabilitiesKey("codex_profile")
+	t.Setenv("MINIMAX_API_KEY", "golden-value")
+	p = NewHarnessProfile(HarnessKindMcode, "/profiles/inherited")
+	p.InheritProviderKey()
+	if value, ok := p.Environment.Get("MINIMAX_API_KEY"); !ok || value != "golden-value" {
+		t.Fatal("the golden profile did not inherit its provider key")
+	}
+	keys["inherited"] = p.CapabilitiesKey("inherited")
+	data, err := json.MarshalIndent(keys, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	path := filepath.Join("testdata", "capability_keys.json")
+	if os.Getenv("MJ_UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, want) {
+		t.Fatalf("capability keys changed: every dashboard of an older build will miss every discovery result until it restarts; change only deliberately. Got:\n%s", data)
 	}
 }

@@ -157,7 +157,7 @@ func (d *SetupDialog) openPage(path []string) {
 	d.form = chat.NewDialog[SetupControl]()
 }
 
-func (d *SetupDialog) togglePath(path []string, capabilities *core.ProfileCapabilitiesSnapshot) {
+func (d *SetupDialog) togglePath(path []string, capabilities *core.ProfileCapabilitiesSnapshot, keys map[string]string) {
 	before := setupValueClone(d.draft)
 	notice, err := client.Toggle(&d.draft, path)
 	if err != nil {
@@ -166,7 +166,7 @@ func (d *SetupDialog) togglePath(path []string, capabilities *core.ProfileCapabi
 	if len(path) == 3 && path[0] == "profiles" && path[2] == "enabled" {
 		d.invalidateReviewValidationFor(&path[1])
 	}
-	if warning := client.ProfileChangeNotice(before, d.draft, capabilities); warning != nil {
+	if warning := client.ProfileChangeNotice(before, d.draft, capabilities, keys); warning != nil {
 		if notice != nil {
 			combined := *notice + " " + *warning
 			notice = &combined
@@ -676,7 +676,7 @@ func (d *SetupDialog) openReview(dashboard *DashboardState) DashboardAction {
 		return DashboardActionNone{}
 	}
 	review := newReviewSettingsDialog(&config)
-	review.updateChoices(&config, &dashboard.profileCapabilities, dashboard.usagePricedProfiles(&config))
+	review.updateChoices(&config, &dashboard.profileCapabilities, dashboard.usagePricedProfiles(&config), dashboard.draftCapabilities(&config).Keys)
 	d.syncReviewValidation(review)
 	d.reviewEditor = review
 	d.form = chat.NewDialog[SetupControl]()

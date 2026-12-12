@@ -24,11 +24,16 @@ func settingsJSON(t *testing.T, text string) any {
 	return value
 }
 
+func testProfileKey(id string, profile core.HarnessProfile) string {
+	config := core.Config{Profiles: map[string]core.HarnessProfile{id: profile}}
+	return core.DaemonCapabilityKeys(&config)[id]
+}
+
 func TestProfileToggleNoticeIdentifiesSelectionsThatMustBeRemoved(t *testing.T) {
 	config := core.DefaultConfig()
 	profile := core.NewHarnessProfile(core.HarnessKindGrok, "/profiles/grok1")
 	capabilities := core.ProfileCapabilitiesSnapshot{Profiles: map[string]core.ProfileCapabilities{
-		profile.CapabilitiesKey("grok1"): {
+		testProfileKey("grok1", profile): {
 			Choices: core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateReady, Value: core.ProfileConfig{
 				Models:  []core.SessionConfigChoice{{Value: "grok-4.7", Name: "Grok"}},
 				Efforts: []core.SessionConfigChoice{},
@@ -42,14 +47,14 @@ func TestProfileToggleNoticeIdentifiesSelectionsThatMustBeRemoved(t *testing.T) 
 	if _, err := Toggle(&after, []string{"profiles", "grok1", "enabled"}); err != nil {
 		t.Fatal(err)
 	}
-	notice := ProfileChangeNotice(before, after, &capabilities)
+	notice := ProfileChangeNotice(before, after, &capabilities, core.DaemonCapabilityKeys(&config))
 	if notice == nil || *notice != "Remove \"grok-4.7\" from Sub-agents › Straightforward before saving." {
 		t.Fatalf("notice %v", notice)
 	}
 	if !settingsPointerMut(&after, Pointer([]string{"subagents", "straightforward"}), func(value *any) { *value = []any{} }) {
 		t.Fatal("the draft has subagents.straightforward")
 	}
-	if notice := ProfileChangeNotice(before, after, &capabilities); notice != nil {
+	if notice := ProfileChangeNotice(before, after, &capabilities, core.DaemonCapabilityKeys(&config)); notice != nil {
 		t.Fatalf("notice %q", *notice)
 	}
 }

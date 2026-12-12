@@ -27,9 +27,22 @@ func (d *DashboardState) BeginManagedSetup() {
 	}
 }
 
+type profileHydrationFailure struct {
+	demand  string
+	message string
+}
+
 // newSetupDialogForDashboard is a Settings dialog over the dashboard's
 // configuration that already knows the sign-in statuses read so far.
 func (d *DashboardState) newSetupDialogForDashboard() *SetupDialog {
+	d.profileHydrationGeneration++
+	d.profileHydrationSent = nil
+	d.profileHydrationFailedDemand = nil
+	d.profileHydrationReported = nil
+	d.profileHydrationPending = false
+	d.draftCapabilityKeys = maps.Clone(d.liveCapabilityKeys)
+	d.draftCapabilityConfig = d.liveCapabilityConfig
+	d.pendingCapabilityConfig = nil
 	dialog := newSetupDialog(d.config.Get())
 	maps.Copy(dialog.loginStatuses, d.profileLoginStatuses)
 	return dialog
@@ -131,29 +144,51 @@ func (d *DashboardState) beginSetupReview() DashboardAction {
 	return action
 }
 
+// InvalidateDraftCapabilities requests fresh draft keys on reconnect or live-key change.
+func (d *DashboardState) InvalidateDraftCapabilities() {
+	d.profileHydrationFailedDemand = nil
+	d.profileHydrationGeneration++
+	d.profileHydrationSent = nil
+	d.profileHydrationPending = false
+	d.draftCapabilityKeys = nil
+	d.draftCapabilityConfig = nil
+	d.pendingCapabilityConfig = nil
+}
+
+func (d *DashboardState) draftCapabilities(config *core.Config) core.ProfileCapabilitiesView {
+	keys := core.CarryCapabilityKeys(d.draftCapabilityConfig, d.draftCapabilityKeys, config)
+	return core.ProfileCapabilitiesView{Snapshot: &d.profileCapabilities, Config: config, Keys: keys}
+}
+
+func (d *DashboardState) draftKeysForValue(draft any) map[string]string {
+	config, err := client.ConfigFromDraft(draft)
+	if err != nil {
+		return nil
+	}
+	return d.draftCapabilities(&config).Keys
+}
+
 // SetProfileCapabilities replaces the profile capability snapshot.
 func (d *DashboardState) SetProfileCapabilities(snapshot core.ProfileCapabilitiesSnapshot) {
-	for key, identities := range d.profileHydrationRequests {
-		covered := true
-		for identity := range identities {
-			if _, ok := snapshot.Profiles[identity]; !ok {
-				covered = false
-				break
-			}
-		}
-		if covered {
-			delete(d.profileHydrationRequests, key)
-		}
-	}
-	for key := range d.profileHydrationErrors {
-		if _, ok := d.profileHydrationRequests[key]; !ok {
-			delete(d.profileHydrationErrors, key)
-		}
-	}
+	d.profileHydrationFailedDemand = nil
 	d.profileCapabilities = snapshot
 	d.takeSetupSubagentChoices()
 	d.refreshReviewChoices()
 	d.takeSubagentDiscovery()
+}
+
+func capabilityDemandConfig(dialog *SetupDialog) (core.Config, error) {
+	config, err := client.ConfigFromDraft(dialog.draft)
+	if err != nil {
+		return config, err
+	}
+	if review := dialog.reviewEditor; review != nil {
+		if choices, ok := review.pendingAutoconfigureChoices(); ok {
+			config.Review.Reviewers = slices.Clone(choices)
+			config.Review.ClearLegacy()
+		}
+	}
+	return config, nil
 }
 
 // refreshReviewChoices recomputes the open Code Review editor's choices and
@@ -163,13 +198,13 @@ func (d *DashboardState) refreshReviewChoices() {
 	if dialog == nil || dialog.reviewEditor == nil {
 		return
 	}
-	config, err := client.ConfigFromDraft(dialog.draft)
+	config, err := capabilityDemandConfig(dialog)
 	if err != nil {
 		return
 	}
 	usagePriced := d.usagePricedProfiles(&config)
 	review := dialog.reviewEditor
-	review.updateChoices(&config, &d.profileCapabilities, usagePriced)
+	review.updateChoices(&config, &d.profileCapabilities, usagePriced, d.draftCapabilities(&config).Keys)
 	dialog.syncReviewValidation(review)
 }
 
@@ -300,62 +335,71 @@ func (d *DashboardState) takeProfileHydration() DashboardAction {
 	if dialog == nil {
 		return nil
 	}
-	config, err := client.ConfigFromDraft(dialog.draft)
+	config, err := capabilityDemandConfig(dialog)
 	if err != nil {
 		return nil
-	}
-	if review := dialog.reviewEditor; review != nil {
-		if choices, ok := review.pendingAutoconfigureChoices(); ok {
-			config.Review.Reviewers = slices.Clone(choices)
-			// A legacy review serializes without its reviewer list, so the
-			// newly selected models would not be warmed.
-			config.Review.ClearLegacy()
-		}
 	}
 	// A selected model's efforts are discovered only once it is selected,
 	// so a draft choosing another model is warmed like a new profile.
 	key := config.CapabilityDemandKey()
-	// Saved profiles and selections are already hydrating from daemon
-	// startup/reload.
-	_, requested := d.profileHydrationRequests[key]
 	sent := d.profileHydrationSent != nil && *d.profileHydrationSent == key
-	if key == d.config.Get().CapabilityDemandKey() || requested || sent || d.profileCapabilities.Covers(&config) {
+	if sent || d.profileHydrationFailedDemand != nil && *d.profileHydrationFailedDemand == key {
 		return nil
 	}
-	missing := map[string]struct{}{}
-	for id, profile := range config.EnabledProfiles() {
-		identity := profile.CapabilitiesKey(id)
-		if _, known := d.profileCapabilities.Profiles[identity]; !known {
-			missing[identity] = struct{}{}
-		}
+	if review := dialog.reviewEditor; review != nil && review.pendingAutoconfigure != nil {
+		review.pendingAutoconfigure.choices = slices.Clone(config.Review.Reviewers)
 	}
+	return d.requestDraftCapabilities(&config)
+}
+
+// requestDraftCapabilities binds the next response to this demand.
+func (d *DashboardState) requestDraftCapabilities(config *core.Config) DashboardAction {
+	key := config.CapabilityDemandKey()
+	d.profileHydrationGeneration++
+	d.profileHydrationFailedDemand = nil
 	d.profileHydrationSent = &key
-	if d.profileHydrationRequests == nil {
-		d.profileHydrationRequests = map[string]map[string]struct{}{}
+	d.profileHydrationPending = true
+	snapshot := core.DeepClone(*config)
+	for id, profile := range snapshot.Profiles {
+		profile.Environment = config.Profiles[id].Environment.Clone()
+		snapshot.Profiles[id] = profile
 	}
-	d.profileHydrationRequests[key] = missing
+	d.pendingCapabilityConfig = &snapshot
+	d.takeSetupSubagentChoices()
+	d.refreshReviewChoices()
 	encoded, err := json.Marshal(config)
 	if err != nil {
 		panic(fmt.Sprintf("config serializes: %v", err))
 	}
-	return DashboardActionWarmProfileCapabilities{Key: key, Config: string(encoded)}
+	return DashboardActionDraftProfileCapabilities{Config: string(encoded), Generation: d.profileHydrationGeneration}
 }
 
-// ApplyProfileHydration reports a failed capability warm-up for a demand
-// this dashboard still waits on.
-func (d *DashboardState) ApplyProfileHydration(key string, err error) {
-	if err == nil {
+// ApplyProfileHydration accepts only the current draft's response.
+func (d *DashboardState) ApplyProfileHydration(generation uint64, keys map[string]string, err error) {
+	if generation != d.profileHydrationGeneration || !d.profileHydrationPending {
 		return
 	}
-	_, requested := d.profileHydrationRequests[key]
-	sent := d.profileHydrationSent != nil && *d.profileHydrationSent == key
-	if requested || sent {
-		if d.profileHydrationErrors == nil {
-			d.profileHydrationErrors = map[string]string{}
+	d.profileHydrationPending = false
+	if err != nil {
+		d.pendingCapabilityConfig = nil
+		d.profileHydrationFailedDemand = d.profileHydrationSent
+		d.profileHydrationSent = nil
+		failure := profileHydrationFailure{demand: *d.profileHydrationFailedDemand, message: err.Error()}
+		if d.profileHydrationReported == nil {
+			d.profileHydrationReported = make(map[profileHydrationFailure]struct{})
 		}
-		d.profileHydrationErrors[key] = err.Error()
-		d.SetNotice(l10n.F("Profile capability hydration failed: %s", err.Error()))
+		if _, reported := d.profileHydrationReported[failure]; !reported {
+			d.profileHydrationReported[failure] = struct{}{}
+			d.SetNotice(l10n.F("Profile capability hydration failed: %s", err.Error()))
+		}
+		return
 	}
+	d.draftCapabilityKeys = maps.Clone(keys)
+	d.draftCapabilityConfig = d.pendingCapabilityConfig
+	d.pendingCapabilityConfig = nil
+	d.takeSetupSubagentChoices()
+	d.refreshReviewChoices()
+	d.takeSubagentDiscovery()
 }
 
 // TickReviewAutoconfigure: the one-second UI clock completes an
@@ -365,13 +409,13 @@ func (d *DashboardState) TickReviewAutoconfigure() bool {
 	if dialog == nil || dialog.reviewEditor == nil || !dialog.reviewEditor.checkingEfforts() {
 		return false
 	}
-	config, err := client.ConfigFromDraft(dialog.draft)
+	config, err := capabilityDemandConfig(dialog)
 	if err != nil {
 		return false
 	}
 	usagePriced := d.usagePricedProfiles(&config)
 	review := dialog.reviewEditor
-	review.updateChoices(&config, &d.profileCapabilities, usagePriced)
+	review.updateChoices(&config, &d.profileCapabilities, usagePriced, d.draftCapabilities(&config).Keys)
 	changed := !review.checkingEfforts()
 	if changed {
 		dialog.syncReviewValidation(review)
@@ -386,10 +430,11 @@ func (d *DashboardState) takeSetupSubagentChoices() DashboardAction {
 	if dialog == nil {
 		return nil
 	}
-	unreachable, err := client.FillSubagentOptions(&dialog.draft, &d.profileCapabilities)
+	config, err := client.ConfigFromDraft(dialog.draft)
 	if err != nil {
 		return nil
 	}
+	unreachable := client.FillSubagentOptionsForView(&dialog.draft, d.draftCapabilities(&config))
 	syncSubagentDiscoveryNotice(dialog, unreachable)
 	dialog.prepare()
 	return nil
@@ -463,7 +508,7 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 		case ReviewSettingsOutcomeContinue:
 			dialog.syncReviewValidation(review)
 			if config, err := client.ConfigFromDraft(dialog.draft); err == nil {
-				review.updateChoices(&config, &d.profileCapabilities, d.usagePricedProfiles(&config))
+				review.updateChoices(&config, &d.profileCapabilities, d.usagePricedProfiles(&config), d.draftCapabilities(&config).Keys)
 				dialog.syncReviewValidation(review)
 			}
 			dialog.reviewEditor = review
@@ -601,7 +646,8 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 	if setupActionIsNone(action) {
 		action = dialog.previewArchiveSpaceAction()
 	}
-	if unreachable, err := client.FillSubagentOptions(&dialog.draft, &d.profileCapabilities); err == nil {
+	if config, err := client.ConfigFromDraft(dialog.draft); err == nil {
+		unreachable := client.FillSubagentOptionsForView(&dialog.draft, d.draftCapabilities(&config))
 		syncSubagentDiscoveryNotice(dialog, unreachable)
 	}
 	dialog.prepare()
@@ -745,7 +791,7 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 				postFocus = removeFocus(index)
 			}
 		case SettingKindCheckbox:
-			dialog.togglePath(control.path, &d.profileCapabilities)
+			dialog.togglePath(control.path, &d.profileCapabilities, d.draftKeysForValue(dialog.draft))
 		case SettingKindChoices:
 			dialog.combo.Open(id, dialog.choicePosition(control.path, kind.values))
 		case SettingKindField:
@@ -839,7 +885,7 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 					if removal.Notice != nil {
 						dialog.notice = removal.Notice
 					}
-					if warning := client.ProfileChangeNotice(before, dialog.draft, &d.profileCapabilities); warning != nil {
+					if warning := client.ProfileChangeNotice(before, dialog.draft, &d.profileCapabilities, d.draftKeysForValue(before)); warning != nil {
 						if dialog.notice != nil {
 							combined := *dialog.notice + " " + *warning
 							dialog.notice = &combined

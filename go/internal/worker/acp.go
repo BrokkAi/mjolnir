@@ -1589,9 +1589,10 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	driveCtx, stopDrive := context.WithCancel(ctx)
 	defer stopDrive()
 	driveDone := make(chan driven, 1)
+	driveFinishing := make(chan struct{})
 	go func() {
 		restart, err := driveWithTerminals(driveCtx, transport, launch.Clone(), requests, events, opened, sessionOpen,
-			BridgeOwned{terminals: terminals, guardian: guardian})
+			BridgeOwned{terminals: terminals, guardian: guardian}, driveFinishing)
 		driveDone <- driven{restart: restart, err: err}
 	}()
 	var restart SessionRestart
@@ -1614,6 +1615,14 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	default:
 		select {
 		case outcome := <-driveDone:
+			restart, result = outcome.restart, outcome.err
+			driveDone = nil
+		case <-driveFinishing:
+			// The driver holds its result and is only tearing down: the
+			// bridge's exit came from that teardown, not before it. Stop the
+			// teardown's waits on a bridge that is gone, then take the result.
+			stopDrive()
+			outcome := <-driveDone
 			restart, result = outcome.restart, outcome.err
 			driveDone = nil
 		default:

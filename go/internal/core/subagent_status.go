@@ -128,6 +128,14 @@ func SubagentStatusFor(
 	closing bool,
 	progress *Progress,
 ) ChildStatus {
+	return SubagentStatusForObserved(record, summary, start, finishedTurnMessage, closing, progress, false)
+}
+func SubagentStatusForObserved(record *SessionRecord, summary *MaterializedSessionSummary, start Start, finishedTurnMessage *string, closing bool, progress *Progress, autoSuspended bool) ChildStatus {
+	if autoSuspended && !closing && record != nil {
+		copy := *record
+		copy.State = SessionStateParked
+		record = &copy
+	}
 	if record != nil && record.State == SessionStateStartupCleanup {
 		return ChildStatus{"stopping", cloneStringPtr(record.LastError), false}
 	}
@@ -230,8 +238,11 @@ func SubagentStatusFor(
 // InputStatus is input_status: failed deliveries describe messages and do not
 // rewrite child state.
 func InputStatus(record *SessionRecord, current ChildStatus, pending bool) ChildStatus {
+	return InputStatusObserved(record, current, pending, false)
+}
+func InputStatusObserved(record *SessionRecord, current ChildStatus, pending bool, autoSuspended bool) ChildStatus {
 	if current.State == "stopping" || current.State == "stopped" ||
-		!(record != nil && record.State.CanReceiveChildWork()) {
+		!(autoSuspended || (record != nil && record.State.CanReceiveChildWork())) {
 		return current
 	}
 	if pending {

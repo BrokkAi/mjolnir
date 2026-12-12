@@ -45,7 +45,7 @@ func orphanSetProfile(config *Config, id string, edit func(profile *HarnessProfi
 
 func orphanExpectNone(t *testing.T, snapshot *ProfileCapabilitiesSnapshot, before, after *Config) {
 	t.Helper()
-	if lost := snapshot.OrphanedModelUses(before, after); len(lost) != 0 {
+	if lost := OrphanedModelUses(DaemonCapabilitiesView(snapshot, before), DaemonCapabilitiesView(snapshot, after)); len(lost) != 0 {
 		t.Fatalf("lost = %+v", lost)
 	}
 }
@@ -54,7 +54,7 @@ func TestProfileEditsOnlyRefuseKnownLossesStillSelectedInTheDraft(t *testing.T) 
 	before, snapshot := orphanFixture()
 	after := DeepClone(before)
 	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
-	lost := snapshot.OrphanedModelUses(&before, &after)
+	lost := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after))
 	want := []OrphanedModelUse{{
 		Profiles: []ProfileChange{{ID: "grok1", Kind: ProfileChangeKindDisabled}},
 		Section:  "Sub-agents › Straightforward",
@@ -82,7 +82,7 @@ func TestProfileEditsOnlyRefuseKnownLossesStillSelectedInTheDraft(t *testing.T) 
 	delete(snapshot.Profiles, key)
 	orphanExpectNone(t, &snapshot, &before, &after)
 	snapshot.Profiles[key] = ProfileCapabilities{Choices: CapabilityState[ProfileConfig]{Kind: CapabilityStateFailed, Error: "offline"}}
-	if got := snapshot.OrphanedModelUses(&before, &after); !ValueEqual(got, lost) {
+	if got := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after)); !ValueEqual(got, lost) {
 		t.Fatalf("lost = %+v", got)
 	}
 	stale := DeepClone(before)
@@ -102,7 +102,7 @@ func TestRemovedProfilesCoverEveryModelSelectionSectionAndDeduplicate(t *testing
 	before.Review.BriefWriter = &BriefWriterConfig{Enabled: true, Model: choice.Model}
 	after := DeepClone(before)
 	after.Profiles = map[string]HarnessProfile{}
-	lost := snapshot.OrphanedModelUses(&before, &after)
+	lost := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after))
 	var sections []string
 	for _, use := range lost {
 		sections = append(sections, use.Section)
@@ -131,7 +131,7 @@ func TestUnsavedAllowListRestrictionsReuseDiscoveryAndPreserveEfforts(t *testing
 	before, snapshot := orphanFixture()
 	after := DeepClone(before)
 	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Models = []string{"other"} })
-	lost := snapshot.OrphanedModelUses(&before, &after)
+	lost := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after))
 	if len(lost) == 0 || !ValueEqual(lost[0].Profiles, []ProfileChange{{ID: "grok1", Kind: ProfileChangeKindRestricted}}) {
 		t.Fatalf("lost = %+v", lost)
 	}
@@ -169,7 +169,7 @@ func TestBroadeningAnotherProfilesAllowListInSameEditIsNotRefused(t *testing.T) 
 	after := DeepClone(before)
 	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
 	// Without broadening, complete discovery proves the model was lost.
-	if lost := snapshot.OrphanedModelUses(&before, &after); len(lost) != 1 {
+	if lost := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after)); len(lost) != 1 {
 		t.Fatalf("lost = %+v", lost)
 	}
 	orphanSetProfile(&after, "antigravity", func(profile *HarnessProfile) { profile.ThirdPartyModels = true })
@@ -194,7 +194,7 @@ func TestDisabledNewerAliasProviderAllowsMovingAliasButRefusesExplicitVersionPin
 		before.Subagents.Straightforward = []SubagentChoice{{Model: entry.model}}
 		after := DeepClone(before)
 		orphanSetProfile(&after, "claude-new", func(profile *HarnessProfile) { profile.Enabled = false })
-		lost := snapshot.OrphanedModelUses(&before, &after)
+		lost := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after))
 		if (len(lost) != 0) != entry.orphaned {
 			t.Fatalf("%s: lost = %+v", entry.model, lost)
 		}
@@ -219,7 +219,7 @@ func TestEffortLossRequiresKnownPreviousSupportAndCompleteRemainingDiscovery(t *
 	snapshot.Profiles[key] = entry
 	after := DeepClone(before)
 	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
-	lost := snapshot.OrphanedModelUses(&before, &after)
+	lost := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after))
 	if len(lost) == 0 || lost[0].Effort == nil || *lost[0].Effort != "xhigh" {
 		t.Fatalf("lost = %+v", lost)
 	}
@@ -250,7 +250,7 @@ func TestCombinedProfileChangesAreAttributedInProfileIDOrder(t *testing.T) {
 	after := DeepClone(before)
 	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
 	orphanSetProfile(&after, "another", func(profile *HarnessProfile) { profile.Models = []string{"other"} })
-	lost := snapshot.OrphanedModelUses(&before, &after)
+	lost := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after))
 	if len(lost) != 1 || !ValueEqual(lost[0].Profiles, []ProfileChange{
 		{ID: "another", Kind: ProfileChangeKindRestricted},
 		{ID: "grok1", Kind: ProfileChangeKindDisabled},
@@ -319,18 +319,18 @@ func TestAliasEffortsUseProfileLaunchKeysAndExcludeStaleVersions(t *testing.T) {
 		}
 		config.Profiles[c.id] = profile
 	}
-	if got := snapshot.ModelID(&config, "sonnet"); got != "claude-sonnet-5-5" {
+	if got := DaemonCapabilitiesView(&snapshot, &config).ModelID("sonnet"); got != "claude-sonnet-5-5" {
 		t.Fatalf("model id %q", got)
 	}
 	sonnet, high := "sonnet", "high"
-	options := snapshot.Options(&config, &sonnet)
+	options := DaemonCapabilitiesView(&snapshot, &config).Options(&sonnet)
 	if options == nil {
 		t.Fatal("no options")
 	}
 	if err := options.Validate(&SubagentChoice{Model: "sonnet", Effort: &high}); err != nil {
 		t.Fatal(err)
 	}
-	if got := snapshot.EffortBlockers(&config, "sonnet"); !slices.Equal(got, []DiscoveryBlocker{{Profile: "claude", Kind: DiscoveryBlockerEffortPending}}) {
+	if got := DaemonCapabilitiesView(&snapshot, &config).EffortBlockers("sonnet"); !slices.Equal(got, []DiscoveryBlocker{{Profile: "claude", Kind: DiscoveryBlockerEffortPending}}) {
 		t.Fatalf("blockers %+v", got)
 	}
 	setEnabled := func(id string, enabled bool) {
@@ -340,7 +340,7 @@ func TestAliasEffortsUseProfileLaunchKeysAndExcludeStaleVersions(t *testing.T) {
 	}
 	setEnabled("claude", false)
 	setEnabled("a-stale", false)
-	options = snapshot.Options(&config, &sonnet)
+	options = DaemonCapabilitiesView(&snapshot, &config).Options(&sonnet)
 	if options == nil {
 		t.Fatal("no options")
 	}
@@ -353,7 +353,7 @@ func TestAliasEffortsUseProfileLaunchKeysAndExcludeStaleVersions(t *testing.T) {
 	setEnabled("a-stale", true)
 	setEnabled("gemini", false)
 	explicit := "claude-sonnet-5-5"
-	options = snapshot.Options(&config, &explicit)
+	options = DaemonCapabilitiesView(&snapshot, &config).Options(&explicit)
 	if options == nil {
 		t.Fatal("no options")
 	}
@@ -404,7 +404,7 @@ func TestDefaultsAndEligibilityChangeViewsWithoutChangingProfileIdentity(t *test
 		t.Fatal("discovery key changed")
 	}
 	a := "a"
-	if snapshot.Options(&config, &a) == nil {
+	if DaemonCapabilitiesView(&snapshot, &config).Options(&a) == nil {
 		t.Fatal("no options")
 	}
 	profile = config.Profiles["parent"]
@@ -413,7 +413,7 @@ func TestDefaultsAndEligibilityChangeViewsWithoutChangingProfileIdentity(t *test
 	if config.ProfilesDiscoveryKey() == original {
 		t.Fatal("discovery key unchanged")
 	}
-	if snapshot.Options(&config, nil) != nil {
+	if DaemonCapabilitiesView(&snapshot, &config).Options(nil) != nil {
 		t.Fatal("options for a changed profile")
 	}
 }
@@ -421,7 +421,7 @@ func TestDefaultsAndEligibilityChangeViewsWithoutChangingProfileIdentity(t *test
 func TestCompletedProfileRemainsUsableWhileAnotherProfileIsPending(t *testing.T) {
 	config, snapshot := profileCapabilitiesFixture()
 	config.Profiles["other"] = config.Profiles["parent"]
-	models := snapshot.Options(&config, nil)
+	models := DaemonCapabilitiesView(&snapshot, &config).Options(nil)
 	if models == nil {
 		t.Fatal("no options")
 	}
@@ -434,8 +434,66 @@ func TestCompletedProfileRemainsUsableWhileAnotherProfileIsPending(t *testing.T)
 		t.Fatalf("unavailable %q, pending %q, failed %q", models.Unavailable, models.Pending, models.Failed)
 	}
 	a := "a"
-	efforts := snapshot.Options(&config, &a)
+	efforts := DaemonCapabilitiesView(&snapshot, &config).Options(&a)
 	if efforts == nil || !slices.Equal(efforts.Pending, []string{"other"}) {
 		t.Fatalf("efforts %+v", efforts)
+	}
+}
+
+func TestCapabilityViewWaitsForItsCapturedKeys(t *testing.T) {
+	config, snapshot := orphanFixture()
+	old := snapshot.Profiles[config.Profiles["grok1"].CapabilitiesKey("grok1")]
+	keys := map[string]string{"grok1": "daemon-captured-key"}
+	view := ProfileCapabilitiesView{Snapshot: &snapshot, Config: &config, Keys: keys}
+	if view.Options(nil) != nil {
+		t.Fatal("unsynced catalog did not stay pending")
+	}
+	snapshot.Profiles["daemon-captured-key"] = old
+	if choices := view.Options(nil); choices == nil || len(choices.Models) == 0 {
+		t.Fatal("catalog catch-up did not fill captured keys")
+	}
+	view.Keys = nil
+	snapshot.Profiles[""] = old
+	if view.Options(nil) != nil {
+		t.Fatal("missing key must stay pending")
+	}
+
+	// The daemon resolves inherited names, while a draft holds only sources.
+	t.Setenv("MJ_TEST_INHERITED_PROVIDER_KEY", "secret")
+	resolved := DeepClone(config)
+	profile := resolved.Profiles["grok1"]
+	profile.Environment.inherit("MJ_TEST_INHERITED_PROVIDER_KEY")
+	if _, ok := profile.Environment.Get("MJ_TEST_INHERITED_PROVIDER_KEY"); !ok {
+		t.Fatal("provider key was not inherited")
+	}
+	resolved.Profiles["grok1"] = profile
+	if got := CarryCapabilityKeys(&resolved, keys, &config); got["grok1"] != keys["grok1"] {
+		t.Fatalf("inherited names prevented key carry: %v", got)
+	}
+	changed := DeepClone(config)
+	profile = changed.Profiles["grok1"]
+	profile.Home = "/profiles/changed"
+	changed.Profiles["grok1"] = profile
+	if got := CarryCapabilityKeys(&resolved, keys, &changed); len(got) != 0 {
+		t.Fatalf("changed discovery inputs retained a key: %v", got)
+	}
+}
+
+func TestOrphanedModelUsesBindsBothVersionsOfSameProfileID(t *testing.T) {
+	before, _ := orphanFixture()
+	after := DeepClone(before)
+	p := after.Profiles["grok1"]
+	p.Home = "/profiles/replacement"
+	p.Models = []string{"other"}
+	after.Profiles["grok1"] = p
+	snapshot := ProfileCapabilitiesSnapshot{Profiles: map[string]ProfileCapabilities{
+		"old": {Choices: orphanReady(orphanModelChoice("grok-4.7"))},
+		"new": {Choices: orphanReady(orphanModelChoice("other"))},
+	}}
+	beforeView := ProfileCapabilitiesView{Snapshot: &snapshot, Config: &before, Keys: map[string]string{"grok1": "old"}}
+	afterView := ProfileCapabilitiesView{Snapshot: &snapshot, Config: &after, Keys: map[string]string{"grok1": "new"}}
+	lost := OrphanedModelUses(beforeView, afterView)
+	if len(lost) != 1 || lost[0].Model != "grok-4.7" {
+		t.Fatalf("orphaned selection = %+v", lost)
 	}
 }

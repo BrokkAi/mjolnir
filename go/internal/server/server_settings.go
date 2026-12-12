@@ -287,6 +287,29 @@ func storedConfigValue() (any, bool) {
 	return value, err == nil
 }
 
+// resolveDiscoveryDraft restores hidden sources and resolves credentials on the daemon.
+// Only a draft holding hidden values reads the stored file, so a dashboard's
+// draft, which carries its own sources, resolves even while config.toml is
+// unreadable.
+func resolveDiscoveryDraft(draft any) (any, core.Config, error) {
+	real := cloneValue(draft)
+	if client.HasHidden(real) {
+		storedConfig, err := core.ConfigLoad()
+		if err != nil {
+			return nil, core.Config{}, err
+		}
+		stored, err := configValue(storedConfig)
+		if err != nil {
+			return nil, core.Config{}, err
+		}
+		if _, err := client.Restore(&real, stored); err != nil {
+			return nil, core.Config{}, err
+		}
+	}
+	config, err := client.ResolvedConfigFromDraft(real)
+	return real, config, err
+}
+
 // valueMember is `value[key]` on a serde_json Value: the member of an object,
 // null for anything else.
 func valueMember(value any, key string) any {
@@ -381,15 +404,7 @@ func discover(settings client.SettingsText, draft *any, capabilities *core.Profi
 		unreachable     *string
 	)
 	discovered := func() bool {
-		stored, ok := storedConfigValue()
-		if !ok {
-			return false
-		}
-		real := cloneValue(*draft)
-		if _, err := client.Restore(&real, stored); err != nil {
-			return false
-		}
-		config, err := client.ConfigFromDraft(cloneValue(real))
+		real, config, err := resolveDiscoveryDraft(*draft)
 		if err != nil {
 			return false
 		}
@@ -398,12 +413,12 @@ func discover(settings client.SettingsText, draft *any, capabilities *core.Profi
 			if latest := warm.ProfileCapabilitiesSnapshot(); latest != nil {
 				current = latest
 			}
-			if !current.Covers(&config) {
+			if !core.DaemonCapabilitiesView(current, &config).Covers() {
 				warm.WarmProfileCapabilities(&config)
 			}
 		}
 		reason := any(loc.T("Checking reviewer models…"))
-		if offered := current.Options(&config, nil); offered != nil {
+		if offered := core.DaemonCapabilitiesView(current, &config).Options(nil); offered != nil {
 			_, configurable := core.Autoconfigure(core.MergedModelOffers(offered.Models), func(string) ([]core.SessionConfigChoice, bool) {
 				return nil, false
 			})
@@ -416,13 +431,8 @@ func discover(settings client.SettingsText, draft *any, capabilities *core.Profi
 				reason = loc.T("Autoconfigure unavailable: no supported models")
 			}
 		}
-		missed, err := settings.FillSubagentOptions(&real, current)
-		if err != nil {
-			return false
-		}
-		if err := client.FillReviewerOptions(&real, current); err != nil {
-			return false
-		}
+		missed := settings.FillSubagentOptionsForConfig(&real, current, &config)
+		client.FillReviewerOptionsForConfig(&real, current, &config)
 		options = valueMember(real, "_subagent_options")
 		reviewerOptions = valueMember(real, "_reviewer_options")
 		actionReason = reason
@@ -469,7 +479,15 @@ func restoredProfileChangeNotice(before, after any, capabilities *core.ProfileCa
 	if _, err := client.Restore(&realAfter, stored); err != nil {
 		return nil
 	}
-	return client.ProfileChangeNotice(realBefore, realAfter, capabilities)
+	beforeConfig, err := client.ResolvedConfigFromDraft(realBefore)
+	if err != nil {
+		return nil
+	}
+	afterConfig, err := client.ResolvedConfigFromDraft(realAfter)
+	if err != nil {
+		return nil
+	}
+	return core.FormatOrphanedModelUsesNotice(core.OrphanedModelUses(core.DaemonCapabilitiesView(capabilities, &beforeConfig), core.DaemonCapabilitiesView(capabilities, &afterConfig)))
 }
 
 // renderSettingsDraft renders path of a discovered draft, naming on the
@@ -788,7 +806,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, settings cli
 	if _, err := settings.Restore(&draft, stored); err != nil {
 		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
 	}
-	config, err := client.ConfigFromDraft(draft)
+	config, err := client.ResolvedConfigFromDraft(draft)
 	if err != nil {
 		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
 	}

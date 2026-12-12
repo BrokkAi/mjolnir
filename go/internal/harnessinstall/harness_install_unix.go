@@ -6,6 +6,7 @@
 package harnessinstall
 
 import (
+	"context"
 	"errors"
 	"os"
 	"syscall"
@@ -45,6 +46,12 @@ func harnessRename(oldPath, newPath string) error {
 		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: err}
 	}
 	return nil
+}
+
+// renameWhenReleased is a plain rename on Unix, which does not refuse to
+// rename a directory because a file in it is open.
+func renameWhenReleased(_ context.Context, source, destination string) (holders string, err error) {
+	return "", harnessRename(source, destination)
 }
 
 // harnessLock waits for file's lock.

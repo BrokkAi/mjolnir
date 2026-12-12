@@ -7,6 +7,7 @@ package tui
 import (
 	"fmt"
 	"iter"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -61,6 +62,17 @@ func (d *DashboardState) TakeAvailabilityCheck() DashboardAction {
 	}
 	d.availability.wanted = false
 	return DashboardActionCheckAvailability{}
+}
+
+// SetRuntimeConfigWithKeys keeps daemon-minted keys with their captured config.
+func (d *DashboardState) SetRuntimeConfigWithKeys(config core.Config, availability core.SharedSnapshot[wiretypes.RuntimeAvailability], keys map[string]string) {
+	d.profileHydrationFailedDemand = nil
+	if !maps.Equal(d.liveCapabilityKeys, keys) {
+		d.InvalidateDraftCapabilities()
+	}
+	d.liveCapabilityConfig = &config
+	d.liveCapabilityKeys = maps.Clone(keys)
+	d.SetRuntimeConfig(config, availability)
 }
 
 // SetRuntimeConfig installs configuration and its verdicts from the same

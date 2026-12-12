@@ -295,6 +295,10 @@ func validateFailedLaunchRequest(request client.ResumeSessionRequest, record *co
 }
 
 func (r *RuntimeState) startResumeSessionWithParent(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent bool) (startedLifecycle, error) {
+	return r.startResumeSessionOrigin(ctx, request, control, fromParent, false)
+}
+
+func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool) (startedLifecycle, error) {
 	for {
 		failed, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadFailedLaunchRecord(request.SessionID) })
 		if err != nil {
@@ -315,14 +319,14 @@ func (r *RuntimeState) startResumeSessionWithParent(ctx context.Context, request
 			}
 			hosts = &inventory
 		}
-		started, err := r.startResumeSessionInner(ctx, request, control, fromParent, hosts)
+		started, err := r.startResumeSessionInner(ctx, request, control, fromParent, fromAutoSuspended, hosts)
 		if !errors.Is(err, errWindowsCreateDestinationChanged) {
 			return started, err
 		}
 	}
 }
 
-func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent bool, hosts *windowsCreateHostInventory) (startedLifecycle, error) {
+func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory) (startedLifecycle, error) {
 	gate := r.workspaceResumeGate(request.WorkspaceID)
 	if err := acquireWorkspaceResumeGate(ctx, gate, &control); err != nil {
 		return startedLifecycle{}, err
@@ -391,8 +395,8 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 	rebindWorkspaceID := workspaceID
 	operationSessionID := sessionID
 	var encodedKey []byte
-	if fromParent {
-		encodedKey, err = core.SerdeJSON([]any{request, fromParent})
+	if fromParent || fromAutoSuspended {
+		encodedKey, err = core.SerdeJSON([]any{request, fromParent, fromAutoSuspended})
 	} else {
 		encodedKey, err = core.SerdeJSON(request)
 	}
@@ -412,6 +416,20 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			session, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
 			if err != nil {
 				return nil, err
+			}
+			if fromAutoSuspended {
+				if session == nil {
+					return nil, errors.New("child session no longer exists")
+				}
+				if session.State != core.SessionStateRunning {
+					snapshot, err := blocking(ctx, func() (store.ActorSubmissionSnapshot, error) { return store.ActorSubmissionCheck(sessionID, nil) })
+					if err != nil {
+						return nil, err
+					}
+					if !core.IsAutoSuspendedChild(session, snapshot.CloseKind, snapshot.AutoSuspended) {
+						return nil, core.RefusalPreconditionf("child session is closing or stopped; queued message was not delivered")
+					}
+				}
 			}
 			if fromParent {
 				scheduled, err := blocking(ctx, func() (bool, error) {
@@ -478,8 +496,10 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			if session != nil && session.State == core.SessionStateRunning &&
 				(attached || !controller.RecordedPlacementIsRemote(session.Target)) {
 				accepted.SendReplace(&async.Result[struct{}]{})
-				if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
-					return nil, err
+				if !fromAutoSuspended {
+					if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
+						return nil, err
+					}
 				}
 				return daemonLifecycleResultDone{}, nil
 			}
@@ -583,7 +603,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}); err != nil {
 				return nil, err
 			}
-			if !fromParent {
+			if !fromParent && !fromAutoSuspended {
 				if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
 					return nil, err
 				}
@@ -1569,4 +1589,36 @@ func waitForLifecycleResult(ctx context.Context, result lifecycleWatch, timeout 
 	default:
 		return lifecycleResultWaitTimedOut, nil
 	}
+}
+
+func (r *RuntimeState) resumeAutoSuspendedChild(ctx context.Context, childSessionID string) error {
+	request, err := blocking(ctx, func() (*client.ResumeSessionRequest, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		if _, found := loaded.State.Subagents.Get(childSessionID); !found {
+			return nil, errors.New("child relationship no longer exists")
+		}
+		record := loaded.State.Sessions.GetShared(childSessionID)
+		if record == nil {
+			return nil, errors.New("child session no longer exists")
+		}
+		if record.State == core.SessionStateRunning {
+			return nil, nil
+		}
+		return &client.ResumeSessionRequest{SessionID: childSessionID, WorkspaceID: record.WorkspaceID, ProfileID: record.LastProfile, TargetTemplateID: record.TargetTemplateID}, nil
+	})
+	if err != nil || request == nil {
+		return err
+	}
+	started, err := r.startResumeSessionOrigin(ctx, *request, NewLifecycleControl(), false, true)
+	if err != nil {
+		return err
+	}
+	_, err = waitStartedLifecycle(ctx, started)
+	if err == nil {
+		r.publishRevision()
+	}
+	return err
 }

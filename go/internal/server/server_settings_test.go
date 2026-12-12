@@ -15,9 +15,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -889,5 +891,94 @@ func TestSettingsPagesAreDrawnInTheLanguageOfEachRequest(t *testing.T) {
 	wait.Wait()
 	if got := l10n.Active(); got != l10n.English {
 		t.Fatalf("the daemon's own language became %s", got)
+	}
+}
+
+type captureWarmBackend struct {
+	FakeBackend
+	mu        sync.Mutex
+	config    *core.Config
+	snapshot  core.ProfileCapabilitiesSnapshot
+	warmCalls int
+	auto      bool
+}
+
+func (b *captureWarmBackend) WarmProfileCapabilities(c *core.Config) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.config = c
+	b.warmCalls++
+	profile := c.Profiles["opencode"]
+	model := "claude-sonnet-4.5"
+	entry := core.ProfileCapabilities{
+		Choices: core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateReady, Value: core.ProfileConfig{Models: []core.SessionConfigChoice{{Value: model, Name: "Sonnet"}}}},
+		Efforts: map[string]core.CapabilityState[[]core.SessionConfigChoice]{},
+	}
+	if !b.auto || b.warmCalls >= 2 {
+		entry.Efforts[model] = core.CapabilityState[[]core.SessionConfigChoice]{Kind: core.CapabilityStateReady, Value: []core.SessionConfigChoice{{Value: "high", Name: "High"}}}
+	}
+	b.snapshot = core.ProfileCapabilitiesSnapshot{Profiles: map[string]core.ProfileCapabilities{profile.CapabilitiesKey("opencode"): entry}}
+}
+
+func (b *captureWarmBackend) ProfileCapabilitiesSnapshot() *core.ProfileCapabilitiesSnapshot {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	snapshot := b.snapshot
+	return &snapshot
+}
+
+func TestDiscoverWarmsWithResolvedEnvironment(t *testing.T) {
+	if !inIsolatedStore(t, "TestDiscoverWarmsWithResolvedEnvironment") {
+		return
+	}
+	t.Setenv("MJ_TEST_GATEWAY_KEY", "secret")
+	home := filepath.Join(t.TempDir(), "opencode")
+	writeConfig(t, filepath.Join(home, "opencode.json"), `{"provider":{"gateway":{"env":["MJ_TEST_GATEWAY_KEY"]}}}`)
+	writeConfig(t, core.ConfigPath(), fmt.Sprintf("version = %d\n[profiles.opencode]\nkind = \"open-code\"\nhome = %s\n", core.ConfigVersion, strconv.Quote(home)))
+	config, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const model = "claude-sonnet-4.5"
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: model}}
+	config.Review.Reviewers = []core.SubagentChoice{{Model: model}}
+	config.Review.ClearLegacy()
+	_, draft := client.DraftOpen(&config)
+	backend := &captureWarmBackend{}
+	settings := settingsIn(l10n.Language("en"))
+	discover(settings, &draft, &core.ProfileCapabilitiesSnapshot{}, backend)
+	if backend.config == nil {
+		t.Fatal("warm was not called")
+	}
+	if got := backend.config.Profiles["opencode"].Environment.Resolved()["MJ_TEST_GATEWAY_KEY"]; got != "secret" {
+		t.Fatalf("warm received key %q", got)
+	}
+	discover(settings, &draft, &core.ProfileCapabilitiesSnapshot{}, backend)
+	if backend.warmCalls != 1 {
+		t.Fatalf("covered resolved draft warmed %d times", backend.warmCalls)
+	}
+	if reason := valueMember(draft, "_review_action_reason"); reason != nil {
+		t.Fatalf("resolved reviewer models are unavailable: %v", reason)
+	}
+	for _, name := range []string{"_subagent_options", "_reviewer_options"} {
+		if got := mustMarshal(t, valueMember(draft, name)); !strings.Contains(got, `"high"`) || !strings.Contains(got, model) {
+			t.Fatalf("%s did not find model and effort: %s", name, got)
+		}
+	}
+	backend.auto = true
+	backend.warmCalls = 0
+	_, snapshotRx := async.NewWatch(anySnapshot())
+	state := &serverState{subagent: backend, snapshotRx: snapshotRx}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	response, err := autoconfigureSettings(ctx, state, settings, draft)
+	if err != nil {
+		t.Fatalf("autoconfigure: %v", err)
+	}
+	if backend.warmCalls < 2 {
+		t.Fatalf("autoconfigure did not request model efforts: %d warms", backend.warmCalls)
+	}
+	if !strings.Contains(string(response.Draft), `"high"`) {
+		t.Fatalf("autoconfigure missed warmed efforts: %s", response.Draft)
 	}
 }

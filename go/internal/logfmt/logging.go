@@ -551,6 +551,7 @@ var goPackageCrates = map[string]string{
 	"internal/setup":            "mj_setup",
 	"internal/store":            "mj_store",
 	"internal/targets":          "mj_targets",
+	"internal/telemetry":        "mj_telemetry",
 	"internal/transcript":       "mj_transcript",
 	"internal/tui":              "mj_tui",
 	"internal/wiretypes":        "mj_client",

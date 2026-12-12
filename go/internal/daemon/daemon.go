@@ -715,6 +715,7 @@ func newLifecycleProgress() lifecycleProgress {
 }
 
 type activeLifecycle struct {
+	idleAutoSuspend bool
 	permanentClose  bool
 	closeHold       *core.CloseKindGuard
 	origin          core.LifecycleOrigin
@@ -780,7 +781,7 @@ func (a *activeLifecycle) isRunning() bool {
 }
 
 func (a *activeLifecycle) isJoinable() bool {
-	return a.isRunning() && !a.control.cancelAccepted()
+	return a.isRunning() && !a.control.cancelAccepted() && !a.idleAutoSuspend
 }
 
 func (a *activeLifecycle) checkRequest(sessionID string, kind lifecycleKind, key *string, workspace *string, childClose bool, permanentClose bool) error {
@@ -929,7 +930,10 @@ func (a *activeLifecycle) interruptForShutdown() bool {
 //sumtype:decl
 type daemonLifecycleResult interface{ isDaemonLifecycleResult() }
 
-type daemonLifecycleResultDone struct{}
+type daemonLifecycleResultDone struct {
+	alreadyPermanentlyClosed bool
+	idleSkipped              bool
+}
 
 type daemonLifecycleResultDeferredCleanup struct{}
 

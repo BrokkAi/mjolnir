@@ -36,6 +36,8 @@ const (
 	ChildLifeClosing
 	// ChildLifeOther: any other record state.
 	ChildLifeOther
+	ChildLifeAutoSuspending
+	ChildLifeAutoSuspended
 )
 
 // ChildLifeOf is `ChildLife::of`. parkRunning comes from the lifecycle
@@ -44,6 +46,27 @@ const (
 // close, and a child whose close is registered is closing, so nothing may
 // wake it.
 func ChildLifeOf(state SessionState, parkRunning, closeRequested bool) ChildLife {
+	return ChildLifeOfWithAutoSuspend(state, parkRunning, closeRequested, false, nil)
+}
+func ChildLifeOfWithAutoSuspend(state SessionState, parkRunning, closeRequested, autoSuspended bool, closeKind *CloseKind) ChildLife {
+	if closeKind != nil && *closeKind == CloseKindClose {
+		if closeRequested {
+			return ChildLifeClosing
+		}
+		switch state {
+		case SessionStateParked, SessionStateRunning, SessionStateClosing, SessionStateDestroying:
+			return ChildLifeClosing
+		default:
+			return ChildLifeOther
+		}
+	}
+	if autoSuspended && (state == SessionStateClosing || state == SessionStateDestroying) {
+		return ChildLifeAutoSuspending
+	}
+	if autoSuspended && state == SessionStateStopped && closeKind != nil && *closeKind == CloseKindSuspend {
+		return ChildLifeAutoSuspended
+	}
+
 	switch {
 	case (state == SessionStateParked || state == SessionStateRunning) && closeRequested:
 		return ChildLifeClosing
@@ -65,7 +88,11 @@ func ChildLifeOf(state SessionState, parkRunning, closeRequested bool) ChildLife
 // flight, before it can reach a worker. This is the one answer to "is this
 // child parked or parking".
 func (l ChildLife) WantsWake() bool {
-	return l == ChildLifeParked || l == ChildLifeParking
+	return l == ChildLifeParked || l == ChildLifeParking || l == ChildLifeAutoSuspended
+}
+
+func (l ChildLife) IsTransparentlyParked() bool {
+	return l == ChildLifeParked || l == ChildLifeAutoSuspending || l == ChildLifeAutoSuspended
 }
 
 // ---------------------------------------------------------------------------

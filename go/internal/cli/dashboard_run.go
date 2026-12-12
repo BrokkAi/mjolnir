@@ -655,6 +655,7 @@ loop:
 					c.requestShutdown()
 				}
 			case DaemonPresenceAttached:
+				c.dashboard.InvalidateDraftCapabilities()
 				showDaemonReattached(c.dashboard)
 				c.daemonRunningAgainSince = nil
 				if notice, ok := c.dashboard.Notice(); ok && readsAs(notice, daemonRunningAgainNotice) {
@@ -1204,7 +1205,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	dashboard.SetProfileCapabilities(remoteWorker.ProfileCapabilities.Borrow())
 	dashboard.SetQuotaSnapshot(remoteWorker.Quotas.Borrow())
 	runtimeLaunch := remoteWorker.Config.Borrow()
-	dashboard.SetRuntimeConfig(runtimeLaunch.Config, runtimeLaunch.Availability)
+	dashboard.SetRuntimeConfigWithKeys(runtimeLaunch.Config, runtimeLaunch.Availability, runtimeLaunch.ProfileCapabilityKeys)
 	lifecycleUpdates := async.NewUnbounded[dashboardLifecycleUpdate]()
 	criticalOperations, criticalOperationsChanged := client.NewCriticalOperationTracker()
 	importUpdates := make(chan importProfileUpdate, 32)

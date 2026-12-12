@@ -69,6 +69,11 @@ func (r *recordIndexes) apply(before *core.StateState, after *core.StateState) {
 		}
 		changeGroup(&r.children, id, previousRelation, currentRelation)
 	}
+	for id := range before.CloseKinds.Changes(after.CloseKinds, deepEqualValues[core.CloseKind]) {
+		beforeParent, beforeOK := reportParent(before, id)
+		afterParent, afterOK := reportParent(after, id)
+		changeGroup(&r.reportParents, id, optionalString(beforeParent, beforeOK), optionalString(afterParent, afterOK))
+	}
 }
 
 func (r *recordIndexes) recordChanged(id string, before *core.SessionRecord, after *core.SessionRecord) {
@@ -111,18 +116,25 @@ func optionalField(record *core.SessionRecord, field func(*core.SessionRecord) s
 }
 
 // Parent reconciliation cannot produce another report for a cleanly closed
-// child. Keep failed resumes eligible and restore membership on resume.
+// child. Keep failed resumes and transparently auto-suspended children
+// eligible, and restore membership on resume.
 func reportParent(state *core.StateState, id string) (string, bool) {
 	record := state.Sessions.GetShared(id)
 	if record == nil {
 		return "", false
 	}
-	if record.IsCleanlyStopped() {
-		return "", false
-	}
 	relation := state.Subagents.GetShared(id)
 	if relation == nil {
 		return "", false
+	}
+	if record.IsCleanlyStopped() {
+		var closeKind *core.CloseKind
+		if kind, ok := state.CloseKinds.Get(id); ok {
+			closeKind = &kind
+		}
+		if !core.IsAutoSuspendedChild(record, closeKind, relation.AutoSuspended) {
+			return "", false
+		}
 	}
 	return relation.ParentSessionID, true
 }

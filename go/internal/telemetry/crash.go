@@ -135,7 +135,11 @@ var crashCategories = []categoryGroup{
 		{"stack overflow", "stack_overflow"},
 		{"unexpected signal", "unexpected_signal"},
 	}},
+	// A runtime throw writes its "fatal error:" heading to standard error
+	// only, so the file starts at the trace: a goroutine, or the system stack
+	// (a stack overflow).
 	{"goroutine ", "fatal/no_heading", "", nil},
+	{"runtime stack:", "fatal/no_heading", "", nil},
 	{"SIG", "signal/", "other", []categoryEntry{
 		{"QUIT:", "SIGQUIT"},
 		{"ABRT:", "SIGABRT"},
