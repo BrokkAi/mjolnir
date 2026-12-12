@@ -444,7 +444,7 @@ def main() -> int:
             except Exception as error:
                 errors.append(f"remove runtime: {error}")
         if errors:
-            evidence.finish("failed", "; ".join(errors))
+            evidence.cleanup_failed("; ".join(errors))
             print("; ".join(errors), file=sys.stderr)
             result = 1
         elif result == 0:
