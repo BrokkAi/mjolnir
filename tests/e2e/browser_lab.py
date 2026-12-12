@@ -124,8 +124,9 @@ def stop_from_dashboard(lab: Lab, client, title: str) -> dict[str, object]:
             consent_sent = True
         if "Suspension could not complete" in screen:
             if not retry_sent:
-                # Cancel, discard since checkpoint, retry suspension.
-                client.send(b"\x1b[C\x1b[C\r")
+                # Retry suspension answers r (Cancel is c, and Suspend
+                # without checkpoint is s, which would drop the checkpoint).
+                client.send(b"r")
                 retry_sent = True
         else:
             retry_sent = False
