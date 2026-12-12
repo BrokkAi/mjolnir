@@ -52,16 +52,6 @@ type priorityPreviewTextCard struct {
 	key  priorityPreviewKey
 }
 
-type priorityPreviewOptionArea struct {
-	area   uv.Rectangle
-	option priorityPreviewOption
-}
-
-type priorityPreviewOption struct {
-	key    priorityPreviewKey
-	option chat.ElicitationPreviewOption
-}
-
 type priorityCardArea struct {
 	area uv.Rectangle
 	key  priorityCardKey
@@ -85,7 +75,6 @@ type streamRow struct {
 	// column. It runs only for a row in view, so the controls it registers are
 	// the controls on screen.
 	paint          func(frame *chat.Frame, row uv.Rectangle)
-	previewOption  *priorityPreviewOption
 	previewMessage bool
 	previewPaint   string
 	previewFocus   *chat.Line
@@ -357,10 +346,7 @@ func (d *DashboardState) settlePriorityView(
 			// A card taller than the viewport opens at its top, unless its
 			// top is already in view and the person was reading there (a tab
 			// that is opening was not); typing keeps its Quick reply in view.
-			// A click inside the card keeps it where it was clicked, so a
-			// pick on a tall preview stays in sight.
-			clickedInView := state.revealClicked && span.start < scroll+height && span.end > scroll
-			if opening || !(inWindow(span.reveal) || clickedInView) {
+			if opening || !inWindow(span.reveal) {
 				scroll = span.reveal
 			}
 			if state.revealInput && span.reply >= scroll+height {
@@ -378,7 +364,7 @@ func (d *DashboardState) settlePriorityView(
 			state.scroll = span.start + min(max(state.anchor.offset, earliest), max(span.end-span.start-1, 0))
 		}
 	}
-	state.reveal, state.revealInput, state.revealClicked, state.scrollPending, state.scrollToEnd = false, false, false, false, false
+	state.reveal, state.revealInput, state.scrollPending, state.scrollToEnd = false, false, false, false
 	maxScroll := max(len(stream.rows)-height, 0)
 	if toEnd {
 		state.scroll = maxScroll
@@ -412,7 +398,7 @@ func (d *DashboardState) settlePriorityView(
 		d.notifications.decisions.qaArmed = false
 		d.syncNotificationSelection(&deck[active])
 		// Nothing asked for this card to be revealed: it is already in view.
-		state.reveal, state.revealInput, state.revealClicked = false, false, false
+		state.reveal, state.revealInput = false, false
 		context, stream = layout(active)
 		maxScroll = max(len(stream.rows)-height, 0)
 		if toEnd {
@@ -634,27 +620,6 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			row.paint(frame, area)
 		}
 	}
-	// One control covers every wrapped row of an option. Registering each
-	// separately would replace its previous hitbox.
-	for offset := 0; offset < min(height, total-top); {
-		control := stream.rows[top+offset].previewOption
-		if control == nil {
-			offset++
-			continue
-		}
-		end := offset + 1
-		for end < min(height, total-top) {
-			next := stream.rows[top+end].previewOption
-			if next == nil || *next != *control {
-				break
-			}
-			end++
-		}
-		area := uv.Rect(textX, streamArea.Min.Y+offset, context.width, end-offset)
-		pane.previewOptionAreas = append(pane.previewOptionAreas, priorityPreviewOptionArea{area: area, option: *control})
-		offset = end
-	}
-
 }
 
 // registerPriorityText makes the stream's message text selectable: one row

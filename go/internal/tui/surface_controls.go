@@ -143,7 +143,6 @@ func adjacentEnabledSessionAction(dashboard *DashboardState, current CommandId, 
 
 func (d *DashboardState) beginSurfaceFrame() {
 	d.notifications.previewTextCards = nil
-	d.notifications.previewOptionAreas = nil
 	d.notifications.priorityCardAreas = nil
 	sessions := []string{}
 	for _, session := range d.orderedSessions() {

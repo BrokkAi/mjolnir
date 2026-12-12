@@ -97,6 +97,9 @@ Concretely, a user sees:
 - Decision: Keep one-click picks on Decisions previews and fix the round-15 findings in place. Cancelling pointers (a shortcut, focus loss or a dialog opening) also cancels a held preview press; its release is still owned and does nothing. A click on a preview option counts as a repeat only if the earlier click actually picked it.
   Rationale: Both findings were small and sat inside the gesture-ownership design. Rejected: previews that only open their card, which would make every pick on an inactive card take two clicks at least the double-click interval apart and remove mouse picks in panes too short for the live form.
   Date/Author: 2026-12-12 / User decision (`dec_fb0ab61beb428277ae949b779b7685cf`, `fix_in_place`).
+- Decision: Decisions previews are pictures only. An inactive card's question is drawn by the live form's code, inert, with no option targets; a click anywhere on it opens that card's live form, the only place to answer. A click on the active card's preview (pane too short, or conversation loading) does nothing. Click ownership from press to release, the same-card follow-up window and pointer cancellation stay. This supersedes the one-click preview picks kept on 2026-12-12 (`fix_in_place`).
+  Rationale: The preview had become a second implementation of the live form (option picks through a press-time request copy, repeat-click records, short-pane picks, scroll keeping), and review rounds 13 to 18 found bugs in that copy. The user's note: the preview/live distinction means implementing live twice. Cost: answering an inactive card takes a second click. Rejected for now: every question live with no previews, which needs several live forms and per-card keyboard focus in the dashboard.
+  Date/Author: 2026-12-12 / User decision (`dec_742b7c766c9200b07ad40cd608b0dcae`, `picture_previews`).
 
 ## Outcomes & Retrospective
 

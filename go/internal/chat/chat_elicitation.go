@@ -1989,11 +1989,6 @@ func selectOptionCount(field *core.ElicitationField) (int, bool) {
 	}
 }
 
-// previewOption includes a separate alternative but excludes companion text.
-func previewOption(display displayField, count, option int) bool {
-	return option >= 0 && (option < count || option == count && display.custom != nil && display.customOption == nil && !display.alongside)
-}
-
 func selectOptionIndex(field *core.ElicitationField, value string) (int, bool) {
 	kind, ok := field.Kind.(core.ElicitationFieldKindSingleSelect)
 	if !ok {
@@ -2436,27 +2431,23 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	form := dialog.view.form
 	if inert {
 		if !dialog.confirmingUnanswered && focusedField < len(dialog.displayFields) {
-			display := dialog.displayFields[focusedField]
-			count, selectable := selectOptionCount(&dialog.req.Fields[display.field])
 			if focus.title != nil {
 				title := NewParagraph(TextFrom(*focus.title)).clippedStyledRow(inner.Dx())
 				preview.Focus = append(preview.Focus, title)
 				preview.FocusText = append(preview.FocusText, title.String())
 				preview.FocusContinuation = append(preview.FocusContinuation, false)
 			}
-			for i, line := range focus.lines {
-				wrapped := WrapStyledLine(line, max(inner.Dx(), 1), 0)
-				for rowIndex, row := range wrapped {
-					index := len(preview.Focus)
-					preview.Focus = append(preview.Focus, row)
-					text := ""
-					if rowIndex == 0 {
-						text = line.String()
-					}
-					preview.FocusText = append(preview.FocusText, text)
-					preview.FocusContinuation = append(preview.FocusContinuation, rowIndex > 0)
-					if selectable && i < len(focus.optionRows) && focus.optionRows[i] != nil && previewOption(display, count, *focus.optionRows[i]) {
-						preview.Options[index] = ElicitationPreviewOption{Field: display.field, Option: *focus.optionRows[i]}
+			for _, line := range focus.lines {
+				for _, line := range splitFocusLines(line) {
+					wrapped := WrapStyledLine(line, max(inner.Dx(), 1), 0)
+					for rowIndex, row := range wrapped {
+						preview.Focus = append(preview.Focus, row)
+						text := ""
+						if rowIndex == 0 {
+							text = line.String()
+						}
+						preview.FocusText = append(preview.FocusText, text)
+						preview.FocusContinuation = append(preview.FocusContinuation, rowIndex > 0)
 					}
 				}
 			}
@@ -2564,9 +2555,6 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 				area = uv.Rect(chunks[2].Min.X, chunks[2].Min.Y+row-firstRow, chunks[2].Dx(), 1)
 			}
 			if inert {
-				if area.Dy() > 0 {
-					preview.Actions[area.Min.Y] = true
-				}
 				labels := make([]string, len(buttons))
 				for i, button := range buttons {
 					labels[i] = button.Label
@@ -2775,10 +2763,10 @@ func elicitationFocusContent(dialog *elicitationDialog) focusContent {
 			lines = append(lines, LineFrom(StyledSpan(marker, labelStyle), StyledSpan(fmt.Sprintf("%d  ", index+1), numberStyle), StyledSpan(label, labelStyle), StyledSpan(suffix, Muted())))
 			if atCursor {
 				if option.Description != nil {
-					lines = append(lines, StyledLine("    "+*option.Description, Style{}.Foreground(ThemePalette().Text)))
+					lines = appendFocusText(lines, "    "+*option.Description, Style{}.Foreground(ThemePalette().Text))
 				}
 				if option.Preview != nil {
-					lines = append(lines, StyledLine("    "+*option.Preview, Style{}.Foreground(ThemePalette().Muted)))
+					lines = appendFocusText(lines, "    "+*option.Preview, Style{}.Foreground(ThemePalette().Muted))
 				}
 				if display.customOption != nil && *display.customOption == index && display.custom != nil {
 					lines, cursor = renderCustomText(lines, cursor, dialog, *display.custom)
@@ -2913,6 +2901,28 @@ func renderCustomAnswer(lines []Line, cursor *textCursor, dialog *elicitationDia
 	return lines, cursor
 }
 
+// splitFocusLines preserves styles across hard line breaks.
+func splitFocusLines(line Line) []Line {
+	result := []Line{{Style: line.Style, Alignment: line.Alignment}}
+	for _, span := range line.Spans {
+		for i, part := range strings.Split(span.Content, "\n") {
+			if i > 0 {
+				result = append(result, Line{Style: line.Style, Alignment: line.Alignment})
+			}
+			result[len(result)-1].Spans = append(result[len(result)-1].Spans, StyledSpan(part, span.Style))
+		}
+	}
+	return result
+}
+
+// appendFocusText preserves hard lines before the shared layout wraps them.
+func appendFocusText(lines []Line, text string, style Style) []Line {
+	for _, line := range strings.Split(text, "\n") {
+		lines = append(lines, StyledLine(line, style))
+	}
+	return lines
+}
+
 func renderCustomText(lines []Line, cursor *textCursor, dialog *elicitationDialog, customIndex int) ([]Line, *textCursor) {
 	custom := &dialog.req.Fields[customIndex]
 	value, ok := dialog.values[customIndex].(*fieldValueText)
@@ -2920,7 +2930,7 @@ func renderCustomText(lines []Line, cursor *textCursor, dialog *elicitationDialo
 		panic("custom answer fields contain text values")
 	}
 	if custom.Description != nil {
-		lines = append(lines, StyledLine("    "+*custom.Description, Style{}.Foreground(ThemePalette().Text)))
+		lines = appendFocusText(lines, "    "+*custom.Description, Style{}.Foreground(ThemePalette().Text))
 	}
 	shown := value.Input.String()
 	if custom.Secret {

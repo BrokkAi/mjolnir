@@ -1894,35 +1894,6 @@ func TestAntigravityElicitationPresentsChoicesAndOtherOnOnePageLikeCodex(t *test
 	}
 }
 
-func TestPreviewOnlyTreatsSeparateAlternativeAsOption(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		option *string
-		want   bool
-	}{
-		{name: "alternative", want: true},
-		{name: "alongside", option: elText(core.CompanionAlongside)},
-		{name: "detail", option: elText("alpha")},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			request := elPairedRequest(1, false)
-			request.Fields[1].CustomAnswerOption = test.option
-			preview := ElicitationPreview(request, nil, 80)
-			for _, option := range preview.Options {
-				if option.Option == 2 && !test.want {
-					t.Fatalf("%s companion was registered as an option", test.name)
-				}
-				if option.Option == 2 && test.want {
-					return
-				}
-			}
-			if test.want {
-				t.Fatal("separate alternative was not registered as an option")
-			}
-		})
-	}
-}
-
 func TestPreviewKeepsLargeOptionsAndPreviewOutOfCellGrid(t *testing.T) {
 	options := make([]core.ElicitationOption, 5000)
 	for i := range options {
@@ -1938,9 +1909,7 @@ func TestPreviewKeepsLargeOptionsAndPreviewOutOfCellGrid(t *testing.T) {
 	if len(preview.Focus) < len(options) {
 		t.Fatalf("only %d focus rows for %d options", len(preview.Focus), len(options))
 	}
-	if len(preview.Options) != len(options) {
-		t.Fatalf("only %d option hit rows for %d options", len(preview.Options), len(options))
-	}
+
 	var text strings.Builder
 	for _, line := range preview.Focus {
 		text.WriteString(line.String())

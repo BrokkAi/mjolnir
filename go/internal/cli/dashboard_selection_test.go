@@ -226,6 +226,13 @@ func TestPreviewTextGestureOwnsReplayAcrossLiveHandoff(t *testing.T) {
 	form := wiretypes.CardFormElicitation(&request, 1)
 	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
 	cards.Insert(sessionID, wiretypes.NotificationCard{SinceMs: 1, Badge: core.NotificationKindNeedsInput, Form: &form})
+	other := core.MaterializedSessionEmpty("session-2")
+	otherRequest := request
+	otherRequest.ID = "other"
+	other.PendingElicitations = []core.ElicitationRequest{otherRequest}
+	dashboard.ApplyMaterializedSession(&other)
+	otherForm := wiretypes.CardFormElicitation(&otherRequest, 2)
+	cards.Insert("session-2", wiretypes.NotificationCard{SinceMs: 2, Badge: core.NotificationKindNeedsInput, Form: &otherForm})
 	dashboard.SetNotificationCards(&cards)
 	dashboard.ShowPriority()
 	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
@@ -251,8 +258,9 @@ func TestPreviewTextGestureOwnsReplayAcrossLiveHandoff(t *testing.T) {
 		if i := strings.Index(line, "Decline"); i >= 0 {
 			x = chat.RawLine(line[:i]).Width()
 		}
-		if strings.Contains(line, "Loading form…") {
+		if strings.Contains(line, "Click to answer") {
 			y = row
+			break
 		}
 	}
 	if x < 0 {
@@ -262,6 +270,7 @@ func TestPreviewTextGestureOwnsReplayAcrossLiveHandoff(t *testing.T) {
 	if _, ok := route.(selectionRoutingConsumed); !ok {
 		t.Fatalf("preview press routed %T", route)
 	}
+	dashboard.DispatchCommand(tui.CommandIdPriorityPreviousCard)
 	chats[sessionID] = active
 	draw()
 	route = context.routeSelection(leftMouseUp(x, y))
@@ -312,73 +321,5 @@ func TestPreviewTextGestureOwnsReplayAcrossLiveHandoff(t *testing.T) {
 	}
 	if active.HasElicitation() {
 		t.Fatal("later click did not act")
-	}
-}
-
-func TestPreviewLoadingClicksDoNotRenewWindow(t *testing.T) {
-	dashboard := populatedDashboard()
-	sessionID := "session-1"
-	request := core.ElicitationRequest{ID: "preview-gesture", Message: "Choose a path", Fields: []core.ElicitationField{{ID: "choice", Title: "Choice", Kind: core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "a", Title: "Alpha"}, {Value: "b", Title: "Beta"}}}}}}
-	materialized := core.MaterializedSessionEmpty(sessionID)
-	materialized.PendingElicitations = []core.ElicitationRequest{request}
-	dashboard.ApplyMaterializedSession(&materialized)
-	form := wiretypes.CardFormElicitation(&request, 1)
-	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
-	cards.Insert(sessionID, wiretypes.NotificationCard{SinceMs: 1, Badge: core.NotificationKindNeedsInput, Form: &form})
-	dashboard.SetNotificationCards(&cards)
-	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
-	fixture := client.NewReplacementSessionTestFixture(sessionID, 1)
-	relay := core.NewRelaySnapshot(sessionID)
-	fixture.ReplacementView.SendReplace(client.ManagedSessionView{Connected: true, ConnectionGeneration: 1, Snapshot: &core.ManagedSessionSnapshot{Materialized: materialized, Operational: core.NewSharedSnapshot(relay.OperationalState())}})
-	handle, err := fixture.Control.Session(context.Background(), sessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	active := chat.ActiveChatOpen(handle, "bundle-1", nil, fixture.Control, chat.SessionHeaderIdentity{}, "", chat.NewNotices())
-	chats := map[string]*chat.ActiveChat{}
-	context := &dashboardContext{dashboard: dashboard, chats: chats, selection: chat.NewSelectionState()}
-	terminal := newDashboardTerminal(120, 40)
-	draw := func() {
-		terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, dashboard, chats, map[tui.PaneId]string{}, false) })
-	}
-	draw()
-	// Press a point in the preview's selectable text, then attach before release.
-	rows := terminal.rows()
-	x, y := -1, -1
-	for row, line := range rows {
-		if i := strings.Index(line, "Decline"); i >= 0 {
-			x = chat.RawLine(line[:i]).Width()
-		}
-		if strings.Contains(line, "Loading form…") {
-			y = row
-		}
-	}
-	if x < 0 {
-		t.Fatalf("preview missing: %s", strings.Join(rows, "\n"))
-	}
-	for _, event := range []tea.Msg{leftMouseDown(x, y), leftMouseUp(x, y)} {
-		if _, ok := context.routeSelection(event).(selectionRoutingConsumed); !ok {
-			t.Fatal("first preview click escaped")
-		}
-	}
-	time.Sleep(chat.DoubleClickInterval / 2)
-	for _, event := range []tea.Msg{leftMouseDown(x, y), leftMouseUp(x, y)} {
-		if _, ok := context.routeSelection(event).(selectionRoutingConsumed); !ok {
-			t.Fatal("second preview click escaped")
-		}
-	}
-	chats[sessionID] = active
-	draw()
-	time.Sleep(chat.DoubleClickInterval/2 + 30*time.Millisecond)
-	for _, event := range []tea.Msg{leftMouseDown(x+2, y), leftMouseUp(x+2, y)} {
-		if forward, ok := context.routeSelection(event).(selectionRoutingForward); ok {
-			var action tui.DashboardAction
-			var outcome chat.ChatEventOutcome
-			dispatchEvent(context, forward.event, &action, &outcome)
-		}
-	}
-	if active.HasElicitation() {
-		t.Fatal("second loading click extended the window")
 	}
 }

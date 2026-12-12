@@ -17,7 +17,7 @@ import (
 // RoutePriorityPreviewGesture owns preview presses through their real release.
 // Selection can still turn a preview press into a drag, without delivering the
 // release or a replayed click to a newly displayed form.
-func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, chats map[string]*chat.ActiveChat, selection *chat.SelectionState) (bool, *chat.SelectionActionCopyRequested) {
+func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *chat.SelectionState) (bool, *chat.SelectionActionCopyRequested) {
 	state := &d.notifications.priority
 	switch mouse := event.(type) {
 	case tea.MouseClickMsg:
@@ -52,14 +52,8 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, chats map[st
 			if preview == nil {
 				return false, nil
 			}
-			gesture := &priorityPreviewGesture{key: card.key, request: preview.request, x: mouse.X, y: mouse.Y, ready: preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(card.key.sessionID)}
-			for _, area := range d.notifications.previewOptionAreas {
-				if point.In(area.area) && area.option.key == card.key {
-					option := area.option.option
-					gesture.option = &option
-					break
-				}
-			}
+			active := state.current().active
+			gesture := &priorityPreviewGesture{key: card.key, inactive: active == nil || *active != card.key.card, x: mouse.X, y: mouse.Y}
 			state.previewGesture = gesture
 			selection.OnMouseDown(mouse.X, mouse.Y, d.FrameSurfaces())
 			return true, nil
@@ -97,26 +91,15 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, chats map[st
 			return true, nil
 		}
 		selection.Clear()
+		if !gesture.inactive {
+			return true, nil
+		}
 		if !d.focusPriorityCard(gesture.key.card) {
 			return true, nil
 		}
-		tab := d.notifications.priority.current()
-		tab.reveal, tab.revealClicked = true, true
+		state.current().reveal = true
 		d.focus = FocusNotifications
-		// The handoff window runs from a burst's first click on the card and
-		// is never renewed. Repeat picks are timed from the pick itself: a
-		// second click on the option just picked counts once, as in the live
-		// form, and a click that picked nothing (while loading) never does.
 		now := time.Now()
-		last := state.previewPick
-		repeat := gesture.option != nil && last != nil && last.key == gesture.key && last.option == *gesture.option &&
-			now.Sub(last.at) <= chat.DoubleClickInterval
-		if gesture.ready && gesture.option != nil && !repeat {
-			if active := chats[gesture.key.sessionID]; active != nil && active.HasLiveComposer() && d.ChatInputAvailable(gesture.key.sessionID) &&
-				active.PickElicitationPreviewOption(gesture.key.requestID, gesture.request, *gesture.option) {
-				state.previewPick = &priorityPreviewPick{key: gesture.key, option: *gesture.option, at: now}
-			}
-		}
 		if click := state.previewClick; click != nil && click.key == gesture.key && now.Sub(click.completed) <= chat.DoubleClickInterval {
 			click.transitioned = click.transitioned || gesture.transitioned
 		} else {

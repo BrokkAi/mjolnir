@@ -292,18 +292,13 @@ func (c *ActiveChat) AutoscrollSelection(surface SurfaceId, direction int) {
 	}
 }
 
-// ElicitationPreviewOption names an option in the request, independently of layout.
-type ElicitationPreviewOption struct{ Field, Option int }
-
-// ElicitationPreviewRender holds the private rendering and its option rows.
+// ElicitationPreviewRender holds the private rendering.
 type ElicitationPreviewRender struct {
 	Buffer            *uv.Buffer
 	Message           []WrappedTextRow
 	Focus             []Line
 	FocusText         []string
 	FocusContinuation []bool
-	Options           map[int]ElicitationPreviewOption
-	Actions           map[int]bool
 }
 
 // ElicitationPreviewDraft snapshots the matching open or deferred draft.
@@ -348,31 +343,8 @@ func ElicitationPreview(request core.ElicitationRequest, draft *ElicitationDraft
 		message = []WrappedTextRow{{}}
 	}
 	height := len(d.actionRows(width)) + 1
-	result := &ElicitationPreviewRender{Buffer: uv.NewBuffer(width, height), Message: message, Options: make(map[int]ElicitationPreviewOption), Actions: make(map[int]bool)}
+	result := &ElicitationPreviewRender{Buffer: uv.NewBuffer(width, height), Message: message}
 	surfaces := NewFrameSurfaces()
 	renderElicitationBody(NewFrame(result.Buffer), d, &surfaces, uv.Rect(0, 0, width, height), false, elicitationFocusContent(d), d.currentQuestion, result)
 	return result
-}
-
-// PickElicitationPreviewOption applies an option from the preview's request.
-func (c *ActiveChat) PickElicitationPreviewOption(requestID string, request core.ElicitationRequest, option ElicitationPreviewOption) bool {
-	if !c.SelectElicitationRequest(requestID) {
-		return false
-	}
-	d := c.elicitation
-	if !d.req.Equal(&request) {
-		return false
-	}
-	for index, display := range d.displayFields {
-		count, selectable := selectOptionCount(&d.req.Fields[display.field])
-		if display.field != option.Field || !selectable || !previewOption(display, count, option.Option) {
-			continue
-		}
-		d.selectSurface(ElicitationSurfaceNotification)
-		d.focusControl(index)
-		d.selectOption(option.Option)
-		d.pickOption(display, option.Option)
-		return true
-	}
-	return false
 }

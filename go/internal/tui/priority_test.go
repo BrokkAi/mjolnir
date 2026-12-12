@@ -1001,7 +1001,7 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	selection := chat.NewSelectionState()
 	route := func(kind tea.MouseMsg, at uv.Position) {
 		event := mouseAt(kind, at)
-		if handled, _ := dashboard.RoutePriorityPreviewGesture(event, chats, &selection); handled {
+		if handled, _ := dashboard.RoutePriorityPreviewGesture(event, &selection); handled {
 			return
 		}
 		if !selection.OwnsPointer() && dashboard.AbsorbsLiveFormBurstClick(chats, event) {
@@ -3679,89 +3679,25 @@ func TestDecisionsNarrowSuspendedCardKeepsGoToSession(t *testing.T) {
 	}
 }
 
-func TestPreviewPickNeedsTheRequestShownAtPress(t *testing.T) {
+func TestDecisionsPreviewBecomesLiveOnClick(t *testing.T) {
 	d, chats := expandedDecisionFixture()
 	req := mutableSessionDetail(d, "q2").pendingElicitations[0]
-	chats["q2"], _ = formChat("q2", req)
+	var answers *async.Unbounded[historyAnswer]
+	chats["q2"], answers = formChat("q2", req)
 	terminal := newRatatuiTestTerminal(120, 44)
 	lines := terminal.drawPriority(d, chats)
 	at := point(lines, "2  Second")
 	selection := chat.NewSelectionState()
-	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), chats, &selection); !handled {
-		t.Fatal("preview press not owned")
-	}
-	changed := req
-	changed.Fields = []core.ElicitationField{req.Fields[0]}
-	changed.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "first", Title: "First"}, {Value: "replacement", Title: "Replacement"}}}
-	mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{changed}
-	var answers *async.Unbounded[historyAnswer]
-	chats["q2"], answers = formChat("q2", changed)
-	terminal.drawPriority(d, chats)
-	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, at), chats, &selection); !handled {
-		t.Fatal("preview release escaped")
+	for _, event := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(event, at), &selection); !handled {
+			t.Fatal("preview click escaped")
+		}
 	}
 	lines = terminal.drawPriority(d, chats)
-	if anyLineContains(lines, "Confirm option 2") {
-		t.Fatalf("changed request was picked: %s", strings.Join(lines, "\n"))
+	if d.notifications.formArea == nil || d.notifications.priority.current().active.sessionID != "q2" || anyLineContains(lines, "Confirm option 2") {
+		t.Fatalf("preview should open without picking: %s", strings.Join(lines, "\n"))
 	}
 	noAnswer(t, answers)
-}
-
-func TestDecisionsPreviewBecomesLiveOnClick(t *testing.T) {
-	for _, other := range []bool{false, true} {
-		t.Run(fmt.Sprint(other), func(t *testing.T) {
-			d, chats := expandedDecisionFixture()
-			req := mutableSessionDetail(d, "q2").pendingElicitations[0]
-			label := "2  Second"
-			if other {
-				owner := req.Fields[0].ID
-				req.Fields = append(req.Fields, core.ElicitationField{ID: owner + "__other", Title: "Other", CustomAnswerFor: &owner, Kind: core.ElicitationFieldKindText{}})
-				mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{req}
-				label = "3  Other"
-			}
-			var answers *async.Unbounded[historyAnswer]
-			chats["q2"], answers = formChat("q2", req)
-			terminal := newRatatuiTestTerminal(120, 44)
-			lines := terminal.drawPriority(d, chats)
-			at := point(lines, label)
-			selection := chat.NewSelectionState()
-			for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
-				if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(kind, at), chats, &selection); !handled {
-					t.Fatal("preview gesture escaped")
-				}
-			}
-			lines = terminal.drawPriority(d, chats)
-			want := "Confirm option 2"
-			if other {
-				want = "● 3  Other"
-			}
-			if d.notifications.formArea == nil || !anyLineContains(lines, want) {
-				t.Fatalf("preview pick missing: %s", strings.Join(lines, "\n"))
-			}
-			noAnswer(t, answers)
-		})
-	}
-	t.Run("action selects without answering", func(t *testing.T) {
-		d, chats := expandedDecisionFixture()
-		req := mutableSessionDetail(d, "q2").pendingElicitations[0]
-		var answers *async.Unbounded[historyAnswer]
-		chats["q2"], answers = formChat("q2", req)
-		terminal := newRatatuiTestTerminal(120, 44)
-		lines := terminal.drawPriority(d, chats)
-		at := point(lines, "Decline")
-		selection := chat.NewSelectionState()
-		for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
-			if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(kind, at), chats, &selection); !handled {
-				t.Fatal("preview action escaped")
-			}
-		}
-		terminal.drawPriority(d, chats)
-		if d.notifications.formArea == nil || d.notifications.priority.current().active.sessionID != "q2" {
-			t.Fatal("preview action did not select card")
-		}
-		noAnswer(t, answers)
-	})
-
 }
 
 func TestDecisionsPreviewShowsCompleteMessageWithNoOptions(t *testing.T) {
@@ -3789,7 +3725,7 @@ func TestDecisionsPreviewPickDoesNotReplayAfterLoading(t *testing.T) {
 	at := point(lines, "2  Second")
 	selection := chat.NewSelectionState()
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
-		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(kind, at), chats, &selection); !handled {
+		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(kind, at), &selection); !handled {
 			t.Fatal("preview gesture escaped")
 		}
 	}
@@ -3820,14 +3756,14 @@ func TestDecisionsPreviewTextSelectionAndClick(t *testing.T) {
 		t.Fatal("preview message claims the selection gesture")
 	}
 	selection := chat.NewSelectionState()
-	if handled, _ := d.RoutePriorityPreviewGesture(down, chats, &selection); !handled {
+	if handled, _ := d.RoutePriorityPreviewGesture(down, &selection); !handled {
 		t.Fatal("preview press escaped")
 	}
 	end := uv.Pos(start.X+len("Choose an option for q2")-1, start.Y)
-	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, end), chats, &selection); !handled {
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, end), &selection); !handled {
 		t.Fatal("preview drag escaped")
 	}
-	handled, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, end), chats, &selection)
+	handled, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, end), &selection)
 	if !handled || copied == nil {
 		t.Fatal("drag did not copy preview message")
 	}
@@ -3845,7 +3781,7 @@ func TestDecisionsPreviewTextSelectionAndClick(t *testing.T) {
 	}
 	// A stationary text gesture selects the card.
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
-		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(kind, start), chats, &selection); !handled {
+		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(kind, start), &selection); !handled {
 			t.Fatal("preview click escaped")
 		}
 	}
@@ -3893,7 +3829,11 @@ func TestDecisionPreviewCacheTracksDeferredDraft(t *testing.T) {
 	for _, p := range d.notifications.priority.previews {
 		prior = p
 	}
-	if !chats["q1"].PickElicitationPreviewOption(first.ID, first, chat.ElicitationPreviewOption{Field: 0, Option: 1}) || !chats["q1"].SelectElicitationRequest(second.ID) {
+	newRatatuiTestTerminal(120, 44).drawPriority(d, chats)
+	if _, routed := d.HandleNotificationFormEvent(chats, altKey('2')); !routed {
+		t.Fatal("could not pick first request")
+	}
+	if !chats["q1"].SelectElicitationRequest(second.ID) {
 		t.Fatal("could not edit and defer first request")
 	}
 	rows := context.cachedElicitationPreview(entry, "q1", first.ID, first)
@@ -3919,12 +3859,12 @@ func TestPreviewWideOptionCanBeSelectedAndCopied(t *testing.T) {
 	lines := terminal.drawPriority(d, chats)
 	start := point(lines, "Second ")
 	selection := chat.NewSelectionState()
-	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, start), chats, &selection); !handled {
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, start), &selection); !handled {
 		t.Fatal("preview option did not permit selection")
 	}
 	end := uv.Pos(start.X+10, start.Y)
-	d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, end), chats, &selection)
-	handled, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, end), chats, &selection)
+	d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, end), &selection)
+	handled, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, end), &selection)
 	if !handled || copied == nil {
 		t.Fatal("wide option drag did not copy")
 	}
@@ -3997,9 +3937,10 @@ func TestPreviewLongMessageKeepsTextOutOfCellGrid(t *testing.T) {
 	}
 }
 
-func TestShortDecisionPreviewOptionClick(t *testing.T) {
+func TestActiveShortPreviewClickDoesNotScrollOrPick(t *testing.T) {
 	d := priorityDashboard()
 	req := question("q1")
+	req.Message = strings.Repeat("A long question body. ", 25)
 	req.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "a", Title: "Alpha"}, {Value: "b", Title: "Beta"}}}
 	mutableSessionDetail(d, "q1").pendingElicitations = []core.ElicitationRequest{req}
 	serveFormCard(d, "q1", nil, &req)
@@ -4009,116 +3950,21 @@ func TestShortDecisionPreviewOptionClick(t *testing.T) {
 	chats := map[string]*chat.ActiveChat{"q1": active}
 	terminal := newRatatuiTestTerminal(120, 11)
 	lines := terminal.drawPriority(d, chats)
-	if d.notifications.formArea != nil {
-		t.Fatal("live form fits unexpectedly")
-	}
-	if !anyLineContains(lines, "Beta") {
-		d.scrollNotification(3)
-		lines = terminal.drawPriority(d, chats)
-	}
-	at := point(lines, "Beta")
-	selection := chat.NewSelectionState()
-	// A double-click on the option is one pick, not a pick and its undo.
-	for _, event := range []tea.MouseMsg{leftButtonDown, leftButtonUp, leftButtonDown, leftButtonUp} {
-		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(event, at), chats, &selection); !handled {
-			t.Fatal("preview click escaped")
-		}
-	}
-	lines = terminal.drawPriority(d, chats)
-	if !anyLineContains(lines, "›  2  Beta") {
-		t.Fatalf("option not picked:\n%s", strings.Join(lines, "\n"))
-	}
-	noAnswer(t, answers)
-	if d.notifications.priority.previewClick.transitioned {
-		t.Fatal("short preview marked live")
-	}
-}
-
-func TestShortPreviewPickKeepsTheClickedOptionInView(t *testing.T) {
-	d := priorityDashboard()
-	req := question("q1")
-	req.Message = strings.Repeat("A long question body that pushes the options down. ", 6)
-	req.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "a", Title: "Alpha"}, {Value: "b", Title: "Beta"}}}
-	mutableSessionDetail(d, "q1").pendingElicitations = []core.ElicitationRequest{req}
-	serveFormCard(d, "q1", nil, &req)
-	d.SetPriorityTab(PriorityTabDecisions)
-	d.ShowPriority()
-	active, answers := formChat("q1", req)
-	chats := map[string]*chat.ActiveChat{"q1": active}
-	terminal := newRatatuiTestTerminal(120, 11)
-	lines := terminal.drawPriority(d, chats)
-	for range 20 {
-		if anyLineContains(lines, "Beta") && !anyLineContains(lines, "QUESTION") {
-			break
-		}
+	for i := 0; i < 30 && !anyLineContains(lines, "Beta"); i++ {
 		d.scrollNotification(1)
 		lines = terminal.drawPriority(d, chats)
 	}
-	if !anyLineContains(lines, "Beta") || anyLineContains(lines, "QUESTION") {
-		t.Fatalf("fixture needs the option in view and the header above it:\n%s", strings.Join(lines, "\n"))
-	}
-	if d.notifications.formArea != nil {
-		t.Fatal("live form fits unexpectedly")
-	}
 	at := point(lines, "Beta")
+	scroll := d.notifications.priority.current().scroll
 	selection := chat.NewSelectionState()
 	for _, event := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
-		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(event, at), chats, &selection); !handled {
+		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(event, at), &selection); !handled {
 			t.Fatal("preview click escaped")
 		}
 	}
 	lines = terminal.drawPriority(d, chats)
-	if !anyLineContains(lines, "›  2  Beta") {
-		t.Fatalf("picked option scrolled out of view:\n%s", strings.Join(lines, "\n"))
-	}
-	noAnswer(t, answers)
-}
-
-func TestShortPreviewPickAfterLoadingClickIsNotARepeat(t *testing.T) {
-	d := priorityDashboard()
-	req := question("q1")
-	req.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "a", Title: "Alpha"}, {Value: "b", Title: "Beta"}}}
-	mutableSessionDetail(d, "q1").pendingElicitations = []core.ElicitationRequest{req}
-	serveFormCard(d, "q1", nil, &req)
-	d.SetPriorityTab(PriorityTabDecisions)
-	d.ShowPriority()
-	chats := map[string]*chat.ActiveChat{}
-	terminal := newRatatuiTestTerminal(120, 11)
-	lines := terminal.drawPriority(d, chats)
-	if !anyLineContains(lines, "Beta") {
-		d.scrollNotification(3)
-		lines = terminal.drawPriority(d, chats)
-	}
-	at := point(lines, "Beta")
-	selection := chat.NewSelectionState()
-	click := func() {
-		for _, event := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
-			if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(event, at), chats, &selection); !handled {
-				t.Fatal("preview click escaped")
-			}
-		}
-	}
-	// The click while the conversation loads picks nothing, so the first
-	// click after it attaches must pick, even within the double-click interval.
-	click()
-	active, answers := formChat("q1", req)
-	chats["q1"] = active
-	lines = terminal.drawPriority(d, chats)
-	if d.notifications.formArea != nil {
-		t.Fatal("live form fits unexpectedly")
-	}
-	if at != point(lines, "Beta") {
-		t.Fatalf("option moved on attach:\n%s", strings.Join(lines, "\n"))
-	}
-	// Attach late in the loading click's interval: the pick's own double-click
-	// runs past that interval and still counts once.
-	time.Sleep(chat.DoubleClickInterval * 4 / 5)
-	click()
-	time.Sleep(chat.DoubleClickInterval * 2 / 5)
-	click()
-	lines = terminal.drawPriority(d, chats)
-	if !anyLineContains(lines, "›  2  Beta") {
-		t.Fatalf("first actionable click did not pick, or its double-click undid it:\n%s", strings.Join(lines, "\n"))
+	if d.notifications.priority.current().scroll != scroll || !anyLineContains(lines, "2  Beta") || anyLineContains(lines, "›  2  Beta") {
+		t.Fatalf("active preview click changed the view: %s", strings.Join(lines, "\n"))
 	}
 	noAnswer(t, answers)
 }
@@ -4143,9 +3989,9 @@ func TestDecisionsPreviewIndentedWideWordSelection(t *testing.T) {
 	lines := terminal.drawPriority(d, chats)
 	at := point(lines, strings.Repeat("x", width-3))
 	selection := chat.NewSelectionState()
-	d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), chats, &selection)
-	d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, uv.Pos(at.X+3, at.Y)), chats, &selection)
-	_, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, uv.Pos(at.X+3, at.Y)), chats, &selection)
+	d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), &selection)
+	d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, uv.Pos(at.X+3, at.Y)), &selection)
+	_, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, uv.Pos(at.X+3, at.Y)), &selection)
 	if copied == nil {
 		t.Fatal("indented preview message is not selectable")
 	}
@@ -4156,6 +4002,37 @@ func TestDecisionsPreviewIndentedWideWordSelection(t *testing.T) {
 	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
 	if !ok || text != "xxxx" {
 		t.Fatalf("copied %q, want xxxx", text)
+	}
+}
+
+func TestDecisionsPreviewMultilineDescriptionCopyAcrossCards(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	delete(chats, "q1")
+	req := mutableSessionDetail(d, "q2").pendingElicitations[0]
+	kind := req.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+	description := "first description\n\nsecond description"
+	kind.Options[0].Description = &description
+	req.Fields[0].Kind = kind
+	mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{req}
+	chats["q2"], _ = formChat("q2", req)
+	lines := newRatatuiTestTerminal(120, 44).drawPriority(d, chats)
+	start := point(lines, "first description")
+	end := point(lines, "Choose an option for q1")
+	end.X += len("Choose an option for q1") - 1
+	selection := chat.NewSelectionState()
+	d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, start), &selection)
+	d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, end), &selection)
+	_, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, end), &selection)
+	if copied == nil {
+		t.Fatal("multiline description selection failed")
+	}
+	generation, ok := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok {
+		t.Fatalf("wrong surface %T", copied.Surface)
+	}
+	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
+	if !ok || !strings.Contains(text, "first description\n\nsecond description") || !strings.Contains(text, "Choose an option for q1") {
+		t.Fatalf("wrong copied text %q", text)
 	}
 }
 
@@ -4178,11 +4055,11 @@ func TestDecisionsPreviewCopyKeepsSoftWrappedMessageLogical(t *testing.T) {
 	line := strings.TrimRight(lines[endY], " │")
 	endX := cellWidth(line) - 1
 	selection := chat.NewSelectionState()
-	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), chats, &selection); !handled {
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), &selection); !handled {
 		t.Fatal("preview press escaped")
 	}
-	d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, uv.Pos(endX, endY)), chats, &selection)
-	handled, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, uv.Pos(endX, endY)), chats, &selection)
+	d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, uv.Pos(endX, endY)), &selection)
+	handled, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, uv.Pos(endX, endY)), &selection)
 	if !handled || copied == nil {
 		t.Fatal("preview message drag did not copy")
 	}
@@ -4218,11 +4095,11 @@ func TestDecisionsPreviewCopyKeepsSoftWrappedOptionLogical(t *testing.T) {
 	}
 	endX := cellWidth(strings.TrimRight(lines[endY], " │")) - 1
 	selection := chat.NewSelectionState()
-	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), chats, &selection); !handled {
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), &selection); !handled {
 		t.Fatal("preview press escaped")
 	}
-	d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, uv.Pos(endX, endY)), chats, &selection)
-	handled, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, uv.Pos(endX, endY)), chats, &selection)
+	d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, uv.Pos(endX, endY)), &selection)
+	handled, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, uv.Pos(endX, endY)), &selection)
 	if !handled || copied == nil {
 		t.Fatal("option drag did not copy")
 	}
@@ -4234,40 +4111,6 @@ func TestDecisionsPreviewCopyKeepsSoftWrappedOptionLogical(t *testing.T) {
 	if !ok || text != label {
 		t.Fatalf("copied %q, want %q", text, label)
 	}
-}
-
-func TestLoadingPreviewOptionPressDoesNotPickAfterAttachment(t *testing.T) {
-	d, chats := expandedDecisionFixture()
-	req := mutableSessionDetail(d, "q1").pendingElicitations[0]
-	delete(chats, "q1")
-	terminal := newRatatuiTestTerminal(120, 44)
-	lines := terminal.drawPriority(d, chats)
-	prompt := point(lines, "Choose an option for q1")
-	at := uv.Pos(-1, -1)
-	for y := prompt.Y + 1; y < len(lines); y++ {
-		if strings.Contains(lines[y], "2  Second") {
-			at = uv.Pos(cellColumn(lines[y], "2  Second"), y)
-			break
-		}
-	}
-	if at.X < 0 {
-		t.Fatal("loading option not visible")
-	}
-	selection := chat.NewSelectionState()
-	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), chats, &selection); !handled {
-		t.Fatal("loading press escaped")
-	}
-	var answers *async.Unbounded[historyAnswer]
-	chats["q1"], answers = formChat("q1", req)
-	terminal.drawPriority(d, chats)
-	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, at), chats, &selection); !handled {
-		t.Fatal("preview release reached live form")
-	}
-	lines = terminal.drawPriority(d, chats)
-	if anyLineContains(lines, "Confirm option 2") {
-		t.Fatalf("loading press picked an option after attachment: %s", strings.Join(lines, "\n"))
-	}
-	noAnswer(t, answers)
 }
 
 func TestCancelledPreviewPressReleaseDoesNothing(t *testing.T) {
@@ -4293,12 +4136,12 @@ func TestCancelledPreviewPressReleaseDoesNothing(t *testing.T) {
 	}
 	before := activeCard()
 	selection := chat.NewSelectionState()
-	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), chats, &selection); !handled {
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, at), &selection); !handled {
 		t.Fatal("preview press escaped")
 	}
 	// Focus loss (like a shortcut opening a dialog) cancels pointers mid-press.
 	d.HandleEventResult(tea.BlurMsg{})
-	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, at), chats, &selection); !handled {
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, at), &selection); !handled {
 		t.Fatal("cancelled preview release reached another control")
 	}
 	if selection.OwnsPointer() {
@@ -4331,7 +4174,7 @@ func TestOpeningLiveDecisionWithoutPreviewRespondsImmediately(t *testing.T) {
 	selection := chat.NewSelectionState()
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
 		event := mouseAt(kind, at)
-		if handled, _ := d.RoutePriorityPreviewGesture(event, chats, &selection); handled {
+		if handled, _ := d.RoutePriorityPreviewGesture(event, &selection); handled {
 			t.Fatal("ordinary live click was suppressed")
 		}
 		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {

@@ -325,7 +325,7 @@ func (c *dashboardContext) notificationFormChat() *chat.ActiveChat {
 // hit-testing against the surfaces the view on screen registered.
 func (c *dashboardContext) routeSelection(event tea.Msg) selectionRouting {
 	mouse, isMouse := event.(tea.MouseMsg)
-	if handled, copied := c.dashboard.RoutePriorityPreviewGesture(event, c.chats, &c.selection); handled {
+	if handled, copied := c.dashboard.RoutePriorityPreviewGesture(event, &c.selection); handled {
 		if copied != nil {
 			return selectionRoutingCopy{surface: copied.Surface, selectionRange: copied.Range}
 		}

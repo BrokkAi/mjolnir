@@ -20,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -71,9 +70,6 @@ type priorityTabState struct {
 	// revealInput asks the same frame to keep the card's Quick Reply row in
 	// view when the card is taller than the viewport.
 	revealInput bool
-	// revealClicked marks a reveal asked for by a click inside the card: a
-	// card taller than the viewport then stays where the person clicked it.
-	revealClicked bool
 	// anchor is the card at the top of the viewport and how far into it the
 	// viewport starts, so that a card above that grows, shrinks or resolves
 	// moves the window with it instead of leaving it over other content. Nil
@@ -105,7 +101,6 @@ type priorityState struct {
 	previews       map[priorityPreviewKey]*priorityPreview
 	previewGesture *priorityPreviewGesture
 	previewClick   *priorityPreviewClick
-	previewPick    *priorityPreviewPick
 }
 
 func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
@@ -113,9 +108,7 @@ func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
 // priorityPreviewGesture owns a press until its release, even if the card reflows.
 type priorityPreviewGesture struct {
 	key          priorityPreviewKey
-	request      core.ElicitationRequest
-	option       *chat.ElicitationPreviewOption
-	ready        bool
+	inactive     bool
 	transitioned bool
 	ignored      bool
 	moved        bool
@@ -126,13 +119,6 @@ type priorityPreviewClick struct {
 	key          priorityPreviewKey
 	completed    time.Time
 	transitioned bool
-}
-
-// priorityPreviewPick is the latest option a preview click actually picked.
-type priorityPreviewPick struct {
-	key    priorityPreviewKey
-	option chat.ElicitationPreviewOption
-	at     time.Time
 }
 
 // prioritySnapshot is one frame's shared Priority work: the candidates,
@@ -296,7 +282,6 @@ func (d *DashboardState) scrollPriorityTo(offset int, toEnd bool) {
 	state.scrollToEnd = toEnd
 	state.reveal = false
 	state.revealInput = false
-	state.revealClicked = false
 	d.focus = FocusNotifications
 }
 

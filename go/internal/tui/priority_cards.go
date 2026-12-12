@@ -75,9 +75,7 @@ func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessi
 	for i := range rendered.Focus {
 		line := &rendered.Focus[i]
 		row := streamRow{text: rendered.FocusText[i], continuation: rendered.FocusContinuation[i], previewFocus: line}
-		if option, ok := rendered.Options[i]; ok {
-			row.previewOption = &priorityPreviewOption{key: key, option: option}
-		}
+
 		cached.rows = append(cached.rows, row)
 	}
 	for y, line := range lines {
