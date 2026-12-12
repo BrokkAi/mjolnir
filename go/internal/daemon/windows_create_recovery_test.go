@@ -693,7 +693,7 @@ func TestWindowsStartupCleanupPreparationStopsOnDaemonShutdown(t *testing.T) {
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *tar.exe*) cat >/dev/null; : > "$MJ_TEST_CLEANUP_SHUTDOWN/upload-started"; echo $$ > "$MJ_TEST_CLEANUP_SHUTDOWN/upload-pid"; exec sleep 60;;
+ *tar.exe*) cat >/dev/null; echo $$ > "$MJ_TEST_CLEANUP_SHUTDOWN/upload-pid.tmp"; mv "$MJ_TEST_CLEANUP_SHUTDOWN/upload-pid.tmp" "$MJ_TEST_CLEANUP_SHUTDOWN/upload-pid"; : > "$MJ_TEST_CLEANUP_SHUTDOWN/upload-started"; exec sleep 60;;
  *--hel-run*) exit 1;;
  *) exit 0;;
 esac
