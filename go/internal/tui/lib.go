@@ -1781,8 +1781,8 @@ type DashboardState struct {
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
 	lastEventConsumed bool
-	// nowFunc overrides time.Now for Priority age rendering when tests need
-	// deterministic timestamps.
+	// nowFunc overrides time.Now for Priority age rendering and the Decisions
+	// preview click window when tests need deterministic time.
 	nowFunc func() time.Time
 }
 

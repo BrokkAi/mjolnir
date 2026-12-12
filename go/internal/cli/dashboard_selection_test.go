@@ -304,22 +304,4 @@ func TestPreviewTextGestureOwnsReplayAcrossLiveHandoff(t *testing.T) {
 	if !active.HasElicitation() {
 		t.Fatal("quick follow-up answered the request")
 	}
-	// An ignored click must not extend the window from the original release.
-	time.Sleep(chat.DoubleClickInterval / 2)
-	for _, event := range []tea.Msg{leftMouseDown(dx+2, dy), leftMouseUp(dx+2, dy)} {
-		if _, ok := context.routeSelection(event).(selectionRoutingForward); ok {
-			t.Fatal("follow-up inside the window escaped")
-		}
-	}
-	time.Sleep(chat.DoubleClickInterval/2 + 25*time.Millisecond)
-	for _, event := range []tea.Msg{leftMouseDown(dx+2, dy), leftMouseUp(dx+2, dy)} {
-		if forward, ok := context.routeSelection(event).(selectionRoutingForward); ok {
-			var action tui.DashboardAction
-			var outcome chat.ChatEventOutcome
-			dispatchEvent(context, forward.event, &action, &outcome)
-		}
-	}
-	if active.HasElicitation() {
-		t.Fatal("later click did not act")
-	}
 }

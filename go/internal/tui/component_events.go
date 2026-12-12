@@ -6,7 +6,6 @@ package tui
 
 import (
 	"fmt"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -29,7 +28,7 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 			return false, nil
 		}
 		point := uv.Pos(mouse.X, mouse.Y)
-		if last := state.previewClick; last != nil && last.transitioned && time.Since(last.completed) <= chat.DoubleClickInterval {
+		if last := state.previewClick; last != nil && last.transitioned && d.now().Sub(last.completed) <= chat.DoubleClickInterval {
 			for _, card := range d.notifications.priorityCardAreas {
 				if card.key == last.card && point.In(card.area) {
 					state.previewGesture = &priorityPreviewGesture{ignored: true}
@@ -103,7 +102,7 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 			state.current().reveal = true
 			d.focus = FocusNotifications
 		}
-		now := time.Now()
+		now := d.now()
 		if click := state.previewClick; click != nil && click.card == gesture.key.card && now.Sub(click.completed) <= chat.DoubleClickInterval {
 			click.transitioned = click.transitioned || gesture.transitioned
 		} else {

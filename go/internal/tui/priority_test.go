@@ -4168,6 +4168,8 @@ func TestActiveLoadingPreviewClickGuardsTheLiveForm(t *testing.T) {
 
 func activeLoadingPreviewClickGuardsTheLiveForm(t *testing.T, replaced bool) {
 	d, chats := expandedDecisionFixture()
+	clock := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	d.nowFunc = func() time.Time { return clock }
 	req := mutableSessionDetail(d, "q1").pendingElicitations[0]
 	delete(chats, "q1")
 	terminal := newRatatuiTestTerminal(120, 44)
@@ -4219,6 +4221,26 @@ func activeLoadingPreviewClickGuardsTheLiveForm(t *testing.T, replaced bool) {
 	lines = terminal.drawPriority(d, chats)
 	if anyLineContains(lines, "Confirm option 2") {
 		t.Fatalf("second click of the double-click picked in the live form:\n%s", strings.Join(lines, "\n"))
+	}
+	// The window runs from the preview click and ignored clicks never renew
+	// it: one just inside it is ignored, one just past it acts.
+	clickOption := func() {
+		for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+			event := mouseAt(kind, at)
+			if handled, _ := d.RoutePriorityPreviewGesture(event, &selection); !handled {
+				d.HandleNotificationFormEvent(chats, event)
+			}
+		}
+	}
+	clock = clock.Add(chat.DoubleClickInterval)
+	clickOption()
+	if lines = terminal.drawPriority(d, chats); anyLineContains(lines, "Confirm option 2") {
+		t.Fatalf("a click inside the window picked:\n%s", strings.Join(lines, "\n"))
+	}
+	clock = clock.Add(time.Millisecond)
+	clickOption()
+	if lines = terminal.drawPriority(d, chats); !anyLineContains(lines, "Confirm option 2") {
+		t.Fatalf("a click past the preview click's window was ignored:\n%s", strings.Join(lines, "\n"))
 	}
 	noAnswer(t, answers)
 }
