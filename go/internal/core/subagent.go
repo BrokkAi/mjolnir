@@ -1523,6 +1523,36 @@ func (k SubagentKind) StartupRequestKey(key string) string {
 	return role + "-" + key
 }
 
+// subagentRole names what a child is for: orchestrator, reviewer, oracle,
+// subtle or straightforward. category is the stored task category, which
+// stands in for a task type the record does not carry.
+func subagentRole(kind SubagentKind, orchestrator bool, taskType, category *string) string {
+	if taskType == nil {
+		taskType = category
+	}
+	switch {
+	case orchestrator, taskType != nil && (*taskType == subagentTaskTypeOrchestratorWire || *taskType == string(SubagentTaskTypeOrchestrator)):
+		return string(SubagentTaskTypeOrchestrator)
+	case kind == SubagentKindReviewer:
+		return string(SubagentKindReviewer)
+	case kind == SubagentKindOracle:
+		return string(SubagentKindOracle)
+	case taskType != nil && *taskType == string(SubagentTaskTypeSubtle):
+		return string(SubagentTaskTypeSubtle)
+	}
+	return string(SubagentTaskTypeStraightforward)
+}
+
+// Role is the child's role; see subagentRole.
+func (r *SubagentRecord) Role(category *string) string {
+	return subagentRole(r.Kind, r.Orchestrator, r.TaskType, category)
+}
+
+// Role is the child's role; see subagentRole.
+func (m *SubagentMetadata) Role() string {
+	return subagentRole(m.Kind, m.Orchestrator, m.TaskType, nil)
+}
+
 // SubagentRecord is durable ownership and launch intent for one child
 // session.
 type SubagentRecord struct {
@@ -1614,6 +1644,8 @@ type SubagentMetadata struct {
 	// Orchestrator is serialized as supervisor and also read as
 	// orchestrator.
 	Orchestrator bool `json:"supervisor,omitempty"`
+	// TaskType is the record's resolved task category; absent historically.
+	TaskType *string `json:"task_type,omitempty"`
 }
 
 func (m *SubagentMetadata) UnmarshalJSON(data []byte) error {
@@ -1654,6 +1686,7 @@ func SubagentMetadataFrom(record *SubagentRecord) SubagentMetadata {
 		ReportedFinish:   record.ReportedFinish,
 		HandbackTool:     record.HandbackTool,
 		Orchestrator:     record.Orchestrator,
+		TaskType:         record.TaskType,
 	}
 }
 
