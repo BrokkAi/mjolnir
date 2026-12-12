@@ -64,9 +64,13 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
   Rationale: any released build that writes tagged records but does not accept launches under the lock would become a second kind of old worker that the cutover has to handle: a delayed launch of it would take the lock and could clear the new evidence. The oracle found this in the first version, which shipped record tagging alone.
   Date/Author: 2026-12-12, parent, on advice of the oracle.
 
-- Decision: the launch-state record carries a revision, and every publication, revocation, acceptance and reset is a compare-and-set on the expected revision and state, not only on the ID. Replaying a publication for an ID that is already accepted or revoked never makes it pending again. A reset first revokes any pending launch, under the lock, and then clears the root.
+- Decision: the launch-state record carries a revision, and every publication, revocation, acceptance and reset is a compare-and-set on the expected revision and state, not only on the ID. A reset first revokes any pending launch, under the lock, and then clears the root.
   Rationale: a delayed publisher comparing only IDs could undo a revocation; a reset that clears without revoking could let a pending launch start into the cleared root.
   Date/Author: 2026-12-12, parent, on advice of the oracle.
+
+- Decision: the launch-state record holds only the current launch; it keeps no history of earlier IDs. "An accepted or revoked ID never becomes pending again" is guaranteed by two facts together. On the target, the revision compare-and-set rejects a request formed from an older state, so a replayed or delayed publication cannot succeed. On the daemon, an operation ID is minted fresh for each worker permit (`core.NewCommandID("worker-owner")` in `store/worker_lifecycle.go`) and never reused, and the daemon publishes only the ID of the session's current durable restart intent, checking under that permit, just before publication, that the intent is still the session's current one (as `RecordWorkerRestartAwsProfile` checks ownership). An intent that is finished or revoked is deleted or replaced and its ID is never current again, so no daemon can form a fresh publication of it.
+  Rationale: the implementing child showed that a record holding only the current ID cannot, by itself, refuse a fresh publication of an older ID (publish A, accept A, publish B, revoke B, publish A at the current revision). Keeping every terminal ID on the target would make the record grow without bound and need its own cleanup. The daemon already owns the fact "which launch is current"; the target only has to refuse stale requests.
+  Date/Author: 2026-12-12, parent, after the implementing child's finding.
 
 - Decision: a fenced worker writes its startup and exit evidence to new file names that no older build knows, and the fenced daemon reads only those. The old file names are left to older builds.
   Rationale: a delayed worker of an older build can still take the lock once after the cutover; it clears and writes only the old file names, so it cannot erase or fake a fenced launch's evidence. Only a fenced worker's rejection can promise it changed nothing at all.
@@ -150,6 +154,7 @@ Each case below runs against real worker processes and real lock files on Linux 
 - Stale records: an exit record from an earlier launch (no space, harness failure) does not fail, settle or diagnose a new launch, in readiness, recovery, Move settlement or wake.
 - Reset: after every enabled reset, `worker.lock` is the same file (same inode on POSIX; never deleted on Windows) and the launch record is intact.
 - Delayed publisher: a publication carrying an old expected revision after a revocation fails and leaves the launch revoked.
+- Stale intent: a daemon-side publication for an intent that is no longer the session's current one is refused before it reaches the target.
 - Crashes: after acceptance before the startup record; between publication and dispatch; between moving the settings and writing the first launch state.
 - Re-exec: a POSIX worker that re-execs for its login environment keeps its accepted ID and is never accepted twice.
 - Recovery restart: a daemon restarted while a worker is dead restarts it through publication by ID, with no blind stop.
