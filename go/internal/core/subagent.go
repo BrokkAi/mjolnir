@@ -1536,7 +1536,7 @@ func subagentRole(kind SubagentKind, orchestrator bool, taskType, category *stri
 		return string(SubagentTaskTypeOrchestrator)
 	case kind == SubagentKindReviewer:
 		return string(SubagentKindReviewer)
-	case kind == SubagentKindOracle:
+	case kind == SubagentKindOracle, taskType != nil && *taskType == string(SubagentTaskTypeOracle):
 		return string(SubagentKindOracle)
 	case taskType != nil && *taskType == string(SubagentTaskTypeSubtle):
 		return string(SubagentTaskTypeSubtle)
