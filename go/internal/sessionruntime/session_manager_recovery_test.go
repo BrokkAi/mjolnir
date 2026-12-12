@@ -4,12 +4,14 @@
 package sessionruntime
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -289,7 +291,13 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	exitRecord := fmt.Sprintf(
 		`{"reason":"relay coordinator failed: append journal: No space left on device (os error 28)","refusal":null,"at":"%s","version":"test","recent_log":["failed diagnostic\n"],"harness_startup_failure":{"message":"ACP runtime failed: No space left on device (os error 28)"}}    `,
 		stoppedAt.Format("2006-01-02T15:04:05Z"))
+	crash := recoverySpec("printf", "read test crash", "%s", "mj-crash {}\npanic: test\n")
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
 	plan := sessiontypes.WorkerRecoveryPlan{
+		CrashRead: &crash,
 		SourceTarget: core.TargetLocatorSshBare{
 			Host: host,
 			// The workspace is on a mount of its own, apart from the worker
@@ -346,11 +354,18 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	}
 	mustNotExist(t, restarted, "a worker on a full mount was restarted")
 
+	if strings.Contains(logs.String(), "session worker crashed") {
+		t.Fatalf("full disk reported a crash before restart: %s", logs.String())
+	}
+
 	// Space was freed. The old exit record predates this measurement, so it
 	// no longer holds recovery back.
 	targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(host, 40<<30, 40<<30)}, now+1)
 	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
 	mustExist(t, restarted, "recovery did not resume once space was free")
+	if strings.Count(logs.String(), "session worker crashed") != 1 {
+		t.Fatalf("crash report after recovery: %s", logs.String())
+	}
 }
 
 func ptrTo[T any](value T) *T { return &value }

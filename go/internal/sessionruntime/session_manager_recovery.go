@@ -137,9 +137,9 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	return record.HarnessFailedToOpen(), nil
 }
 
-func readWorkerCrash(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) {
+func readWorkerCrash(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (string, bool, bool) {
 	if plan.CrashRead == nil {
-		return
+		return "", false, false
 	}
 	id := ""
 	if sessionID != nil {
@@ -148,15 +148,25 @@ func readWorkerCrash(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, e
 	output, err := executor.Execute(plan.CrashRead)
 	if err != nil {
 		slog.Warn("could not read session worker crash file", "session_id", id, "error", err)
-		return
+		return "", false, false
 	}
 	if output.Status != 0 {
 		slog.Warn("could not read session worker crash file", "session_id", id, "status", output.Status)
+		return "", false, false
+	}
+	category, crashed := telemetry.CrashCategory(output.Stdout)
+	return category, crashed, true
+}
+
+func reportWorkerCrash(sessionID *string, category string, crashed, ok bool) {
+	if !ok || !crashed {
 		return
 	}
-	if category, crashed := telemetry.CrashCategory(output.Stdout); crashed {
-		slog.Error("session worker crashed", "session_id", id, "category", category)
+	id := ""
+	if sessionID != nil {
+		id = *sessionID
 	}
+	slog.Error("session worker crashed", "session_id", id, "category", category)
 }
 
 func planWorkspace(plan *sessiontypes.WorkerRecoveryPlan) (string, bool) {
@@ -534,7 +544,6 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		// waits and restarts once space returns, as any other no-space exit
 		// does. A marked failure on a target with space ends recovery.
 		startupFailure, err := deadWorkerStartupFailure(&plan, sessionID, executor)
-		readWorkerCrash(&plan, sessionID, executor)
 		if err != nil && plan.WindowsProbeLocator == nil {
 			return WorkerRecoveryOutcome{}, err
 		}
@@ -554,16 +563,23 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 					return *outcome, nil
 				}
 			}
+			category, crashed, ok := readWorkerCrash(&plan, sessionID, executor)
+			reportWorkerCrash(sessionID, category, crashed, ok)
 			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindHarnessStartupFailed}, nil
 		}
 		if missing, err := workspaceMissing(executor, &plan); err != nil {
 			return WorkerRecoveryOutcome{}, err
 		} else if missing != nil {
+			category, crashed, ok := readWorkerCrash(&plan, sessionID, executor)
+			reportWorkerCrash(sessionID, category, crashed, ok)
 			return *missing, nil
 		}
+		// If restart starts a replacement but reports failure, rotation can lose this report; the previous file remains on the target.
+		category, crashed, ok := readWorkerCrash(&plan, sessionID, executor)
 		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, true, state, staged); err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
+		reportWorkerCrash(sessionID, category, crashed, ok)
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead}, nil
 	case core.WorkerRestartMachineRecoveryUnknown:
 		return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))

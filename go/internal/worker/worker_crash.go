@@ -21,16 +21,17 @@ func (o *WorkerRootOwner) PrepareCrashOutput(reexec bool) {
 
 func (o *WorkerRootOwner) prepareCrashOutput(reexec bool) error {
 	attempt := os.Getenv("MJ_WORKER_ATTEMPT")
+	if err := os.Unsetenv("MJ_WORKER_ATTEMPT"); err != nil {
+		return err
+	}
 	if !reexec {
 		var err error
 		attempt, err = core.NewSessionID()
 		if err != nil {
 			return err
 		}
-		if err = os.Setenv("MJ_WORKER_ATTEMPT", attempt); err != nil {
-			return err
-		}
 	}
+	o.attempt = attempt
 	path := filepath.Join(o.root, "worker-crash.txt")
 	if !reexec {
 		f, err := os.Open(path)

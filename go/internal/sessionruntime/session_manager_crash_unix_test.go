@@ -114,11 +114,22 @@ func TestRecoveryReportsWorkerCrash(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(previous)
+	goodRestart := plan.Restart
+	plan.Restart = recoveryRestartPlan("failed restart", core.NewCommandSpec("false", nil))
+	for range 2 {
+		if _, err := RecoverWorkerControlled(context.Background(), plan, false, &id, core.ProcessExecutor{}); err == nil {
+			t.Fatal("restart should fail")
+		}
+	}
+	if strings.Contains(logs.String(), "session worker crashed") {
+		t.Fatalf("failed restarts reported a crash: %s", logs.String())
+	}
+	plan.Restart = goodRestart
 	outcome, err := RecoverWorkerControlled(context.Background(), plan, false, &id, core.ProcessExecutor{})
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
 		t.Fatalf("recovery: %+v %v", outcome, err)
 	}
-	if !strings.Contains(logs.String(), "session worker crashed") || !strings.Contains(logs.String(), "category=panic") || !strings.Contains(logs.String(), "session_id="+id) {
+	if strings.Count(logs.String(), "session worker crashed") != 1 || !strings.Contains(logs.String(), "category=panic") || !strings.Contains(logs.String(), "session_id="+id) {
 		t.Fatalf("missing crash record: %s", logs.String())
 	}
 	bad := core.NewCommandSpec("false", nil).WithPurpose("failing crash read")

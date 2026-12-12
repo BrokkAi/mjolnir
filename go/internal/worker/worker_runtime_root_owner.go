@@ -69,6 +69,7 @@ func (g ExitRecordGate) RecordOnceNonblocking(write func()) bool {
 // lives. Release is Rust's Drop.
 type WorkerRootOwner struct {
 	root     string
+	attempt  string
 	file     *core.FileLock
 	exitGate ExitRecordGate
 }
@@ -191,6 +192,9 @@ func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
 
 // Root is the canonical worker root.
 func (o *WorkerRootOwner) Root() string { return o.root }
+
+// Attempt is this root owner’s crash capture identity.
+func (o *WorkerRootOwner) Attempt() string { return o.attempt }
 
 // ExitGate is the exit-record gate shared by this worker run's panic hook
 // and clean shutdown, beside RecordExitError.

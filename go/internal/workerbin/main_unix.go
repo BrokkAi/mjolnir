@@ -125,7 +125,7 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 		}
 	}
 	if owner != nil {
-		environment["MJ_WORKER_ATTEMPT"] = os.Getenv("MJ_WORKER_ATTEMPT")
+		environment["MJ_WORKER_ATTEMPT"] = owner.Attempt()
 	}
 	// The worker consumes this setting from its launch map. It never enters
 	// the process environment where subprocesses could inherit it.
