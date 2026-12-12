@@ -199,18 +199,14 @@ func feedAlertEventsSince(t *testing.T, after *uint64) (uint64, []wiretypes.Aler
 	return result.high, result.events
 }
 
-// feedExec runs SQL on a fresh connection to the store, as
-// `rusqlite::Connection::open(database_path())?.execute_batch(sql)`.
-func feedExec(t *testing.T, statements string) {
+// feedExec serializes fixture writes with the notification observer.
+func feedExec(t *testing.T, writer *store.DatabaseWriter, statements string) {
 	t.Helper()
 	feedBlocking(t, func() (struct{}, error) {
-		connection, err := store.OpenConnection(store.DatabasePath())
-		if err != nil {
+		return store.DatabaseWriterExecute(writer, "feed test fixture", func(connection *store.Connection) (struct{}, error) {
+			_, err := connection.Exec(statements)
 			return struct{}{}, err
-		}
-		defer connection.Close()
-		_, err = connection.Exec(statements)
-		return struct{}{}, err
+		})
 	})
 }
 
@@ -523,20 +519,17 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		revisions.BorrowAndUpdate()
 		beforeRepair, _ := feedAlertEventsSince(t, nil)
 		feedBlocking(t, func() (struct{}, error) {
-			connection, err := store.OpenConnection(store.DatabasePath())
-			if err != nil {
+			return store.DatabaseWriterExecute(writer.Writer(), "repair feed test fixture", func(connection *store.Connection) (struct{}, error) {
+				body, err := core.SerdeJSON(core.TranscriptBodyAgent{
+					Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"Recovered question?"}}`)},
+					Streaming: false,
+				})
+				if err != nil {
+					return struct{}{}, err
+				}
+				_, err = connection.Exec("UPDATE materialized_transcript_items SET body_json=?1 WHERE session_id='hidden' AND stable_id='agent:corrupt'", string(body))
 				return struct{}{}, err
-			}
-			defer connection.Close()
-			body, err := core.SerdeJSON(core.TranscriptBodyAgent{
-				Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"Recovered question?"}}`)},
-				Streaming: false,
 			})
-			if err != nil {
-				return struct{}{}, err
-			}
-			_, err = connection.Exec("UPDATE materialized_transcript_items SET body_json=?1 WHERE session_id='hidden' AND stable_id='agent:corrupt'", string(body))
-			return struct{}{}, err
 		})
 		// Hard-won: 4bf70672c: an observation with an unreadable item waited for an unrelated revision, so an idle daemon never retried it.
 		// No revision is published here: the observer's own failure backoff must retry the repaired item.
@@ -559,7 +552,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		}
 		// A failed write retries on the backoff even when no revision follows.
 		highBeforeFailure, _ := feedAlertEventsSince(t, nil)
-		feedExec(t, "CREATE TRIGGER fail_retry_write BEFORE INSERT ON alert_events "+
+		feedExec(t, writer.Writer(), "CREATE TRIGGER fail_retry_write BEFORE INSERT ON alert_events "+
 			"BEGIN SELECT RAISE(ABORT, 'retry write failure'); END;")
 		var retriedView wiretypes.RuntimeSessionView
 		feedWithOwner(state, func(owner *runtimeStateOwner) { retriedView = *owner.sessions.GetShared("hidden") })
@@ -583,7 +576,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 				return strings.Contains(line, "retry write failure")
 			})
 		})
-		feedExec(t, "DROP TRIGGER fail_retry_write;")
+		feedExec(t, writer.Writer(), "DROP TRIGGER fail_retry_write;")
 		// No further revision: only the backoff can commit the alert.
 		var committed []wiretypes.AlertEvent
 		feedEventually(t, 10*time.Second, 50*time.Millisecond, "the backoff retry commits without a new revision", func() bool {
@@ -649,7 +642,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		// A failed write is reported and retried by the next observation.
 		failing := streaming
 		feedBumpFirstEntry(&failing, "hidden", 3)
-		feedExec(t, "CREATE TRIGGER fail_alert_write BEFORE INSERT ON alert_events "+
+		feedExec(t, writer.Writer(), "CREATE TRIGGER fail_alert_write BEFORE INSERT ON alert_events "+
 			"BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;")
 		observation, err = observerInputs.reconcile(t.Context(), failing)
 		if err != nil || !feedObservationIs[notificationObservationFailed](observation) {
@@ -660,7 +653,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		}) {
 			t.Fatalf("the failed write is logged at WARN: %v", log.At(slog.LevelWarn))
 		}
-		feedExec(t, "DROP TRIGGER fail_alert_write;")
+		feedExec(t, writer.Writer(), "DROP TRIGGER fail_alert_write;")
 		observation, err = observerInputs.reconcile(t.Context(), failing)
 		if err != nil || !reflect.DeepEqual(observation, notificationObservation(notificationObservationObserved{value: true})) {
 			t.Fatalf("a failed observation is not recorded, so the retry commits it: %#v, %v", observation, err)

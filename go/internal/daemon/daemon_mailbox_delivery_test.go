@@ -5,15 +5,18 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -815,5 +818,279 @@ func TestFinishedPinPagingPassesUnsettledFront(t *testing.T) {
 	})
 	if err != nil || !slices.Equal(pager.calls, []string{"", "a", "b"}) || !slices.Equal(pager.retired, []core.FinishedKeyPin{{EventKey: "b", PinID: "p2"}}) {
 		t.Fatalf("calls=%v retired=%v err=%v", pager.calls, pager.retired, err)
+	}
+}
+
+type mailboxWakeTestRecipient struct {
+	mu      sync.Mutex
+	life    core.ChildLife
+	calls   int
+	gate    <-chan struct{}
+	started chan struct{}
+	err     error
+}
+
+func (r *mailboxWakeTestRecipient) SessionRecord(string) (core.SessionRecord, bool) {
+	return core.SessionRecord{}, true
+}
+func (r *mailboxWakeTestRecipient) ChildParkSnapshot(string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return core.SessionRecord{}, r.life, false, true
+}
+func (r *mailboxWakeTestRecipient) UnparkSubagent(ctx context.Context, _ string) error {
+	r.mu.Lock()
+	r.calls++
+	gate, started, err := r.gate, r.started, r.err
+	r.mu.Unlock()
+	if started != nil {
+		started <- struct{}{}
+	}
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return err
+}
+
+func TestMailboxWakeRunnerBacksOffFailedWakesAndClearsOnCloseOrSuccess(t *testing.T) {
+	now := time.Now()
+	runner := newMailboxWakeRunner(t.Context(), func() time.Time { return now })
+	recipient := &mailboxWakeTestRecipient{life: core.ChildLifeAutoSuspended, err: errors.New("wake failed")}
+	if _, ok := runner.schedule("child", recipient); !ok {
+		t.Fatal("first wake not scheduled")
+	}
+	runner.wait()
+	first := runner.backoff["child"]
+	if first.failures != 1 || !first.next.Equal(now.Add(core.BackoffDelay(workerSweep, parentRetryCeiling, 1))) {
+		t.Fatalf("first backoff: %+v", first)
+	}
+	if _, ok := runner.schedule("child", recipient); ok {
+		t.Fatal("wake ignored backoff")
+	}
+	now = first.next
+	if _, ok := runner.schedule("child", recipient); !ok {
+		t.Fatal("retry not scheduled")
+	}
+	runner.wait()
+	second := runner.backoff["child"]
+	if second.failures != 2 || !second.next.Equal(now.Add(core.BackoffDelay(workerSweep, parentRetryCeiling, 2))) {
+		t.Fatalf("second backoff: %+v", second)
+	}
+	recipient.mu.Lock()
+	recipient.life = core.ChildLifeClosing
+	recipient.mu.Unlock()
+	now = second.next
+	if _, ok := runner.schedule("child", recipient); !ok {
+		t.Fatal("final wake not scheduled")
+	}
+	runner.wait()
+	if _, ok := runner.backoff["child"]; ok {
+		t.Fatal("closed recipient retained backoff")
+	}
+}
+
+func TestMailboxWakeRunnerDoesNotDuplicateBlockedWake(t *testing.T) {
+	gate := make(chan struct{})
+	started := make(chan struct{}, 1)
+	recipient := &mailboxWakeTestRecipient{life: core.ChildLifeAutoSuspended, gate: gate, started: started}
+	runner := newMailboxWakeRunner(t.Context(), time.Now)
+	if _, ok := runner.schedule("child", recipient); !ok {
+		t.Fatal("wake not scheduled")
+	}
+	<-started
+	for range 10 {
+		if _, ok := runner.schedule("child", recipient); ok {
+			t.Fatal("duplicate wake scheduled")
+		}
+	}
+	recipient.mu.Lock()
+	calls := recipient.calls
+	recipient.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("wake calls = %d", calls)
+	}
+	close(gate)
+	runner.wait()
+}
+
+// batchWakeRecipients holds one wake while allowing the other recipient to run.
+type batchWakeRecipients struct {
+	mu      sync.Mutex
+	gate    chan struct{}
+	started chan struct{}
+	life    core.ChildLife
+	calls   int
+}
+
+func (r *batchWakeRecipients) SessionRecord(id string) (core.SessionRecord, bool) {
+	return runtimeTestSession(id, "default", core.SessionStateRunning), true
+}
+func (r *batchWakeRecipients) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	rec, _ := r.SessionRecord(id)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if id == "wake-a" {
+		return rec, r.life, false, true
+	}
+	return rec, core.ChildLifeOther, false, true
+}
+func (r *batchWakeRecipients) UnparkSubagent(ctx context.Context, id string) error {
+	r.mu.Lock()
+	r.calls++
+	r.mu.Unlock()
+	close(r.started)
+	select {
+	case <-r.gate:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	r.mu.Lock()
+	r.life = core.ChildLifeOther
+	r.mu.Unlock()
+	return nil
+}
+
+func mailboxBatchEnqueue(t *testing.T, id string) {
+	t.Helper()
+	event := core.MailboxEvent{Key: "event-" + id, Source: "sender", Wake: true, Body: core.MailboxEventBodyPlainText{Text: "hello"}}
+	encoded, err := core.SerdeJSON(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueMailboxEvent(event.Key, id, string(encoded), true, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mailboxBatchConnected(t *testing.T, manager *testRemoteManager, id string) {
+	t.Helper()
+	view := continuationTestView(id, false)
+	protocol := uint32(core.RelayFinishFactsProtocol)
+	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
+	publishAndAwaitView(t, &sessionruntime.RemoteSessionManagerChannels{Control: manager.control, Publisher: manager.publisher}, id, view, func(actual client.ManagedSessionView) bool {
+		return actual.Connected && actual.Snapshot != nil && actual.Snapshot.Operational.Get().RelayProtocolVersion != nil && *actual.Snapshot.Operational.Get().RelayProtocolVersion == protocol
+	})
+}
+
+func mailboxBatchAccept(t *testing.T, manager *testRemoteManager, id string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	request, ok := manager.requests.Recv(ctx)
+	if !ok {
+		t.Fatal("mailbox submission did not arrive")
+	}
+	submit, ok := request.(sessionruntime.RemoteSessionRequestSubmit)
+	if !ok {
+		t.Fatalf("request = %T", request)
+	}
+	command, ok := submit.Command.(core.RelayCommandDeliverMailboxEvent)
+	if !ok || command.Event.Key != "event-"+id {
+		t.Fatalf("submission = %#v", submit.Command)
+	}
+	submit.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 42})
+}
+
+func TestProcessPendingRunsWakeOffBatchWithoutBlockingUnrelatedDelivery(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	for _, id := range []string{"wake-a", "live-b"} {
+		rec := runtimeTestSession(id, "default", core.SessionStateRunning)
+		resumeSaveSession(t, &rec)
+	}
+	manager := newTestRemoteManager(t, "wake-a", "live-b")
+	mailboxBatchConnected(t, manager, "wake-a")
+	mailboxBatchConnected(t, manager, "live-b")
+	recipient := &batchWakeRecipients{gate: make(chan struct{}), started: make(chan struct{}), life: core.ChildLifeAutoSuspended}
+	ctx, cancel := context.WithCancel(t.Context())
+	wakes := newMailboxWakeRunner(ctx, time.Now)
+	defer func() { cancel(); wakes.wait() }()
+	retries := map[string]core.RecipientDelivery{}
+	sweep := func() <-chan error {
+		done := make(chan error, 1)
+		go func() { done <- processPending(ctx, recipient, manager.control, ctx, retries, nil, true, wakes) }()
+		return done
+	}
+	await := func(done <-chan error) {
+		t.Helper()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("mailbox batch blocked")
+		}
+	}
+	mailboxBatchEnqueue(t, "wake-a")
+	await(sweep())
+	select {
+	case <-recipient.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wake did not start")
+	}
+	mailboxBatchEnqueue(t, "live-b")
+	done := sweep()
+	mailboxBatchAccept(t, manager, "live-b")
+	await(done)
+	await(sweep())
+	recipient.mu.Lock()
+	calls := recipient.calls
+	recipient.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("wake calls = %d", calls)
+	}
+	close(recipient.gate)
+	wakes.wait()
+	// A targeted pass (sweep=false) triggered by wake completion must release
+	// retry pacing immediately without waiting for the 5-second workerSweep.
+	targetedDone := make(chan error, 1)
+	go func() {
+		targetedDone <- processPending(ctx, recipient, manager.control, ctx, retries, []string{"wake-a"}, false, wakes)
+	}()
+	mailboxBatchAccept(t, manager, "wake-a")
+	await(targetedDone)
+}
+
+func TestMailboxWakeHoldsAutoSuspendingRecipient(t *testing.T) {
+	recipient := &mailboxWakeTestRecipient{life: core.ChildLifeAutoSuspending}
+	runner := newMailboxWakeRunner(t.Context(), time.Now)
+	event := core.MailboxEvent{Key: "event", Body: core.MailboxEventBodyPlainText{Text: "hello"}}
+	machine := core.DeliveryRecover("child", []core.DeliveryRow{{Key: event.Key}})
+	core.DeliveryStep(&machine, core.DeliveryEventSweep{AttemptID: "attempt"})
+	result, err := deliverMailboxEventWithWakeRunner(t.Context(), recipient, nil, "child", event, true, &machine, struct{ V0, V1 string }{"command", "attempt"}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, ok := result.(sweepDeliveryDelivery)
+	if !ok {
+		t.Fatalf("delivery = %#v", result)
+	}
+	if _, ok := delivery.value.(store.MailboxEventDeliveryPending); !ok {
+		t.Fatalf("delivery = %#v", delivery.value)
+	}
+	runner.wait()
+	if recipient.calls != 0 {
+		t.Fatalf("wakes = %d", recipient.calls)
+	}
+}
+
+func TestMailboxWakeCancellationRetiresInFlightWithoutBackoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	recipient := &mailboxWakeTestRecipient{life: core.ChildLifeAutoSuspended, gate: make(chan struct{}), started: make(chan struct{}, 1)}
+	runner := newMailboxWakeRunner(ctx, time.Now)
+	if _, ok := runner.schedule("child", recipient); !ok {
+		t.Fatal("wake not scheduled")
+	}
+	<-recipient.started
+	cancel()
+	runner.wait()
+	if len(runner.inFlight) != 0 || len(runner.backoff) != 0 {
+		t.Fatalf("inFlight=%v backoff=%v", runner.inFlight, runner.backoff)
 	}
 }

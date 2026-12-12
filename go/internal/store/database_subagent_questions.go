@@ -22,12 +22,14 @@ func forwardSubagentQuestionWith(tx *Transaction, child string, seq uint64, reco
 		return false, nil
 	}
 	var parent, childState, rawTitle string
-	var state, titleOverride, acpTitle *string
+	var state, titleOverride, acpTitle, childKind, parentKind *string
+	var childAuto, parentAuto bool
 	found, err := valuesOptional(tx.QueryRow(`SELECT a.parent_session_id, p.state, c.state, c.title, c.session_title_override,
-                    c.acp_session_title FROM subagent_sessions a
+                    c.acp_session_title, c.close_kind, `+safeAutoSuspendedSQL+`, p.close_kind, CASE WHEN json_valid(pa.record_json) THEN COALESCE(json_extract(pa.record_json, '$.auto_suspended'),0) ELSE 0 END FROM subagent_sessions a
          JOIN sessions c ON c.session_id=a.child_session_id
          LEFT JOIN sessions p ON p.session_id=a.parent_session_id
-         WHERE a.child_session_id=?1`, child).Scan(&parent, &state, &childState, &rawTitle, &titleOverride, &acpTitle))
+         LEFT JOIN subagent_sessions pa ON pa.child_session_id=p.session_id
+         WHERE a.child_session_id=?1`, child).Scan(&parent, &state, &childState, &rawTitle, &titleOverride, &acpTitle, &childKind, &childAuto, &parentKind, &parentAuto))
 	if err != nil {
 		return false, err
 	}
@@ -41,7 +43,7 @@ func forwardSubagentQuestionWith(tx *Transaction, child string, seq uint64, reco
 	// report already tells the parent how it ended.
 	childReceivable := false
 	if stored, ok := core.SessionStateFromStored(childState); ok {
-		childReceivable = stored.CanReceiveChildWork()
+		childReceivable = canReceiveChildWork(stored, childKind, childAuto)
 	}
 	if !childReceivable {
 		slog.Info("child question not forwarded; the child can no longer receive its answer",
@@ -53,6 +55,11 @@ func forwardSubagentQuestionWith(tx *Transaction, child string, seq uint64, reco
 	if state != nil {
 		switch *state {
 		case "running", "disconnected", "provisioning", "checkpointing", "parked":
+			parentLive = true
+		}
+	}
+	if state != nil {
+		if parsed, ok := core.SessionStateFromStored(*state); ok && canReceiveChildWork(parsed, parentKind, parentAuto) && parentAuto {
 			parentLive = true
 		}
 	}
@@ -113,13 +120,17 @@ func reconcilePendingSubagentQuestionsWith(conn *Connection) (int, error) {
 	defer tx.Rollback()
 	committed := false
 	defer trackTxMailboxTargets(tx)(&committed)
-	type pendingRow struct{ child, body, state string }
-	pending, err := valuesQueryMap(tx, `SELECT m.session_id, m.pending_elicitations_json, s.state
+	type pendingRow struct {
+		child, body, state string
+		kind               *string
+		auto               bool
+	}
+	pending, err := valuesQueryMap(tx, `SELECT m.session_id, m.pending_elicitations_json, s.state, s.close_kind, `+safeAutoSuspendedSQL+`
                 FROM materialized_sessions m JOIN subagent_sessions a ON a.child_session_id=m.session_id
                 JOIN sessions s ON s.session_id=m.session_id
                 WHERE m.pending_elicitations_json != '[]'`, nil, func(rows *sql.Rows) (pendingRow, error) {
 		var row pendingRow
-		err := rows.Scan(&row.child, &row.body, &row.state)
+		err := rows.Scan(&row.child, &row.body, &row.state, &row.kind, &row.auto)
 		return row, err
 	})
 	if err != nil {
@@ -128,7 +139,7 @@ func reconcilePendingSubagentQuestionsWith(conn *Connection) (int, error) {
 	inserted := 0
 	for _, row := range pending {
 		state, ok := core.SessionStateFromStored(row.state)
-		if !ok || !state.CanReceiveChildWork() {
+		if !ok || !canReceiveChildWork(state, row.kind, row.auto) {
 			continue
 		}
 		var requests []core.ElicitationRequest

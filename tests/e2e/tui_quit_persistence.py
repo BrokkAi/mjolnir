@@ -629,7 +629,7 @@ def run(args: argparse.Namespace) -> int:
             except Exception as error:
                 cleanup_errors.append(f"remove runtime: {error}")
         if cleanup_errors:
-            evidence.finish("failed", "; ".join(cleanup_errors))
+            evidence.cleanup_failed("; ".join(cleanup_errors))
             print(f"tui quit persistence cleanup failed: {'; '.join(cleanup_errors)}", file=sys.stderr)
             result = 1
     return result

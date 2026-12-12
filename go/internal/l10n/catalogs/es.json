@@ -4144,6 +4144,7 @@
     "check controller ownership after failing to read daemon.json: %w": "comprobar la propiedad del controlador tras fallar al leer daemon.json: %w",
     "check refused": "comprobación rechazada",
     "checking project directory %s": "comprobación del directorio de proyecto %s",
+    "child session is closing or stopped; queued message was not delivered": "la sesión hija se está cerrando o está detenida; el mensaje en cola no se entregó",
     "choose": "elegir",
     "choose --owner or one or more --repo values, not both": "elige --owner o uno o más valores de --repo, no ambos",
     "clear resource sizing cannot be combined with an explicit allocation": "borrar el dimensionamiento de recursos no se puede combinar con una asignación explícita",
