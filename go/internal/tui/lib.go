@@ -341,11 +341,10 @@ type DashboardActionRestartSession struct {
 	AcknowledgeContainerRecreation bool
 }
 
-// DashboardActionWarmProfileCapabilities starts shared background hydration
-// for unsaved profile definitions.
-type DashboardActionWarmProfileCapabilities struct {
-	Key    string
-	Config string
+// DashboardActionDraftProfileCapabilities asks the daemon for draft keys and discovery.
+type DashboardActionDraftProfileCapabilities struct {
+	Config     string
+	Generation uint64
 }
 
 type DashboardActionSelectProviderProfile struct {
@@ -940,7 +939,7 @@ func (DashboardActionRespondDecision) isDashboardAction()                {}
 func (DashboardActionPreviewContainerUpgrade) isDashboardAction()        {}
 func (DashboardActionUpgradeContainer) isDashboardAction()               {}
 func (DashboardActionRestartSession) isDashboardAction()                 {}
-func (DashboardActionWarmProfileCapabilities) isDashboardAction()        {}
+func (DashboardActionDraftProfileCapabilities) isDashboardAction()       {}
 func (DashboardActionSelectProviderProfile) isDashboardAction()          {}
 func (DashboardActionProbeGitStatus) isDashboardAction()                 {}
 func (DashboardActionQueueStartupPrompt) isDashboardAction()             {}
@@ -1384,6 +1383,8 @@ type DashboardState struct {
 	sessionOrderField     SessionOrder
 	config                Tracked[core.Config]
 	profileCapabilities   core.ProfileCapabilitiesSnapshot
+	liveCapabilityConfig  *core.Config
+	liveCapabilityKeys    map[string]string
 	// profileLoginStatuses is the sign-in status of saved profiles, read off
 	// the loop when Settings opens and after a login. Missing entries are
 	// drafts or not yet read.
@@ -1398,13 +1399,19 @@ type DashboardState struct {
 	// pendingSetupLogin is a managed profile (generation, profile id) saved
 	// from setup whose login starts after the save result and updated
 	// configuration have been applied.
-	pendingSetupLogin        *wiretypes.DaemonPair[uint64, string]
-	profileHydrationRequests map[string]map[string]struct{}
-	profileHydrationErrors   map[string]string
+	pendingSetupLogin          *wiretypes.DaemonPair[uint64, string]
+	draftCapabilityKeys        map[string]string
+	draftCapabilityConfig      *core.Config
+	pendingCapabilityConfig    *core.Config
+	profileHydrationGeneration uint64
+	profileHydrationPending    bool
 	// profileHydrationSent is the capability demand last sent for a Settings
 	// draft, so each draft selection is warmed once rather than after every
 	// background reply.
 	profileHydrationSent *string
+	// A failed demand waits for a snapshot, config frame, or reconnect.
+	profileHydrationFailedDemand *string
+	profileHydrationReported     map[profileHydrationFailure]struct{}
 	// keybinds are the resolved `[keys]` bindings, refreshed whenever
 	// configuration is replaced so a `config.toml` edit takes effect without
 	// a restart.
@@ -1774,8 +1781,8 @@ type DashboardState struct {
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
 	lastEventConsumed bool
-	// nowFunc overrides time.Now for Priority age rendering when tests need
-	// deterministic timestamps.
+	// nowFunc overrides time.Now for Priority age rendering and the Decisions
+	// preview click window when tests need deterministic time.
 	nowFunc func() time.Time
 }
 
@@ -1857,8 +1864,6 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		nativeByOwner:              map[string]map[string]struct{}{},
 		keybinds:                   config.Keybinds(),
 		profileLoginStatuses:       map[string]core.LoginStatus{},
-		profileHydrationRequests:   map[string]map[string]struct{}{},
-		profileHydrationErrors:     map[string]string{},
 		quotaProviders:             providerDiscoveryStart(&config),
 		config:                     NewTracked(config),
 		state:                      NewTracked(state),

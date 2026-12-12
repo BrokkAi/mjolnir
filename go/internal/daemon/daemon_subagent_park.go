@@ -318,6 +318,10 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 	// lifecycle operation; waiting for it keeps a `send_message` that raced
 	// the park from failing.
 	r.waitForSubagentPark(ctx, childSessionID)
+	r.CancelOrWaitIdleAutoSuspend(ctx, childSessionID)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, life, _, found := r.ChildParkSnapshot(childSessionID); found && life == core.ChildLifeParked {
 		if err := withOwner(r, func(owner *runtimeStateOwner) error {
 			return owner.controller().RequireChildReportSession(childSessionID)
@@ -344,6 +348,8 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 			return err
 		}
 		r.publishRevision()
+	} else if found && life == core.ChildLifeAutoSuspended {
+		return r.resumeAutoSuspendedChild(ctx, childSessionID)
 	}
 	return nil
 }
@@ -366,9 +372,22 @@ func (r *RuntimeState) ChildParkSnapshot(child string) (core.SessionRecord, core
 		if !ok {
 			return snapshot{}
 		}
-		_, closing := owner.inProgressCloseKind(child)
-		record, life := childParkView(record, owner.subagentParkRunning(child), closing)
-		return snapshot{record: record, life: life, closeRequested: closing, found: true}
+		inFlight, closing := owner.inProgressCloseKind(child)
+		durable, hasDurable := owner.controller().State.CloseKinds.Get(child)
+		var kinds []core.CloseKind
+		if closing {
+			kinds = append(kinds, inFlight)
+		}
+		if hasDurable {
+			kinds = append(kinds, durable)
+		}
+		var effective *core.CloseKind
+		if kind, ok := core.ActiveCloseKind(kinds...); ok {
+			effective = &kind
+		}
+		meta, hasMeta := owner.controller().State.Subagents.Get(child)
+		life := core.ChildLifeOfWithAutoSuspend(record.State, owner.subagentParkRunning(child), closing, hasMeta && meta.AutoSuspended, effective)
+		return snapshot{record: record, life: life, closeRequested: life == core.ChildLifeClosing, found: true}
 	})
 	return found.record, found.life, found.closeRequested, found.found
 }

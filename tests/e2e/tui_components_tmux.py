@@ -121,6 +121,12 @@ class Evidence:
             self.manifest["failure"] = failure
         self._save()
 
+    def cleanup_failed(self, error: str) -> None:
+        """Fail the run on its teardown, beside any failure recorded first."""
+        self.manifest["outcome"] = "failed"
+        self.manifest["cleanup_error"] = error
+        self._save()
+
 
 class TmuxController:
     """Own one tmux server and only the sessions created through it."""
@@ -1036,7 +1042,7 @@ def main() -> int:
                 cleanup_errors.append(f"remove runtime: {error}")
         if cleanup_errors:
             failure = "; ".join(cleanup_errors)
-            evidence.finish("failed", failure)
+            evidence.cleanup_failed(failure)
             print(f"live-tmux: cleanup failed: {failure}", file=sys.stderr)
             exit_code = 1
     return exit_code

@@ -73,13 +73,9 @@ func (c *ActiveChat) ElicitationComponentHandlesMouseIn(surface ElicitationSurfa
 	return c.elicitation != nil && c.elicitation.componentHandlesMouseIn(surface, mouse.X, mouse.Y)
 }
 
-// AbsorbsElicitationCardClick keeps a nearby click burst with the
-// notification form that owned the original option click.
-func (c *ActiveChat) AbsorbsElicitationCardClick(x, y int, now time.Time) bool {
-	if c.elicitation == nil {
-		return false
-	}
-	return c.elicitation.viewFor(ElicitationSurfaceNotification).absorbsNearbyAction(x, y, now)
+// AbsorbsLiveFormBurstClick extends the live dialog's burst rule to dashboard controls.
+func (c *ActiveChat) AbsorbsLiveFormBurstClick(x, y int, now time.Time) bool {
+	return c.elicitation != nil && c.elicitation.burstClick(ElicitationSurfaceNotification, x, y, now) == burstClickAbsorb
 }
 
 // CancelElicitationPointerIn releases a presentation that navigation stopped
@@ -122,42 +118,8 @@ func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
 			return !c.reviewerAnswerSubmitted(c.elicitationRole, c.elicitation.request())
 		}
 	}
-	var matched *core.ElicitationRequest
-	matchedReviewer := false
-	var matchedRole *string
-	for index := range c.pendingElicitations {
-		req := c.pendingElicitations[index]
-		if req.ID == requestID || (isReviewer && req.ID == reviewerInner) {
-			if c.elicitationAnswerSubmitted(req.ID) {
-				return false
-			}
-			matched = &req
-			break
-		}
-	}
-	if matched == nil {
-		for index := range c.turnReviews {
-			for _, question := range c.turnReviews[index].pendingElicitations() {
-				role := question.Role
-				matchesID := question.Request.ID == requestID ||
-					(isReviewer && role == reviewerRole && question.Request.ID == reviewerInner)
-				if !matchesID || core.IsPlanReviewID(question.Request.ID) {
-					continue
-				}
-				if c.reviewerAnswerSubmitted(&role, &question.Request) {
-					return false
-				}
-				req := question.Request
-				matched = &req
-				matchedReviewer = true
-				matchedRole = &role
-				break
-			}
-			if matched != nil {
-				break
-			}
-		}
-	}
+	matched, matchedReviewer, matchedRole := c.pendingElicitationForID(requestID)
+
 	if matched == nil {
 		return false
 	}
@@ -174,6 +136,48 @@ func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
 	c.applyDeferredElicitationDraft()
 	c.applyDeferredFormResults()
 	return true
+}
+
+// pendingElicitationForID resolves a published ID in the same order as selection.
+func (c *ActiveChat) pendingElicitationForID(requestID string) (*core.ElicitationRequest, bool, *string) {
+	reviewerRole, reviewerInner, isReviewer := wiretypes.ParseReviewerQuestionID(requestID)
+	var matched *core.ElicitationRequest
+	matchedReviewer := false
+	var matchedRole *string
+	for index := range c.pendingElicitations {
+		req := c.pendingElicitations[index]
+		if req.ID == requestID || (isReviewer && req.ID == reviewerInner) {
+			if c.elicitationAnswerSubmitted(req.ID) {
+				return nil, false, nil
+			}
+			matched = &req
+			break
+		}
+	}
+	if matched == nil {
+		for index := range c.turnReviews {
+			for _, question := range c.turnReviews[index].pendingElicitations() {
+				role := question.Role
+				matchesID := question.Request.ID == requestID ||
+					(isReviewer && role == reviewerRole && question.Request.ID == reviewerInner)
+				if !matchesID || core.IsPlanReviewID(question.Request.ID) {
+					continue
+				}
+				if c.reviewerAnswerSubmitted(&role, &question.Request) {
+					return nil, false, nil
+				}
+				req := question.Request
+				matched = &req
+				matchedReviewer = true
+				matchedRole = &role
+				break
+			}
+			if matched != nil {
+				break
+			}
+		}
+	}
+	return matched, matchedReviewer, matchedRole
 }
 
 // ElicitationHeight: the chat, including reviewer routing, owns which form
@@ -227,7 +231,7 @@ func (c *ActiveChat) DrawElicitationCardIn(frame *Frame, area uv.Rectangle, focu
 		rendered := area
 		d.view.renderedArea = &rendered
 		d.view.form.BeginFrame()
-		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion)
+		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion, nil)
 		d.finishSurface()
 	}
 	return surfaces
@@ -286,4 +290,61 @@ func (c *ActiveChat) AutoscrollSelection(surface SurfaceId, direction int) {
 		}
 	default:
 	}
+}
+
+// ElicitationPreviewRender holds the private rendering.
+type ElicitationPreviewRender struct {
+	Buffer            *uv.Buffer
+	Message           []WrappedTextRow
+	Focus             []Line
+	FocusText         []string
+	FocusContinuation []bool
+}
+
+// ElicitationPreviewDraft snapshots the matching open or deferred draft.
+func ElicitationPreviewDraft(request core.ElicitationRequest, active *ActiveChat, requestID string) *ElicitationDraft {
+	if active == nil {
+		return nil
+	}
+	role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
+	if current := active.elicitation; current != nil {
+		matches := current.req.ID == requestID || (reviewer && current.req.ID == inner && (!active.elicitationIsReviewers || active.elicitationRole != nil && *active.elicitationRole == role))
+		if matches && current.req.Equal(&request) {
+			draft := current.draft()
+			return &draft
+		}
+	}
+	matched, isReviewer, matchedRole := active.pendingElicitationForID(requestID)
+	if matched == nil || !matched.Equal(&request) {
+		return nil
+	}
+	identity := ElicitationIdentity{request: request, reviewer: isReviewer, reviewerRole: matchedRole}
+	for i := range active.deferredElicitationDrafts {
+		draft := &active.deferredElicitationDrafts[i]
+		if draft.identity().equal(identity) {
+			result := draft.form.clone()
+			return &result
+		}
+	}
+	return nil
+}
+
+// ElicitationPreview renders a private snapshot without interactive controls.
+func ElicitationPreview(request core.ElicitationRequest, draft *ElicitationDraft, width int) *ElicitationPreviewRender {
+	d := newElicitationDialog(request)
+	if draft != nil {
+		if restored := elicitationDialogFromDraft(request, *draft); restored != nil {
+			d = restored
+		}
+	}
+
+	message := transcriptTextRows(RawText(d.promptText()), width)
+	if len(message) == 0 {
+		message = []WrappedTextRow{{}}
+	}
+	height := len(d.actionRows(width)) + 1
+	result := &ElicitationPreviewRender{Buffer: uv.NewBuffer(width, height), Message: message}
+	surfaces := NewFrameSurfaces()
+	renderElicitationBody(NewFrame(result.Buffer), d, &surfaces, uv.Rect(0, 0, width, height), false, elicitationFocusContent(d), d.currentQuestion, result)
+	return result
 }

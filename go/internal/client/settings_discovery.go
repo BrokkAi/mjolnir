@@ -21,26 +21,25 @@ import (
 // model's efforts are still being discovered.
 const EffortsPending = "efforts_pending"
 
-// FillSubagentOptions fills the sub-agent model and effort choices of draft
-// from capabilities. A task whose profiles are not all discovered yet is
-// left unset, which the page reports as still discovering. Returns what
-// discovery could not reach; a draft that is not a configuration yet is
-// left as it is.
-func FillSubagentOptions(draft *any, capabilities *core.ProfileCapabilitiesSnapshot) (*string, error) {
-	return settingsHere().FillSubagentOptions(draft, capabilities)
+// FillSubagentOptionsForView fills choices using keys bound to the draft.
+func FillSubagentOptionsForView(draft *any, view core.ProfileCapabilitiesView) *string {
+	return settingsHere().FillSubagentOptionsForView(draft, view)
 }
 
-// FillSubagentOptions is FillSubagentOptions saying what discovery could not
-// reach in s's language.
-func (s SettingsText) FillSubagentOptions(draft *any, capabilities *core.ProfileCapabilitiesSnapshot) (*string, error) {
-	config, err := ConfigFromDraft(*draft)
-	if err != nil {
-		return nil, err
-	}
+// FillSubagentOptionsForConfig uses a configuration already resolved by the daemon.
+func (s SettingsText) FillSubagentOptionsForConfig(draft *any, capabilities *core.ProfileCapabilitiesSnapshot, config *core.Config) *string {
+	return s.FillSubagentOptionsForView(draft, core.DaemonCapabilitiesView(capabilities, config))
+}
+
+func (s SettingsText) FillSubagentOptionsForView(draft *any, view core.ProfileCapabilitiesView) *string {
 	var unreachable *string
-	baseModels := capabilities.Options(&config, nil)
+	baseModels := view.Options(nil)
 	root := jsonvalue.Object{}
 	for _, task := range settingsTasks {
+		if baseModels == nil {
+			root.Set(task, nil)
+			continue
+		}
 		taskOptions := jsonvalue.Object{}
 		if entries, ok := settingsArray(settingsPath(*draft, "subagents", task)); ok {
 			for index, entry := range entries {
@@ -51,7 +50,7 @@ func (s SettingsText) FillSubagentOptions(draft *any, capabilities *core.Profile
 				options := cloneSubagentOptions(baseModels)
 				effortsPending := false
 				if options != nil {
-					if efforts := capabilities.Options(&config, model); efforts != nil {
+					if efforts := view.Options(model); efforts != nil {
 						options.TakeEffortsFrom(efforts)
 					} else {
 						effortsPending = true
@@ -76,7 +75,7 @@ func (s SettingsText) FillSubagentOptions(draft *any, capabilities *core.Profile
 		root.Set(task, taskOptions)
 	}
 	settingsSet(draft, root, "_subagent_options")
-	return unreachable, nil
+	return unreachable
 }
 
 // cloneSubagentOptions is Option<SubagentOptions>::clone.
@@ -124,18 +123,17 @@ func unavailablePending(value any) bool {
 	return ok && len(pending) != 0
 }
 
-// FillReviewerOptions fills reviewer choices from the same profile catalog
-// as subagent choices.
-func FillReviewerOptions(draft *any, capabilities *core.ProfileCapabilitiesSnapshot) error {
-	config, err := ConfigFromDraft(*draft)
-	if err != nil {
-		return err
-	}
+// FillReviewerOptionsForConfig uses a configuration already resolved by the daemon.
+func FillReviewerOptionsForConfig(draft *any, capabilities *core.ProfileCapabilitiesSnapshot, config *core.Config) {
+	FillReviewerOptionsForView(draft, core.DaemonCapabilitiesView(capabilities, config))
+}
+
+func FillReviewerOptionsForView(draft *any, view core.ProfileCapabilitiesView) {
 	reviewers, ok := settingsArray(settingsPath(*draft, "review", "reviewers"))
 	if !ok {
-		return nil
+		return
 	}
-	models := capabilities.Options(&config, nil)
+	models := view.Options(nil)
 	options := jsonvalue.Object{}
 	for index, reviewer := range reviewers {
 		var model *string
@@ -144,7 +142,7 @@ func FillReviewerOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 		}
 		current := cloneSubagentOptions(models)
 		if current != nil {
-			efforts := capabilities.Options(&config, model)
+			efforts := view.Options(model)
 			if efforts == nil {
 				value := subagentOptionsValue(current).(jsonvalue.Object)
 				value.Set(EffortsPending, true)
@@ -162,5 +160,4 @@ func FillReviewerOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 		options.Set(strconv.Itoa(index), value)
 	}
 	settingsSet(draft, options, "_reviewer_options")
-	return nil
 }

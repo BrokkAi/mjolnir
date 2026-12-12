@@ -295,3 +295,5 @@ func (c *parkingMultiControl) Session(_ context.Context, id string) (client.Sess
 	}
 	return client.NewSessionHandle(&parkingViewSession{id: id, view: core.DeepClone(view)}), nil
 }
+
+func (e *parkingTestExports) CancelOrWaitIdleAutoSuspend(context.Context, string) {}

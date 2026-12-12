@@ -90,6 +90,7 @@ func setupRoutes() *Router {
 		Route(http.MethodPost, "/terminal/quota/probe", probeQuotaProfiles).
 		Route(http.MethodPost, "/terminal/subagent-options", setupSubagentOptions).
 		Route(http.MethodPost, "/terminal/profile-capabilities/warm", warmProfileCapabilities).
+		Route(http.MethodPost, "/terminal/profile-capabilities/draft", draftProfileCapabilities).
 		Route(http.MethodPost, "/setup/profiles/rename", renameProfile).
 		Route(http.MethodPost, "/setup/targets/rename", renameTarget)
 }
@@ -331,6 +332,7 @@ func setupSubagentOptions(ctx context.Context, state *serverState, r *http.Reque
 	})
 }
 
+// The old warm endpoint must keep returning JSON null for older dashboards.
 func warmProfileCapabilities(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	request, err := ExtractJSON[client.WarmProfileCapabilitiesRequest](r, false)
 	if err != nil {
@@ -342,6 +344,34 @@ func warmProfileCapabilities(ctx context.Context, state *serverState, r *http.Re
 	}
 	return runTerminalRead(ctx, state, func(ctx context.Context) (*struct{}, error) {
 		return nil, backend.SetupWarmProfileCapabilities(ctx, request)
+	})
+}
+
+func draftProfileCapabilities(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[client.DraftProfileCapabilitiesRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, func(ctx context.Context) (client.DraftProfileCapabilitiesResponse, error) {
+		draft, err := settingsValue(request.Draft)
+		if err != nil {
+			return client.DraftProfileCapabilitiesResponse{}, err
+		}
+		if err := checkDraft(draft); err != nil {
+			return client.DraftProfileCapabilitiesResponse{}, err
+		}
+		_, config, err := resolveDiscoveryDraft(draft)
+		if err != nil {
+			return client.DraftProfileCapabilitiesResponse{}, err
+		}
+		if err := backend.SetupWarmProfileCapabilities(ctx, client.WarmProfileCapabilitiesRequest{Config: config}); err != nil {
+			return client.DraftProfileCapabilitiesResponse{}, err
+		}
+		return client.DraftProfileCapabilitiesResponse{Keys: core.DaemonCapabilityKeys(&config)}, nil
 	})
 }
 

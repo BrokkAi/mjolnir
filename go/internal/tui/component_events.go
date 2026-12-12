@@ -13,6 +13,106 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 )
 
+// RoutePriorityPreviewGesture owns preview presses through their real release.
+// Selection can still turn a preview press into a drag, without delivering the
+// release or a replayed click to a newly displayed form.
+func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *chat.SelectionState) (bool, *chat.SelectionActionCopyRequested) {
+	state := &d.notifications.priority
+	switch mouse := event.(type) {
+	case tea.MouseClickMsg:
+		if mouse.Button != tea.MouseLeft {
+			return false, nil
+		}
+		state.previewGesture = nil
+		if d.ModalOpen() || !d.ViewingPriority() {
+			return false, nil
+		}
+		point := uv.Pos(mouse.X, mouse.Y)
+		if last := state.previewClick; last != nil && last.transitioned && d.now().Sub(last.completed) <= chat.DoubleClickInterval {
+			for _, card := range d.notifications.priorityCardAreas {
+				if card.key == last.card && point.In(card.area) {
+					state.previewGesture = &priorityPreviewGesture{ignored: true}
+					selection.Clear()
+					return true, nil
+				}
+			}
+		}
+		// Session and skip buttons are dashboard actions outside the preview body.
+		for _, control := range d.notifications.controls {
+			if area, ok := d.surfaceForm.ControlArea(control.control()); ok && point.In(area) {
+				return false, nil
+			}
+		}
+		for _, card := range d.notifications.previewTextCards {
+			if !point.In(card.area) {
+				continue
+			}
+			preview := state.previews[card.key]
+			if preview == nil {
+				return false, nil
+			}
+			active := state.current().active
+			gesture := &priorityPreviewGesture{key: card.key, inactive: active == nil || *active != card.key.card, x: mouse.X, y: mouse.Y}
+			state.previewGesture = gesture
+			selection.OnMouseDown(mouse.X, mouse.Y, d.FrameSurfaces())
+			return true, nil
+		}
+	case tea.MouseMotionMsg:
+		gesture := state.previewGesture
+		if gesture == nil || mouse.Button != tea.MouseLeft {
+			return false, nil
+		}
+		if !gesture.ignored {
+			gesture.moved = gesture.moved || mouse.X != gesture.x || mouse.Y != gesture.y
+			selection.OnMouseDrag(mouse.X, mouse.Y, d.FrameSurfaces())
+		}
+		return true, nil
+	case tea.MouseReleaseMsg:
+		gesture := state.previewGesture
+		if gesture == nil || mouse.Button != tea.MouseLeft {
+			return false, nil
+		}
+		state.previewGesture = nil
+		if gesture.ignored {
+			selection.Clear()
+			return true, nil
+		}
+		moved := gesture.moved || mouse.X != gesture.x || mouse.Y != gesture.y
+		var action chat.SelectionAction
+		if selection.OwnsPointer() {
+			action = selection.OnMouseUp(mouse.X, mouse.Y, d.FrameSurfaces())
+		}
+		if moved {
+			if copied, ok := action.(chat.SelectionActionCopyRequested); ok {
+				return true, &copied
+			}
+			selection.Clear()
+			return true, nil
+		}
+		selection.Clear()
+		// A click on an inactive preview opens its card. One on the active
+		// card's preview (loading, or a pane too short for the form) changes
+		// nothing, but either may be the first half of a double-click that
+		// lands on the live form when it replaces the preview, so both start
+		// the card's follow-up window.
+		if gesture.inactive {
+			if !d.focusPriorityCard(gesture.key.card) {
+				return true, nil
+			}
+			state.current().reveal = true
+			d.focus = FocusNotifications
+		}
+		now := d.now()
+		if click := state.previewClick; click != nil && click.card == gesture.key.card && now.Sub(click.completed) <= chat.DoubleClickInterval {
+			click.transitioned = click.transitioned || gesture.transitioned
+		} else {
+			state.previewClick = &priorityPreviewClick{card: gesture.key.card, completed: now, transitioned: gesture.transitioned}
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
 // RouteQuestionPress lets a press on a question's answer rows still reach
 // the form, which acts on release, while the selection engine tracks it too
 // so a drag can select the drawn text instead. It returns the event to hand
@@ -190,6 +290,12 @@ func (d *DashboardState) CancelComponentPointer() bool {
 	}
 	changed := d.surfaceForm.CapturesPointer()
 	d.surfaceForm.CancelPointer()
+	// A cancelled preview press keeps its release, which then does nothing:
+	// no pick, copy or focus change, and it reaches no other control.
+	if gesture := d.notifications.priority.previewGesture; gesture != nil && !gesture.ignored {
+		gesture.ignored = true
+		changed = true
+	}
 	changed = changed || workspaceDragging || priorityDragging
 	if modal := d.activeModalMut(); modal != nil {
 		changed = modal.cancelPointer() || changed

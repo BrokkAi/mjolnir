@@ -1241,7 +1241,11 @@ func (c Config) CapabilityDemandKey() string {
 	for id := range c.EnabledProfiles() {
 		selected[id] = c.SelectedModels(id)
 	}
-	return sha256JSONHex([]any{c.ProfilesDiscoveryKey(), selected}, "capability demand serializes")
+	profiles := make(map[string]ProfileDiscoveryInputs)
+	for id, profile := range c.EnabledProfiles() {
+		profiles[id] = profile.DiscoveryInputs()
+	}
+	return sha256JSONHex([]any{profiles, selected}, "capability demand serializes")
 }
 
 // SubagentDiscoveryKey is an opaque identity safe to send to control surfaces

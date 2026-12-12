@@ -16,7 +16,13 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
+
+func testProfileKey(id string, profile core.HarnessProfile) string {
+	config := core.Config{Profiles: map[string]core.HarnessProfile{id: profile}}
+	return core.DaemonCapabilityKeys(&config)[id]
+}
 
 // Workers read the Jev switch when they start, so a running session keeps
 // classifying until it is resumed or restarted. The page and the save notice
@@ -221,7 +227,7 @@ func setupCapabilities(dashboard *DashboardState, efforts map[string][]string) c
 			}
 			byModel[model] = core.CapabilityState[[]core.SessionConfigChoice]{Kind: core.CapabilityStateReady, Value: choices}
 		}
-		profiles[profile.CapabilitiesKey(id)] = core.ProfileCapabilities{
+		profiles[testProfileKey(id, profile)] = core.ProfileCapabilities{
 			Choices: core.CapabilityState[core.ProfileConfig]{
 				Kind: core.CapabilityStateReady,
 				Value: core.ProfileConfig{
@@ -237,6 +243,16 @@ func setupCapabilities(dashboard *DashboardState, efforts map[string][]string) c
 	return core.ProfileCapabilitiesSnapshot{Profiles: profiles}
 }
 
+func resolveDraftKeysForTest(t testing.TB, dashboard *DashboardState) {
+	t.Helper()
+	action := dashboard.takeProfileHydration()
+	if request, ok := action.(DashboardActionDraftProfileCapabilities); ok {
+		dashboard.ApplyProfileHydration(request.Generation, core.DaemonCapabilityKeys(dashboard.config.Get()), nil)
+	} else if action != nil || dashboard.profileHydrationPending {
+		t.Fatalf("unexpected draft request state: %#v", action)
+	}
+}
+
 func TestSubagentsSettingsReusesCachedEffortsAcrossReopensAndModelSwitches(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	dashboard.SetProfileCapabilities(setupCapabilities(dashboard, map[string][]string{
@@ -248,16 +264,20 @@ func TestSubagentsSettingsReusesCachedEffortsAcrossReopensAndModelSwitches(t *te
 	// immediately.
 	dashboard.config.Mut().Subagents.Straightforward = []core.SubagentChoice{{Model: "fast"}}
 	dashboard.beginSettingsSection("subagents", nil)
-	if action := dashboard.takeProfileHydration(); action != nil {
-		t.Fatalf("hydration = %#v", action)
+	if action, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities); ok {
+		dashboard.ApplyProfileHydration(action.Generation, core.DaemonCapabilityKeys(dashboard.config.Get()), nil)
+	} else {
+		t.Fatalf("missing draft request: %#v", action)
 	}
 	setupChoose(t, dashboard, "straightforward")
 	modelPath := []string{"subagents", "straightforward", "0", "model"}
 	setupDialog(t, dashboard).focusPath(modelPath)
 	dashboard.HandleKey(key(tea.KeyEnter))
 	setupSelectChoice(t, dashboard, "smart")
-	if action := dashboard.takeProfileHydration(); action != nil {
-		t.Fatalf("hydration = %#v", action)
+	if action, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities); ok {
+		dashboard.ApplyProfileHydration(action.Generation, core.DaemonCapabilityKeys(dashboard.config.Get()), nil)
+	} else {
+		t.Fatalf("missing changed draft request: %#v", action)
 	}
 
 	effortPath := []string{"subagents", "straightforward", "0", "effort"}
@@ -273,8 +293,10 @@ func TestSubagentsSettingsReusesCachedEffortsAcrossReopensAndModelSwitches(t *te
 		dashboard.HandleKey(key(tea.KeyEscape))
 	}
 	dashboard.beginSettingsSection("subagents", nil)
-	if action := dashboard.takeProfileHydration(); action != nil {
-		t.Fatalf("hydration = %#v", action)
+	if action, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities); ok {
+		dashboard.ApplyProfileHydration(action.Generation, core.DaemonCapabilityKeys(dashboard.config.Get()), nil)
+	} else {
+		t.Fatalf("missing reopened draft request: %#v", action)
 	}
 	setupChoose(t, dashboard, "straightforward")
 	setupDialog(t, dashboard).focusPath(modelPath)
@@ -292,6 +314,7 @@ func TestSubagentSinglePageRejectsPartlyConfiguredRowsAndHandlesRemoveAndNarrowL
 		"smart": {"high"},
 	}))
 	dashboard.beginSettingsSection("subagents", nil)
+	resolveDraftKeysForTest(t, dashboard)
 	setupChoose(t, dashboard, "straightforward")
 	category := []string{"subagents", "straightforward"}
 	if path := setupDialog(t, dashboard).path; !slices.Equal(path, category) {
@@ -400,9 +423,11 @@ func TestSubagentSinglePageRejectsPartlyConfiguredRowsAndHandlesRemoveAndNarrowL
 	dashboard.HandleKey(key('a'))
 	dashboard.HandleKey(key(tea.KeyEnter))
 	setupSelectChoice(t, dashboard, "fast")
+	resolveDraftKeysForTest(t, dashboard)
 	dashboard.HandleKey(key('a'))
 	dashboard.HandleKey(key(tea.KeyEnter))
 	setupSelectChoice(t, dashboard, "smart")
+	resolveDraftKeysForTest(t, dashboard)
 	setupDialog(t, dashboard).focusPath([]string{"subagents", "straightforward", "1", "effort"})
 	dashboard.HandleKey(key(tea.KeyEnter))
 	setupSelectChoice(t, dashboard, "high")
@@ -426,5 +451,96 @@ func TestSubagentSinglePageRejectsPartlyConfiguredRowsAndHandlesRemoveAndNarrowL
 	}
 	if entries := setupValuePath(dialog.draft, "subagents", "straightforward"); !setupValueEqual(entries, setupJSON(t, `[{"model": "smart", "effort": "high"}]`)) {
 		t.Fatalf("entries = %s", setupValueDisplay(entries))
+	}
+}
+
+func TestDraftCapabilityResponsesFollowGenerationAndPushOrdering(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	config := *dashboard.config.Get()
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "fast"}}
+	config.Profiles = map[string]core.HarnessProfile{
+		"one": core.NewHarnessProfile(core.HarnessKindGrok, "/profiles/one"),
+		"two": core.NewHarnessProfile(core.HarnessKindGrok, "/profiles/two"),
+	}
+	keys := core.DaemonCapabilityKeys(&config)
+	dashboard.SetRuntimeConfigWithKeys(config, core.NewSharedSnapshot(wiretypes.RuntimeAvailability{}), keys)
+	snapshot := setupCapabilities(dashboard, map[string][]string{"fast": {"high"}, "smart": {"low"}})
+	dashboard.SetProfileCapabilities(snapshot)
+	dashboard.beginSettingsSection("subagents", nil)
+	if options := dashboard.draftCapabilities(&config).Options(nil); options == nil || len(options.Models) == 0 {
+		t.Fatal("editor did not start with live choices")
+	}
+	first, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities)
+	if !ok {
+		t.Fatal("first draft request missing")
+	}
+	changed := config
+	changed.Subagents.Straightforward = []core.SubagentChoice{{Model: "smart"}}
+	_, setupDialog(t, dashboard).draft = client.DraftOpen(&changed)
+	second, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities)
+	if !ok {
+		t.Fatal("newer draft request missing")
+	}
+	view := dashboard.draftCapabilities(&changed)
+	if !dashboard.profileHydrationPending || !maps.Equal(view.Keys, keys) {
+		t.Fatal("selecting a model discarded unchanged profiles' keys while the request was pending")
+	}
+	if options := view.Options(nil); options == nil || len(options.Models) == 0 {
+		t.Fatal("selecting a model discarded other profiles' choices")
+	}
+	dashboard.SetProfileCapabilities(snapshot)
+	dashboard.ApplyProfileHydration(first.Generation, map[string]string{"stale": "stale"}, nil)
+	if !dashboard.profileHydrationPending || !maps.Equal(dashboard.draftCapabilityKeys, keys) {
+		t.Fatal("stale response replaced newer request")
+	}
+	dashboard.ApplyProfileHydration(second.Generation, keys, nil)
+	rendered := setupValueDisplay(setupValueGet(setupDialog(t, dashboard).draft, "_subagent_options"))
+	if !strings.Contains(rendered, "smart") || !strings.Contains(rendered, "low") {
+		t.Fatalf("push before response: %s", rendered)
+	}
+	dashboard.beginSettingsSection("subagents", nil)
+	third, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities)
+	if !ok {
+		t.Fatal("reopened draft request missing")
+	}
+	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{})
+	dashboard.ApplyProfileHydration(third.Generation, keys, nil)
+	dashboard.SetProfileCapabilities(snapshot)
+	rendered = setupValueDisplay(setupValueGet(setupDialog(t, dashboard).draft, "_subagent_options"))
+	if !strings.Contains(rendered, "fast") || !strings.Contains(rendered, "high") {
+		t.Fatalf("response before push: %s", rendered)
+	}
+
+	dashboard.InvalidateDraftCapabilities()
+	failed, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities)
+	if !ok {
+		t.Fatal("request after reconnect missing")
+	}
+	beforeNotices := len(dashboard.notices.History())
+	dashboard.ApplyProfileHydration(failed.Generation, nil, fmt.Errorf("catalog unavailable"))
+	if dashboard.takeProfileHydration() != nil {
+		t.Fatal("failure retried without a state change")
+	}
+	if len(dashboard.notices.History()) != beforeNotices+1 {
+		t.Fatal("failure was not reported")
+	}
+	dashboard.SetProfileCapabilities(snapshot)
+	retry, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities)
+	if !ok || dashboard.takeProfileHydration() != nil {
+		t.Fatal("snapshot did not start exactly one retry")
+	}
+	dashboard.ApplyProfileHydration(retry.Generation, nil, fmt.Errorf("catalog unavailable"))
+	if len(dashboard.notices.History()) != beforeNotices+1 {
+		t.Fatal("same failure was reported twice")
+	}
+	dashboard.SetRuntimeConfigWithKeys(config, core.NewSharedSnapshot(wiretypes.RuntimeAvailability{}), keys)
+	retry, ok = dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities)
+	if !ok {
+		t.Fatal("runtime frame did not enable retry")
+	}
+	dashboard.ApplyProfileHydration(retry.Generation, keys, nil)
+	rendered = setupValueDisplay(setupValueGet(setupDialog(t, dashboard).draft, "_subagent_options"))
+	if !strings.Contains(rendered, "fast") || !strings.Contains(rendered, "high") {
+		t.Fatalf("retry did not fill choices: %s", rendered)
 	}
 }

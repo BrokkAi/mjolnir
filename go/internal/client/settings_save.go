@@ -123,7 +123,7 @@ func SaveAtWithCapabilities(path string, original, updated string, state *core.S
 			return struct{}{}, err
 		}
 		if capabilities != nil {
-			if orphaned := capabilities.OrphanedModelUses(config, &next); len(orphaned) != 0 {
+			if orphaned := core.OrphanedModelUses(core.DaemonCapabilitiesView(capabilities, config), core.DaemonCapabilitiesView(capabilities, &next)); len(orphaned) != 0 {
 				return struct{}{}, errors.New(core.FormatOrphanedModelUsesRefusal(orphaned))
 			}
 		}

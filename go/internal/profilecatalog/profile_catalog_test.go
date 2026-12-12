@@ -86,10 +86,10 @@ func TestPendingModelEffortsShareOneAttemptAndUnchangedProfilesStayWarm(t *testi
 			t.Fatalf("started %q", got)
 		}
 		synctest.Wait()
-		if catalog.Snapshot().Get().Options(&config, nil) == nil {
+		if core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil) == nil {
 			t.Fatal("the default catalogue is not published")
 		}
-		partial := catalog.Snapshot().Get().Options(&config, stringPointer("other"))
+		partial := core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(stringPointer("other"))
 		if partial == nil {
 			t.Fatal("no partial options")
 		}
@@ -177,7 +177,7 @@ func TestOnlySelectedModelsLaunchEffortProbes(t *testing.T) {
 		settled := func(model string) {
 			t.Helper()
 			waitUntil(t, "selected efforts are discovered", func() bool {
-				return catalog.Snapshot().Get().Options(&config, &model) != nil
+				return core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(&model) != nil
 			})
 		}
 		settled("provider/model-7")
@@ -269,7 +269,7 @@ func TestConcurrentReadersJoinStartupHydration(t *testing.T) {
 		if candidates, err := catalog.Candidates(); err != nil || len(candidates) != 2 {
 			t.Fatalf("candidates %v, %v", candidates, err)
 		}
-		if catalog.Snapshot().Get().Options(&config, nil) != nil {
+		if core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil) != nil {
 			t.Fatal("options before any probe completed")
 		}
 		release.send(true)
@@ -443,7 +443,7 @@ func TestFailuresAreReportedAndOnlyTheOwnerRetriesAfterBackoff(t *testing.T) {
 			}
 		}
 		expectCalls(t, calls, 1, "failed UI queries cannot launch retries")
-		options := catalog.Snapshot().Get().Options(&config, nil)
+		options := core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil)
 		if options == nil || len(options.Unavailable) == 0 || !strings.Contains(options.Unavailable[0], "harness is not installed") {
 			t.Fatalf("options %+v", options)
 		}
@@ -793,7 +793,7 @@ func TestADiscoveryNoRetryCanFixWaitsForASessionToReportChoices(t *testing.T) {
 		time.Sleep(600 * time.Second)
 		synctest.Wait()
 		expectCalls(t, calls, 1, "no retry")
-		options := catalog.Snapshot().Get().Options(&config, nil)
+		options := core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil)
 		if options == nil || len(options.Unavailable) == 0 || !strings.Contains(options.Unavailable[0], "runs no local Mjolnir worker") {
 			t.Fatalf("%+v", options)
 		}
@@ -807,7 +807,7 @@ func TestADiscoveryNoRetryCanFixWaitsForASessionToReportChoices(t *testing.T) {
 		if want := TestChoices("parent"); !sameChoices(choices, want) {
 			t.Fatalf("choices %+v, want %+v", choices, want)
 		}
-		options = catalog.Snapshot().Get().Options(&config, nil)
+		options = core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil)
 		if options == nil || len(options.Unavailable) != 0 {
 			t.Fatalf("%+v", options)
 		}

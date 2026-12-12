@@ -503,20 +503,16 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnWebRequest(c, action)
 	case tui.DashboardActionRestartDaemon:
 		spawnDaemonRestart(c)
-	case tui.DashboardActionWarmProfileCapabilities:
-		key, encoded := action.Key, action.Config
+	case tui.DashboardActionDraftProfileCapabilities:
+		encoded, generation := action.Config, action.Generation
 		spawnBackgroundAsync("starting profile capability hydration", c.dashboardIoTx, 30*time.Second,
-			func(ctx context.Context) (struct{}, error) {
-				var config core.Config
-				if err := json.Unmarshal([]byte(encoded), &config); err != nil {
-					return struct{}{}, err
-				}
-				return actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
-					return struct{}{}, daemonClient.WarmProfileCapabilities(ctx, config)
+			func(ctx context.Context) (client.DraftProfileCapabilitiesResponse, error) {
+				return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (client.DraftProfileCapabilitiesResponse, error) {
+					return api.DraftProfileCapabilities(ctx, json.RawMessage(encoded))
 				})
 			},
-			func(_ struct{}, err error) dashboardIoUpdate {
-				return dashboardIoUpdateProfileHydration{key: key, err: err}
+			func(response client.DraftProfileCapabilitiesResponse, err error) dashboardIoUpdate {
+				return dashboardIoUpdateProfileHydration{generation: generation, keys: response.Keys, err: err}
 			})
 	case tui.DashboardActionSelectProviderProfile:
 		request, generation := action.Request, action.Generation

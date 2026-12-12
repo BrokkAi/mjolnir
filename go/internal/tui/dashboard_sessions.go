@@ -1670,18 +1670,29 @@ func (d *DashboardState) predictedProviderProfile(provider core.QuotaProvider) (
 // would select among offered profiles whose discovered capabilities offer a
 // configured primary model.
 func (d *DashboardState) predictedAutoPrimaryProfile() (string, bool) {
-	config := d.config.Get()
+	config := d.liveCapabilityConfig
+	if config == nil {
+		return "", false
+	}
+	view := core.ProfileCapabilitiesView{Snapshot: &d.profileCapabilities, Config: config, Keys: d.liveCapabilityKeys}
 	choices := config.Subagents.PrimaryChoices()
 	if len(choices) == 0 {
 		return "", false
 	}
 	identities := make([]string, len(choices))
 	for index, choice := range choices {
-		identities[index] = d.profileCapabilities.ModelID(config, choice.Model)
+		identities[index] = view.ModelID(choice.Model)
 	}
 	candidates := []string{}
-	for id, profile := range d.offeredProfiles() {
-		entry, ok := d.profileCapabilities.Profiles[profile.CapabilitiesKey(id)]
+	for id := range config.EnabledProfiles() {
+		if _, missing := d.profileMissing(id); missing {
+			continue
+		}
+		key, known := d.liveCapabilityKeys[id]
+		if !known {
+			continue
+		}
+		entry, ok := d.profileCapabilities.Profiles[key]
 		if !ok || entry.Choices.Kind != core.CapabilityStateReady {
 			continue
 		}
