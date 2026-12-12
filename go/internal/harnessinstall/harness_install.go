@@ -1528,7 +1528,7 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		return err
 	}
 	kept = true
-	renameErr := harnessRename(staging, finalPath)
+	renameErr := publishRename(staging, finalPath)
 	if renameErr == nil {
 		if err := validateEntrypoint(finalPath, selected, harness); err != nil {
 			return fmt.Errorf("validate relocated managed harness: %w", err)
@@ -1547,6 +1547,35 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		}
 	}
 	return fmt.Errorf("publish managed harness %s: %w", finalPath, renameErr)
+}
+
+// publishRename moves a complete staging tree to its published name. A
+// refusal names the OS error code, the destination's state and, on Windows,
+// the processes that hold a file of either tree open: Windows refuses to
+// rename a folder while any file in it is open, and its error alone does not
+// say whose handle that is.
+func publishRename(source, destination string) error {
+	renameErr := harnessRename(source, destination)
+	if renameErr == nil {
+		return nil
+	}
+	details := []string{}
+	var errno syscall.Errno
+	if errors.As(renameErr, &errno) {
+		details = append(details, fmt.Sprintf("OS error code %d", uintptr(errno)))
+	}
+	switch _, err := os.Lstat(destination); {
+	case err == nil:
+		details = append(details, "the destination exists")
+	case errors.Is(err, fs.ErrNotExist):
+		details = append(details, "the destination does not exist")
+	default:
+		details = append(details, fmt.Sprintf("the destination cannot be read: %v", err))
+	}
+	if holders := publishRefusalHolders(source, destination); holders != "" {
+		details = append(details, holders)
+	}
+	return fmt.Errorf("%w (%s)", renameErr, strings.Join(details, "; "))
 }
 
 // relativizeInternalLinks makes installer-generated absolute links inside
@@ -2661,17 +2690,11 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 		return err
 	}
 	leaseFile.Close() //nolint:errcheck // lease file: only created here; nothing is written
-	renameErr := harnessRename(extracted, install)
+	renameErr := publishRename(extracted, install)
 	if renameErr == nil {
 		return nil
 	}
-	_, destinationErr := os.Lstat(install)
-	var errno syscall.Errno
-	if errors.As(renameErr, &errno) {
-		renameErr = fmt.Errorf("OS error code %d: %w", errno, renameErr)
-	}
-	renameErr = fmt.Errorf("rename %s to %s (destination stat: %v): %w", extracted, install, destinationErr, renameErr)
-	if destinationErr == nil {
+	if _, destinationErr := os.Lstat(install); destinationErr == nil {
 		health, err := managedNodePublishedHealth(ctx, install, environment, minimumVersion)
 		if err != nil {
 			return err

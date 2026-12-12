@@ -47,6 +47,12 @@ func harnessRename(oldPath, newPath string) error {
 	return nil
 }
 
+// publishRefusalHolders is Windows only: a Unix rename does not refuse a
+// directory because a file in it is open.
+func publishRefusalHolders(string, string) string {
+	return ""
+}
+
 // harnessLock waits for file's lock.
 func harnessLock(file *os.File, shared bool) error {
 	how := syscall.LOCK_EX
