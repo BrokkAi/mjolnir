@@ -1922,6 +1922,29 @@ func TestPreviewKeepsLargeOptionsAndPreviewOutOfCellGrid(t *testing.T) {
 	}
 }
 
+func TestCancelledOptionPressDoesNotRenewTheRepeatWindow(t *testing.T) {
+	dialog := newElicitationDialog(elPairedRequest(1, true))
+	column, row := elLabelCell(t, dialog, "Alpha")
+	start := time.Unix(1_700_000_000, 0)
+	alphaPicked := func() bool {
+		return dialog.values[dialog.displayFields[0].field].(*fieldValueMulti).Selected.contains(0)
+	}
+	elClickCellAt(dialog, column, row, start)
+	if !alphaPicked() {
+		t.Fatal("first click did not pick Alpha")
+	}
+	// A press on the option dragged off and released back over it is no
+	// click: the form cancels it, so the repeat window must not restart.
+	dialog.handleMouseAt(tea.MouseClickMsg{X: column, Y: row, Button: tea.MouseLeft}, start.Add(DoubleClickInterval*2/5))
+	dialog.handleMouseAt(tea.MouseMotionMsg{X: 0, Y: 0, Button: tea.MouseLeft}, start.Add(DoubleClickInterval*3/5))
+	dialog.handleMouseAt(tea.MouseReleaseMsg{X: column, Y: row, Button: tea.MouseLeft}, start.Add(DoubleClickInterval*4/5))
+	// A deliberate click after the pick's own window acts.
+	elClickCellAt(dialog, column, row, start.Add(DoubleClickInterval*6/5))
+	if alphaPicked() {
+		t.Fatal("click after the pick's window was swallowed")
+	}
+}
+
 func TestBurstGuardAllowsNearbyCompanionEditor(t *testing.T) {
 	request := elPairedRequest(1, false)
 	request.Fields[1].Description = nil

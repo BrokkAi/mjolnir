@@ -1216,7 +1216,11 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 	if click && d.view.lastOptionClick != nil {
 		switch decision {
 		case burstClickRepeatOption:
-			d.view.lastOptionClick.at = now
+			// Only a click the form completed renews the window; a press it
+			// cancelled (dragged off and back) is no click.
+			if clicked {
+				d.view.lastOptionClick.at = now
+			}
 			return nil
 		case burstClickAbsorb:
 			return nil
