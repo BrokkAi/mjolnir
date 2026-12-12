@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestLaunchStateCAS(t *testing.T) {
@@ -153,5 +154,71 @@ func TestLaunchStateHeldProcess(t *testing.T) {
 	r, err := PublishLaunch(root, 0, "", "a", "d", "b")
 	if err != nil || r != LaunchOccupied {
 		t.Fatalf("occupied: %s %v", r, err)
+	}
+}
+
+func TestLaunchStateSharedProbe(t *testing.T) {
+	root := t.TempDir()
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.Release()
+	held := make(chan struct{})
+	release := make(chan struct{})
+	probeDone := make(chan error, 1)
+	go func() {
+		probe, err := WorkerRootOwnerProbeUnlocked(root, func() struct{} { close(held); <-release; return struct{}{} })
+		if err == nil && probe.Kind != RootLockUnlocked {
+			err = fmt.Errorf("probe kind %v", probe.Kind)
+		}
+		probeDone <- err
+	}()
+	<-held
+	done := make(chan struct {
+		result LaunchResult
+		err    error
+	}, 1)
+	go func() {
+		result, err := PublishLaunch(root, 0, "", "id", "digest", "boot")
+		done <- struct {
+			result LaunchResult
+			err    error
+		}{result, err}
+	}()
+	// A real probe finishes well inside the existing allowance.
+	time.Sleep(25 * time.Millisecond)
+	close(release)
+	if err := <-probeDone; err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil || got.result != LaunchPublished {
+		t.Fatalf("publish during probe: %s %v", got.result, got.err)
+	}
+}
+
+func TestLaunchStateLegacySocket(t *testing.T) {
+	root := t.TempDir()
+	listener := testListenLocal(t, filepath.Join(root, "control.sock"))
+	defer listener.Close()
+	accepted := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			err = conn.Close()
+		}
+		accepted <- err
+	}()
+	result, err := PublishLaunch(root, 0, "", "id", "digest", "boot")
+	if err != nil || result != LaunchOccupied {
+		t.Fatalf("legacy socket: %s %v", result, err)
+	}
+	if err := <-accepted; err != nil {
+		t.Fatal(err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil || record.Revision != 0 {
+		t.Fatalf("unexpected state: %+v %v", record, err)
 	}
 }

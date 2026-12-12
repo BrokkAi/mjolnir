@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"math"
 	"os"
 	"path/filepath"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 const WorkerLaunchStateFile = "worker-launch-state.json"
@@ -27,6 +28,7 @@ type LaunchRecord struct {
 	BuildDigest string      `json:"build_digest"`
 	BootInputs  string      `json:"boot_inputs"`
 }
+
 type LaunchResult string
 
 const (
@@ -57,6 +59,7 @@ func ReadLaunchRecord(root string) (LaunchRecord, error) {
 	}
 	return record, nil
 }
+
 func (o *WorkerRootOwner) writeLaunchRecord(record LaunchRecord) error {
 	if o.file == nil {
 		return errors.New("worker root lock not held")
@@ -72,25 +75,15 @@ func (o *WorkerRootOwner) writeLaunchRecord(record LaunchRecord) error {
 	return core.AtomicWriteExisting(filepath.Join(o.root, WorkerLaunchStateFile), body)
 }
 func withLaunchLock(root string, action func(*WorkerRootOwner) (LaunchResult, error)) (LaunchResult, error) {
-	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
-		return "", err
-	}
-	f, err := os.OpenFile(filepath.Join(root, "worker.lock"), os.O_CREATE|os.O_RDWR, 0o666)
+	result, err := acquireWorkerRoot(root)
 	if err != nil {
 		return "", err
 	}
-	locked, err := rootOwnerTryLock(f, false)
-	if err != nil {
-		_ = f.Close()
-		return "", err
-	}
-	if !locked {
-		_ = f.Close()
+	if result.status != rootOwnerAcquired {
 		return LaunchOccupied, nil
 	}
-	owner := newWorkerRootOwner(root, core.NewFileLock(f))
-	defer owner.Release()
-	return action(owner)
+	defer result.owner.Release()
+	return action(result.owner)
 }
 
 // PublishLaunch compares the observed revision and state under the worker lock.
