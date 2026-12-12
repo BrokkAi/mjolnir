@@ -2773,9 +2773,10 @@ func sqlRowStorageClass(value any) string {
 }
 
 // storedSubagentCategorySQL is the category stored for the child in the row
-// `c` of subagent_sessions: the accounting row's, or for a child from before
-// accounting kept one, its latest recorded turn selection's. It is the lookup
-// LoadSubagentCategory makes for one child.
+// `c` (anything with a child_session_id column): the accounting row's, or for
+// a child from before accounting kept one, its latest recorded turn
+// selection's. It is the one owner of that precedence: the dashboard, the
+// agent listing and LoadSubagentCategory all use it.
 const storedSubagentCategorySQL = `COALESCE(
     (SELECT category FROM subagent_accounting WHERE child_session_id=c.child_session_id),
     (SELECT category FROM session_turn_selections
