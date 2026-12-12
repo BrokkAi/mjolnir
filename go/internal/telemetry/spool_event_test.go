@@ -1,0 +1,137 @@
+package telemetry
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func sampleFor(t *testing.T, h CrashHeader, body string) []byte {
+	t.Helper()
+	b, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(append([]byte("mj-crash "), b...), []byte("\n"+body)...)
+}
+
+func TestCrashEventBoundary(t *testing.T) {
+	h := CrashHeader{Schema: 1, Version: "1.2.3", Revision: "abcdef0", Channel: "release", OS: "linux", Arch: "amd64", Launch: "canary-launch", Capture: CaptureUpload, Consent: strings.Repeat("a", 32)}
+	current := Decision{Collect: true, Upload: true, Consent: h.Consent}
+	sample := sampleFor(t, h, "panic: canary-secret\nforged canary-frame\n")
+	e, dest, ok := CrashEvent(sample, "worker", current)
+	if !ok || dest != DestinationPending {
+		t.Fatalf("got %v %s", ok, dest)
+	}
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "canary") || e.Exception.Values[0].Type != "panic" {
+		t.Fatalf("bad event: %s", data)
+	}
+	for _, field := range []string{"version", "revision", "os"} {
+		bad := h
+		switch field {
+		case "version":
+			bad.Version = "canary"
+		case "revision":
+			bad.Revision = "canary"
+		case "os":
+			bad.OS = "canary"
+		}
+		if _, _, ok := CrashEvent(sampleFor(t, bad, "panic: x\n"), "worker", current); ok {
+			t.Errorf("accepted %s", field)
+		}
+	}
+	cases := []struct {
+		name       string
+		header     CrashHeader
+		decision   Decision
+		body, dest string
+		ok         bool
+	}{
+		{"local", func() CrashHeader { x := h; x.Capture = CaptureLocal; return x }(), current, "panic: x\n", DestinationLocal, true},
+		{"old consent", h, Decision{Collect: true, Upload: true, Consent: strings.Repeat("b", 32)}, "panic: x\n", DestinationLocal, true},
+		{"off", h, Decision{}, "panic: x\n", "", false},
+		{"signal", h, current, "SIGQUIT: quit\n", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, dest, ok := CrashEvent(sampleFor(t, tc.header, tc.body), "worker", tc.decision)
+			if dest != tc.dest || ok != tc.ok {
+				t.Fatalf("got %s %v", dest, ok)
+			}
+		})
+	}
+}
+
+func TestSpoolPersistence(t *testing.T) {
+	root := t.TempDir()
+	s, err := OpenSpool(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, dir := range spoolDirs {
+		id := fmt.Sprintf("%032x", i+1)
+		path := filepath.Join(root, "telemetry", dir, id+".json")
+		if err := os.WriteFile(path, []byte("existing"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WriteNow(Event{EventID: id}, DestinationLocal); err != nil {
+			t.Fatal(err)
+		}
+		if dir != DestinationLocal {
+			if _, err := os.Stat(filepath.Join(root, "telemetry", DestinationLocal, id+".json")); !os.IsNotExist(err) {
+				t.Fatalf("duplicate in local: %v", err)
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	for i := 0; i < 100; i++ {
+		s.Queue(Event{EventID: fmt.Sprintf("%032x", 100+i)}, DestinationLocal)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		entries, err := os.ReadDir(filepath.Join(root, "telemetry", DestinationLocal))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 101 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d files", len(entries))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	path := filepath.Join(root, "telemetry", "sent", fmt.Sprintf("%032x.json", 3))
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Prune(time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("old file remains: %v", err)
+	}
+	if err := s.DiscardPending(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "telemetry", "pending"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("pending: %v %v", entries, err)
+	}
+}
