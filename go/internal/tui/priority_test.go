@@ -4154,8 +4154,8 @@ func TestSelectedLoadingPreviewClickKeepsOriginalHandoffTime(t *testing.T) {
 		t.Fatal("preview hint did not click")
 	}
 	d.HandleMouse(mouseAtCell(leftButtonDown, click.Column, click.Row))
-	pending := d.notifications.priority.pendingPick
-	if pending == nil || !pending.at.Equal(original) {
+	pending := d.notifications.priority.pendingPicks
+	if len(pending) != 1 || !pending[0].at.Equal(original) {
 		t.Fatal("loading handoff did not retain the original press time")
 	}
 	chats["q1"], _ = formChat("q1", req)
@@ -4365,4 +4365,54 @@ func TestPriorityHandoffGuardLeavesNearbyOptionPicksActionable(t *testing.T) {
 	if !anyLineContains(lines, "Confirm option 2") {
 		t.Fatalf("nearby option was not picked: %s", strings.Join(lines, "\n"))
 	}
+}
+
+func TestLoadingPreviewQueuesMultiSelectPicksAndFinalGuard(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	req := mutableSessionDetail(d, "q2").pendingElicitations[0]
+	options := req.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect).Options
+	req.Fields[0].Kind = core.ElicitationFieldKindMultiSelect{Options: options}
+	mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{req}
+	delete(chats, "q2")
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawPriority(d, chats)
+	for _, label := range []string{"1  First", "2  Second"} {
+		at := point(lines, label)
+		for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+			d.HandleMouse(mouseAt(kind, at))
+		}
+		lines = terminal.drawPriority(d, chats)
+	}
+	at := point(lines, "Click to answer")
+	selection := chat.NewSelectionState()
+	down := mouseAt(leftButtonDown, at)
+	if d.RouteQuestionPress(&selection, false, down) != nil {
+		t.Fatal("preview hint unexpectedly owns pointer")
+	}
+	surfaces := cloneFrameSurfaces(d.FrameSurfaces())
+	selection.OnMouseDown(at.X, at.Y, surfaces)
+	clicked, ok := selection.OnMouseUp(at.X, at.Y, surfaces).(chat.SelectionActionClick)
+	if !ok {
+		t.Fatal("hint did not click")
+	}
+	d.HandleMouse(mouseAtCell(leftButtonDown, clicked.Column, clicked.Row))
+	if len(d.notifications.priority.pendingPicks) != 3 {
+		t.Fatalf("queued %d clicks, want 3", len(d.notifications.priority.pendingPicks))
+	}
+	var answers *async.Unbounded[historyAnswer]
+	chats["q2"], answers = formChat("q2", req)
+	lines = terminal.drawPriority(d, chats)
+	text := strings.Join(lines, "\n")
+	for _, want := range []string{chat.CheckboxMarker(true) + " 1  First", chat.CheckboxMarker(true) + " 2  Second"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing selected option %q:\n%s", want, text)
+		}
+	}
+	if len(d.notifications.priority.pendingPicks) != 0 {
+		t.Fatal("applied clicks remain queued")
+	}
+	if !chats["q2"].AbsorbsPriorityHandoffClick(at.X, at.Y, time.Now()) {
+		t.Fatal("last hint click did not arm the guard")
+	}
+	noAnswer(t, answers)
 }

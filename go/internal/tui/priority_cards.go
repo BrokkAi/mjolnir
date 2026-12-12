@@ -454,14 +454,12 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
 	formOpen := false
 	natural := 0
-	if pending := dashboard.notifications.priority.pendingPick; pending != nil && active {
-		dashboard.notifications.priority.pendingPick = nil
-		if pending.key.card == entry.key() && pending.key.requestID == requestID && pending.key.sessionID == sessionID {
-			if c.activeChat != nil && c.activeChat.HasLiveComposer() && dashboard.ChatInputAvailable(sessionID) {
-				pending.apply(c.activeChat)
-			} else {
-				dashboard.notifications.priority.pendingPick = pending
-			}
+	if state := &dashboard.notifications.priority; active && len(state.pendingPicks) > 0 {
+		pending := state.pendingPicks[0]
+		if pending.key.card != entry.key() || pending.key.requestID != requestID || pending.key.sessionID != sessionID {
+			state.pendingPicks = nil
+		} else if c.activeChat != nil && c.activeChat.HasLiveComposer() && dashboard.ChatInputAvailable(sessionID) {
+			state.drainPreviewPicks(c.activeChat)
 		}
 	}
 	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.HasLiveComposer() && c.activeChat.SelectElicitationRequest(requestID) {

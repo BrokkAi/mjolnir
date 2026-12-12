@@ -102,7 +102,7 @@ type priorityState struct {
 	tab          PriorityTab
 	tabs         [2]priorityTabState
 	previews     map[priorityPreviewKey]*priorityPreview
-	pendingPick  *priorityPreviewPick
+	pendingPicks []*priorityPreviewPick
 	previewPress *priorityPreviewPress
 }
 
@@ -122,11 +122,26 @@ type priorityPreviewPick struct {
 	at      time.Time
 }
 
-func (p *priorityPreviewPick) apply(active *chat.ActiveChat) bool {
+func (p *priorityPreviewPick) apply(active *chat.ActiveChat) {
 	if p.option == nil {
-		return active.GuardElicitationPreviewClick(p.key.requestID, p.request, p.x, p.y, p.at)
+		active.GuardElicitationPreviewClick(p.key.requestID, p.request, p.x, p.y, p.at)
+		return
 	}
-	return active.PickElicitationPreviewOption(p.key.requestID, p.request, *p.option, p.x, p.y, p.at)
+	active.PickElicitationPreviewOption(p.key.requestID, p.request, *p.option, p.x, p.y, p.at)
+}
+
+// drainPreviewPicks applies the queued clicks in order once the live form
+// holds their request; until then they wait. A click that no longer fits the
+// live form (its request or option changed) is stale and is dropped rather
+// than blocking the clicks after it.
+func (s *priorityState) drainPreviewPicks(active *chat.ActiveChat) {
+	if len(s.pendingPicks) == 0 || !active.SelectElicitationRequest(s.pendingPicks[0].key.requestID) {
+		return
+	}
+	for _, pick := range s.pendingPicks {
+		pick.apply(active)
+	}
+	s.pendingPicks = nil
 }
 
 func (d *DashboardState) handoffPreview(control SurfaceControlPriority, option *chat.ElicitationPreviewOption, mouse tea.Mouse) {
@@ -142,9 +157,12 @@ func (d *DashboardState) handoffPreview(control SurfaceControlPriority, option *
 		}
 		state.previewPress = nil
 		pick := &priorityPreviewPick{key: k, request: preview.request, option: option, x: mouse.X, y: mouse.Y, at: at}
-		state.pendingPick = pick
-		if preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(k.sessionID) && pick.apply(preview.active) {
-			state.pendingPick = nil
+		if len(state.pendingPicks) > 0 && state.pendingPicks[0].key != k {
+			state.pendingPicks = nil
+		}
+		state.pendingPicks = append(state.pendingPicks, pick)
+		if preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(k.sessionID) {
+			state.drainPreviewPicks(preview.active)
 		}
 		return
 	}
