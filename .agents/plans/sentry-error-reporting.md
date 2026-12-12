@@ -20,7 +20,7 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
 - [x] (2026-12-11 19:30Z) Oracle review of the first draft (verdict: rework). Lifecycle outcome ownership moved to `.agents/plans/1989-lifecycle-outcome-owner.md`.
 - [x] (2026-12-11 20:30Z) Oracle review of the second draft (telemetry: rework privacy and crash consumption); applied.
 - [x] (2026-12-11 21:00Z) Oracle review of the third draft: approve with one required change (upload consent across an opt-out cycle); applied with a consent generation.
-- [ ] Milestone 1: every ERROR call that runs in the daemon follows the logging policy.
+- [x] (2026-12-11 23:30Z) Milestone 1: every ERROR call that runs in the daemon follows the logging policy (d6ad51594, 3a11149b2). Decisions per site are in `.agents/docs/error-audit-2026-12.md`. Sites that repeat because of a retry or panic-restart loop keep their level; each loop has its own issue, #2070 through #2081, named in the audit row. Worker and dashboard sites are in #2069. Lifecycle outcome lines were settled by #1989.
 - [ ] Milestone 2: daemon and worker crashes are written to files with a Mjolnir header, found once, and logged once; release and install builds use `-trimpath`.
 - [ ] Milestone 3: the daemon writes events in the fixed schema to a local spool (no network).
 - [ ] Milestone 4: pilot on the owner's install, local only, and count a day of events (needs the owner's approval).
