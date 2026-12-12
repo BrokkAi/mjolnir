@@ -316,13 +316,14 @@ func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64,
 		if !d.candidateIsDecision(candidate) {
 			continue
 		}
+		// The same time and sort ID the decks order entries by.
 		rec, key := uint64(0), candidate.id
 		if candidate.decision != nil {
 			rec, key = uint64(max(candidate.decision.CreatedAtMs, 0)), candidate.decision.DecisionID
 		} else {
 			rec = d.elicitationRecency(candidate.id, nil, candidate.published)
 		}
-		if newest == nil || cmp.Or(cmp.Compare(rec, newestRec), strings.Compare(newestKey, key)) > 0 {
+		if newest == nil || priorityRecencyOrder(rec, newestRec, candidate.decision != nil, newest.decision != nil, key, newestKey) < 0 {
 			newest, newestRec, newestKey = candidate, rec, key
 		}
 	}
@@ -414,11 +415,7 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 		}
 	}
 	byRecency := func(a, b NotificationEntry) int {
-		return cmp.Or(
-			cmp.Compare(b.recency, a.recency),
-			cmp.Compare(combinedFlag(a.decision == nil), combinedFlag(b.decision == nil)),
-			strings.Compare(a.sortID(), b.sortID()),
-		)
+		return priorityRecencyOrder(a.recency, b.recency, a.decision != nil, b.decision != nil, a.sortID(), b.sortID())
 	}
 	if tab != PriorityTabDecisions {
 		slices.SortStableFunc(entries, byRecency)
@@ -488,6 +485,17 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 	}
 	slices.Reverse(ordered)
 	return ordered
+}
+
+// priorityRecencyOrder orders cards newest first; at the same time a
+// Decision Card comes before anything else, then the smaller sort ID. The
+// decks and the Priority band's preview share it.
+func priorityRecencyOrder(aRecency, bRecency uint64, aDecisionCard, bDecisionCard bool, aID, bID string) int {
+	return cmp.Or(
+		cmp.Compare(bRecency, aRecency),
+		cmp.Compare(combinedFlag(!aDecisionCard), combinedFlag(!bDecisionCard)),
+		strings.Compare(aID, bID),
+	)
 }
 
 // sortID is the id a tie in time is broken by.
@@ -630,9 +638,9 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 	case priorityControlWaiting:
 		d.ShowPriority()
 	case priorityControlSidebarTab:
-		d.focus = FocusSessions
-		d.setSessionActionFocus(nil)
-		d.ShowPriority()
+		// A count opens its tab. Like every surface control, its click has
+		// already ended any session-row click pairing (handleSurfaceMouse).
+		d.showPriorityFromBand()
 		d.SetPriorityTab(PriorityTab(control.Index))
 	}
 	return DashboardActionNone{}

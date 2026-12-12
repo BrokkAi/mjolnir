@@ -2154,6 +2154,34 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	}
 }
 
+// The band's preview orders a tie in time the way the decks do.
+func TestPriorityBandPreviewTie(t *testing.T) {
+	// A Decision Card and a question at the same time: the card comes first,
+	// even when the question's sort ID is the smaller.
+	dashboard, _ := expandedDecisionFixture()
+	var question *priorityCandidate
+	var questionRec uint64
+	candidates := dashboard.priorityCandidates()
+	for index := range candidates {
+		if candidate := &candidates[index]; candidate.decision == nil && dashboard.candidateIsDecision(candidate) {
+			question, questionRec = candidate, dashboard.elicitationRecency(candidate.id, nil, candidate.published)
+			break
+		}
+	}
+	if question == nil {
+		t.Fatal("fixture has no question")
+	}
+	tie := decisionAt("zz_after_"+question.id, "d1", int64(questionRec))
+	dashboard.SetDecisionCards([]core.DecisionCard{tie})
+	deck := dashboard.priorityEntries(PriorityTabDecisions)
+	if newest := deck[len(deck)-1]; newest.decision == nil || newest.decision.DecisionID != tie.DecisionID {
+		t.Fatalf("deck put %+v first", newest)
+	}
+	if title, _, ok := dashboard.newestDecisionPreview(); !ok || title != tie.Headline {
+		t.Fatalf("preview %q, want the Decision Card's headline %q", title, tie.Headline)
+	}
+}
+
 // When Sessions is squeezed to a short pane where a project heading plus one
 // session row needs both list rows, Priority drops its trailing blank row
 // first, then its second detail row, so a clickable session title hitbox stays
