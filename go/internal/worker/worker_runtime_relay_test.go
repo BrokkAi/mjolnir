@@ -9281,6 +9281,7 @@ func TestAnOwningOrchestratorPinsTheStartAndInstallsThePushGate(t *testing.T) {
 	}
 }
 
+// Hard-won: #1310: Windows may spell the resolved hooks path differently from the temporary directory.
 func TestPushGateStartupReportsARefusedHookInstallOnce(t *testing.T) {
 	temp := t.TempDir()
 	repository := gitRepository(t, temp)
@@ -9295,7 +9296,9 @@ func TestPushGateStartupReportsARefusedHookInstallOnce(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("notices = %q", notices)
 	}
-	if !strings.Contains(notices[0], filepath.Join(hooks, "pre-push.before-mj")) {
+	resolvedHooks, err := core.Canonicalize(hooks)
+	runtimeRelayMust(t, err)
+	if !strings.Contains(notices[0], filepath.Join(resolvedHooks, "pre-push.before-mj")) {
 		t.Fatalf("%s", notices[0])
 	}
 	if !strings.Contains(notices[0], "the gate is not installed") {
