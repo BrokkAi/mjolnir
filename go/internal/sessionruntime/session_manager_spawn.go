@@ -117,6 +117,11 @@ type sessionManager struct {
 func (m *sessionManager) reconcileToLatest(latest []sessiontypes.RelaySessionTarget) {
 	previous := m.desired
 	m.desired = TargetMap(latest)
+	for sessionID := range previous {
+		if _, wanted := m.desired[sessionID]; !wanted {
+			m.updates.liveSyncErrors.remove(sessionID)
+		}
+	}
 	ReconcileActors(m.ctx, m.desired, m.actors, m.tasks, m.updates)
 	notifySessionWaiters(m.waiters, m.actors, m.desired, previous)
 }

@@ -94,7 +94,7 @@ func liveSyncRealWorkerStartActor(t *testing.T, target sessiontypes.RelaySession
 	actor := &liveSyncRealWorkerActor{
 		returns: async.NewUnbounded[ReturnedConnection](),
 		slot:    updates.SessionGate.ProjectMemorySyncSlot(SessionID),
-		errors:  updates.liveSyncErrors,
+		errors:  updates.liveSyncErrors.forSession(SessionID),
 		done:    make(chan struct{}),
 	}
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
@@ -789,7 +789,7 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 		t.Fatalf("trigger %q, want empty-selection", currentManifest.Trigger)
 	}
 	actor.errors.mu.Lock()
-	retained := len(actor.errors.seen[SessionID])
+	retained := len(actor.errors.seen)
 	actor.errors.mu.Unlock()
 	if retained != 1 {
 		t.Fatalf("selected-repository sync cleared warning history: %d", retained)
@@ -810,7 +810,7 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 		t.Fatal("the history-only generation carries Git files")
 	}
 	actor.errors.mu.Lock()
-	retained = len(actor.errors.seen[SessionID])
+	retained = len(actor.errors.seen)
 	actor.errors.mu.Unlock()
 	if retained != 1 {
 		t.Fatalf("history-only sync cleared warning history: %d", retained)

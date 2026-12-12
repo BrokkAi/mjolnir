@@ -42,17 +42,35 @@ type syncTask struct {
 	cancel context.CancelFunc
 }
 
-// lastSyncError tracks reported failure kinds until the session syncs again.
-// The manager shares it across replacement actors.
-type lastSyncError struct {
-	mu   sync.Mutex
-	seen map[string]map[liveSyncErrorKind]struct{}
+// lastSyncErrors owns the histories of sessions still in the manager.
+type lastSyncErrors struct {
+	mu       sync.Mutex
+	sessions map[string]*lastSyncError
 }
 
-type liveSyncErrorKind struct {
-	rejected bool
-	code     core.RelayErrorCode
-	text     string
+func (s *lastSyncErrors) forSession(sessionID string) *lastSyncError {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessions == nil {
+		s.sessions = make(map[string]*lastSyncError)
+	}
+	if s.sessions[sessionID] == nil {
+		s.sessions[sessionID] = &lastSyncError{}
+	}
+	return s.sessions[sessionID]
+}
+
+func (s *lastSyncErrors) remove(sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, sessionID)
+}
+
+// lastSyncError is shared by replacement actors while their session is desired.
+// A removed session's old actor can finish without restoring its history.
+type lastSyncError struct {
+	mu   sync.Mutex
+	seen map[string]struct{}
 }
 
 func (s *lastSyncError) report(sessionID string, err error, coversLive bool) {
@@ -60,7 +78,7 @@ func (s *lastSyncError) report(sessionID string, err error, coversLive bool) {
 	defer s.mu.Unlock()
 	if err == nil {
 		if coversLive {
-			delete(s.seen, sessionID)
+			clear(s.seen)
 		}
 		return
 	}
@@ -68,23 +86,13 @@ func (s *lastSyncError) report(sessionID string, err error, coversLive bool) {
 		slog.Debug("live sync preempted", "session_id", sessionID)
 		return
 	}
-	original := err
-	var rejected *RelayRejected
-	var kind liveSyncErrorKind
-	if errors.As(err, &rejected) {
-		kind = liveSyncErrorKind{rejected: true, code: rejected.Err.Code}
-	} else {
-		kind.text = err.Error()
-	}
+	detail := err.Error()
 	if s.seen == nil {
-		s.seen = make(map[string]map[liveSyncErrorKind]struct{})
+		s.seen = make(map[string]struct{})
 	}
-	if s.seen[sessionID] == nil {
-		s.seen[sessionID] = make(map[liveSyncErrorKind]struct{})
-	}
-	if _, ok := s.seen[sessionID][kind]; !ok {
-		slog.Warn("live sync failed", "session_id", sessionID, "error", original)
-		s.seen[sessionID][kind] = struct{}{}
+	if _, ok := s.seen[detail]; !ok {
+		slog.Warn("live sync failed", "session_id", sessionID, "error", err)
+		s.seen[detail] = struct{}{}
 	}
 }
 
@@ -553,7 +561,7 @@ func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget
 		repairOwnerChanges:  updates.SessionGate.Subscribe(),
 		memorySlot:          updates.SessionGate.ProjectMemorySyncSlot(target.SessionID),
 		projection:          async.NewUnbounded[ProjectionRequest](),
-		liveLastError:       updates.liveSyncErrors,
+		liveLastError:       updates.liveSyncErrors.forSession(target.SessionID),
 	}
 }
 
