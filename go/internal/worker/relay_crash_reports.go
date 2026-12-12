@@ -57,28 +57,37 @@ func (r *DurableRelay) crashReports(ack []string) (core.RelayResponsePayloadCras
 			continue
 		}
 		path := filepath.Join(r.root, name)
-		f, err := os.Open(path)
+		sample, err := readCrashSample(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return result, err
-		}
-		sample, err := io.ReadAll(io.LimitReader(f, 4096))
-		closeErr := f.Close()
-		if err != nil {
-			return result, err
-		}
-		if closeErr != nil {
-			return result, closeErr
+			// One bad file must not hide the others; it is tried again at
+			// the next attachment.
+			slog.Warn("could not read worker crash file", "attempt", id, "error", err)
+			continue
 		}
 		if _, crashed := telemetry.CrashCategory(sample); !crashed {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return result, err
+				slog.Warn("could not delete worker crash file", "attempt", id, "error", err)
 			}
 			continue
 		}
 		result.Reports = append(result.Reports, core.RelayCrashReport{Attempt: id, Sample: string(sample)})
 	}
 	return result, nil
+}
+
+// readCrashSample returns the first 4 KiB of a crash file, the sample
+// telemetry.CrashCategory reads.
+func readCrashSample(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	sample, err := io.ReadAll(io.LimitReader(f, 4096))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return sample, err
 }

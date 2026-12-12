@@ -243,9 +243,14 @@ func ConnectStandaloneSession(ctx context.Context, target *sessiontypes.RelaySes
 	return connectStandaloneInner(ctx, target, nil, nil)
 }
 
-func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID string) {
+// reportWorkerCrashes logs the crashes of earlier worker attempts on this
+// root once each. It returns an error only when the connection can no longer
+// be used (a call timed out, was cancelled or lost its transport), which
+// fails the attachment as a failed Status would; an error the worker reports
+// is logged and leaves the attachment as it was.
+func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID string) error {
 	if client.ProtocolVersion() < core.RelayCrashReportsProtocol {
-		return
+		return nil
 	}
 	err := func() error {
 		found, err := client.CrashReports(ctx, []string{})
@@ -274,13 +279,14 @@ func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID str
 		}
 		return nil
 	}()
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			slog.Debug("could not report session worker crashes", "session_id", sessionID, "error", err)
-		} else {
-			slog.Warn("could not report session worker crashes", "session_id", sessionID, "error", err)
-		}
+	if err == nil {
+		return nil
 	}
+	if client.abandoned != nil || RelayTransportDeadMarks(err) || ctx.Err() != nil {
+		return err
+	}
+	slog.Warn("could not report session worker crashes", "session_id", sessionID, "error", err)
+	return nil
 }
 
 func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, prepared *RelayClient, baseline *core.LiveSessionBaseline) (*StandaloneSession, error) {
@@ -436,12 +442,8 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 			}
 		}
 	}
-	reportWorkerCrashes(ctx, client, sessionID)
-	// A report that timed out or was cancelled left its reply in flight, so
-	// this connection cannot be used: fail the attachment as a timed-out
-	// Status would, and the next attachment reads the crashes again.
-	if client.abandoned != nil {
-		return nil, errors.New(*client.abandoned)
+	if err := reportWorkerCrashes(ctx, client, sessionID); err != nil {
+		return nil, err
 	}
 	connected = true
 	return connection, nil

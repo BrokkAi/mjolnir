@@ -157,7 +157,9 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		t.Fatal(err)
 	}
 	connection.Close()
-	reportWorkerCrashes(ctx, second, core.LeasedRelaySession)
+	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
+	}
 	if got := logs.String(); strings.Count(got, "session worker crashed") != 1 || !strings.Contains(got, "level=ERROR") || !strings.Contains(got, "category=signal/SIGQUIT") || !strings.Contains(got, "session_id="+core.LeasedRelaySession) {
 		t.Fatalf("logs: %s", got)
 	}
