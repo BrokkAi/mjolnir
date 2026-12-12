@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -1499,7 +1500,10 @@ func runtimeStateWaitLifecycleResult(ctx context.Context, result lifecycleWatch)
 			}
 			return published.Value, nil
 		}
-		if err := result.Changed(ctx); err != nil {
+		waitStarted := time.Now()
+		err := result.Changed(ctx)
+		server.RecordRequestWait(ctx, time.Since(waitStarted))
+		if err != nil {
 			// A waiter that gave up is not a lifecycle that stopped; Rust's
 			// waiter is dropped instead of told.
 			if ctx.Err() != nil {
