@@ -1133,8 +1133,8 @@ pull_policy = "never"
                 value = payload.decode("utf-8", "replace")
             return error.code, value
 
-    def snapshot(self, *, endpoint="/api/v1/snapshot") -> dict[str, object]:
-        status, value = self.request("GET", endpoint)
+    def snapshot(self, *, endpoint="/api/v1/snapshot", timeout: float = 5 * TIMEOUT_SCALE) -> dict[str, object]:
+        status, value = self.request("GET", endpoint, timeout=timeout)
         if status != 200 or not isinstance(value, dict):
             raise ScenarioFailure(f"invalid snapshot response: {status} {value!r}")
         cursor = value.get("cursor")
