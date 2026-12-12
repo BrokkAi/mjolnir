@@ -24,8 +24,8 @@ Static audit of current checkout. Four calls in `controller_move_session_test_fi
 | `go/internal/daemon/daemon_lifecycle.go:1156`: Move prompt disposition remains saved | ERROR / DEBUG | Blocking cancellation or runtime shutdown is DEBUG; other settlement failures remain ERROR. |
 | `go/internal/daemon/daemon_mailbox_delivery.go:835`: mailbox outbox row contains an invalid event | ERROR | Invalid durable row survives the in-memory skip and can recur; repeats; tracked in #2070. |
 | `go/internal/daemon/daemon_mailbox_delivery.go:1257`: finished key retirement task panicked | ERROR | Panic releases the in-flight slot and a later sweep can retry the same parent; repeats; tracked in #2081. |
-| `go/internal/daemon/daemon_pprof.go:27`: MJ_DAEMON_PPROF_ADDR must be a loopback IP address and port such as 127.0.0.1:6061; pprof is off | WARN | Invalid optional profiler configuration disables profiling; the daemon continues. |
-| `go/internal/daemon/daemon_pprof.go:32`: MJ_DAEMON_PPROF_ADDR must be a loopback address; pprof is off | WARN | Invalid optional profiler configuration disables profiling; the daemon continues. |
+| `go/internal/daemon/daemon_pprof.go:27`: MJ_DAEMON_PPROF_ADDR must be a loopback IP address and port such as 127.0.0.1:6061; pprof is off | WARN | Invalid optional profiler configuration is recovered by disabling profiling; the daemon continues without retry. |
+| `go/internal/daemon/daemon_pprof.go:32`: MJ_DAEMON_PPROF_ADDR must be a loopback address; pprof is off | WARN | Invalid optional profiler configuration is recovered by disabling profiling; the daemon continues without retry. |
 | `go/internal/daemon/daemon_prewarm.go:435`: reviewer prewarm task stopped | ERROR | JoinSet failure is a panic; cancellation exits before this branch and the host remains marked running. |
 | `go/internal/daemon/daemon_process.go:777`: daemon shutdown did not finish in time; exiting | ERROR | Watchdog forces exit after the daemon failed to finish shutdown; abandoned work needs investigation. |
 | `go/internal/daemon/daemon_process.go:832`: daemon store compatibility reader failed | ERROR | Reader join failure cancels the daemon rather than retrying; the mandatory guard stopped. |
@@ -69,12 +69,12 @@ Static audit of current checkout. Four calls in `controller_move_session_test_fi
 | `go/internal/server/server_api_events.go:242`: encode transient API activity | ERROR | Event encoding failure terminates the stream and indicates a malformed internal event. |
 | `go/internal/server/server_api_terminal_operations.go:691`: daemon HTTP operation panicked | ERROR | Recovered panic indicates a broken task or handler invariant. |
 | `go/internal/server/server_auth.go:263`: could not persist viewer logout | ERROR | Disk revocation failure leaves logout unsaved, including if the client disconnects; response asks for retry. |
-| `go/internal/server/server_handlers.go:132`: could not project browser snapshot | INFO | Request read or projection failed and the handler returns HTTP 500 to the caller. |
-| `go/internal/server/server_handlers.go:137`: could not project browser snapshot | INFO | Request read or projection failed and the handler returns HTTP 500 to the caller. |
-| `go/internal/server/server_handlers.go:165`: could not read browser view | INFO | Request read or projection failed and the handler returns HTTP 500 to the caller. |
-| `go/internal/server/server_handlers.go:175`: could not project browser detail row | INFO | Request read or projection failed and the handler returns HTTP 500 to the caller. |
-| `go/internal/server/server_handlers.go:183`: could not project browser detail row | INFO | Request read or projection failed and the handler returns HTTP 500 to the caller. |
-| `go/internal/server/server_handlers.go:319`: could not read the notification message | INFO | Request read or projection failed and the handler returns HTTP 500 to the caller. |
+| `go/internal/server/server_handlers.go:132`: could not project browser snapshot | ERROR | Snapshot projection or encoding failed; the caller receives a generic HTTP 500. |
+| `go/internal/server/server_handlers.go:137`: could not project browser snapshot | ERROR | Snapshot projection or encoding failed; the caller receives a generic HTTP 500. |
+| `go/internal/server/server_handlers.go:165`: could not read browser view | ERROR | Browser view read failed; the caller receives a generic HTTP 500. |
+| `go/internal/server/server_handlers.go:175`: could not project browser detail row | ERROR | Detail projection or encoding failed, including broken interned references; the caller receives a generic HTTP 500. |
+| `go/internal/server/server_handlers.go:183`: could not project browser detail row | ERROR | Detail projection or encoding failed, including broken interned references; the caller receives a generic HTTP 500. |
+| `go/internal/server/server_handlers.go:319`: could not read the notification message | ERROR | Stored transcript read or decoding failed; the caller receives a generic HTTP 500. |
 | `go/internal/server/server_handlers.go:815`: could not project conversation | ERROR / DEBUG | Request cancellation or runtime shutdown is DEBUG; other projection failures remain ERROR and return HTTP 500. |
 | `go/internal/server/server_handlers.go:1493`: could not encode browser publication | ERROR | A failed publication closes the stream and reconnect can repeat it; repeats; tracked in #2073. |
 | `go/internal/daemon/daemon_lifecycle.go`: lifecycle operation outcome lines | Settled by #1989 | Lifecycle outcome ownership and cancellation classification were reworked by #1989. |

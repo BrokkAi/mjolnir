@@ -133,12 +133,12 @@ func snapshot(ctx context.Context, state *serverState, r *http.Request) (*Respon
 		return wireSnapshot(views.Current, &views.Cursor, core.EpochMillis(), requestLocalizer(ctx))
 	}()
 	if err != nil {
-		slog.Info("could not project browser snapshot", "error", err.Error())
+		slog.Error("could not project browser snapshot", "error", err.Error())
 		return nil, newApiError(http.StatusInternalServerError, "could not create viewer snapshot") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	response, err := valueResponse(http.StatusOK, projection)
 	if err != nil {
-		slog.Info("could not project browser snapshot", "error", err.Error())
+		slog.Error("could not project browser snapshot", "error", err.Error())
 		return nil, newApiError(http.StatusInternalServerError, "could not create viewer snapshot") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	response.Header.Set("Cache-Control", "no-store")
@@ -509,7 +509,7 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	// waiter's watch has observed. Serve detail from the same history as SSE.
 	views, err := state.browser.Views(nil)
 	if err != nil {
-		slog.Info("could not read browser view", "error", err.Error())
+		slog.Error("could not read browser view", "error", err.Error())
 		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	snapshot := views.Current
@@ -521,7 +521,7 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	}
 	row, err := wireDetailRow(session, requestLocalizer(ctx))
 	if err != nil {
-		slog.Info("could not project browser detail row", "error", err.Error(), "session_id", sessionID)
+		slog.Error("could not project browser detail row", "error", err.Error(), "session_id", sessionID)
 		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	response, err := valueResponse(http.StatusOK, jsonvalue.Object{
@@ -529,7 +529,7 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 		{Key: "row", Value: row},
 	})
 	if err != nil {
-		slog.Info("could not project browser detail row", "error", err.Error(), "session_id", sessionID)
+		slog.Error("could not project browser detail row", "error", err.Error(), "session_id", sessionID)
 		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	response.Header.Set("Cache-Control", "no-store")
@@ -665,7 +665,7 @@ func readNotificationItem(sessionID, target string) (*string, error) {
 func readNotificationMessage(ctx context.Context, sessionID string, read func(sessionID string) (*string, error)) (*Response, error) {
 	text, err := read(sessionID)
 	if err != nil {
-		slog.Info("could not read the notification message", "error", err.Error(), "session_id", sessionID)
+		slog.Error("could not read the notification message", "error", err.Error(), "session_id", sessionID)
 		return nil, newApiErrorf(http.StatusInternalServerError, "could not read the notification message")
 	}
 	response := JSONResponse(http.StatusOK, struct {
