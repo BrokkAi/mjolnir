@@ -6,6 +6,9 @@ package core
 
 import (
 	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"testing"
 )
 
@@ -430,48 +433,54 @@ func (m restartModel) NextState(s restartState, action restartAction) (restartSt
 	return n, true
 }
 
-func (m restartModel) Properties() []ModelProperty[restartState] {
-	properties := []ModelProperty[restartState]{
-		ModelAlwaysProperty("incomplete readiness", func(s restartState) bool { return !s.prematureSettlement }),
-		ModelAlwaysProperty("safe effects", func(s restartState) bool { return !s.unsafeEffect }),
-		ModelAlwaysProperty("ambiguous start", func(s restartState) bool { return !s.duplicateAfterAmbigous }),
-		ModelAlwaysProperty("build", func(s restartState) bool { return !s.wrongActivation }),
-		ModelAlwaysProperty("foreign target", func(s restartState) bool { return !s.wrongTargetEffect }),
-		ModelAlwaysProperty("foreign target retirement", func(s restartState) bool { return !s.wrongTargetRetirement }),
-		ModelAlwaysProperty("prepared", func(s restartState) bool { return !s.activatedFromPrepared }),
-		ModelAlwaysProperty("pre failure", func(s restartState) bool { return !s.stopAfterPreFailure }),
-		ModelAlwaysProperty("settles", func(s restartState) bool {
-			return !modelIsTerminal(m, s) || s.settled
-		}),
+func (s restartState) Clone() restartState { return s }
+func (s restartState) Key() string {
+	return fmt.Sprintf("effect=%#v\nphase=%#v\nworker=%#v\nready=%#v\nincompleteSeen=%#v\nprematureSettlement=%#v\nmoveOwns=%#v\nwrongBuild=%#v\nwrongTarget=%#v\nfailure=%#v\nemptyBuild=%#v\ncrashUsed=%#v\nrecovering=%#v\nattemptedOther=%#v\notherAttempted=%#v\nsameRetryUsed=%#v\nprobeReturn=%#v\nwriteFailed=%#v\npreFailure=%#v\nfailedStart=%#v\nambiguousStart=%#v\nduplicateAfterAmbigous=%#v\nsettled=%#v\naccepted=%#v\nactivated=%#v\nactivatedFromPrepared=%#v\nstopAfterPreFailure=%#v\nunsafeEffect=%#v\nwrongActivation=%#v\nwrongTargetEffect=%#v\nwrongTargetRetirement=%#v\npreFailurePending=%#v\n", s.effect, s.phase, s.worker, s.ready, s.incompleteSeen, s.prematureSettlement, s.moveOwns, s.wrongBuild, s.wrongTarget, s.failure, s.emptyBuild, s.crashUsed, s.recovering, s.attemptedOther, s.otherAttempted, s.sameRetryUsed, s.probeReturn, s.writeFailed, s.preFailure, s.failedStart, s.ambiguousStart, s.duplicateAfterAmbigous, s.settled, s.accepted, s.activated, s.activatedFromPrepared, s.stopAfterPreFailure, s.unsafeEffect, s.wrongActivation, s.wrongTargetEffect, s.wrongTargetRetirement, s.preFailurePending)
+}
+func (m restartModel) Name() string { return "restart" }
+func (m restartModel) Moves(s restartState) iter.Seq2[string, restartState] {
+	return func(yield func(string, restartState) bool) {
+		for _, action := range m.Actions(s) {
+			if next, ok := m.NextState(s, action); ok && !yield(action.String(), next) {
+				return
+			}
+		}
 	}
-	switch m.mutant {
-	case restartMutantNone:
-		return properties
-	case restartMutantBuild:
-		return modelKeepNamed(properties, "build")
-	case restartMutantPrepared:
-		return modelKeepNamed(properties, "prepared")
-	case restartMutantMove, restartMutantSkipProbe, restartMutantSameOpControllerSkipProbe, restartMutantSameOpStagingDoubleStart:
-		return modelKeepNamed(properties, "safe effects")
-	case restartMutantPreFailure:
-		return modelKeepNamed(properties, "pre failure")
-	case restartMutantForeignTarget:
-		return modelKeepNamed(properties, "foreign target", "foreign target retirement")
-	case restartMutantPrematureReady:
-		return modelKeepNamed(properties, "incomplete readiness")
-	case restartMutantStartBeforeAwaitingReadiness:
-		return modelKeepNamed(properties, "safe effects", "ambiguous start")
+}
+func (m restartModel) system() *modelcheck.System[restartState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	add := func(name string, condition func(restartState) bool) {
+		sys.Invariant(name, func(s restartState) error {
+			if !condition(s) {
+				return fmt.Errorf("%s", name)
+			}
+			return nil
+		})
 	}
-	panic(fmt.Sprintf("unclassified restart mutant %v", m.mutant))
+	add("incomplete readiness", func(s restartState) bool { return !s.prematureSettlement })
+	add("safe effects", func(s restartState) bool { return !s.unsafeEffect })
+	add("ambiguous start", func(s restartState) bool { return !s.duplicateAfterAmbigous })
+	add("build", func(s restartState) bool { return !s.wrongActivation })
+	add("foreign target", func(s restartState) bool { return !s.wrongTargetEffect })
+	add("foreign target retirement", func(s restartState) bool { return !s.wrongTargetRetirement })
+	add("prepared", func(s restartState) bool { return !s.activatedFromPrepared })
+	add("pre failure", func(s restartState) bool { return !s.stopAfterPreFailure })
+	add("settles", func(s restartState) bool {
+		for range m.Moves(s) {
+			return true
+		}
+		return s.settled
+	})
+	return sys
 }
 
 func TestWorkerRestartMachineModel(t *testing.T) {
 	t.Parallel()
 	model := restartModel{mutant: restartMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	checker.AssertProperties(t)
-	t.Logf("states: %d total, %d unique", checker.StateCount(), checker.UniqueStateCount())
+	res := model.system().Acyclic("acyclic").Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 func TestWorkerRestartMachineMutants(t *testing.T) {
@@ -491,19 +500,24 @@ func TestWorkerRestartMachineMutants(t *testing.T) {
 		{restartMutantPrematureReady, "incomplete readiness"},
 		{restartMutantStartBeforeAwaitingReadiness, "safe effects"},
 	} {
-		checker := modelCheck(restartModel{mutant: tc.mutant}, 0)
-		t.Logf("%v: %v", tc.mutant, checker.AssertAnyDiscovery(t, tc.property))
+		res := (restartModel{mutant: tc.mutant}).system().Explore(modelcheck.Options{})
+		if res.Truncated {
+			t.Fatal("exploration truncated")
+		}
+		check := func(property string) {
+			v, ok := res.Violation(property)
+			if !ok {
+				t.Errorf("%v: no violation of %s", tc.mutant, property)
+			} else {
+				t.Log(modelcheck.FormatViolation(v))
+			}
+		}
+		check(tc.property)
 		if tc.mutant == restartMutantStartBeforeAwaitingReadiness {
-			t.Logf("ambiguous start: %v", checker.AssertAnyDiscovery(t, "ambiguous start"))
+			check("ambiguous start")
 		}
 		if tc.mutant == restartMutantForeignTarget {
-			t.Logf("foreign target retirement: %v", checker.AssertAnyDiscovery(t, "foreign target retirement"))
+			check("foreign target retirement")
 		}
 	}
 }
-
-func (m restartModel) Key(s restartState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m restartModel) ValueKey(s restartState) any { return s }

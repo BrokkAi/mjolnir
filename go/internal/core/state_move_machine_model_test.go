@@ -10,7 +10,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"math/bits"
+	"strconv"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"reflect"
 	"sync"
 	"testing"
@@ -1311,121 +1315,388 @@ func (m crossTargetModel) recover(s, n crossTargetState, op MoveOperation) (cros
 	return n, true
 }
 
-func (m crossTargetModel) Properties() []ModelProperty[crossTargetState] {
-	return []ModelProperty[crossTargetState]{
-		ModelAlwaysProperty("close_owned_skips_move_continuation", func(s crossTargetState) bool {
-			return !s.evidence.closeOwnedMoveActed
-		}),
-		ModelSometimesProperty("close_owned_recovery_settles", func(s crossTargetState) bool {
-			return s.evidence.closeRecoverySettled
-		}),
-		ModelAlwaysProperty("recovery_owner_matches_durable_image", func(s crossTargetState) bool {
-			return !s.evidence.recoveryWrongOwner
-		}),
-		ModelAlwaysProperty("every_phase_has_continuation", func(s crossTargetState) bool {
-			return !s.evidence.recoveryMissing
-		}),
-		ModelAlwaysProperty("wrong_destination_not_adopted", func(s crossTargetState) bool {
-			return !s.evidence.recoveryAdoptedWrong
-		}),
-		ModelAlwaysProperty("ready_destination_adopted", func(s crossTargetState) bool {
-			return !s.evidence.recoveryLostReady
-		}),
-		ModelAlwaysProperty("capture_uses_accepted_operation_consent_and_origin", func(s crossTargetState) bool {
-			return !s.evidence.unauthorizedCapture
-		}),
-		ModelAlwaysProperty("capture_after_crash_uses_accepted_authorization", func(s crossTargetState) bool {
-			return !s.evidence.unauthorizedAfterCrash
-		}),
-		ModelAlwaysProperty("operation_and_session_have_one_owner", func(s crossTargetState) bool {
-			return !s.store.destinationOwned || s.store.destinationOwnerRecorded
-		}),
-		ModelSometimesProperty("unrecorded_live_destination_waits_for_teardown", func(s crossTargetState) bool {
-			return s.world.rollbackPending && s.world.destinationAlive && s.store.session == storedSessionStopped
-		}),
-		ModelAlwaysProperty("ownership_has_durable_destination", func(s crossTargetState) bool {
-			return !s.store.destinationOwned || s.store.session == storedSessionDestinationRunning
-		}),
-		ModelSometimesProperty("recovered_starting_before_ready", func(s crossTargetState) bool {
-			return s.evidence.recoveredStartingBeforeReady
-		}),
-		ModelAlwaysProperty("destroy_never_cancels_committed_move", func(s crossTargetState) bool {
-			return !s.evidence.preemptedCommitted
-		}),
-		ModelAlwaysProperty("destroy_cancels_uncommitted_move", func(s crossTargetState) bool {
-			return !s.evidence.missedUncommittedPreemption
-		}),
-		ModelAlwaysProperty("accepted_stop_retains_owner", func(s crossTargetState) bool {
-			return !s.evidence.lookupLostOwner
-		}),
-		ModelAlwaysProperty("booting_destination_not_superseded", func(s crossTargetState) bool {
-			return !s.evidence.supersededBootingDestination
-		}),
-		ModelAlwaysProperty("handback_invalidates_quota_preflight", func(s crossTargetState) bool {
-			return !s.evidence.staleQuotaPreflight
-		}),
-		ModelAlwaysProperty("child_handback_is_preserved", func(s crossTargetState) bool {
-			return !s.evidence.handbackLost
-		}),
-		ModelAlwaysProperty("lifecycle_owner_is_exclusive", func(s crossTargetState) bool {
-			return !s.world.lifecycleRunning || s.store.stage >= 7
-		}),
-		ModelAlwaysProperty("pending_queue_blocks_disallowed_lifecycle", func(s crossTargetState) bool {
-			return !s.world.lifecycleRunning ||
-				!s.store.queueStarted ||
-				s.store.queueFinished ||
-				(s.world.lifecycleWaiting.some && LifecycleAllowedWithPendingMoveQueue(s.world.lifecycleWaiting.request))
-		}),
-		ModelAlwaysProperty("source_never_restarts_while_destination_alive", func(s crossTargetState) bool {
-			return !(s.world.sourceRunning && s.world.destinationAlive)
-		}),
-		ModelAlwaysProperty("one_harness", func(s crossTargetState) bool {
-			return !(s.world.sourceRunning && s.world.destinationRunning)
-		}),
-		ModelAlwaysProperty("post_commit_source_stopped", func(s crossTargetState) bool {
-			return !s.store.destinationOwned || !s.world.sourceRunning
-		}),
-		ModelAlwaysProperty("settled_cross_cancel_not_closing", func(s crossTargetState) bool {
-			return !(s.store.stage == 8 && s.store.session == storedSessionClosing)
-		}),
-		ModelAlwaysProperty("crash_never_observes_cross_settled_cancel_closing", func(s crossTargetState) bool {
-			return !(s.world.crashed && s.store.stage == 8 && s.store.session == storedSessionClosing)
-		}),
-		ModelAlwaysProperty("safe_rollback", func(s crossTargetState) bool {
-			return !s.evidence.restartedWithoutTeardown &&
-				(!s.world.sourceRestarted ||
-					(s.world.destinationTeardown == teardownConfirmed && !s.world.destinationAlive))
-		}),
-		ModelAlwaysProperty("sealed_source_allows_policy_change", func(s crossTargetState) bool {
-			return !s.evidence.policyRetryRefused
-		}),
-		ModelAlwaysProperty("locked_destination_unchanged", func(s crossTargetState) bool {
-			return !s.evidence.changedDestination
-		}),
-		ModelAlwaysProperty("queue_stays_on_one_store", func(s crossTargetState) bool {
-			return bits.OnesCount8(s.world.queueStoreMask) <= 1
-		}),
-		ModelAlwaysProperty("completed_queue_has_one_store", func(s crossTargetState) bool {
-			return s.store.stage != 7 || bits.OnesCount8(s.world.queueStoreMask) == 1
-		}),
-		ModelAlwaysProperty("locked_queue_unchanged", func(s crossTargetState) bool {
-			return !s.evidence.changedQueue
-		}),
-		ModelAlwaysProperty("terminal_is_settled", func(s crossTargetState) bool {
-			return !modelIsTerminal(m, s) ||
-				s.evidence.closeRecoverySettled ||
-				(s.store.stage >= 7 && s.store.stage <= 9 &&
-					(!s.world.lifecycleWaiting.some || s.world.lifecycleDone))
-		}),
+func (s crossTargetState) Clone() crossTargetState { return s }
+func (s crossTargetState) Key() string {
+	b := make([]byte, 0, 2048)
+	b = append(b, "store.stage="...)
+	b = strconv.AppendInt(b, int64(s.store.stage), 10)
+	b = append(b, '\n')
+	b = append(b, "store.exactClose="...)
+	b = strconv.AppendBool(b, s.store.exactClose)
+	b = append(b, '\n')
+	b = append(b, "store.wrongReadyTarget="...)
+	b = strconv.AppendBool(b, s.store.wrongReadyTarget)
+	b = append(b, '\n')
+	b = append(b, "store.acceptedOrigin="...)
+	b = strconv.AppendInt(b, int64(s.store.acceptedOrigin), 10)
+	b = append(b, '\n')
+	b = append(b, "store.acceptedOriginCount="...)
+	b = strconv.AppendInt(b, int64(s.store.acceptedOriginCount), 10)
+	b = append(b, '\n')
+	b = append(b, "store.acceptedConsent="...)
+	b = strconv.AppendBool(b, s.store.acceptedConsent)
+	b = append(b, '\n')
+	b = append(b, "store.session="...)
+	b = strconv.AppendInt(b, int64(s.store.session), 10)
+	b = append(b, '\n')
+	b = append(b, "store.destinationPlacementRecorded="...)
+	b = strconv.AppendBool(b, s.store.destinationPlacementRecorded)
+	b = append(b, '\n')
+	b = append(b, "store.quotaChild="...)
+	b = strconv.AppendBool(b, s.store.quotaChild)
+	b = append(b, '\n')
+	b = append(b, "store.destinationOwned="...)
+	b = strconv.AppendBool(b, s.store.destinationOwned)
+	b = append(b, '\n')
+	b = append(b, "store.destinationOwnerRecorded="...)
+	b = strconv.AppendBool(b, s.store.destinationOwnerRecorded)
+	b = append(b, '\n')
+	b = append(b, "store.wrongReadyIdentity="...)
+	b = strconv.AppendBool(b, s.store.wrongReadyIdentity)
+	b = append(b, '\n')
+	b = append(b, "store.queueStarted="...)
+	b = strconv.AppendBool(b, s.store.queueStarted)
+	b = append(b, '\n')
+	b = append(b, "store.queueFinished="...)
+	b = strconv.AppendBool(b, s.store.queueFinished)
+	b = append(b, '\n')
+	b = append(b, "store.storePinned="...)
+	b = strconv.AppendBool(b, s.store.storePinned)
+	b = append(b, '\n')
+	b = append(b, "store.destinationStore="...)
+	b = strconv.AppendInt(b, int64(s.store.destinationStore), 10)
+	b = append(b, '\n')
+	b = append(b, "store.cancelRequested="...)
+	b = strconv.AppendBool(b, s.store.cancelRequested)
+	b = append(b, '\n')
+	b = append(b, "world.sourceRunning="...)
+	b = strconv.AppendBool(b, s.world.sourceRunning)
+	b = append(b, '\n')
+	b = append(b, "world.sourceOriginChanged="...)
+	b = strconv.AppendBool(b, s.world.sourceOriginChanged)
+	b = append(b, '\n')
+	b = append(b, "world.authorizationLoaded="...)
+	b = strconv.AppendBool(b, s.world.authorizationLoaded)
+	b = append(b, '\n')
+	b = append(b, "world.rollbackPending="...)
+	b = strconv.AppendBool(b, s.world.rollbackPending)
+	b = append(b, '\n')
+	b = append(b, "world.cleanupSucceeded="...)
+	b = strconv.AppendInt(b, int64(s.world.cleanupSucceeded), 10)
+	b = append(b, '\n')
+	b = append(b, "world.rollbackRecorded="...)
+	b = strconv.AppendBool(b, s.world.rollbackRecorded)
+	b = append(b, '\n')
+	b = append(b, "world.lookupPending="...)
+	b = strconv.AppendBool(b, s.world.lookupPending)
+	b = append(b, '\n')
+	b = append(b, "world.deathPending="...)
+	b = strconv.AppendBool(b, s.world.deathPending)
+	b = append(b, '\n')
+	b = append(b, "world.handbackRecorded="...)
+	b = strconv.AppendBool(b, s.world.handbackRecorded)
+	b = append(b, '\n')
+	b = append(b, "world.sourceReachable="...)
+	b = strconv.AppendBool(b, s.world.sourceReachable)
+	b = append(b, '\n')
+	b = append(b, "world.destinationReachable="...)
+	b = strconv.AppendBool(b, s.world.destinationReachable)
+	b = append(b, '\n')
+	b = append(b, "world.destinationAlive="...)
+	b = strconv.AppendBool(b, s.world.destinationAlive)
+	b = append(b, '\n')
+	b = append(b, "world.destinationRunning="...)
+	b = strconv.AppendBool(b, s.world.destinationRunning)
+	b = append(b, '\n')
+	b = append(b, "world.destinationTeardown="...)
+	b = strconv.AppendInt(b, int64(s.world.destinationTeardown), 10)
+	b = append(b, '\n')
+	b = append(b, "world.sourceRestarted="...)
+	b = strconv.AppendBool(b, s.world.sourceRestarted)
+	b = append(b, '\n')
+	b = append(b, "world.queueStoreMask="...)
+	b = strconv.AppendInt(b, int64(s.world.queueStoreMask), 10)
+	b = append(b, '\n')
+	b = append(b, "world.queueAckLost="...)
+	b = strconv.AppendBool(b, s.world.queueAckLost)
+	b = append(b, '\n')
+	b = append(b, "world.destinationStoreRecreated="...)
+	b = strconv.AppendBool(b, s.world.destinationStoreRecreated)
+	b = append(b, '\n')
+	b = append(b, "world.lifecycleWaiting.request="...)
+	b = strconv.AppendInt(b, int64(s.world.lifecycleWaiting.request), 10)
+	b = append(b, '\n')
+	b = append(b, "world.lifecycleWaiting.some="...)
+	b = strconv.AppendBool(b, s.world.lifecycleWaiting.some)
+	b = append(b, '\n')
+	b = append(b, "world.lifecycleRunning="...)
+	b = strconv.AppendBool(b, s.world.lifecycleRunning)
+	b = append(b, '\n')
+	b = append(b, "world.lifecycleDone="...)
+	b = strconv.AppendBool(b, s.world.lifecycleDone)
+	b = append(b, '\n')
+	b = append(b, "world.draining="...)
+	b = strconv.AppendBool(b, s.world.draining)
+	b = append(b, '\n')
+	b = append(b, "world.recovering="...)
+	b = strconv.AppendBool(b, s.world.recovering)
+	b = append(b, '\n')
+	b = append(b, "world.crashed="...)
+	b = strconv.AppendBool(b, s.world.crashed)
+	b = append(b, '\n')
+	b = append(b, "evidence.seededRecovery="...)
+	b = strconv.AppendBool(b, s.evidence.seededRecovery)
+	b = append(b, '\n')
+	b = append(b, "evidence.recoveryChecked="...)
+	b = strconv.AppendBool(b, s.evidence.recoveryChecked)
+	b = append(b, '\n')
+	b = append(b, "evidence.recoveryWrongOwner="...)
+	b = strconv.AppendBool(b, s.evidence.recoveryWrongOwner)
+	b = append(b, '\n')
+	b = append(b, "evidence.recoveryMissing="...)
+	b = strconv.AppendBool(b, s.evidence.recoveryMissing)
+	b = append(b, '\n')
+	b = append(b, "evidence.recoveryAdoptedWrong="...)
+	b = strconv.AppendBool(b, s.evidence.recoveryAdoptedWrong)
+	b = append(b, '\n')
+	b = append(b, "evidence.recoveryLostReady="...)
+	b = strconv.AppendBool(b, s.evidence.recoveryLostReady)
+	b = append(b, '\n')
+	b = append(b, "evidence.closeRecoverySettled="...)
+	b = strconv.AppendBool(b, s.evidence.closeRecoverySettled)
+	b = append(b, '\n')
+	b = append(b, "evidence.closeOwnedMoveActed="...)
+	b = strconv.AppendBool(b, s.evidence.closeOwnedMoveActed)
+	b = append(b, '\n')
+	b = append(b, "evidence.expectedNoOrigin="...)
+	b = strconv.AppendBool(b, s.evidence.expectedNoOrigin)
+	b = append(b, '\n')
+	b = append(b, "evidence.unauthorizedCapture="...)
+	b = strconv.AppendBool(b, s.evidence.unauthorizedCapture)
+	b = append(b, '\n')
+	b = append(b, "evidence.unauthorizedAfterCrash="...)
+	b = strconv.AppendBool(b, s.evidence.unauthorizedAfterCrash)
+	b = append(b, '\n')
+	b = append(b, "evidence.policyRetrySeen="...)
+	b = strconv.AppendBool(b, s.evidence.policyRetrySeen)
+	b = append(b, '\n')
+	b = append(b, "evidence.policyRetryRefused="...)
+	b = strconv.AppendBool(b, s.evidence.policyRetryRefused)
+	b = append(b, '\n')
+	b = append(b, "evidence.lookupSeen="...)
+	b = strconv.AppendBool(b, s.evidence.lookupSeen)
+	b = append(b, '\n')
+	b = append(b, "evidence.lookupLostOwner="...)
+	b = strconv.AppendBool(b, s.evidence.lookupLostOwner)
+	b = append(b, '\n')
+	b = append(b, "evidence.supersededBootingDestination="...)
+	b = strconv.AppendBool(b, s.evidence.supersededBootingDestination)
+	b = append(b, '\n')
+	b = append(b, "evidence.deathSeen="...)
+	b = strconv.AppendBool(b, s.evidence.deathSeen)
+	b = append(b, '\n')
+	b = append(b, "evidence.staleQuotaPreflight="...)
+	b = strconv.AppendBool(b, s.evidence.staleQuotaPreflight)
+	b = append(b, '\n')
+	b = append(b, "evidence.handbackLost="...)
+	b = strconv.AppendBool(b, s.evidence.handbackLost)
+	b = append(b, '\n')
+	b = append(b, "evidence.sourcePartitionSeen="...)
+	b = strconv.AppendBool(b, s.evidence.sourcePartitionSeen)
+	b = append(b, '\n')
+	b = append(b, "evidence.destinationPartitionSeen="...)
+	b = strconv.AppendBool(b, s.evidence.destinationPartitionSeen)
+	b = append(b, '\n')
+	b = append(b, "evidence.recoveredStartingBeforeReady="...)
+	b = strconv.AppendBool(b, s.evidence.recoveredStartingBeforeReady)
+	b = append(b, '\n')
+	b = append(b, "evidence.preemptedCommitted="...)
+	b = strconv.AppendBool(b, s.evidence.preemptedCommitted)
+	b = append(b, '\n')
+	b = append(b, "evidence.missedUncommittedPreemption="...)
+	b = strconv.AppendBool(b, s.evidence.missedUncommittedPreemption)
+	b = append(b, '\n')
+	b = append(b, "evidence.targetRetrySeen="...)
+	b = strconv.AppendBool(b, s.evidence.targetRetrySeen)
+	b = append(b, '\n')
+	b = append(b, "evidence.queueRetrySeen="...)
+	b = strconv.AppendBool(b, s.evidence.queueRetrySeen)
+	b = append(b, '\n')
+	b = append(b, "evidence.changedDestination="...)
+	b = strconv.AppendBool(b, s.evidence.changedDestination)
+	b = append(b, '\n')
+	b = append(b, "evidence.changedQueue="...)
+	b = strconv.AppendBool(b, s.evidence.changedQueue)
+	b = append(b, '\n')
+	b = append(b, "evidence.restartedWithoutTeardown="...)
+	b = strconv.AppendBool(b, s.evidence.restartedWithoutTeardown)
+	b = append(b, '\n')
+	b = append(b, "evidence.lifecycleSeen="...)
+	b = strconv.AppendBool(b, s.evidence.lifecycleSeen)
+	b = append(b, '\n')
+	b = append(b, "evidence.drainSeen="...)
+	b = strconv.AppendBool(b, s.evidence.drainSeen)
+	b = append(b, '\n')
+	return string(b)
+}
+func (m crossTargetModel) Name() string { return "crossTargetModel" }
+func (m crossTargetModel) Moves(s crossTargetState) iter.Seq2[string, crossTargetState] {
+	return func(yield func(string, crossTargetState) bool) {
+		for _, action := range m.Actions(s) {
+			if next, ok := m.NextState(s, action); ok && !yield(action.String(), next) {
+				return
+			}
+		}
 	}
+}
+func crossTargetModelTerminal(m crossTargetModel, s crossTargetState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m crossTargetModel) system(only ...string) *modelcheck.System[crossTargetState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	selected := func(name string) bool {
+		if len(only) == 0 {
+			return true
+		}
+		for _, n := range only {
+			if name == n {
+				return true
+			}
+		}
+		return false
+	}
+	add := func(name string, condition func(crossTargetState) bool) {
+		if selected(name) {
+			sys.Invariant(name, func(s crossTargetState) error {
+				if !condition(s) {
+					return fmt.Errorf("%s", name)
+				}
+				return nil
+			})
+		}
+	}
+	reach := func(name string, condition func(crossTargetState) bool) {
+		if selected(name) {
+			sys.Reachable(name, condition)
+		}
+	}
+	_ = reach
+	add("close_owned_skips_move_continuation", func(s crossTargetState) bool {
+		return !s.evidence.closeOwnedMoveActed
+	})
+	reach("close_owned_recovery_settles", func(s crossTargetState) bool {
+		return s.evidence.closeRecoverySettled
+	})
+	add("recovery_owner_matches_durable_image", func(s crossTargetState) bool {
+		return !s.evidence.recoveryWrongOwner
+	})
+	add("every_phase_has_continuation", func(s crossTargetState) bool {
+		return !s.evidence.recoveryMissing
+	})
+	add("wrong_destination_not_adopted", func(s crossTargetState) bool {
+		return !s.evidence.recoveryAdoptedWrong
+	})
+	add("ready_destination_adopted", func(s crossTargetState) bool {
+		return !s.evidence.recoveryLostReady
+	})
+	add("capture_uses_accepted_operation_consent_and_origin", func(s crossTargetState) bool {
+		return !s.evidence.unauthorizedCapture
+	})
+	add("capture_after_crash_uses_accepted_authorization", func(s crossTargetState) bool {
+		return !s.evidence.unauthorizedAfterCrash
+	})
+	add("operation_and_session_have_one_owner", func(s crossTargetState) bool {
+		return !s.store.destinationOwned || s.store.destinationOwnerRecorded
+	})
+	reach("unrecorded_live_destination_waits_for_teardown", func(s crossTargetState) bool {
+		return s.world.rollbackPending && s.world.destinationAlive && s.store.session == storedSessionStopped
+	})
+	add("ownership_has_durable_destination", func(s crossTargetState) bool {
+		return !s.store.destinationOwned || s.store.session == storedSessionDestinationRunning
+	})
+	reach("recovered_starting_before_ready", func(s crossTargetState) bool {
+		return s.evidence.recoveredStartingBeforeReady
+	})
+	add("destroy_never_cancels_committed_move", func(s crossTargetState) bool {
+		return !s.evidence.preemptedCommitted
+	})
+	add("destroy_cancels_uncommitted_move", func(s crossTargetState) bool {
+		return !s.evidence.missedUncommittedPreemption
+	})
+	add("accepted_stop_retains_owner", func(s crossTargetState) bool {
+		return !s.evidence.lookupLostOwner
+	})
+	add("booting_destination_not_superseded", func(s crossTargetState) bool {
+		return !s.evidence.supersededBootingDestination
+	})
+	add("handback_invalidates_quota_preflight", func(s crossTargetState) bool {
+		return !s.evidence.staleQuotaPreflight
+	})
+	add("child_handback_is_preserved", func(s crossTargetState) bool {
+		return !s.evidence.handbackLost
+	})
+	add("lifecycle_owner_is_exclusive", func(s crossTargetState) bool {
+		return !s.world.lifecycleRunning || s.store.stage >= 7
+	})
+	add("pending_queue_blocks_disallowed_lifecycle", func(s crossTargetState) bool {
+		return !s.world.lifecycleRunning ||
+			!s.store.queueStarted ||
+			s.store.queueFinished ||
+			(s.world.lifecycleWaiting.some && LifecycleAllowedWithPendingMoveQueue(s.world.lifecycleWaiting.request))
+	})
+	add("source_never_restarts_while_destination_alive", func(s crossTargetState) bool {
+		return !(s.world.sourceRunning && s.world.destinationAlive)
+	})
+	add("one_harness", func(s crossTargetState) bool {
+		return !(s.world.sourceRunning && s.world.destinationRunning)
+	})
+	add("post_commit_source_stopped", func(s crossTargetState) bool {
+		return !s.store.destinationOwned || !s.world.sourceRunning
+	})
+	add("settled_cross_cancel_not_closing", func(s crossTargetState) bool {
+		return !(s.store.stage == 8 && s.store.session == storedSessionClosing)
+	})
+	add("crash_never_observes_cross_settled_cancel_closing", func(s crossTargetState) bool {
+		return !(s.world.crashed && s.store.stage == 8 && s.store.session == storedSessionClosing)
+	})
+	add("safe_rollback", func(s crossTargetState) bool {
+		return !s.evidence.restartedWithoutTeardown &&
+			(!s.world.sourceRestarted ||
+				(s.world.destinationTeardown == teardownConfirmed && !s.world.destinationAlive))
+	})
+	add("sealed_source_allows_policy_change", func(s crossTargetState) bool {
+		return !s.evidence.policyRetryRefused
+	})
+	add("locked_destination_unchanged", func(s crossTargetState) bool {
+		return !s.evidence.changedDestination
+	})
+	add("queue_stays_on_one_store", func(s crossTargetState) bool {
+		return bits.OnesCount8(s.world.queueStoreMask) <= 1
+	})
+	add("completed_queue_has_one_store", func(s crossTargetState) bool {
+		return s.store.stage != 7 || bits.OnesCount8(s.world.queueStoreMask) == 1
+	})
+	add("locked_queue_unchanged", func(s crossTargetState) bool {
+		return !s.evidence.changedQueue
+	})
+	add("terminal_is_settled", func(s crossTargetState) bool {
+		return !crossTargetModelTerminal(m, s) ||
+			s.evidence.closeRecoverySettled ||
+			(s.store.stage >= 7 && s.store.stage <= 9 &&
+				(!s.world.lifecycleWaiting.some || s.world.lifecycleDone))
+	})
+	return sys
 }
 
 func TestCrossTargetRecoveryAndLifecycleComposition(t *testing.T) {
 	model := crossTargetModel{mutant: crossMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	t.Logf("%d states (%d unique)", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	res := model.system().Acyclic("acyclic").Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 // In-place reload with a worker-owned hold, a controller fence, a changed
@@ -2019,82 +2290,241 @@ func (m inPlaceModel) NextState(s inPlaceState, action inPlaceAction) (inPlaceSt
 	return n, true
 }
 
-func (m inPlaceModel) Properties() []ModelProperty[inPlaceState] {
-	return []ModelProperty[inPlaceState]{
-		ModelAlwaysProperty("foreign_hold_not_released", func(s inPlaceState) bool {
-			return !s.evidence.foreignHoldReleased
-		}),
-		ModelAlwaysProperty("dead_worker_preserves_queue_boundary", func(s inPlaceState) bool {
-			return !s.evidence.retirementLostQueueBoundary
-		}),
-		ModelAlwaysProperty("resume_preserves_admitted_queue", func(s inPlaceState) bool {
-			return !s.evidence.resumeCancelledQueue
-		}),
-		ModelAlwaysProperty("resume_preserves_fenced_reload", func(s inPlaceState) bool {
-			return !s.evidence.resumeCancelledReload
-		}),
-		ModelAlwaysProperty("resume_preserves_owned_move", func(s inPlaceState) bool {
-			return !s.evidence.resumeCancelledQueue && !s.evidence.resumeCancelledReload
-		}),
-		ModelAlwaysProperty("settled_cancel_not_closing", func(s inPlaceState) bool {
-			return !(s.store.stage == 6 && s.store.cancelled && s.store.closing)
-		}),
-		ModelAlwaysProperty("crash_never_observes_settled_cancel_closing", func(s inPlaceState) bool {
-			return !(s.world.crashed && s.store.stage == 6 && s.store.cancelled && s.store.closing)
-		}),
-		ModelAlwaysProperty("dispatch_commit_finishes_forward", func(s inPlaceState) bool {
-			return !s.evidence.releaseReversed
-		}),
-		ModelAlwaysProperty("unfenced_cancel_reopens_child_admission", func(s inPlaceState) bool {
-			return !s.evidence.unfencedCancelSettled || !s.world.childAdmissionClosed
-		}),
-		ModelAlwaysProperty("failed_reload_hold_settles", func(s inPlaceState) bool {
-			return s.store.stage != 6 || !s.world.hold
-		}),
-		ModelAlwaysProperty("own_hold_not_left_after_completion", func(s inPlaceState) bool {
-			return !s.evidence.settledWithOwnHold
-		}),
-		ModelAlwaysProperty("failed_reload_not_promoted_to_started", func(s inPlaceState) bool {
-			return !s.evidence.failedReloadAccepted
-		}),
-		ModelAlwaysProperty("worker_reload_reports_destination_identity", func(s inPlaceState) bool {
-			return !(s.world.workerReloaded || s.world.workerFailed) ||
-				s.world.workerIdentity == inPlaceIdentityDestination
-		}),
-		ModelSometimesProperty("committed_reload_survives_crash_recreation_and_cleanup_failure", func(s inPlaceState) bool {
-			return s.store.durableIdentity == inPlaceIdentityDestination &&
-				s.world.crashedAfterReload &&
-				s.world.newStore &&
-				s.world.cleanupFailureSeen &&
-				s.evidence.changedStoreReconciled
-		}),
-		ModelAlwaysProperty("committed_reload_not_reverted", func(s inPlaceState) bool {
-			return !s.evidence.lostCommittedOutcome
-		}),
-		ModelAlwaysProperty("child_admission_not_left_closed", func(s inPlaceState) bool {
-			return !(s.store.stage == 5 || s.store.stage == 6) || !s.world.childAdmissionClosed
-		}),
-		ModelAlwaysProperty("changed_store_reconciliation_reopens_admission", func(s inPlaceState) bool {
-			return !s.evidence.changedStoreReconciled || !s.world.childAdmissionClosed
-		}),
-		ModelAlwaysProperty("recreated_store_child_admission_reopened", func(s inPlaceState) bool {
-			return !(s.world.newStore && s.store.stage == 6 && s.world.childAdmissionClosed)
-		}),
-		ModelAlwaysProperty("terminal_is_settled", func(s inPlaceState) bool {
-			return !modelIsTerminal(m, s) ||
-				s.store.stage == 7 ||
-				((s.store.stage == 5 || s.store.stage == 6) &&
-					(!s.world.restartWaiting || s.world.restartDone))
-		}),
+func (s inPlaceState) Clone() inPlaceState { return s }
+func (s inPlaceState) Key() string {
+	b := make([]byte, 0, 2048)
+	b = append(b, "store.stage="...)
+	b = strconv.AppendInt(b, int64(s.store.stage), 10)
+	b = append(b, '\n')
+	b = append(b, "store.queueStarted="...)
+	b = strconv.AppendBool(b, s.store.queueStarted)
+	b = append(b, '\n')
+	b = append(b, "store.durableIdentity="...)
+	b = strconv.AppendInt(b, int64(s.store.durableIdentity), 10)
+	b = append(b, '\n')
+	b = append(b, "store.fenceNew="...)
+	b = strconv.AppendBool(b, s.store.fenceNew)
+	b = append(b, '\n')
+	b = append(b, "store.cancelled="...)
+	b = strconv.AppendBool(b, s.store.cancelled)
+	b = append(b, '\n')
+	b = append(b, "store.closing="...)
+	b = strconv.AppendBool(b, s.store.closing)
+	b = append(b, '\n')
+	b = append(b, "world.hold="...)
+	b = strconv.AppendBool(b, s.world.hold)
+	b = append(b, '\n')
+	b = append(b, "world.foreignHold="...)
+	b = strconv.AppendBool(b, s.world.foreignHold)
+	b = append(b, '\n')
+	b = append(b, "world.workerAlive="...)
+	b = strconv.AppendBool(b, s.world.workerAlive)
+	b = append(b, '\n')
+	b = append(b, "world.workerDeathSeen="...)
+	b = strconv.AppendBool(b, s.world.workerDeathSeen)
+	b = append(b, '\n')
+	b = append(b, "world.reachable="...)
+	b = strconv.AppendBool(b, s.world.reachable)
+	b = append(b, '\n')
+	b = append(b, "world.partitionSeen="...)
+	b = strconv.AppendBool(b, s.world.partitionSeen)
+	b = append(b, '\n')
+	b = append(b, "world.workerReloaded="...)
+	b = strconv.AppendBool(b, s.world.workerReloaded)
+	b = append(b, '\n')
+	b = append(b, "world.workerFailed="...)
+	b = strconv.AppendBool(b, s.world.workerFailed)
+	b = append(b, '\n')
+	b = append(b, "world.workerIdentity="...)
+	b = strconv.AppendInt(b, int64(s.world.workerIdentity), 10)
+	b = append(b, '\n')
+	b = append(b, "world.newStore="...)
+	b = strconv.AppendBool(b, s.world.newStore)
+	b = append(b, '\n')
+	b = append(b, "world.holdAckLost="...)
+	b = strconv.AppendBool(b, s.world.holdAckLost)
+	b = append(b, '\n')
+	b = append(b, "world.releaseAckLost="...)
+	b = strconv.AppendBool(b, s.world.releaseAckLost)
+	b = append(b, '\n')
+	b = append(b, "world.recovering="...)
+	b = strconv.AppendBool(b, s.world.recovering)
+	b = append(b, '\n')
+	b = append(b, "world.crashed="...)
+	b = strconv.AppendBool(b, s.world.crashed)
+	b = append(b, '\n')
+	b = append(b, "world.crashedAfterReload="...)
+	b = strconv.AppendBool(b, s.world.crashedAfterReload)
+	b = append(b, '\n')
+	b = append(b, "world.cleanupFailureSeen="...)
+	b = strconv.AppendBool(b, s.world.cleanupFailureSeen)
+	b = append(b, '\n')
+	b = append(b, "world.childAdmissionClosed="...)
+	b = strconv.AppendBool(b, s.world.childAdmissionClosed)
+	b = append(b, '\n')
+	b = append(b, "world.restartWaiting="...)
+	b = strconv.AppendBool(b, s.world.restartWaiting)
+	b = append(b, '\n')
+	b = append(b, "world.restartSeen="...)
+	b = strconv.AppendBool(b, s.world.restartSeen)
+	b = append(b, '\n')
+	b = append(b, "world.restartDone="...)
+	b = strconv.AppendBool(b, s.world.restartDone)
+	b = append(b, '\n')
+	b = append(b, "evidence.foreignHoldReleased="...)
+	b = strconv.AppendBool(b, s.evidence.foreignHoldReleased)
+	b = append(b, '\n')
+	b = append(b, "evidence.failedReloadAccepted="...)
+	b = strconv.AppendBool(b, s.evidence.failedReloadAccepted)
+	b = append(b, '\n')
+	b = append(b, "evidence.changedStoreReconciled="...)
+	b = strconv.AppendBool(b, s.evidence.changedStoreReconciled)
+	b = append(b, '\n')
+	b = append(b, "evidence.unfencedCancelSettled="...)
+	b = strconv.AppendBool(b, s.evidence.unfencedCancelSettled)
+	b = append(b, '\n')
+	b = append(b, "evidence.settledWithOwnHold="...)
+	b = strconv.AppendBool(b, s.evidence.settledWithOwnHold)
+	b = append(b, '\n')
+	b = append(b, "evidence.lostCommittedOutcome="...)
+	b = strconv.AppendBool(b, s.evidence.lostCommittedOutcome)
+	b = append(b, '\n')
+	b = append(b, "evidence.releaseReversed="...)
+	b = strconv.AppendBool(b, s.evidence.releaseReversed)
+	b = append(b, '\n')
+	b = append(b, "evidence.retirementLostQueueBoundary="...)
+	b = strconv.AppendBool(b, s.evidence.retirementLostQueueBoundary)
+	b = append(b, '\n')
+	b = append(b, "evidence.resumeAttempted="...)
+	b = strconv.AppendBool(b, s.evidence.resumeAttempted)
+	b = append(b, '\n')
+	b = append(b, "evidence.resumeCancelledQueue="...)
+	b = strconv.AppendBool(b, s.evidence.resumeCancelledQueue)
+	b = append(b, '\n')
+	b = append(b, "evidence.resumeCancelledReload="...)
+	b = strconv.AppendBool(b, s.evidence.resumeCancelledReload)
+	b = append(b, '\n')
+	return string(b)
+}
+func (m inPlaceModel) Name() string { return "inPlaceModel" }
+func (m inPlaceModel) Moves(s inPlaceState) iter.Seq2[string, inPlaceState] {
+	return func(yield func(string, inPlaceState) bool) {
+		for _, action := range m.Actions(s) {
+			if next, ok := m.NextState(s, action); ok && !yield(action.String(), next) {
+				return
+			}
+		}
 	}
+}
+func inPlaceModelTerminal(m inPlaceModel, s inPlaceState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m inPlaceModel) system(only ...string) *modelcheck.System[inPlaceState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	selected := func(name string) bool {
+		if len(only) == 0 {
+			return true
+		}
+		for _, n := range only {
+			if name == n {
+				return true
+			}
+		}
+		return false
+	}
+	add := func(name string, condition func(inPlaceState) bool) {
+		if selected(name) {
+			sys.Invariant(name, func(s inPlaceState) error {
+				if !condition(s) {
+					return fmt.Errorf("%s", name)
+				}
+				return nil
+			})
+		}
+	}
+	reach := func(name string, condition func(inPlaceState) bool) {
+		if selected(name) {
+			sys.Reachable(name, condition)
+		}
+	}
+	_ = reach
+	add("foreign_hold_not_released", func(s inPlaceState) bool {
+		return !s.evidence.foreignHoldReleased
+	})
+	add("dead_worker_preserves_queue_boundary", func(s inPlaceState) bool {
+		return !s.evidence.retirementLostQueueBoundary
+	})
+	add("resume_preserves_admitted_queue", func(s inPlaceState) bool {
+		return !s.evidence.resumeCancelledQueue
+	})
+	add("resume_preserves_fenced_reload", func(s inPlaceState) bool {
+		return !s.evidence.resumeCancelledReload
+	})
+	add("resume_preserves_owned_move", func(s inPlaceState) bool {
+		return !s.evidence.resumeCancelledQueue && !s.evidence.resumeCancelledReload
+	})
+	add("settled_cancel_not_closing", func(s inPlaceState) bool {
+		return !(s.store.stage == 6 && s.store.cancelled && s.store.closing)
+	})
+	add("crash_never_observes_settled_cancel_closing", func(s inPlaceState) bool {
+		return !(s.world.crashed && s.store.stage == 6 && s.store.cancelled && s.store.closing)
+	})
+	add("dispatch_commit_finishes_forward", func(s inPlaceState) bool {
+		return !s.evidence.releaseReversed
+	})
+	add("unfenced_cancel_reopens_child_admission", func(s inPlaceState) bool {
+		return !s.evidence.unfencedCancelSettled || !s.world.childAdmissionClosed
+	})
+	add("failed_reload_hold_settles", func(s inPlaceState) bool {
+		return s.store.stage != 6 || !s.world.hold
+	})
+	add("own_hold_not_left_after_completion", func(s inPlaceState) bool {
+		return !s.evidence.settledWithOwnHold
+	})
+	add("failed_reload_not_promoted_to_started", func(s inPlaceState) bool {
+		return !s.evidence.failedReloadAccepted
+	})
+	add("worker_reload_reports_destination_identity", func(s inPlaceState) bool {
+		return !(s.world.workerReloaded || s.world.workerFailed) ||
+			s.world.workerIdentity == inPlaceIdentityDestination
+	})
+	reach("committed_reload_survives_crash_recreation_and_cleanup_failure", func(s inPlaceState) bool {
+		return s.store.durableIdentity == inPlaceIdentityDestination &&
+			s.world.crashedAfterReload &&
+			s.world.newStore &&
+			s.world.cleanupFailureSeen &&
+			s.evidence.changedStoreReconciled
+	})
+	add("committed_reload_not_reverted", func(s inPlaceState) bool {
+		return !s.evidence.lostCommittedOutcome
+	})
+	add("child_admission_not_left_closed", func(s inPlaceState) bool {
+		return !(s.store.stage == 5 || s.store.stage == 6) || !s.world.childAdmissionClosed
+	})
+	add("changed_store_reconciliation_reopens_admission", func(s inPlaceState) bool {
+		return !s.evidence.changedStoreReconciled || !s.world.childAdmissionClosed
+	})
+	add("recreated_store_child_admission_reopened", func(s inPlaceState) bool {
+		return !(s.world.newStore && s.store.stage == 6 && s.world.childAdmissionClosed)
+	})
+	add("terminal_is_settled", func(s inPlaceState) bool {
+		return !inPlaceModelTerminal(m, s) ||
+			s.store.stage == 7 ||
+			((s.store.stage == 5 || s.store.stage == 6) &&
+				(!s.world.restartWaiting || s.world.restartDone))
+	})
+	return sys
 }
 
 func TestInPlaceHoldReloadAndRestartComposition(t *testing.T) {
 	model := inPlaceModel{mutant: inPlaceMutantNone, operationID: "original"}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	t.Logf("%d states (%d unique)", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	res := model.system().Acyclic("acyclic").Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 // A successor waits for the prior durable outcome and owns its own hold and
@@ -2386,67 +2816,283 @@ func (m successorModel) NextState(s successorState, action successorAction) (suc
 	return n, true
 }
 
-func (m successorModel) Properties() []ModelProperty[successorState] {
-	return []ModelProperty[successorState]{
-		ModelAlwaysProperty("move_and_repair_never_overlap", func(s successorState) bool {
-			return !(s.repairGate && successorActive(&s))
-		}),
-		ModelSometimesProperty("observation_refused_during_move", func(s successorState) bool {
-			return s.observeBlockedByMove
-		}),
-		ModelSometimesProperty("move_refused_during_observation", func(s successorState) bool {
-			return s.startBlockedByRepair
-		}),
-		ModelAlwaysProperty("fresh_request_never_reuses_completed_receipt", func(s successorState) bool {
-			return !s.freshRequestAnsweredByPriorReceipt
-		}),
-		ModelAlwaysProperty("same_key_replay_keeps_completed_receipt", func(s successorState) bool {
-			return !s.replaySuperseded
-		}),
-		ModelSometimesProperty("same_key_replay_is_exercised", func(s successorState) bool {
-			return s.replaySeen
-		}),
-		ModelAlwaysProperty("eligible_repair_acquires_gate", func(s successorState) bool {
-			return !s.repairGateRefused
-		}),
-		ModelAlwaysProperty("hold_repair_respects_lifecycle_owner", func(s successorState) bool {
-			return !s.repairReleasedDuringSuccessor
-		}),
-		ModelAlwaysProperty("cancel_is_not_close_authority", func(s successorState) bool {
-			return !s.wrongCloseOwner
-		}),
-		ModelAlwaysProperty("matching_close_keeps_authority", func(s successorState) bool {
-			return !s.missedCloseOwner
-		}),
-		ModelAlwaysProperty("successor_waits_for_previous_owner", func(s successorState) bool {
-			return !s.successorStarted || s.previousCompleted
-		}),
-		ModelAlwaysProperty("stale_cancel_does_not_affect_successor", func(s successorState) bool {
-			return !s.staleCancelAffectedSuccessor
-		}),
-		ModelAlwaysProperty("successor_hold_released", func(s successorState) bool {
-			return !s.inplace.evidence.settledWithOwnHold
-		}),
-		ModelSometimesProperty("successor_receives_stale_cancel", func(s successorState) bool {
-			return s.successorStarted && s.staleCancelSeen
-		}),
-		ModelAlwaysProperty("terminal_is_settled", func(s successorState) bool {
-			return !modelIsTerminal(m, s) ||
-				(s.repairDone &&
-					s.successorStarted &&
-					(s.inplace.store.stage == 7 ||
-						((s.inplace.store.stage == 5 || s.inplace.store.stage == 6) &&
-							(!s.inplace.world.restartWaiting || s.inplace.world.restartDone))))
-		}),
+func (s successorState) Clone() successorState { return s }
+func (s successorState) Key() string {
+	b := make([]byte, 0, 2048)
+	b = append(b, "previousCompleted="...)
+	b = strconv.AppendBool(b, s.previousCompleted)
+	b = append(b, '\n')
+	b = append(b, "retainedReceipt="...)
+	b = strconv.AppendBool(b, s.retainedReceipt)
+	b = append(b, '\n')
+	b = append(b, "replaySeen="...)
+	b = strconv.AppendBool(b, s.replaySeen)
+	b = append(b, '\n')
+	b = append(b, "replaySuperseded="...)
+	b = strconv.AppendBool(b, s.replaySuperseded)
+	b = append(b, '\n')
+	b = append(b, "freshRequestAnsweredByPriorReceipt="...)
+	b = strconv.AppendBool(b, s.freshRequestAnsweredByPriorReceipt)
+	b = append(b, '\n')
+	b = append(b, "cancelled="...)
+	b = strconv.AppendBool(b, s.cancelled)
+	b = append(b, '\n')
+	b = append(b, "closeID="...)
+	b = strconv.AppendInt(b, int64(s.closeID), 10)
+	b = append(b, '\n')
+	b = append(b, "wrongCloseOwner="...)
+	b = strconv.AppendBool(b, s.wrongCloseOwner)
+	b = append(b, '\n')
+	b = append(b, "missedCloseOwner="...)
+	b = strconv.AppendBool(b, s.missedCloseOwner)
+	b = append(b, '\n')
+	b = append(b, "repairGate="...)
+	b = strconv.AppendBool(b, s.repairGate)
+	b = append(b, '\n')
+	b = append(b, "observeBlockedByMove="...)
+	b = strconv.AppendBool(b, s.observeBlockedByMove)
+	b = append(b, '\n')
+	b = append(b, "startBlockedByRepair="...)
+	b = strconv.AppendBool(b, s.startBlockedByRepair)
+	b = append(b, '\n')
+	b = append(b, "repairDone="...)
+	b = strconv.AppendBool(b, s.repairDone)
+	b = append(b, '\n')
+	b = append(b, "repairReleasedDuringSuccessor="...)
+	b = strconv.AppendBool(b, s.repairReleasedDuringSuccessor)
+	b = append(b, '\n')
+	b = append(b, "repairGateRefused="...)
+	b = strconv.AppendBool(b, s.repairGateRefused)
+	b = append(b, '\n')
+	b = append(b, "successorRequested="...)
+	b = strconv.AppendBool(b, s.successorRequested)
+	b = append(b, '\n')
+	b = append(b, "successorStarted="...)
+	b = strconv.AppendBool(b, s.successorStarted)
+	b = append(b, '\n')
+	b = append(b, "inplace.store.stage="...)
+	b = strconv.AppendInt(b, int64(s.inplace.store.stage), 10)
+	b = append(b, '\n')
+	b = append(b, "inplace.store.queueStarted="...)
+	b = strconv.AppendBool(b, s.inplace.store.queueStarted)
+	b = append(b, '\n')
+	b = append(b, "inplace.store.durableIdentity="...)
+	b = strconv.AppendInt(b, int64(s.inplace.store.durableIdentity), 10)
+	b = append(b, '\n')
+	b = append(b, "inplace.store.fenceNew="...)
+	b = strconv.AppendBool(b, s.inplace.store.fenceNew)
+	b = append(b, '\n')
+	b = append(b, "inplace.store.cancelled="...)
+	b = strconv.AppendBool(b, s.inplace.store.cancelled)
+	b = append(b, '\n')
+	b = append(b, "inplace.store.closing="...)
+	b = strconv.AppendBool(b, s.inplace.store.closing)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.hold="...)
+	b = strconv.AppendBool(b, s.inplace.world.hold)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.foreignHold="...)
+	b = strconv.AppendBool(b, s.inplace.world.foreignHold)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.workerAlive="...)
+	b = strconv.AppendBool(b, s.inplace.world.workerAlive)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.workerDeathSeen="...)
+	b = strconv.AppendBool(b, s.inplace.world.workerDeathSeen)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.reachable="...)
+	b = strconv.AppendBool(b, s.inplace.world.reachable)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.partitionSeen="...)
+	b = strconv.AppendBool(b, s.inplace.world.partitionSeen)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.workerReloaded="...)
+	b = strconv.AppendBool(b, s.inplace.world.workerReloaded)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.workerFailed="...)
+	b = strconv.AppendBool(b, s.inplace.world.workerFailed)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.workerIdentity="...)
+	b = strconv.AppendInt(b, int64(s.inplace.world.workerIdentity), 10)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.newStore="...)
+	b = strconv.AppendBool(b, s.inplace.world.newStore)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.holdAckLost="...)
+	b = strconv.AppendBool(b, s.inplace.world.holdAckLost)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.releaseAckLost="...)
+	b = strconv.AppendBool(b, s.inplace.world.releaseAckLost)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.recovering="...)
+	b = strconv.AppendBool(b, s.inplace.world.recovering)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.crashed="...)
+	b = strconv.AppendBool(b, s.inplace.world.crashed)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.crashedAfterReload="...)
+	b = strconv.AppendBool(b, s.inplace.world.crashedAfterReload)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.cleanupFailureSeen="...)
+	b = strconv.AppendBool(b, s.inplace.world.cleanupFailureSeen)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.childAdmissionClosed="...)
+	b = strconv.AppendBool(b, s.inplace.world.childAdmissionClosed)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.restartWaiting="...)
+	b = strconv.AppendBool(b, s.inplace.world.restartWaiting)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.restartSeen="...)
+	b = strconv.AppendBool(b, s.inplace.world.restartSeen)
+	b = append(b, '\n')
+	b = append(b, "inplace.world.restartDone="...)
+	b = strconv.AppendBool(b, s.inplace.world.restartDone)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.foreignHoldReleased="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.foreignHoldReleased)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.failedReloadAccepted="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.failedReloadAccepted)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.changedStoreReconciled="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.changedStoreReconciled)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.unfencedCancelSettled="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.unfencedCancelSettled)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.settledWithOwnHold="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.settledWithOwnHold)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.lostCommittedOutcome="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.lostCommittedOutcome)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.releaseReversed="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.releaseReversed)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.retirementLostQueueBoundary="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.retirementLostQueueBoundary)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.resumeAttempted="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.resumeAttempted)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.resumeCancelledQueue="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.resumeCancelledQueue)
+	b = append(b, '\n')
+	b = append(b, "inplace.evidence.resumeCancelledReload="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.resumeCancelledReload)
+	b = append(b, '\n')
+	b = append(b, "staleCancelSeen="...)
+	b = strconv.AppendBool(b, s.staleCancelSeen)
+	b = append(b, '\n')
+	b = append(b, "staleCancelAffectedSuccessor="...)
+	b = strconv.AppendBool(b, s.staleCancelAffectedSuccessor)
+	b = append(b, '\n')
+	return string(b)
+}
+func (m successorModel) Name() string { return "successorModel" }
+func (m successorModel) Moves(s successorState) iter.Seq2[string, successorState] {
+	return func(yield func(string, successorState) bool) {
+		for _, action := range m.Actions(s) {
+			if next, ok := m.NextState(s, action); ok && !yield(action.String(), next) {
+				return
+			}
+		}
 	}
+}
+func successorModelTerminal(m successorModel, s successorState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m successorModel) system(only ...string) *modelcheck.System[successorState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	selected := func(name string) bool {
+		if len(only) == 0 {
+			return true
+		}
+		for _, n := range only {
+			if name == n {
+				return true
+			}
+		}
+		return false
+	}
+	add := func(name string, condition func(successorState) bool) {
+		if selected(name) {
+			sys.Invariant(name, func(s successorState) error {
+				if !condition(s) {
+					return fmt.Errorf("%s", name)
+				}
+				return nil
+			})
+		}
+	}
+	reach := func(name string, condition func(successorState) bool) {
+		if selected(name) {
+			sys.Reachable(name, condition)
+		}
+	}
+	_ = reach
+	add("move_and_repair_never_overlap", func(s successorState) bool {
+		return !(s.repairGate && successorActive(&s))
+	})
+	reach("observation_refused_during_move", func(s successorState) bool {
+		return s.observeBlockedByMove
+	})
+	reach("move_refused_during_observation", func(s successorState) bool {
+		return s.startBlockedByRepair
+	})
+	add("fresh_request_never_reuses_completed_receipt", func(s successorState) bool {
+		return !s.freshRequestAnsweredByPriorReceipt
+	})
+	add("same_key_replay_keeps_completed_receipt", func(s successorState) bool {
+		return !s.replaySuperseded
+	})
+	reach("same_key_replay_is_exercised", func(s successorState) bool {
+		return s.replaySeen
+	})
+	add("eligible_repair_acquires_gate", func(s successorState) bool {
+		return !s.repairGateRefused
+	})
+	add("hold_repair_respects_lifecycle_owner", func(s successorState) bool {
+		return !s.repairReleasedDuringSuccessor
+	})
+	add("cancel_is_not_close_authority", func(s successorState) bool {
+		return !s.wrongCloseOwner
+	})
+	add("matching_close_keeps_authority", func(s successorState) bool {
+		return !s.missedCloseOwner
+	})
+	add("successor_waits_for_previous_owner", func(s successorState) bool {
+		return !s.successorStarted || s.previousCompleted
+	})
+	add("stale_cancel_does_not_affect_successor", func(s successorState) bool {
+		return !s.staleCancelAffectedSuccessor
+	})
+	add("successor_hold_released", func(s successorState) bool {
+		return !s.inplace.evidence.settledWithOwnHold
+	})
+	reach("successor_receives_stale_cancel", func(s successorState) bool {
+		return s.successorStarted && s.staleCancelSeen
+	})
+	add("terminal_is_settled", func(s successorState) bool {
+		return !successorModelTerminal(m, s) ||
+			(s.repairDone &&
+				s.successorStarted &&
+				(s.inplace.store.stage == 7 ||
+					((s.inplace.store.stage == 5 || s.inplace.store.stage == 6) &&
+						(!s.inplace.world.restartWaiting || s.inplace.world.restartDone))))
+	})
+	return sys
 }
 
 func TestCrossTargetMoveThenInPlaceSuccessorModel(t *testing.T) {
 	model := successorModel{mutant: successorMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	t.Logf("%d states (%d unique)", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	res := model.system().Acyclic("acyclic").Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 func acceptedFixture(noOrigin bool, operationID string) MoveOperation {
@@ -2506,28 +3152,37 @@ func crossMutantTest(t *testing.T, mutant crossMutant, properties ...string) {
 		depth = 18
 	default:
 	}
-	checker := modelCheck(crossTargetModel{mutant: mutant}, depth)
 	for _, property := range properties {
-		trace := checker.AssertAnyDiscovery(t, property).IntoActions()
-		t.Logf("%s: %v", property, trace)
+		res := (crossTargetModel{mutant: mutant}).system(property).Explore(modelcheck.Options{MaxDepth: depth - 1, StopOnProperty: property})
+		if v, ok := res.Violation(property); ok {
+			t.Log(modelcheck.FormatViolation(v))
+		} else {
+			t.Errorf("missing violation %s (truncated=%v)", property, res.Truncated)
+		}
 	}
 }
 
 func inPlaceMutantTest(t *testing.T, mutant inPlaceMutant, properties ...string) {
 	t.Parallel()
-	checker := modelCheck(inPlaceModel{mutant: mutant, operationID: "original"}, 14)
 	for _, property := range properties {
-		trace := checker.AssertAnyDiscovery(t, property).IntoActions()
-		t.Logf("%s: %v", property, trace)
+		res := (inPlaceModel{mutant: mutant, operationID: "original"}).system(property).Explore(modelcheck.Options{MaxDepth: 13, StopOnProperty: property})
+		if v, ok := res.Violation(property); ok {
+			t.Log(modelcheck.FormatViolation(v))
+		} else {
+			t.Errorf("missing violation %s (truncated=%v)", property, res.Truncated)
+		}
 	}
 }
 
 func successorMutantTest(t *testing.T, mutant successorMutant, properties ...string) {
 	t.Parallel()
-	checker := modelCheck(successorModel{mutant: mutant}, 14)
 	for _, property := range properties {
-		trace := checker.AssertAnyDiscovery(t, property).IntoActions()
-		t.Logf("%s: %v", property, trace)
+		res := (successorModel{mutant: mutant}).system(property).Explore(modelcheck.Options{MaxDepth: 13, StopOnProperty: property})
+		if v, ok := res.Violation(property); ok {
+			t.Log(modelcheck.FormatViolation(v))
+		} else {
+			t.Errorf("missing violation %s (truncated=%v)", property, res.Truncated)
+		}
 	}
 }
 
@@ -2701,24 +3356,6 @@ func TestHoldRepairWithoutLifecycleGateMutant(t *testing.T) {
 	successorMutantTest(t, successorMutantIgnoreRepairGate, "hold_repair_respects_lifecycle_owner")
 }
 
-func (m crossTargetModel) Key(s crossTargetState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m crossTargetModel) ValueKey(s crossTargetState) any { return s }
-
-func (m inPlaceModel) Key(s inPlaceState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m inPlaceModel) ValueKey(s inPlaceState) any { return s }
-
-func (m successorModel) Key(s successorState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m successorModel) ValueKey(s successorState) any { return s }
-
 type fenceMutant uint8
 
 const (
@@ -2753,12 +3390,6 @@ const (
 )
 
 type fenceModel struct{ mutant fenceMutant }
-
-func (fenceModel) Key(s fenceState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (fenceModel) ValueKey(s fenceState) any { return s }
 
 func (fenceModel) InitStates() []fenceState {
 	var states []fenceState
@@ -2876,11 +3507,80 @@ func (m fenceModel) NextState(s fenceState, action fenceAction) (fenceState, boo
 	return n, true
 }
 
-func (fenceModel) Properties() []ModelProperty[fenceState] {
-	return []ModelProperty[fenceState]{
-		ModelAlwaysProperty("submission_fenced", func(s fenceState) bool { return !s.violation }),
-		ModelAlwaysProperty("destroying_suspend_stays_resumable", func(s fenceState) bool { return !s.suspendMisclassifiedClosed }),
+func (s fenceState) Clone() fenceState { return s }
+func (s fenceState) Key() string {
+	b := make([]byte, 0, 2048)
+	b = append(b, "recipientCase="...)
+	b = strconv.AppendInt(b, int64(s.recipientCase), 10)
+	b = append(b, '\n')
+	b = append(b, "firstKind="...)
+	b = strconv.AppendQuote(b, string(s.firstKind))
+	b = append(b, '\n')
+	b = append(b, "first="...)
+	b = strconv.AppendQuote(b, string(s.first))
+	b = append(b, '\n')
+	b = append(b, "second="...)
+	b = strconv.AppendQuote(b, string(s.second))
+	b = append(b, '\n')
+	b = append(b, "events="...)
+	b = strconv.AppendInt(b, int64(s.events), 10)
+	b = append(b, '\n')
+	b = append(b, "uncertain="...)
+	b = strconv.AppendBool(b, s.uncertain)
+	b = append(b, '\n')
+	b = append(b, "sent="...)
+	b = strconv.AppendBool(b, s.sent)
+	b = append(b, '\n')
+	b = append(b, "violation="...)
+	b = strconv.AppendBool(b, s.violation)
+	b = append(b, '\n')
+	b = append(b, "suspendMisclassifiedClosed="...)
+	b = strconv.AppendBool(b, s.suspendMisclassifiedClosed)
+	b = append(b, '\n')
+	return string(b)
+}
+func (m fenceModel) Name() string { return "fenceModel" }
+func (m fenceModel) Moves(s fenceState) iter.Seq2[string, fenceState] {
+	return func(yield func(string, fenceState) bool) {
+		for _, action := range m.Actions(s) {
+			if next, ok := m.NextState(s, action); ok && !yield(fmt.Sprint(action), next) {
+				return
+			}
+		}
 	}
+}
+func (m fenceModel) system(only ...string) *modelcheck.System[fenceState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	selected := func(name string) bool {
+		if len(only) == 0 {
+			return true
+		}
+		for _, n := range only {
+			if name == n {
+				return true
+			}
+		}
+		return false
+	}
+	add := func(name string, condition func(fenceState) bool) {
+		if selected(name) {
+			sys.Invariant(name, func(s fenceState) error {
+				if !condition(s) {
+					return fmt.Errorf("%s", name)
+				}
+				return nil
+			})
+		}
+	}
+	reach := func(name string, condition func(fenceState) bool) {
+		if selected(name) {
+			sys.Reachable(name, condition)
+		}
+	}
+	_ = reach
+	add("submission_fenced", func(s fenceState) bool { return !s.violation })
+	add("destroying_suspend_stays_resumable", func(s fenceState) bool { return !s.suspendMisclassifiedClosed })
+	return sys
 }
 
 func TestDurableCloseDominatesSuspendAndLiveState(t *testing.T) {
@@ -2906,25 +3606,34 @@ func TestPermanentCloseJoinRequiresCompatibleOwner(t *testing.T) {
 
 func TestCloseHoldsAndSubmissionFenceModel(t *testing.T) {
 	model := fenceModel{mutant: fenceMutantNone}
-	assertAcyclic[fenceState, fenceAction](t, model)
-	checker := ModelCheckBFS[fenceState, fenceAction](model)
-	t.Logf("%d states (%d unique)", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	res := model.system().Acyclic("acyclic").Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 func TestSameKindCloseClearMutant(t *testing.T) {
-	ModelCheckBFS[fenceState, fenceAction](fenceModel{mutant: fenceMutantClearByKind}).AssertAnyDiscovery(t, "submission_fenced")
+	checkFenceMutant(t, fenceModel{mutant: fenceMutantClearByKind}, "submission_fenced")
 }
 
 func TestUncertainMailboxResendMutant(t *testing.T) {
-	ModelCheckBFS[fenceState, fenceAction](fenceModel{mutant: fenceMutantIgnoreUncertain}).AssertAnyDiscovery(t, "submission_fenced")
+	checkFenceMutant(t, fenceModel{mutant: fenceMutantIgnoreUncertain}, "submission_fenced")
 }
 
 func TestDestroyingSuspendOverwrittenMutant(t *testing.T) {
-	ModelCheckBFS[fenceState, fenceAction](fenceModel{mutant: fenceMutantDestroyingOverwritesSuspend}).
-		AssertAnyDiscovery(t, "destroying_suspend_stays_resumable")
+	checkFenceMutant(t, fenceModel{mutant: fenceMutantDestroyingOverwritesSuspend}, "destroying_suspend_stays_resumable")
 }
 
 func TestClosedRecipientRevivedMutant(t *testing.T) {
-	ModelCheckBFS[fenceState, fenceAction](fenceModel{mutant: fenceMutantReviveClosedRecipient}).AssertAnyDiscovery(t, "submission_fenced")
+	checkFenceMutant(t, fenceModel{mutant: fenceMutantReviveClosedRecipient}, "submission_fenced")
+}
+
+func checkFenceMutant(t *testing.T, model fenceModel, property string) {
+	t.Helper()
+	res := model.system(property).Explore(modelcheck.Options{StopOnProperty: property})
+	if v, ok := res.Violation(property); ok {
+		t.Log(modelcheck.FormatViolation(v))
+	} else {
+		t.Errorf("missing violation %s (truncated=%v)", property, res.Truncated)
+	}
 }

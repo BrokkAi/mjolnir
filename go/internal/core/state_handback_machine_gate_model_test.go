@@ -5,6 +5,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"testing"
 )
@@ -437,101 +441,95 @@ func (m gateModel) NextState(s gateState, action gateAction) (gateState, bool) {
 	return n, true
 }
 
-func (m gateModel) Properties() []ModelProperty[gateState] {
-	props := []ModelProperty[gateState]{
-		ModelAlwaysProperty("queue_owns_handback", func(s gateState) bool { return !s.judgedDuringQueue }),
-		ModelAlwaysProperty("review_holds_plain_child", func(s gateState) bool { return !s.judgedDuringObservedReview }),
-		ModelAlwaysProperty("review_refuses_local_handback", func(s gateState) bool { return !s.acceptedDuringReview }),
-		ModelAlwaysProperty("local_finish_defers_to_review", func(s gateState) bool { return !s.localReportedWhileBlocked }),
-		ModelAlwaysProperty("gate_settled", func(s gateState) bool { return !modelIsTerminal(m, s) || s.judged }),
+func (s gateState) Clone() gateState { return s }
+func (s gateState) Key() string {
+	return fmt.Sprintf("faults=%v\nreviewer=%v\nlegacy=%v\nsuccessorActive=%v\nprojectionFresh=%v\nnoticedTurn=%v\nobservedNotice=%v\nreviewReply=%v\nreconcileReply=%v\nreconciledReview=%v\nreviewOpen=%v\nreviewUnknown=%v\nreviewOpened=%v\nqueued=%v\nrevision=%v\nlocalRecorded=%v\nlocalCached=%v\ndaemonUp=%v\nworkerUp=%v\nqueryReply=%v\nobservedRevision=%v\nobservedQueue=%v\nobservedReview=%v\nrecoveryWaits=%v\njudged=%v\njudgedDuringQueue=%v\njudgedDuringReview=%v\njudgedDuringObservedReview=%v\nlocalResultNeedsCache=%v\nlocalReply=%v\nattemptedLocal=%v\nacceptedDuringReview=%v\nattemptedFinish=%v\nlocalReportedWhileBlocked=%v\n", s.faults, s.reviewer, s.legacy, s.successorActive, s.projectionFresh, s.noticedTurn, s.observedNotice, s.reviewReply, s.reconcileReply, s.reconciledReview, s.reviewOpen, s.reviewUnknown, s.reviewOpened, s.queued, s.revision, s.localRecorded, s.localCached, s.daemonUp, s.workerUp, s.queryReply, s.observedRevision, s.observedQueue, s.observedReview, s.recoveryWaits, s.judged, s.judgedDuringQueue, s.judgedDuringReview, s.judgedDuringObservedReview, s.localResultNeedsCache, s.localReply, s.attemptedLocal, s.acceptedDuringReview, s.attemptedFinish, s.localReportedWhileBlocked)
+}
+func (m gateModel) Name() string { return "gate" }
+func (m gateModel) Moves(s gateState) iter.Seq2[string, gateState] {
+	return func(yield func(string, gateState) bool) {
+		for _, a := range m.Actions(s) {
+			n, ok := m.NextState(s, a)
+			if ok && !yield(fmt.Sprintf("action %d", a), n) {
+				return
+			}
+		}
 	}
-	localNames := []string{"review_refuses_local_handback", "local_finish_defers_to_review"}
-	props = slices.DeleteFunc(props, func(p ModelProperty[gateState]) bool {
-		return slices.Contains(localNames, p.Name) != m.local
-	})
+}
+func (m gateModel) terminal(s gateState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m gateModel) system() (*modelcheck.System[gateState], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	if !m.local {
+		hbInvariant(sys, "queue_owns_handback", func(s gateState) bool { return !s.judgedDuringQueue })
+		hbInvariant(sys, "review_holds_plain_child", func(s gateState) bool { return !s.judgedDuringObservedReview })
+		hbInvariant(sys, "gate_settled", func(s gateState) bool { return !m.terminal(s) || s.judged })
+	} else {
+		hbInvariant(sys, "review_refuses_local_handback", func(s gateState) bool { return !s.acceptedDuringReview })
+		hbInvariant(sys, "local_finish_defers_to_review", func(s gateState) bool { return !s.localReportedWhileBlocked })
+	}
 	if m.inspectStaleReview {
-		props = append(props,
-			ModelAlwaysProperty("review_holds_current_child", func(s gateState) bool { return !s.judgedDuringReview }),
-			ModelAlwaysProperty("review_holds_person_child", func(s gateState) bool {
-				return !(!s.legacy && s.judgedDuringReview)
-			}),
-			ModelAlwaysProperty("review_holds_legacy_child", func(s gateState) bool {
-				return !(s.legacy && s.successorActive && s.judgedDuringReview)
-			}),
-		)
+		hbInvariant(sys, "review_holds_current_child", func(s gateState) bool { return !s.judgedDuringReview })
+		hbInvariant(sys, "review_holds_person_child", func(s gateState) bool { return !(!s.legacy && s.judgedDuringReview) })
+		hbInvariant(sys, "review_holds_legacy_child", func(s gateState) bool { return !(s.legacy && s.successorActive && s.judgedDuringReview) })
 	}
+	var names []string
 	for _, entry := range gateActions {
 		if !m.enabledAction(entry.action) {
 			continue
 		}
 		for _, fault := range entry.faults {
+			var name string
 			switch fault {
 			case hbFaultDaemonCrash:
-				props = append(props, ModelSometimesProperty("daemon_crash_reachable", func(s gateState) bool {
-					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
+				name = "daemon_crash_reachable"
 			case hbFaultWorkerCrash:
-				props = append(props, ModelSometimesProperty("worker_crash_reachable", func(s gateState) bool {
-					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
+				name = "worker_crash_reachable"
 			case hbFaultQuery:
-				props = append(props, ModelSometimesProperty("query_reply_loss_reachable", func(s gateState) bool {
-					return s.faults.hasFired(hbFaultQuery)
-				}))
+				name = "query_reply_loss_reachable"
 			case hbFaultReviewOpen:
-				props = append(props, ModelSometimesProperty("review_open_reply_loss_reachable", func(s gateState) bool {
-					return s.faults.hasFired(hbFaultReviewOpen)
-				}))
+				name = "review_open_reply_loss_reachable"
 			case hbFaultReconcileReview:
-				props = append(props, ModelSometimesProperty("reconcile_review_reply_loss_reachable", func(s gateState) bool {
-					return s.faults.hasFired(hbFaultReconcileReview)
-				}))
+				name = "reconcile_review_reply_loss_reachable"
 			case hbFaultLocalHandback:
-				props = append(props, ModelSometimesProperty("handback_reply_loss_reachable", func(s gateState) bool {
-					return s.faults.hasFired(hbFaultLocalHandback)
-				}))
+				name = "handback_reply_loss_reachable"
 			default:
 				panic("fault is not used in gate scenario")
 			}
+			names = append(names, name)
+			sys.Reachable(name, func(s gateState) bool { return s.faults.hasFired(fault) })
 		}
 	}
-	return props
+	return sys, names
 }
-
-func (m gateModel) Key(s gateState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m gateModel) ValueKey(s gateState) any { return s }
 
 func TestReviewAndHandbackQueueProperties(t *testing.T) {
 	t.Parallel()
 	model := gateModel{inspectStaleReview: false, local: false, mutant: gateMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, _ := model.system()
+	checker := sys.Check(t, modelcheck.Options{})
+	if checker.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 // gateNames is the defect property plus every `sometimes` property of the
 // model, the names the Rust tests wait on with finish_when.
-func gateNames(model gateModel, defect string) []string {
-	names := []string{defect}
-	for _, p := range model.Properties() {
-		if p.Expectation == ModelSometimes && !slices.Contains(names, p.Name) {
-			names = append(names, p.Name)
-		}
-	}
-	return names
-}
-
 func gateAssertAllDiscovered(t *testing.T, model gateModel, defect string) {
 	t.Helper()
-	names := gateNames(model, defect)
-	checker := hbCheckUntil[gateState, gateAction](model, names)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
+	sys, faults := model.system()
+	names := []string{defect}
+	for _, name := range faults {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
 	for _, name := range names {
-		t.Logf("%v", checker.AssertAnyDiscovery(t, name).IntoActions())
+		hbRequireNamed(t, sys, name)
 	}
 }
 
@@ -589,10 +587,11 @@ func TestStaleReviewObservationAfterPersonOpensReview(t *testing.T) {
 func TestLocalReviewAdmissionProperties(t *testing.T) {
 	t.Parallel()
 	model := gateModel{mutant: gateMutantNone, inspectStaleReview: false, local: true}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, _ := model.system()
+	checker := sys.Check(t, modelcheck.Options{})
+	if checker.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 // Conditional known defect (#1820): a legacy child opens a review in its
