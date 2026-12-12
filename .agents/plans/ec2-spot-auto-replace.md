@@ -19,6 +19,9 @@ You can observe the feature end-to-end without spending AWS money by running the
 - [x] (2026-12-12 22:28Z) Audited current Go `origin/master` (`d9b8af386`) across `go/internal/cli`, `go/internal/core`, `go/internal/controller`, `go/internal/daemon`, `go/internal/sessionruntime`, `go/internal/targets`, and `go/internal/store`, and wrote the initial v1 ExecPlan.
 - [x] (2026-12-12 22:37Z) Completed first Oracle architectural review against `d9b8af386` and revised the plan for per-attempt placement queues, environment-grouped fencing, CLI-free SQLite lineage, dedicated Resume origin, cancellable subprocesses/locks, reconciler-owned settlement, and AWS-documented Spot status codes.
 - [x] (2026-12-12 22:43Z) Completed second Oracle verification pass and tightened all remaining seams: un-refreshed recorded-identity loss proof before SSH/availability/`CleanupStoppedTarget` (including same-IP reuse), non-reclaimed + non-nil-target group fencing without public `BeginEnvironmentRetirement`, owner-serialized dead-operation admission blocking across all machine runtimes, durable attempt disposition + `EipAllocationPending` + under-lock `DestroyRequested` checks, Podman target-template verification on swap, removing the redundant reviewer outbox in favor of `TurnReviewHost`'s restored-standing path + parent-lost review cleanup, and transactional parent-suppression revalidation.
+- [x] (2026-12-12 23:00Z) Added Milestone 0 to extract the pure replacement protocol decisions into `go/internal/core/state_ec2_replace_machine.go` and model-check them with vendored `go/internal/modelcheck` (`Invariant`, `Recoverable`, `Acyclic`, and named mutants) ahead of controller/daemon wiring.
+- [ ] Run final Oracle verification pass on the Milestone 0 + rev 3 ExecPlan.
+- [ ] Milestone 0: Extract pure replacement protocol machine (`go/internal/core/state_ec2_replace_machine.go`) and verify invariants, trap-freedom (`Recoverable`), livelock-freedom (`Acyclic`), and named mutants using `go/internal/modelcheck`.
 - [ ] Milestone 1: Extract shared EC2 provisioning/cleanup core into `go/internal/controller`, add `--auto-replace`, Podman `LaunchSpec`, durable provisioning/EIP state, and `DestroyRequested` to `resources.json`, wire `CancellableProcessExecutor` and cancellable locks, and preserve confirmed tombstones in CLI cleanup.
 - [ ] Milestone 2: Add compatible SQLite migration revision 197 (`ec2_host_replacements`) with `replacement_id` lineage CAS and attempt disposition, AWS Spot-interruption confirmation (`ConfirmSpotInterruption`), EIP release with ownership refresh and `InUse` backoff (`ReleaseEc2OperationEIPs`), and immutable recorded-identity tombstone consumption in `ClassifyTargetLoss`, `StillMatches`, and `CleanupStoppedTarget`.
 - [ ] Milestone 3: Implement owner-serialized dead-operation admission blocking, environment-grouped single-writer fencing (`CommitEc2HostFenceGroup`) using `TryExclusive` live-sync checks, transactional reconciler suppression for pending auto-resume and parked-to-lost children, and parent-lost active review settlement.
@@ -104,6 +107,11 @@ You can observe the feature end-to-end without spending AWS money by running the
   Date/Author: 2026-12-12, plan author (revised after Oracle reviews).
 
 
+- Decision: Extract all protocol transitions and recovery/ownership decisions into a pure Go decision machine (`go/internal/core/state_ec2_replace_machine.go`) that production calls directly, and model-check it in Milestone 0 with vendored `go/internal/modelcheck` (ported from `github.com/multigres/testkit/modelcheck` with `Acyclic` and `Reachable` extensions).
+  Rationale: Follows Mjolnir's established model-checking discipline (`state_move_machine.go`, `state_worker_restart_machine.go`, `state_handback_machine.go`): production calls the exact pure functions the checker explores, so the model cannot drift from the implementation. `modelcheck`'s `Invariant`, `Recoverable` (trap-freedom using only recovery actors), and `Acyclic` (livelock-freedom) exhaustively test every interleaving of crashes, lost AWS acknowledgments, manual CLI destroys/creates, config drift, same-IP reuse, and concurrent lifecycles — paired with named mutant tests that prove each safety guard actually catches the defect it prevents. Real-daemon/fake-AWS integration tests remain mandatory in Milestones 1–5 to cover Go wiring, SQLite transactions, SSH/lock cancellation, and AWS CLI JSON parsing.
+  Date/Author: 2026-12-12, user and plan author.
+
+
 ## Outcomes & Retrospective
 
 Not started.
@@ -126,7 +134,30 @@ Key existing subsystems this plan builds on:
 
 ## Plan of Work
 
-The implementation proceeds through five independently verifiable milestones. Each milestone leaves existing tests passing and adds targeted integration/tricky-condition tests proving its invariants before advancing.
+The implementation proceeds through six independently verifiable milestones (Milestone 0 through Milestone 5). Milestone 0 establishes and exhaustively model-checks the pure replacement protocol decisions first (depending on Track 1 landing `go/internal/modelcheck`); Milestones 1–5 wire those exact pure functions into `controller`, `store`, `daemon`, `sessionruntime`, and `cli` with real integration tests at every boundary.
+
+### Milestone 0: Pure replacement state machine (`go/internal/core/state_ec2_replace_machine.go`) and `modelcheck` protocol verification
+
+The goal of this milestone is to make the replacement protocol's state transitions, lineage rules, attempt disposition, swap guards, fencing classification, resume-origin eligibility, and tombstone retention pure Go functions in `go/internal/core/state_ec2_replace_machine.go` that production calls directly — with zero duplicated branching in `store`, `controller`, or `daemon` — and to verify all safety, trap-freedom (`Recoverable`), and livelock-freedom (`Acyclic`) properties across crashes, lost AWS replies, manual CLI operations, and concurrent lifecycles using `go/internal/modelcheck`.
+
+Place the durable enum/value types (`Ec2HostReplacementPhase`, `Ec2AttemptDisposition`, `Ec2PlacementAttempt`, `Ec2ResumeCandidate`, `Ec2HostReplacementRecord`) in `go/internal/core/state_ec2_replace_machine.go` (so `store`, `controller`, and `daemon` share them cleanly without package cycles) alongside seven pure decision functions:
+
+1. `Ec2ClaimLineageDecision(prev *Ec2HostReplacementRecord, oldOp, newReplacementID string, now time.Time) Ec2ClaimDecision`: refuses duplicate active, `failed`, or `paused` rows on the same `oldOp`; carries `ReapTimestamps` forward *only* when `prev != nil && prev.Phase == Ec2ReplacementPhaseCompleted && prev.CompletedNewOperation != nil && *prev.CompletedNewOperation == oldOp` (so fresh manual `mj ec2 create` starts a clean lineage without CLI SQLite writes).
+2. `Ec2SpendCapDecision(reapTimestamps []time.Time, now time.Time) (exceeded bool, updated []time.Time)`: prunes timestamps older than 1 hour and reports `exceeded = len(recent) >= 2` (checked *after* fencing completes, *before* launching any replacement VM).
+3. `Ec2ProvisionStepDecision(input Ec2ProvisionStepInput) Ec2ProvisionDecision`: pure owner of placement-queue progression, inert `preparing` record linking, `launching` / `refused_cleaning` / `failed_cleaning` / `ready` attempt dispositions, `LaunchUncertain` and `EipAllocationPending` recovery (pausing with an operation-specific cleanup command when inventory is still empty or a linked attempt record vanished unexpectedly), `DestroyRequested` / manual config cancellation, `AuthFailed` / STS-account-mismatch immediate pause, classified placement refusals advancing `CurrentAttemptIndex` only after settled cleanup, and deterministic post-launch failure cleanup.
+4. `Ec2SwapDecision(input Ec2SwapInput) Ec2SwapEffect`: pure owner of the strict swap guard checking *both* `config.Machines[machineID]` and `config.Targets[targetName]` plus `!DestroyRequested` and `HostReady`, returning `Ec2SwapEffectProceed`, `Ec2SwapEffectAlreadySwappedRollForward`, `Ec2SwapEffectCancelAndCleanupUnpublished` (only for a proven never-published VM), or `Ec2SwapEffectPausePostInstallDrift` (never destroying a live registered VM on post-swap user config drift).
+5. `Ec2FenceMemberDecision(input Ec2FenceMemberInput) Ec2FenceDecision`: pure owner of per-group/per-member fencing triage (`SkipContestedGroup`, `DeferBusyLease`, `RetireToErrorAutoResume`, `RetireToErrorManualOnly`, `RetireToLostNotifyParent`, `RetireToLostParkedSuppressed`, `RetireToLostReviewer`), explicitly proving that nil-target or reclaimed rows are ignored on replay (never mutating committed candidate `ExpectedUpdatedAt`).
+6. `Ec2ResumeOriginDecision(input Ec2ResumeOriginInput) Ec2ResumeDecision`: pure owner of `fromHostReplacement` admission checks (exact `Error` state, nil target, unchanged `ExpectedUpdatedAt`, verified `PublishedMirrorAtMs != nil`, owned checkout, zero `AdditionalMounts`, configured destination matching `CompletedNewOperation`, no silent legacy archive fallback) and post-failure target preservation (never clearing `Target` after an uncertain post-start failure).
+7. `Ec2CleanupAndTombstoneDecision(input Ec2CleanupInput) Ec2CleanupDecision`: pure owner of `cleaning_old_host` outcomes (post-swap already-deleted `<old_op>` finishes cleanly, shutdown `context.Canceled` stays resumable, AWS cleanup failure logs warning and completes, and `ReplacementTombstone` is retained if and only if actionable references remain).
+
+In `go/internal/core/state_ec2_replace_machine_model_test.go`, build multi-actor `modelcheck.System` models calling these exact pure functions across four actors (`DaemonRunner`, `CloudAWS`, `ManualCLI`, `SessionLifecycle`) covering crashes at every phase/group boundary, lost `RunInstances` and `allocate-address` acknowledgments, EIP `InUse` lag, same-IP reuse, failed partial `mj ec2 destroy`, exact-op destroy between provisioning and swap, fresh manual `mj ec2 create` same name, concurrent `Move`/`Close`/`Resume`, and post-swap config drift:
+
+- **Invariants (`Invariant`):** `at_most_one_paid_replacement_vm`, `no_double_allocated_eip`, `never_destroy_published_vm`, `no_stale_runner_corruption` (ABA-free `replacement_id` CAS), `fencing_replay_preserves_candidate_version`, `no_ssh_to_new_vm_for_old_placement` (even on same-IP reuse), `no_new_admission_to_confirmed_dead_op` (including while `paused`/`failed`), and `no_premature_or_duplicate_child_report`.
+- **Trap-freedom (`Recoverable`):** From every reachable state, using only `DaemonRunner` + `ManualCLI` (requiring no lucky AWS retries), a clean settled state is reachable where no paid VM is orphaned without an addressable cleanup op, no mirrored session is wedged, and no unreferenced tombstone leaks.
+- **Livelock-freedom (`Acyclic`):** With bounded environment faults, the protocol graph contains zero cycles.
+- **Named mutants:** Test-only mutants removing each single guard (e.g., rotating AZ while `LaunchUncertain`, skipping `EipAllocationPending`, dropping `attempt_disposition`, omitting `DestroyRequested` recheck after claim, omitting `replacement_id` CAS, re-fencing `Target == nil` rows, deleting tombstones while referenced, destroying an already-installed VM on config drift) asserting that `modelcheck` catches every mutant on its expected named property.
+
+At the end of Milestone 0, `./go/scripts/go-dev test ./internal/core -run 'TestEc2ReplaceMachine' -count=1` passes with zero invariant/recoverable/acyclic violations, non-zero move coverage across all actors, and every named mutant caught.
 
 ### Milestone 1: Extract EC2 provisioning core into `go/internal/controller`, add `--auto-replace` and Podman `LaunchSpec`, wire cancellation, and protect tombstones
 
@@ -327,6 +358,10 @@ The goal of this milestone is to connect live disconnect signals cleanly, transl
 ## Concrete Steps
 
 All commands run from the repository root except where `cd go` is shown. Per `AGENTS.md`, run `go test` outside the restricted sandbox because loopback TCP and Unix sockets require host networking.
+
+Milestone 0 verification (pure decision machine + `modelcheck` invariants, `Recoverable`, `Acyclic`, and mutants):
+
+    ./go/scripts/go-dev test ./internal/core -run 'TestEc2ReplaceMachine' -count=1
 
 Milestone 1 verification:
 
@@ -536,7 +571,7 @@ In `go/internal/controller/ec2_create.go` and `go/internal/controller/ec2_destro
     func ReleaseEc2OperationEIPs(ctx context.Context, cloud *Ec2Cloud, operation, expectedInstanceID string) error
     func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record, retainTombstone bool) error
 
-In `go/internal/store/database_ec2_replacements.go`, define:
+In `go/internal/core/state_ec2_replace_machine.go` (shared by `store`, `controller`, and `daemon`), define:
 
     type Ec2HostReplacementPhase string
 
@@ -595,11 +630,21 @@ In `go/internal/store/database_ec2_replacements.go`, define:
         LastError                 *string
     }
 
-    func LoadEc2HostReplacement(targetName string) (*Ec2HostReplacementRecord, error)
-    func ListInFlightEc2HostReplacements() ([]Ec2HostReplacementRecord, error)
-    func ListAttentionEc2HostReplacements() ([]Ec2HostReplacementRecord, error)
-    func ClaimEc2HostReplacement(record Ec2HostReplacementRecord) (Ec2HostReplacementRecord, bool, error)
-    func UpdateEc2HostReplacementCAS(targetName, replacementID string, expectedPhase Ec2HostReplacementPhase, mutate func(*Ec2HostReplacementRecord) error) (Ec2HostReplacementRecord, bool, error)
+    func Ec2ClaimLineageDecision(prev *Ec2HostReplacementRecord, oldOp, newReplacementID string, now time.Time) Ec2ClaimDecision
+    func Ec2SpendCapDecision(reapTimestamps []time.Time, now time.Time) (exceeded bool, updated []time.Time)
+    func Ec2ProvisionStepDecision(input Ec2ProvisionStepInput) Ec2ProvisionDecision
+    func Ec2SwapDecision(input Ec2SwapInput) Ec2SwapEffect
+    func Ec2FenceMemberDecision(input Ec2FenceMemberInput) Ec2FenceDecision
+    func Ec2ResumeOriginDecision(input Ec2ResumeOriginInput) Ec2ResumeDecision
+    func Ec2CleanupAndTombstoneDecision(input Ec2CleanupInput) Ec2CleanupDecision
+
+In `go/internal/store/database_ec2_replacements.go`, define:
+
+    func LoadEc2HostReplacement(targetName string) (*core.Ec2HostReplacementRecord, error)
+    func ListInFlightEc2HostReplacements() ([]core.Ec2HostReplacementRecord, error)
+    func ListAttentionEc2HostReplacements() ([]core.Ec2HostReplacementRecord, error)
+    func ClaimEc2HostReplacement(record core.Ec2HostReplacementRecord) (core.Ec2HostReplacementRecord, bool, error)
+    func UpdateEc2HostReplacementCAS(targetName, replacementID string, expectedPhase core.Ec2HostReplacementPhase, mutate func(*core.Ec2HostReplacementRecord) error) (core.Ec2HostReplacementRecord, bool, error)
     func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOutcome, error)
     func HasActionableReferencesToEc2Identity(identityPath string) (bool, error)
 
@@ -613,3 +658,4 @@ In `go/internal/daemon/daemon_ec2_replace.go`, define:
 
 - 2026-12-12 (rev 1 → rev 2): Revised the initial ExecPlan after the first Oracle architectural review against `d9b8af386`, resolving per-attempt placement idempotency, environment-grouped atomic fencing, CLI-free SQLite lineage and lock separation, old-identity tombstone preservation, dedicated `fromHostReplacement` Resume origin, cancellable locks/subprocesses, reconciler-owned parent settlement, customization-preserving target swap, AWS-documented Spot status codes and `mj:operation` tags, EIP disassociation backoff, and fencing before the spend-cap pause.
 - 2026-12-12 (rev 2 → rev 3): Revised after the second Oracle verification pass to close every remaining boundary seam: (1) check un-refreshed recorded SSH identity via `RecordedEc2HostForSession` *before* SSH refresh, availability probing, or `CleanupStoppedTarget` (protecting skipped `Move`/`Error`/`Stopped`-cleanup sessions even under same-IP reuse) and keep CLI destroy/sweep from deleting confirmed `ReplacementTombstone` records (leaving GC solely to the daemon once zero actionable references remain); (2) restrict group fencing to non-reclaimed environments (`phase = 'reclaimed'`) and non-nil `Target` using `TryExclusive` live-sync checks and pure `tx`-scoped SQLite helpers without calling public `BeginEnvironmentRetirement`; (3) serialize dead-operation admission blocking with claim in the daemon owner across all runtimes on that machine (staying blocked on `paused`/`failed` while the dead identity stays configured) and revalidate loaded destinations before dispatch; (4) add durable `current_attempt_disposition`, inert `preparing` record creation before linking, `EipAllocationPending`, and under-lock `DestroyRequested`/record re-reads on every transition; (5) verify both `config.Machines[machineID]` and `config.Targets[targetName]` on swap without ever destroying an already-installed VM on post-swap config drift; (6) remove the redundant `ended_reviewers_json` outbox in favor of `TurnReviewHost`'s existing restored-standing recovery plus explicit orphaned-review settlement when the initiating parent dies, and revalidate pending-resume suppression transactionally inside `store/database_delegation.go`; (7) align subprocess cancellation on `core.CancellableProcessExecutor`, keep worker prestage best-effort matching CLI create, keep cloud cleanup outside upgrade admission, leave `cleaning_old_host` resumable on shutdown cancel, refresh EIP ownership on `InUse` retry, and filter obsolete predecessor lineages from startup attention notices.
+- 2026-12-12 (rev 3 → rev 4): Added Milestone 0 extracting all pure replacement protocol types and decision functions into `go/internal/core/state_ec2_replace_machine.go`, model-checked with vendored `go/internal/modelcheck` (`Invariant`, `Recoverable`, `Acyclic`, and named mutants) so production calls the exact verified decision functions with no second path.
