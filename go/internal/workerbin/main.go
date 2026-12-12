@@ -656,6 +656,24 @@ func Main() int {
 		return worker.RunLauncher(name, os.Args[1:])
 	}
 	args := os.Args
+	if len(args) == 3 && args[1] == "crash-file" {
+		file, err := os.Open(filepath.Join(args[2], "worker-crash.txt"))
+		if errors.Is(err, os.ErrNotExist) {
+			return 0
+		}
+		if err != nil {
+			return reportMainError(err)
+		}
+		_, err = io.Copy(os.Stdout, io.LimitReader(file, 4096))
+		closeErr := file.Close()
+		if err != nil {
+			return reportMainError(err)
+		}
+		if closeErr != nil {
+			return reportMainError(closeErr)
+		}
+		return 0
+	}
 	if len(args) >= 3 && args[1] == "worker" && args[2] == "--hel-run" {
 		fmt.Fprintln(os.Stderr, "hel-run-start")
 		args = append(append([]string{}, args[:2]...), args[3:]...)

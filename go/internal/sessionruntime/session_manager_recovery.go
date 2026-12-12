@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -134,6 +135,28 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	// A harness that failed to open for lack of space must not end recovery:
 	// the storage owner restarts it once space returns.
 	return record.HarnessFailedToOpen(), nil
+}
+
+func readWorkerCrash(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) {
+	if plan.CrashRead == nil {
+		return
+	}
+	id := ""
+	if sessionID != nil {
+		id = *sessionID
+	}
+	output, err := executor.Execute(plan.CrashRead)
+	if err != nil {
+		slog.Warn("could not read session worker crash file", "session_id", id, "error", err)
+		return
+	}
+	if output.Status != 0 {
+		slog.Warn("could not read session worker crash file", "session_id", id, "status", output.Status)
+		return
+	}
+	if category, crashed := telemetry.CrashCategory(output.Stdout); crashed {
+		slog.Error("session worker crashed", "session_id", id, "category", category)
+	}
 }
 
 func planWorkspace(plan *sessiontypes.WorkerRecoveryPlan) (string, bool) {
@@ -511,6 +534,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		// waits and restarts once space returns, as any other no-space exit
 		// does. A marked failure on a target with space ends recovery.
 		startupFailure, err := deadWorkerStartupFailure(&plan, sessionID, executor)
+		readWorkerCrash(&plan, sessionID, executor)
 		if err != nil && plan.WindowsProbeLocator == nil {
 			return WorkerRecoveryOutcome{}, err
 		}

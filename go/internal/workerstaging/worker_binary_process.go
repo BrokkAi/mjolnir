@@ -439,6 +439,21 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 	}
 }
 
+// WorkerCrashFileCommand reads a bounded crash sample without changing it.
+func WorkerCrashFileCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		binary := windows.WorkerBinary(workerRoot)
+		args := []string{binary, "crash-file", workerRoot}
+		if windows.Local() {
+			return core.NewCommandSpec(binary, args[1:]).WithPurpose("read worker crash file")
+		}
+		return core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, args).WithPurpose("read worker crash file")
+	}
+	path := core.Join(workerRoot, "worker-crash.txt")
+	script := "path=" + core.PosixQuote(path) + "; if [ -e \"$path\" ]; then head -c 4096 < \"$path\"; fi"
+	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("read worker crash file")
+}
+
 // WorkerExitRecordReadOf reads the worker's exit record, or JSON null when
 // it left none. Reads only, so it works on a target whose disk is full.
 func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot string) targets.WorkerExitRecordRead {
