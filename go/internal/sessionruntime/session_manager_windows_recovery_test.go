@@ -56,8 +56,8 @@ func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 	if command.Purpose == "" {
 		args := strings.Join(command.Args, " ")
 		if strings.Contains(args, "take-crash-file") {
-			if !strings.Contains(args, "missing-root") || !strings.Contains(args, "worker-binaries") || !strings.Contains(args, "--hel-run") || !e.published {
-				return core.CommandOutput{}, errors.New("crash take did not use pinned runner and root")
+			if !strings.HasSuffix(args, `"worker" "--hel-run" "take-crash-file" "--root" "missing-root"`) || !strings.Contains(args, "worker-binaries") || !strings.Contains(args, "--hel-run") || !e.published {
+				return core.CommandOutput{}, fmt.Errorf("crash take did not use pinned runner and root: %q", args)
 			}
 			e.crashTakes++
 			return core.CommandOutput{Stdout: []byte("mj-crash {}\npanic: test crash\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil

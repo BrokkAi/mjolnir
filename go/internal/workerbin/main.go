@@ -152,6 +152,7 @@ type workerCommandLiveness struct {
 // workerCommandHolder prints the pid of the worker holding a root's lock, or
 // nothing (hidden).
 type workerCommandWindowsProbe struct{ root, mode string }
+type workerCommandTakeCrashFile struct{ root string }
 type workerCommandWindowsGit struct{ request string }
 
 // workerCommandWindowsMemorySeed installs one ordered project memory seed.
@@ -487,6 +488,7 @@ func (workerCommandLiveness) isWorkerCommand()               {}
 func (workerCommandWindowsGit) isWorkerCommand()             {}
 func (workerCommandWindowsMemorySeed) isWorkerCommand()      {}
 func (workerCommandWindowsProbe) isWorkerCommand()           {}
+func (workerCommandTakeCrashFile) isWorkerCommand()          {}
 func (workerCommandHolder) isWorkerCommand()                 {}
 func (workerCommandStop) isWorkerCommand()                   {}
 func (workerCommandQuiesce) isWorkerCommand()                {}
@@ -657,16 +659,6 @@ func Main() int {
 		return worker.RunLauncher(name, os.Args[1:])
 	}
 	args := os.Args
-	if len(args) == 3 && args[1] == "take-crash-file" {
-		sample, err := telemetry.TakeCrashFile(args[2])
-		if err == nil {
-			_, err = os.Stdout.Write(sample)
-		}
-		if err != nil {
-			return reportMainError(err)
-		}
-		return 0
-	}
 	if len(args) >= 3 && args[1] == "worker" && args[2] == "--hel-run" {
 		fmt.Fprintln(os.Stderr, "hel-run-start")
 		args = append(append([]string{}, args[:2]...), args[3:]...)
@@ -706,6 +698,16 @@ func workerMain(argv []string) int {
 	args := parsed.command.(commandWorker)
 	if git, ok := args.command.(workerCommandWindowsGit); ok {
 		return runGit(git.request)
+	}
+	if take, ok := args.command.(workerCommandTakeCrashFile); ok {
+		sample, err := telemetry.TakeCrashFile(take.root)
+		if err == nil {
+			_, err = os.Stdout.Write(sample)
+		}
+		if err != nil {
+			return reportMainError(err)
+		}
+		return 0
 	}
 	if probe, ok := args.command.(workerCommandWindowsProbe); ok {
 		status := 0
@@ -909,7 +911,7 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwner) error {
 	args := parsed.(commandWorker)
 	switch command := args.command.(type) {
-	case workerCommandInspectRoot, workerCommandWindowsProbe, workerCommandWindowsGit:
+	case workerCommandInspectRoot, workerCommandWindowsProbe, workerCommandWindowsGit, workerCommandTakeCrashFile:
 		panic("inspection is handled before runtime startup")
 	case workerCommandRun:
 		worker.LeadProcessGroup()

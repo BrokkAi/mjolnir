@@ -1,5 +1,3 @@
-//go:build windows
-
 package workerbin
 
 import (
@@ -10,11 +8,12 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 func TestTakeCrashFile(t *testing.T) {
 	if root := os.Getenv("MJ_TEST_CRASH_TAKE_ROOT"); root != "" {
-		os.Args = []string{"hel.exe", "take-crash-file", root}
+		os.Args = append([]string{"hel.exe", "worker", "--hel-run"}, workerstaging.TakeCrashFileArgs(root)...)
 		os.Exit(Main())
 	}
 	root := t.TempDir()
@@ -31,9 +30,12 @@ func TestTakeCrashFile(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(os.Args[0], "-test.run=^TestTakeCrashFile$")
 		cmd.Env = append(os.Environ(), "MJ_TEST_CRASH_TAKE_ROOT="+root)
-		output, err := core.RunCapturingStdout(cmd)
+		output, err := core.RunWithInput(cmd, nil)
 		if err != nil {
 			t.Fatalf("take crash file: %v: %s", err, output.Stderr)
+		}
+		if string(output.Stderr) != "hel-run-start\n\nhel-run-exit: 0\n" {
+			t.Fatalf("runner markers: %q", output.Stderr)
 		}
 		return output.Stdout
 	}

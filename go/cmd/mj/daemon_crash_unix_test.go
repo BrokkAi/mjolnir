@@ -27,10 +27,7 @@ func TestDaemonCrashReportedOnce(t *testing.T) {
 	sendSignal(t, int(first.Pid), syscall.SIGQUIT)
 	waitForDaemonExit(t, func() bool { return !client.ProcessIsAlive(first.Pid) }, "crashed daemon did not exit")
 	second := startHostDaemon(t, storage)
-	contents, err := os.ReadFile(daemonDiagnosticLog(t, data, second.Pid))
-	if err != nil {
-		t.Fatal(err)
-	}
+	contents := waitForCrashLog(t, daemonDiagnosticLog(t, data, second.Pid), "previous daemon crashed")
 	if strings.Count(string(contents), "previous daemon crashed") != 1 || !strings.Contains(string(contents), `category="signal/SIGQUIT"`) {
 		t.Fatalf("unexpected crash record: %s", contents)
 	}
@@ -47,14 +44,21 @@ func TestDaemonCrashReportedOnce(t *testing.T) {
 		t.Fatalf("stop: %s", stopped.Stderr)
 	}
 	third := startHostDaemon(t, storage)
-	contents, err = os.ReadFile(daemonDiagnosticLog(t, data, third.Pid))
-	if err != nil {
-		t.Fatal(err)
-	}
+	contents = waitForCrashLog(t, daemonDiagnosticLog(t, data, third.Pid), "the daemon is serving")
 	if strings.Contains(string(contents), "previous daemon crashed") {
 		t.Fatalf("crash was reported twice: %s", contents)
 	}
 	if exists(clean) {
 		t.Fatal("clean daemon crash file was not removed")
 	}
+}
+
+func waitForCrashLog(t *testing.T, path, marker string) []byte {
+	t.Helper()
+	var contents []byte
+	waitForManualDaemonReady(t, func() bool {
+		contents, _ = os.ReadFile(path)
+		return strings.Contains(string(contents), marker)
+	}, "daemon log did not contain "+marker)
+	return contents
 }

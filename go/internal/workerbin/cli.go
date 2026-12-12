@@ -598,6 +598,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var liveness workerCommandLiveness
 	var holder workerCommandHolder
 	var windowsProbe workerCommandWindowsProbe
+	var takeCrashFile workerCommandTakeCrashFile
 	var windowsGit workerCommandWindowsGit
 	var windowsMemorySeed workerCommandWindowsMemorySeed
 	var stop workerCommandStop
@@ -665,6 +666,9 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("windows-git", "Run a Windows Git request", true,
 			func(flags *pflag.FlagSet) { text(flags, &windowsGit.request, "request", "") },
 			func() workerCommand { return windowsGit }),
+		leaf("take-crash-file", "Take a worker crash file", true,
+			func(flags *pflag.FlagSet) { path(flags, &takeCrashFile.root, "root", "") },
+			func() workerCommand { return takeCrashFile }),
 		leaf("windows-probe", "Read Windows worker records", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &windowsProbe.root, "root", "")

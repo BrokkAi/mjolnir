@@ -151,7 +151,7 @@ func takeWorkerCrash(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, e
 	var err error
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		output, err = workerstaging.RunWindowsWorkerOperationForRecovery(executor, plan.WindowsProbeLocator, []string{"take-crash-file", plan.WindowsProbeRoot})
+		output, err = workerstaging.RunWindowsWorkerOperationForRecovery(executor, plan.WindowsProbeLocator, workerstaging.TakeCrashFileArgs(plan.WindowsProbeRoot))
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows worker crash take failed: %s", output.Stderr)
 		}

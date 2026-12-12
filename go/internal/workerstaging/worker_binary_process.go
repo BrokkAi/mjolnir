@@ -1267,3 +1267,8 @@ func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.Tar
 	}
 	return source, digest, nil
 }
+
+// TakeCrashFileArgs builds the worker invocation used to recover a crash.
+func TakeCrashFileArgs(root string) []string {
+	return []string{"take-crash-file", "--root", root}
+}
