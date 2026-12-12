@@ -146,15 +146,18 @@ check() {
 	grep -qx $'\tbuild\tvcs.revision='"$commit" <<<"$info" || fail "$1 is not built from $commit"
 }
 
-# check_release_identity <mj>: the linker was told this is a release and
-# which daemon image the release names. Both travel in one -ldflags argument
-# that holds quotes, `=` and `/`, which Git Bash must hand to Go untouched.
+# check_release_identity <mj>: the linker stamped the daemon image of this
+# release, <repository>:<version>. Release builds use -trimpath, and Go then
+# leaves -ldflags out of the build information, so this looks for the stamped
+# text in the binary itself: without the stamp the image is
+# <repository>:latest. The channel (buildChannel=release) travels in the same
+# -ldflags argument, which holds quotes, `=` and `/` that Git Bash must hand
+# to Go untouched.
+release_image="$(sed -n 's/^const ContainerImageRepository = "\(.*\)"$/\1/p' "$go_dir/internal/core/config.go")"
+[[ -n "$release_image" ]] || fail "cannot read ContainerImageRepository from $go_dir/internal/core/config.go"
+release_image="$release_image:$version"
 check_release_identity() {
-	local flags
-	flags="$(go version -m "$1" | grep $'^\tbuild\t-ldflags=')" || fail "$1 records no linker flags"
-	grep -q "buildChannel=release'" <<<"$flags" || fail "$1 is not a release build"
-	grep -q "ReleaseContainerImage=[^' ]*:$version'" <<<"$flags" ||
-		fail "$1 does not name the daemon image of $version"
+	LC_ALL=C grep -a -q -F "$release_image" "$1" || fail "$1 does not name the daemon image $release_image"
 }
 
 # worker_stamp <file>: the build identity stamped into a session worker,

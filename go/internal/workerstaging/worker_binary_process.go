@@ -453,9 +453,13 @@ func WorkerCrashTakeCommand(locator *core.TargetsTargetLocator, workerRoot strin
 		return core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, args).WithPurpose("take worker crash file")
 	}
 	path := core.Join(workerRoot, "worker-crash.txt")
+	// awk exits 0 when the file has a second line (anything after the header
+	// line), 1 when it has not, and 2 when it cannot read it; a failed read
+	// keeps the file and fails the command.
 	script := "path=" + core.PosixQuote(path) + "; previous=" + core.PosixQuote(core.Join(workerRoot, "worker-crash.previous.txt")) +
 		"; if [ -e \"$path\" ]; then head -c 4096 < \"$path\" || exit 1;" +
-		" if [ \"$(tail -n +2 < \"$path\" | head -c 1 | wc -c)\" -gt 0 ]; then mv -f \"$path\" \"$previous\"; else rm -f \"$path\"; fi; fi"
+		" awk 'NR > 1 { found = 1; exit } END { exit !found }' \"$path\";" +
+		" case $? in 0) mv -f \"$path\" \"$previous\" ;; 1) rm -f \"$path\" ;; *) exit 1 ;; esac; fi"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("take worker crash file")
 }
 
