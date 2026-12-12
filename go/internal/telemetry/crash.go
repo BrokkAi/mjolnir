@@ -30,14 +30,13 @@ type CrashHeader struct {
 
 // NewCrashHeader identifies this process with capture disabled.
 func NewCrashHeader(process, launch string) CrashHeader {
-	_, revision, _ := strings.Cut(buildid.BuildID(), "+")
 	channel := "checkout"
 	if core.IsDevelopmentBuild() {
 		channel = "development"
 	} else if buildid.IsReleaseBuild() {
 		channel = "release"
 	}
-	return CrashHeader{Schema: 1, Process: process, Version: core.PackageVersion, Revision: revision, Channel: channel, OS: runtime.GOOS, Arch: runtime.GOARCH, Launch: launch, Capture: "off"}
+	return CrashHeader{Schema: 1, Process: process, Version: core.PackageVersion, Revision: buildid.Revision(), Channel: channel, OS: runtime.GOOS, Arch: runtime.GOARCH, Launch: launch, Capture: "off"}
 }
 
 // OpenCrashFile registers a fresh crash file or reopens one after re-exec.
@@ -110,14 +109,35 @@ type categoryGroup struct {
 
 var crashCategories = []categoryGroup{
 	{"panic: runtime error: ", "runtime_error/", "other", []categoryEntry{
-		{"index out of range", "index_out_of_range"}, {"slice bounds out of range", "slice_bounds_out_of_range"}, {"invalid memory address or nil pointer dereference", "nil_pointer"}, {"integer divide by zero", "integer_divide_by_zero"}, {"hash of unhashable type", "hash_of_unhashable_type"}, {"makeslice: len out of range", "makeslice_len_out_of_range"}, {"makeslice: cap out of range", "makeslice_cap_out_of_range"}, {"makechan: size out of range", "makechan_size_out_of_range"}, {"negative shift amount", "negative_shift_amount"}, {"comparing uncomparable type", "comparing_uncomparable_type"},
+		{"index out of range", "index_out_of_range"},
+		{"slice bounds out of range", "slice_bounds_out_of_range"},
+		{"invalid memory address or nil pointer dereference", "nil_pointer"},
+		{"integer divide by zero", "integer_divide_by_zero"},
+		{"hash of unhashable type", "hash_of_unhashable_type"},
+		{"makeslice: len out of range", "makeslice_len_out_of_range"},
+		{"makeslice: cap out of range", "makeslice_cap_out_of_range"},
+		{"makechan: size out of range", "makechan_size_out_of_range"},
+		{"negative shift amount", "negative_shift_amount"},
+		{"comparing uncomparable type", "comparing_uncomparable_type"},
 	}},
 	{"panic: ", "panic", "", nil},
 	{"fatal error: ", "fatal/", "other", []categoryEntry{
-		{"concurrent map writes", "concurrent_map_writes"}, {"concurrent map read and map write", "concurrent_map_read_and_write"}, {"all goroutines are asleep", "deadlock"}, {"out of memory", "out_of_memory"}, {"stack overflow", "stack_overflow"}, {"unexpected signal", "unexpected_signal"},
+		{"concurrent map writes", "concurrent_map_writes"},
+		{"concurrent map read and map write", "concurrent_map_read_and_write"},
+		{"all goroutines are asleep", "deadlock"},
+		{"out of memory", "out_of_memory"},
+		{"stack overflow", "stack_overflow"},
+		{"unexpected signal", "unexpected_signal"},
 	}},
 	{"goroutine ", "fatal/no_heading", "", nil},
 	{"SIG", "signal/", "other", []categoryEntry{
-		{"QUIT:", "SIGQUIT"}, {"ABRT:", "SIGABRT"}, {"SEGV:", "SIGSEGV"}, {"BUS:", "SIGBUS"}, {"ILL:", "SIGILL"}, {"FPE:", "SIGFPE"}, {"TRAP:", "SIGTRAP"}, {"SYS:", "SIGSYS"},
+		{"QUIT:", "SIGQUIT"},
+		{"ABRT:", "SIGABRT"},
+		{"SEGV:", "SIGSEGV"},
+		{"BUS:", "SIGBUS"},
+		{"ILL:", "SIGILL"},
+		{"FPE:", "SIGFPE"},
+		{"TRAP:", "SIGTRAP"},
+		{"SYS:", "SIGSYS"},
 	}},
 }

@@ -153,7 +153,10 @@ func isFullDigest(text string) bool {
 
 // BuildID is the identity of this build: package version plus commit. It
 // orders daemon replacements and remains visible to users and clients.
-func BuildID() string { return core.PackageVersion + "+" + resolved().revision }
+func BuildID() string { return core.PackageVersion + "+" + Revision() }
+
+// Revision is the commit this build came from: the part of BuildID after `+`.
+func Revision() string { return resolved().revision }
 
 // WorkerBuildID is the compatibility identity of workers built from the same
 // inputs. The digest is based on Git trees at `HEAD`, so uncommitted changes
