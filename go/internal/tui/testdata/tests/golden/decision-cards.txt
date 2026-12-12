@@ -2,22 +2,22 @@
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ×1                         ≡ ││ Activity (6)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                               1 of 1 │
-│ Create   Open   Filter: _____________│││ Important update                                                            │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ Which approach should we take?                                              │
+│ Create   Open   Filter: _____________│││ The question stays here until you answer or clear it.                       │
 │› ? Priority                4 sessions││                                                                              │
-│  5m ago  Migrate the cache  1 open   │││ ? Newest question · hel · age unknown                2 of 2 Previous  Next  ▐
-│                                      │││ Which approach should we take?                                              ▐
-│hel ──────────────────────────────────│││ The question stays here until you answer or clear it.                       ▐
-│  ? Migrate the cache               ⋯ │││ Click this card, or move to it with Alt+[ and Alt+], to answer the form     ▐
-│  ? Question  podman [1]  codex-1     │││ here; or use Go to Session.                                                 ▐
-│  │ No messages yet                   ││                                                                              ▐
-│  │                                   │││  DECISION  default · Broken build · 5m ago                                  ▐
-│                                      │││ Retry the flaky build?                                                      ▐
-│  ? Refactor billing                ⋯ │││ Both pass the load test; they differ in what they cost to run.              ▐
-│  Question  podman [2]  codex-1       ││                                                                              ▐
-│  │ No messages yet                   │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
-│  │                                   │││ Which storage backend should the cache use?                                 ▐
-│                                      │││ Both pass the load test; they differ in what they cost to run.              ▐
+│  5m ago  Migrate the cache  1 open   │││  DECISION  default · Broken build · 5m ago                                  │
+│                                      │││ Retry the flaky build?                                                      │
+│hel ──────────────────────────────────│││ Both pass the load test; they differ in what they cost to run.              │
+│  ? Migrate the cache               ⋯ │││ Recommendation: Postgres, because it is one fewer service to operate.       │
+│  ? Question  podman [1]  codex-1     │││                                                                             ▐
+│  │ No messages yet                   │││ Load test…                                                                  ▐
+│  │                                   ││                                                                              ▐
+│                                      │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
+│  ? Refactor billing                ⋯ │││ Which storage backend should the cache use?                                 ▐
+│  Question  podman [2]  codex-1       │││ Both pass the load test; they differ in what they cost to run.              ▐
+│  │ No messages yet                   │││ Recommendation: Postgres, because it is one fewer service to operate.       ▐
+│  │                                   │││                                                                             ▐
+│                                      │││ Load test…                                                                  ▐
 │  × Broken build                    ⋯ ││                                                                              ▐
 │  Idle  podman [3]  codex-1           ││┃  DECISION  default · Migrate the cache · 5m ago                   • working ▐
 │  │ No messages yet                   ││┃ Which storage backend should the cache use?                                 ▐
@@ -64,19 +64,19 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │ default ×1                         ≡ ││ Activity (6)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________│││ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
-│› ? Priority                4 sessions│││ Which approach should we take?                                              │
-│  5m ago  Migrate the cache  1 open   │││ The question stays here until you answer or clear it.                       │
-│                                      │││ Click this card, or move to it with Alt+[ and Alt+], to answer the form     │
-│hel ──────────────────────────────────│││ here; or use Go to Session.                                                 ▐
-│  ? Migrate the cache               ⋯ ││                                                                              ▐
-│  ? Question  podman [1]  codex-1     │││  DECISION  default · Broken build · 5m ago                                  ▐
-│  │ No messages yet                   │││ Retry the flaky build?                                                      ▐
-│  │                                   │││ Both pass the load test; they differ in what they cost to run.              ▐
-│                                      ││                                                                              ▐
-│  ? Refactor billing                ⋯ │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
-│  Question  podman [2]  codex-1       │││ Which storage backend should the cache use?                                 ▐
-│  │ No messages yet                   │││ Both pass the load test; they differ in what they cost to run.              ▐
+│ Create   Open   Filter: _____________│││  DECISION  default · Broken build · 5m ago                                  │
+│› ? Priority                4 sessions│││ Retry the flaky build?                                                      │
+│  5m ago  Migrate the cache  1 open   │││ Both pass the load test; they differ in what they cost to run.              │
+│                                      │││ Recommendation: Postgres, because it is one fewer service to operate.       │
+│hel ──────────────────────────────────│││                                                                             │
+│  ? Migrate the cache               ⋯ │││ Load test…                                                                  │
+│  ? Question  podman [1]  codex-1     ││                                                                              │
+│  │ No messages yet                   │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
+│  │                                   │││ Which storage backend should the cache use?                                 ▐
+│                                      │││ Both pass the load test; they differ in what they cost to run.              ▐
+│  ? Refactor billing                ⋯ │││ Recommendation: Postgres, because it is one fewer service to operate.       ▐
+│  Question  podman [2]  codex-1       │││                                                                             ▐
+│  │ No messages yet                   │││ Load test…                                                                  ▐
 │  │                                   ││                                                                              ▐
 │                                      ││┃  DECISION  default · Migrate the cache · 5m ago                   • working ▐
 │  × Broken build                    ⋯ ││┃ Which storage backend should the cache use?                                 ▐
@@ -125,19 +125,19 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │ default ×1                         ≡ ││ Activity (6)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________│││ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
-│› ? Priority                4 sessions│││ Which approach should we take?                                              │
-│  5m ago  Migrate the cache  1 open   │││ The question stays here until you answer or clear it.                       │
-│                                      │││ Click this card, or move to it with Alt+[ and Alt+], to answer the form     │
-│hel ──────────────────────────────────│││ here; or use Go to Session.                                                 ▐
-│  ? Migrate the cache               ⋯ ││                                                                              ▐
-│  ? Question  podman [1]  codex-1     │││  DECISION  default · Broken build · 5m ago                                  ▐
-│  │ No messages yet                   │││ Retry the flaky build?                                                      ▐
-│  │                                   │││ Both pass the load test; they differ in what they cost to run.              ▐
-│                                      ││                                                                              ▐
-│  ? Refactor billing                ⋯ │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
-│  Question  podman [2]  codex-1       │││ Which storage backend should the cache use?                                 ▐
-│  │ No messages yet                   │││ Both pass the load test; they differ in what they cost to run.              ▐
+│ Create   Open   Filter: _____________│││  DECISION  default · Broken build · 5m ago                                  │
+│› ? Priority                4 sessions│││ Retry the flaky build?                                                      │
+│  5m ago  Migrate the cache  1 open   │││ Both pass the load test; they differ in what they cost to run.              │
+│                                      │││ Recommendation: Postgres, because it is one fewer service to operate.       │
+│hel ──────────────────────────────────│││                                                                             │
+│  ? Migrate the cache               ⋯ │││ Load test…                                                                  │
+│  ? Question  podman [1]  codex-1     ││                                                                              │
+│  │ No messages yet                   │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
+│  │                                   │││ Which storage backend should the cache use?                                 ▐
+│                                      │││ Both pass the load test; they differ in what they cost to run.              ▐
+│  ? Refactor billing                ⋯ │││ Recommendation: Postgres, because it is one fewer service to operate.       ▐
+│  Question  podman [2]  codex-1       │││                                                                             ▐
+│  │ No messages yet                   │││ Load test…                                                                  ▐
 │  │                                   ││                                                                              ▐
 │                                      ││┃  DECISION  default · Migrate the cache · 5m ago                   • working ▐
 │  × Broken build                    ⋯ ││┃ Which storage backend should the cache use?                                 ▐
@@ -186,51 +186,51 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │ default ×1                         ≡ ││ Activity (6)   Decisions (4)         │
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
-│ Create   Open   Filter: _____________│││ ? Newest que 2 of 2 Previous  Next  │
-│› ? Priority                4 sessions│││ Which approach should we take?      │
-│  5m ago  Migrate the cache  1 open   │││ The question stays here until you   ▐
-│                                      │││ answer or clear it.                 ▐
-│hel ──────────────────────────────────│││ Click this card, or move to it with ▐
-│  ? Migrate the cache               ⋯ │││ Alt+[ and Alt+], to answer the for… ▐
+│ Create   Open   Filter: _____________│││  DECISION  default · Broken build…  │
+│› ? Priority                4 sessions│││ Retry the flaky build?              │
+│  5m ago  Migrate the cache  1 open   │││ Both pass the load test; they       │
+│                                      │││ differ in what they cost to run.    │
+│hel ──────────────────────────────────│││ Recommendation: Postgres, because   │
+│  ? Migrate the cache               ⋯ │││ it is one fewer service to operate… │
 │  ? Question  podman [1]  codex-1     ││                                      ▐
-│  │ No messages yet                   │││  DECISION  default · Broken build…  ▐
-│  │                                   │││ Retry the flaky build?              ▐
-│                                      │││ Both pass the load test; they       ▐
-│  ? Refactor billing                ⋯ │││ differ in what they cost to run.    ▐
-│  Question  podman [2]  codex-1       ││                                      ▐
 │  │ No messages yet                   │││  DECI… Suspended — resume to answer ▐
 │  │                                   │││ Which storage backend should the    ▐
 │                                      │││ cache use?                          ▐
-│  × Broken build                    ⋯ │││ Both pass the load test; they       ▐
-│  Idle  podman [3]  codex-1           │││ differ in what they cost to run.    ▐
-│  │ No messages yet                   ││                                      ▐
-│  │                                   ││┃  DECISION  default · Mig… • working ▐
-│                                      ││┃ Which storage backend should the    ▐
-│  ! Important update                ⋯ ││┃ cache use?                          ▐
-│  Idle  podman [4]  codex-1           ││┃ Both pass the load test; they       ▐
-│  │ No messages yet                   ││┃ differ in what they cost to run.    ▐
-│  │                                   ││┃ Recommendation: Postgres, because   ▐
-│                                      ││┃ it is one fewer service to operate. ▐
-│  ? Newest question                 ⋯ ││┃                                     ▐
-│  Question  podman [5]  codex-1       ││┃ Load test                           ▐
-│  │ No messages yet                   ││┃ Backend   p50   p99                 ▐
-│  │                                   ││┃ ────────  ────  ─────               ▐
-│                                      ││┃ Postgres  2 ms  14 ms               ▐
-│  ? Older question                  ⋯ ││┃ Redis     1 ms  10 ms               ▐
-│  Question  podman [6]  codex-1       ││┃ 1M keys, 8 clients.                 ▐
-│  │ No messages yet                   ││┃                                     ▐
-│  │                                   ││┃ Notes                               ▐
-│                                      ││┃ Risk                                ▐
-│                                      ││┃ Redis needs a **new** on-call       │
-│                                      ││┃   runbook.                          │
-│                                      ││┃                                     │
-│                                      ││┃   1  Use Postgres  recommended      │
-│                                      ││┃      No new service; p99 is 4 ms    │
-│                                      ││┃      slower.                        │
-│                                      ││┃ ›  2  Use Redis                     │
-│                                      ││┃      Faster, but adds a service to  │
+│  ? Refactor billing                ⋯ │││ Both pass the load test; they       ▐
+│  Question  podman [2]  codex-1       │││ differ in what they cost to run.    ▐
+│  │ No messages yet                   │││ Recommendation: Postgres, because…  ▐
+│  │                                   ││                                      ▐
+│                                      ││┃  DECISION  default · Mig… • working ▐
+│  × Broken build                    ⋯ ││┃ Which storage backend should the    ▐
+│  Idle  podman [3]  codex-1           ││┃ cache use?                          ▐
+│  │ No messages yet                   ││┃ Both pass the load test; they       ▐
+│  │                                   ││┃ differ in what they cost to run.    ▐
+│                                      ││┃ Recommendation: Postgres, because   ▐
+│  ! Important update                ⋯ ││┃ it is one fewer service to operate. ▐
+│  Idle  podman [4]  codex-1           ││┃                                     ▐
+│  │ No messages yet                   ││┃ Load test                           ▐
+│  │                                   ││┃ Backend   p50   p99                 ▐
+│                                      ││┃ ────────  ────  ─────               ▐
+│  ? Newest question                 ⋯ ││┃ Postgres  2 ms  14 ms               ▐
+│  Question  podman [5]  codex-1       ││┃ Redis     1 ms  10 ms               ▐
+│  │ No messages yet                   ││┃ 1M keys, 8 clients.                 ▐
+│  │                                   ││┃                                     ▐
+│                                      ││┃ Notes                               ▐
+│  ? Older question                  ⋯ ││┃ Risk                                ▐
+│  Question  podman [6]  codex-1       ││┃ Redis needs a **new** on-call       ▐
+│  │ No messages yet                   ││┃   runbook.                          ▐
+│  │                                   ││┃                                     ▐
+│                                      ││┃   1  Use Postgres  recommended      ▐
+│                                      ││┃      No new service; p99 is 4 ms    ▐
+│                                      ││┃      slower.                        ▐
+│                                      ││┃ ›  2  Use Redis                     ▐
+│                                      ││┃      Faster, but adds a service to  ▐
 │                                      ││┃      run.                           │
 │                                      ││┃   3  Decide later                   │
+│                                      ││┃      Blocks the migration.          │
+│                                      ││┃                                     │
+│                                      ││┃ Context                             │
+│                                      ││┃ ▴ ?1 What does Redis cost per       │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -247,26 +247,26 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll │ ctrl+b then : / ? palette
 │ default ×1                         ≡ ││ Activity (6)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________│││ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
-│› ? Priority                4 sessions│││ Which approach should we take?                                              │
-│  5m ago  Migrate the cache  1 open   │││ The question stays here until you answer or clear it.                       ▐
-│                                      │││ Click this card, or move to it with Alt+[ and Alt+], to answer the form     ▐
-│hel ──────────────────────────────────│││ here; or use Go to Session.                                                 ▐
-│  ? Migrate the cache               ⋯ ││                                                                              ▐
-│  ? Question  podman [1]  codex-1     │││  DECISION  default · Broken build · 5m ago                                  ▐
-│  │ No messages yet                   │││ Retry the flaky build?                                                      ▐
-│  │                                   │││ Both pass the load test; they differ in what they cost to run.              ▐
-│                                      ││                                                                              ▐
-│  ? Refactor billing                ⋯ │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
-│  Question  podman [2]  codex-1       │││ Which storage backend should the cache use?                                 ▐
-│  │ No messages yet                   │││ Both pass the load test; they differ in what they cost to run.              ▐
+│ Create   Open   Filter: _____________│││  DECISION  default · Broken build · 5m ago                                  │
+│› ? Priority                4 sessions│││ Retry the flaky build?                                                      │
+│  5m ago  Migrate the cache  1 open   │││ Both pass the load test; they differ in what they cost to run.              │
+│                                      │││ Recommendation: Postgres, because it is one fewer service to operate.       │
+│hel ──────────────────────────────────│││                                                                             ▐
+│  ? Migrate the cache               ⋯ │││ Load test…                                                                  ▐
+│  ? Question  podman [1]  codex-1     ││                                                                              ▐
+│  │ No messages yet                   │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
+│  │                                   │││ Which storage backend should the cache use?                                 ▐
+│                                      │││ Both pass the load test; they differ in what they cost to run.              ▐
+│  ? Refactor billing                ⋯ │││ Recommendation: Postgres, because it is one fewer service to operate.       ▐
+│  Question  podman [2]  codex-1       │││                                                                             ▐
+│  │ No messages yet                   │││ Load test…                                                                  ▐
 │  │                                   ││                                                                              ▐
 │                                      ││┃  DECISION  default · Migrate the cache · 5m ago                   • working ▐
 │  × Broken build                    ⋯ ││┃ Which storage backend should the cache use?                                 ▐
 │  Idle  podman [3]  codex-1           ││┃ Both pass the load test; they differ in what they cost to run.              ▐
 │  │ No messages yet                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       ▐
 │  │                                   ││┃                                                                             ▐
-│                                      ││┃ Load test                                                                   │
+│                                      ││┃ Load test                                                                   ▐
 │  ! Important update                ⋯ ││┃ Backend   p50   p99                                                         │
 │  Idle  podman [4]  codex-1           ││┃ ────────  ────  ─────                                                       │
 │  │ No messages yet                   ││┃ Postgres  2 ms  14 ms                                                       │

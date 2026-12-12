@@ -87,7 +87,9 @@ type wrappedTextEntry struct {
 	text    string
 	width   int
 	logical []string
-	lines   [][]chat.Line
+	parts   []chat.SelectableText
+	hashes  []uint64
+	rows    int
 }
 
 // cardItem is the message of a stacked card that is shown, found again across
@@ -1082,11 +1084,16 @@ func (d *DashboardState) wrappedNotificationText(sessionID, text string, width i
 		return entry
 	}
 	logical := strings.Split(text, "\n")
-	lines := make([][]chat.Line, 0, len(logical))
+	parts := make([]chat.SelectableText, 0, len(logical))
+	hashes := make([]uint64, 0, len(logical))
+	rows := 0
 	for _, line := range logical {
-		lines = append(lines, wrappedRows(line, width))
+		part := chat.NewSelectableText(line, width)
+		rows += len(part.Rows())
+		parts = append(parts, part)
+		hashes = append(hashes, priorityTextHash(line))
 	}
-	entry := wrappedTextEntry{text: text, width: width, logical: logical, lines: lines}
+	entry := wrappedTextEntry{text: text, width: width, logical: logical, parts: parts, hashes: hashes, rows: rows}
 	pane.wrappedCache[sessionID] = entry
 	return entry
 }

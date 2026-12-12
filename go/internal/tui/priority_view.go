@@ -72,6 +72,7 @@ type streamRow struct {
 	continuation   bool
 	selectable     *chat.SelectableText
 	selectionWidth int
+	textHash       uint64
 	// paint draws the row into the one-row rectangle of the stream's text
 	// column. It runs only for a row in view, so the controls it registers are
 	// the controls on screen.
@@ -111,6 +112,16 @@ type priorityStream struct {
 	signature uint64
 }
 
+// priorityTextHash lets cached layouts contribute long text to a signature once.
+func priorityTextHash(text string) uint64 {
+	hash := uint64(14695981039346656037)
+	for i := range len(text) {
+		hash ^= uint64(text[i])
+		hash *= 1099511628211
+	}
+	return hash
+}
+
 // appendRow adds a row and folds it into the stream signature.
 func (s *priorityStream) appendRow(row streamRow) {
 	hash := s.signature
@@ -132,8 +143,12 @@ func (s *priorityStream) appendRow(row streamRow) {
 	}
 	mixUint(uint64(row.selectionWidth))
 	mixUint(uint64(len(row.text)))
-	for index := range len(row.text) {
-		mixByte(row.text[index])
+	if row.textHash != 0 {
+		mixUint(row.textHash)
+	} else {
+		for index := range len(row.text) {
+			mixByte(row.text[index])
+		}
 	}
 	s.signature = hash
 	s.rows = append(s.rows, row)

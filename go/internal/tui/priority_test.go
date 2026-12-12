@@ -570,7 +570,9 @@ func TestGoldenPriorityViewport(t *testing.T) {
 	longMessage := strings.Repeat("A long activity message wraps across the pane. ", 16)
 	mutableSessionDetail(compact, "q2").lastAgentMessage = &longMessage
 	compact.focusPriorityCard(priorityCardKey{sessionID: "q1"})
-	renderAppendDashboardGolden(&output, "Activity: wrapped preview", 100, 35, compact)
+	compact.quickReplyMut("q2").recoverable = []RecoverableReply{{text: strings.Repeat("saved draft ", 100)}}
+	renderAppendDashboardGolden(&output, "Activity: wrapped preview with saved draft", 100, 35, compact)
+	compact.quickReplyMut("q2").recoverable = nil
 	compact.focusPriorityCard(priorityCardKey{sessionID: "q2"})
 	renderAppendDashboardGolden(&output, "Activity: selected message expands", 100, 35, compact)
 	decisionPreview := decisionAt("long_decision", "d1", 1)
@@ -2056,9 +2058,9 @@ func TestNeighbouringCardsStaySelectableBesideALiveInlineForm(t *testing.T) {
 	if hit := surfaces.SurfaceAt(form.Rect.Min.X, form.Rect.Min.Y); hit == nil || hit.ID != form.ID {
 		t.Fatalf("inside the form the pointer reaches %#v, not the form's text", hit)
 	}
-	// q2's card, below the form, says how to answer its form: that is the
-	// stream's text.
-	below := point(lines, "Click this card")
+	// The neighbouring card's message belongs to the stream.
+	header := point(lines, "? Older question · hel")
+	below := uv.Pos(header.X, header.Y+1)
 	hit := surfaces.SurfaceAt(below.X, below.Y)
 	if hit == nil || hit.ID != chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration) {
 		t.Fatalf("the neighbouring card is not the stream's text: %#v", hit)
@@ -2076,18 +2078,18 @@ func TestNeighbouringCardsStaySelectableBesideALiveInlineForm(t *testing.T) {
 	if !ok || !isStream {
 		t.Fatalf("dragging over the neighbouring card selects %#v", copied.Surface)
 	}
-	if text, ok := dashboard.NotificationSelectionText(uint64(generation), &copied.Range); !ok || !strings.HasPrefix(text, "Click this") {
+	if text, ok := dashboard.NotificationSelectionText(uint64(generation), &copied.Range); !ok || !strings.HasPrefix(text, "Choose a pa") {
 		t.Fatalf("copied %q", text)
 	}
 
 	// Scrolled until the form is clipped, it is no surface, and the neighbour
 	// is still the stream's.
-	terminal = newRatatuiTestTerminal(120, 20)
+	terminal = newRatatuiTestTerminal(120, 16)
 	terminal.drawCombined(dashboard, chats)
 	for range 100 {
 		dashboard.scrollNotification(-1)
 		lines = terminal.drawCombined(dashboard, chats)
-		if anyLineContains(lines, "Click this card") {
+		if dashboard.notifications.formArea == nil && anyLineContains(lines, "? Older question · hel") {
 			break
 		}
 	}
@@ -2095,7 +2097,8 @@ func TestNeighbouringCardsStaySelectableBesideALiveInlineForm(t *testing.T) {
 		dashboard.FrameSurfaces().Surface(chat.SurfaceIdNotificationFormText(dashboard.notifications.formTextGeneration)) != nil {
 		t.Fatal("a clipped form still holds a surface")
 	}
-	below = point(lines, "Click this card")
+	header = point(lines, "? Older question · hel")
+	below = uv.Pos(header.X, header.Y+1)
 	if hit := dashboard.FrameSurfaces().SurfaceAt(below.X, below.Y); hit == nil || hit.ID != chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration) {
 		t.Fatalf("the neighbour after the form was clipped: %#v", hit)
 	}
@@ -4368,6 +4371,19 @@ func TestActivityPreviewSelectionAndHeaderBand(t *testing.T) {
 	if !ok || !strings.HasSuffix(text, lastText) || strings.Contains(lastText, chat.ThemeGlyphs().Ellipsis) {
 		t.Fatalf("last row copied %q from %q", lastText, text)
 	}
+	decision := point(lines, "Which storage backend")
+	selection = chat.NewSelectionState()
+	selection.OnMouseDown(decision.X, decision.Y, d.FrameSurfaces())
+	selection.OnMouseDrag(decision.X+19, decision.Y, d.FrameSurfaces())
+	decisionAction := selection.OnMouseUp(decision.X+19, decision.Y, d.FrameSurfaces())
+	decisionCopy, ok := decisionAction.(chat.SelectionActionCopyRequested)
+	if !ok {
+		t.Fatalf("decision preview copy: %#v", decisionAction)
+	}
+	decisionText, ok := d.NotificationSelectionText(uint64(generation), &decisionCopy.Range)
+	if !ok || decisionText != "Which storage backen" {
+		t.Fatalf("decision preview copied %q", decisionText)
+	}
 	for _, title := range []string{"Older question · hel", "Newest question · hel", "Decider d1"} {
 		p := point(lines, title)
 		style := chat.CellStyle(terminal.buffer.CellAt(p.X, p.Y))
@@ -4395,7 +4411,7 @@ func TestActivityPreviewSelectionKeepsWrappedRows(t *testing.T) {
 			}
 			c := streamContext{dashboard: d, width: width}
 			stream := priorityStream{}
-			c.addActivityPreview(&stream, 0, d.wrappedNotificationText("probe", text.String(), width))
+			c.addNotificationPreview(&stream, 0, "probe", text.String())
 			var parts []chat.SelectableText
 			for _, row := range stream.rows {
 				if row.continuation {

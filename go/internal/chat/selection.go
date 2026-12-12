@@ -48,6 +48,17 @@ func NewSelectableText(source string, width int) SelectableText {
 	return SelectableText{source: source, exact: true, width: width, rows: rows, copies: copies}
 }
 
+// NewSelectableLine keeps a line that was already laid out as one row.
+func NewSelectableLine(line Line, width int) SelectableText {
+	return SelectableText{width: width, rows: []Line{ClipLineToWidth(line, width)}, copies: []rowCopy{{}}}
+}
+
+// NewSelectableStyledText wraps a styled logical line with copy metadata.
+func NewSelectableStyledText(line Line, width, continuationIndent int) SelectableText {
+	rows, _, copies := wrapStyledLineForCopy(line, max(width, 1), continuationIndent)
+	return SelectableText{width: width, rows: rows, copies: copies}
+}
+
 // Prefix retains the first rows and their original soft-wrap copy metadata.
 func (t SelectableText) Prefix(rows int) SelectableText {
 	rows = min(max(rows, 0), len(t.rows))
