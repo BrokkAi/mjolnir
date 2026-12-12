@@ -190,6 +190,26 @@ class LabCleanupTest(unittest.TestCase):
         lab.daemon_pid = daemon.pid
         lab.stop_daemon()
 
+    def test_a_failed_teardown_keeps_the_runtime_and_is_recorded_beside_the_outcome(self) -> None:
+        for seed, saved, failure in ((1, "passed", None), (2, "failed", "the scenario failed first")):
+            lab = Lab(HEL, "teardown-test", seed, watchdog=False)
+            sleeper = subprocess.Popen([sys.executable, "-c", SLEEPER, str(lab.runtime_root)], start_new_session=True)
+            self.addCleanup(sleeper.wait)
+            self.addCleanup(self.discard, lab.root)
+            lab.trace["outcome"] = saved
+            if failure is not None:
+                lab.trace["failure"] = failure
+            lab.write_trace()
+
+            with self.assertRaisesRegex(Exception, "owned processes remained"):
+                lab.remove_runtime()
+
+            self.assertTrue(lab.runtime_root.exists())
+            trace = json.loads(lab.trace_path.read_text())
+            self.assertEqual(trace["outcome"], "failed")
+            self.assertIn("owned processes remained", trace["cleanup_error"])
+            self.assertEqual(trace.get("failure"), failure)
+
     # Hard-won: 01c181f: the cleanup runbook missed re-execed workers and removed no runtime state.
     def test_finishing_a_luna_lab_stops_its_processes_and_removes_its_runtime(self) -> None:
         lab = Lab(HEL, "luna-manual", 1, watchdog=False)
