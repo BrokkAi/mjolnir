@@ -44,6 +44,8 @@ for package in $MJ_GO_PACKAGES; do
     cp "$(dirname "$0")/mj-stand-in" "$MJ_GO_OUTPUT/mj"
     chmod 755 "$MJ_GO_OUTPUT/mj"
   else
+    # Go names a Windows executable with \`.exe\`.
+    if [ "\${GOOS:-}" = windows ]; then name=$name.exe; fi
     echo "worker $key" > "$MJ_GO_OUTPUT/$name"
   fi
 done
