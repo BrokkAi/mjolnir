@@ -1372,13 +1372,20 @@ pull_policy = "never"
                         break
 
     def remove_runtime(self) -> None:
-        if self.runtime_root.exists():
-            store = self.runtime_root / "home" / ".local" / "share" / "containers" / "storage"
-            if store.exists():
-                # The lab shares the host user's Podman runtime directory, so
-                # its pause process is the user's and stays.
-                remove_isolated_podman_overlay(store, self.environment(), private_runtime=False)
-            shutil.rmtree(self.runtime_root)
+        if not self.runtime_root.exists():
+            return
+        # Stop first, remove second: a process that outlived cleanup may still
+        # use these files, Podman layers included. Keep them; the run has
+        # already failed on the leak, and they help explain it.
+        if leaks := self.leak_report():
+            print(f"lab: kept {self.runtime_root}: {leaks}", file=sys.stderr, flush=True)
+            return
+        store = self.runtime_root / "home" / ".local" / "share" / "containers" / "storage"
+        if store.exists():
+            # The lab shares the host user's Podman runtime directory, so its
+            # pause process is the user's and stays.
+            remove_isolated_podman_overlay(store, self.environment(), private_runtime=False)
+        shutil.rmtree(self.runtime_root)
 
     def integrity(self) -> None:
         database = self.data / "mj.sqlite3"
