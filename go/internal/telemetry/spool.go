@@ -30,7 +30,6 @@ type Spool struct {
 	root    string
 	consent string
 	writeMu sync.Mutex
-	drainMu sync.Mutex
 	queueMu sync.Mutex
 	queue   []queuedEvent
 	wake    chan struct{}
@@ -128,24 +127,6 @@ func (s *Spool) Queue(e Event, destination string) {
 	}
 }
 
-// drainOne serializes taking an item and writing it, so Flush also waits for
-// an item already taken by Run.
-func (s *Spool) drainOne() bool {
-	s.drainMu.Lock()
-	defer s.drainMu.Unlock()
-	s.queueMu.Lock()
-	if len(s.queue) == 0 {
-		s.queueMu.Unlock()
-		return false
-	}
-	item := s.queue[0]
-	s.queue[0] = queuedEvent{}
-	s.queue = s.queue[1:]
-	s.queueMu.Unlock()
-	_ = s.WriteNow(item.event, item.destination)
-	return true
-}
-
 // Run writes queued events until the context is cancelled.
 func (s *Spool) Run(ctx context.Context) error {
 	for {
@@ -154,24 +135,21 @@ func (s *Spool) Run(ctx context.Context) error {
 			return nil
 		case <-s.wake:
 		}
-		for s.drainOne() {
+		for {
+			s.queueMu.Lock()
+			if len(s.queue) == 0 {
+				s.queueMu.Unlock()
+				break
+			}
+			item := s.queue[0]
+			s.queue[0] = queuedEvent{}
+			s.queue = s.queue[1:]
+			s.queueMu.Unlock()
+			_ = s.WriteNow(item.event, item.destination)
 			if ctx.Err() != nil {
 				return nil
 			}
 		}
-	}
-}
-
-// Flush writes all queued events, including any write already in progress.
-func (s *Spool) Flush() {
-	for s.drainOne() {
-	}
-}
-
-// FlushActive drains the daemon's spool at process exit.
-func FlushActive() {
-	if a := active.Load(); a != nil {
-		a.spool.Flush()
 	}
 }
 

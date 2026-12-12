@@ -1109,9 +1109,13 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 	workerstaging.ApplyJevSettingsForTarget(&launch, &config.Jev, backend.HostOS())
 	decision := telemetry.StartDecision()
 	for _, environment := range []map[string]string{launch.TargetEnvironment, launch.Environment} {
-		core.SetEnvironmentForTarget(environment, "MJ_TELEMETRY_CAPTURE", decision.Capture(), backend.HostOS())
-		core.SetEnvironmentForTarget(environment, "MJ_TELEMETRY_CONSENT", decision.Consent, backend.HostOS())
+		core.RemoveEnvironmentForTarget(environment, core.WorkerTelemetryCapture, backend.HostOS())
+		core.RemoveEnvironmentForTarget(environment, core.WorkerTelemetryConsent, backend.HostOS())
 	}
+	// Older workers decode this existing map but pass the directives to their
+	// harness; these values are not secrets and new workers consume them.
+	core.SetEnvironmentForTarget(launch.TargetEnvironment, core.WorkerTelemetryCapture, decision.Capture(), backend.HostOS())
+	core.SetEnvironmentForTarget(launch.TargetEnvironment, core.WorkerTelemetryConsent, decision.Consent, backend.HostOS())
 
 	launch.AgentMailboxesEnabled = true
 	var subagentView *core.SubagentRecord

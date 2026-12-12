@@ -45,7 +45,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/charmbracelet/x/term"
@@ -767,10 +766,6 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 		}
 	} else {
 		slog.Info("Mjolnir stopped")
-	}
-	if daemonRun {
-		// At process exit, synchronous disk writes do not block an event loop.
-		telemetry.FlushActive()
 	}
 	if log != nil {
 		log.Close()

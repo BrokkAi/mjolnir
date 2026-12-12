@@ -287,7 +287,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 			}
 		}()
 		telemetry.SetActiveSpool(spool, decision.Destination)
-		defer stopSpool()
+		defer func() { telemetry.SetActiveSpool(nil, ""); stopSpool() }()
 	} else if deliberatelyOff {
 		// Only collection turned off discards unsent events; a spool that
 		// failed to open, or a configuration that could not be read, keeps

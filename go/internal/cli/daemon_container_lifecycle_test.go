@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1205,14 +1206,20 @@ func expectNoConnection(t *testing.T, listener net.Listener, limit time.Duration
 func TestContainerDaemonForwardsTelemetryEnvironment(t *testing.T) {
 	directory := t.TempDir()
 	capture := filepath.Join(directory, "capture")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" \"$DO_NOT_TRACK\" \"$CI\" \"$MJ_INSTANCE\" \"$MJ_TELEMETRY_DSN\" > \"$MJ_TEST_CAPTURE\"\n"
+	core.InstallFakeCommand(directory, "engine", script)
 	engine := filepath.Join(directory, "engine")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" \"$DO_NOT_TRACK\" \"$CI\" \"$MJ_INSTANCE\" > \"$MJ_TEST_CAPTURE\"\n"
-	if err := os.WriteFile(engine, []byte(script), 0700); err != nil {
+	if runtime.GOOS == "windows" {
+		engine += ".exe"
+	}
+	shellCapture, err := core.POSIXShellPath(capture)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("MJ_TEST_CAPTURE", capture)
+	t.Setenv("MJ_TEST_CAPTURE", shellCapture)
 	t.Setenv("DO_NOT_TRACK", "1")
 	t.Setenv("CI", "true")
+	t.Setenv("MJ_TELEMETRY_DSN", "https://example.invalid/1")
 	t.Setenv("MJ_INSTANCE", "example")
 	if err := execContainerDaemon(context.Background(), engine, &containerSpec{name: "test"}, "id", "token", nil); err != nil {
 		t.Fatal(err)
@@ -1221,7 +1228,7 @@ func TestContainerDaemonForwardsTelemetryEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"--env=DO_NOT_TRACK", "--env=CI", "--env=MJ_INSTANCE", "\n1\ntrue\nexample\n"} {
+	for _, value := range []string{"--env=DO_NOT_TRACK", "--env=CI", "--env=MJ_INSTANCE", "--env=MJ_TELEMETRY_DSN", "\n1\ntrue\nexample\nhttps://example.invalid/1\n"} {
 		if !strings.Contains(string(body), value) {
 			t.Fatalf("missing %q: %s", value, body)
 		}

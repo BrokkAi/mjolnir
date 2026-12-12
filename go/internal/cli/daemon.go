@@ -1153,7 +1153,10 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 			switch name {
 			// Absence is significant too: a login script must not
 			// redirect the instance selected by this client.
-			case "MJ_CONFIG_DIR", "MJ_DATA_DIR", "MJ_INSTANCE", "MJ_DAEMON_PPROF_ADDR", "DO_NOT_TRACK", "CI":
+			case "MJ_CONFIG_DIR", "MJ_DATA_DIR", "MJ_INSTANCE", "MJ_DAEMON_PPROF_ADDR":
+				continue
+			}
+			if slices.Contains(daemonTelemetryEnvironment, name) {
 				continue
 			}
 			environment = append(environment, name+"="+value)
@@ -1175,7 +1178,7 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 	}
 	command.Env = setCommandEnv(command.Env, "MJ_CONFIG_DIR", config)
 	command.Env = setCommandEnv(command.Env, "MJ_DATA_DIR", data)
-	for _, name := range []string{"DO_NOT_TRACK", "CI"} {
+	for _, name := range daemonTelemetryEnvironment {
 		if value, ok := os.LookupEnv(name); ok {
 			command.Env = setCommandEnv(command.Env, name, value)
 		} else {
@@ -1537,6 +1540,12 @@ func scopeWithLiveManager(loginEnvironment map[string]string, found bool, scope 
 	return scope
 }
 
+// daemonTelemetryEnvironment is what the client forwards to the daemon it
+// launches, in every launch mode, for the daemon's telemetry decision: the
+// opt-outs, and a development build's destination. A login environment never
+// supplies them.
+var daemonTelemetryEnvironment = []string{"DO_NOT_TRACK", "CI", "MJ_TELEMETRY_DSN"}
+
 // serviceEnvironment is the environment systemd tools run with: the login
 // environment, or this process's, with the user manager's runtime directory
 // and bus.
@@ -1545,8 +1554,9 @@ func serviceEnvironment(loginEnvironment map[string]string, found bool, runtimeD
 	if found {
 		maps.Copy(environment, loginEnvironment)
 		delete(environment, "MJ_DAEMON_PPROF_ADDR")
-		delete(environment, "DO_NOT_TRACK")
-		delete(environment, "CI")
+		for _, name := range daemonTelemetryEnvironment {
+			delete(environment, name)
+		}
 	} else {
 		for _, entry := range os.Environ() {
 			if name, value, ok := strings.Cut(entry, "="); ok {
@@ -1803,7 +1813,7 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 	})
 	environment["XDG_RUNTIME_DIR"] = runtimeDir
 	environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + runtimeDir + "/bus"
-	for _, name := range []string{"DO_NOT_TRACK", "CI"} {
+	for _, name := range daemonTelemetryEnvironment {
 		if value, ok := os.LookupEnv(name); ok {
 			environment[name] = value
 		} else {

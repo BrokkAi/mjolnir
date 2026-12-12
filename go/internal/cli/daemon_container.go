@@ -1073,7 +1073,7 @@ func execContainerDaemon(ctx context.Context, program string, spec *containerSpe
 		args = append(args, "--env=MJ_INSTANCE")
 		environment = append(environment, [2]string{"MJ_INSTANCE", instance})
 	}
-	for _, name := range []string{"DO_NOT_TRACK", "CI"} {
+	for _, name := range daemonTelemetryEnvironment {
 		if value, ok := os.LookupEnv(name); ok {
 			args = append(args, "--env="+name)
 			environment = append(environment, [2]string{name, value})

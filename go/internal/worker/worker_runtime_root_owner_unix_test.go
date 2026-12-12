@@ -83,6 +83,7 @@ func rootOwnerPlatformChild(t *testing.T, root, mode string) {
 		if err := owner.PrepareStartup(false); err != nil {
 			t.Fatal(err)
 		}
+		owner.PrepareCrashOutput("", "")
 		if owner.Attempt() == "" {
 			t.Fatal("attempt missing")
 		}
@@ -117,6 +118,7 @@ func rootOwnerPlatformChild(t *testing.T, root, mode string) {
 		if err := owner.PrepareStartup(true); err != nil {
 			t.Fatal(err)
 		}
+		owner.PrepareCrashOutput("", "")
 		if owner.Attempt() != expectedAttempt || expectedAttempt == "" {
 			t.Fatal("attempt lost during re-exec")
 		}
