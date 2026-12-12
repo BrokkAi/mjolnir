@@ -49,7 +49,7 @@ func priorityTabChips(width, waiting, decisions int) [2]string {
 
 type priorityPreviewTextCard struct {
 	area uv.Rectangle
-	key  priorityCardKey
+	key  priorityPreviewKey
 }
 
 // streamRow is one row of the virtual stream.
@@ -96,7 +96,7 @@ type priorityStream struct {
 	rows     []streamRow
 	spans    []streamSpan
 	block    *streamBlock
-	previews map[int]*NotificationEntry
+	previews map[int]priorityPreviewKey
 	// signature hashes every row's card, continuation flag and text as the
 	// stream is laid out, so registering the stream's text can tell an
 	// unchanged deck from a changed one without rescanning it.
@@ -570,11 +570,11 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		pane.formText = nil
 	}
 	registerPriorityText(frame, dashboard, stream, uv.Rect(textX, streamArea.Min.Y, context.width, height), top)
-	for index, entry := range stream.previews {
+	for index, key := range stream.previews {
 		span := stream.spans[index]
 		first, last := max(span.start, top), min(span.end, top+height)
 		if first < last {
-			pane.previewTextCards = append(pane.previewTextCards, priorityPreviewTextCard{area: uv.Rect(textX, streamArea.Min.Y+first-top, context.width, last-first), key: entry.key()})
+			pane.previewTextCards = append(pane.previewTextCards, priorityPreviewTextCard{area: uv.Rect(streamArea.Min.X, streamArea.Min.Y+first-top, context.width+priorityRailWidth, last-first), key: key})
 		}
 	}
 	for offset := range min(height, total-top) {

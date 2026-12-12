@@ -99,13 +99,20 @@ type priorityScrollAnchor struct {
 // priorityState is the Priority view's own state. It survives a trip to a
 // session: leaving Priority changes only [DashboardState.mainView].
 type priorityState struct {
-	tab         PriorityTab
-	tabs        [2]priorityTabState
-	previews    map[priorityPreviewKey]*priorityPreview
-	pendingPick *priorityPreviewPick
+	tab          PriorityTab
+	tabs         [2]priorityTabState
+	previews     map[priorityPreviewKey]*priorityPreview
+	pendingPick  *priorityPreviewPick
+	previewPress *priorityPreviewPress
 }
 
 func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
+
+type priorityPreviewPress struct {
+	key  priorityPreviewKey
+	x, y int
+	at   time.Time
+}
 
 type priorityPreviewPick struct {
 	key     priorityPreviewKey
@@ -126,12 +133,17 @@ func (d *DashboardState) handoffPreview(control SurfaceControlPriority, option *
 	state := &d.notifications.priority
 	key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}
 	for k, preview := range state.previews {
-		if k.card != key || k.requestID != control.RequestID || !d.ChatInputAvailable(k.sessionID) {
+		if k.card != key || k.requestID != control.RequestID {
 			continue
 		}
-		pick := &priorityPreviewPick{key: k, request: preview.request, option: option, x: mouse.X, y: mouse.Y, at: time.Now()}
+		at := time.Now()
+		if press := state.previewPress; press != nil && press.key == k && press.x == mouse.X && press.y == mouse.Y {
+			at = press.at
+		}
+		state.previewPress = nil
+		pick := &priorityPreviewPick{key: k, request: preview.request, option: option, x: mouse.X, y: mouse.Y, at: at}
 		state.pendingPick = pick
-		if preview.active != nil && preview.active.HasLiveComposer() && pick.apply(preview.active) {
+		if preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(k.sessionID) && pick.apply(preview.active) {
 			state.pendingPick = nil
 		}
 		return
@@ -669,27 +681,20 @@ func (d *DashboardState) togglePriorityTab() DashboardAction {
 // activatePriorityControl runs a click on the deck's own controls.
 func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority, mouse tea.Mouse) DashboardAction {
 	switch control.Kind {
-	case priorityControlCard:
-		// A card that resolved before the release is gone, and nothing
-		// takes its place under the pointer.
-		if d.focusPriorityCard(priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}) {
-			state := d.notifications.priority.current()
-			state.reveal = true
-			// A click in the Quick reply is about to type there.
-			state.revealInput = control.Index == priorityCardReply
-			d.focus = FocusNotifications
-			if control.Index == priorityCardPreviewActions {
-				d.handoffPreview(control, nil, mouse)
-			}
-		}
-	case priorityControlPreviewOption:
+	case priorityControlCard, priorityControlPreviewOption:
 		key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}
 		if d.focusPriorityCard(key) {
 			state := d.notifications.priority.current()
 			state.reveal = true
+			state.revealInput = control.Kind == priorityControlCard && control.Index == priorityCardReply
 			d.focus = FocusNotifications
-			option := chat.ElicitationPreviewOption{Field: control.Field, Option: control.Index}
-			d.handoffPreview(control, &option, mouse)
+			if control.RequestID != "" {
+				var option *chat.ElicitationPreviewOption
+				if control.Kind == priorityControlPreviewOption {
+					option = &chat.ElicitationPreviewOption{Field: control.Field, Option: control.Index}
+				}
+				d.handoffPreview(control, option, mouse)
+			}
 		}
 	case priorityControlStep:
 		d.movePriorityCard(control.Index)

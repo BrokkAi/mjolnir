@@ -6,6 +6,7 @@ package tui
 
 import (
 	"fmt"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -24,6 +25,15 @@ func (d *DashboardState) RouteQuestionPress(selection *chat.SelectionState, chat
 			return nil
 		}
 		d.questionPress = nil
+		d.notifications.priority.previewPress = nil
+		if !d.ModalOpen() {
+			for _, card := range d.notifications.previewTextCards {
+				if uv.Pos(mouse.X, mouse.Y).In(card.area) {
+					d.notifications.priority.previewPress = &priorityPreviewPress{key: card.key, x: mouse.X, y: mouse.Y, at: time.Now()}
+					break
+				}
+			}
+		}
 		surfaces := d.FrameSurfaces()
 		answerRow := false
 		if !d.ModalOpen() {
