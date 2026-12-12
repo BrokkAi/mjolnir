@@ -110,7 +110,27 @@ jobs:
       env:
         CGO_ENABLED: "0"
         NOT_ON_WINDOWS_TESTS: TestACodexResumeLaunchesItsBridgeOnTheAcceptedModel|TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel|TestAWorkerPassesTheExcludedVariablesToItsBridge|TestAFileExportResolvesARelativePathAgainstTheAgentsDirectory|TestAReportRootIsUnderTheWorkspaceOrInsideABareProject|TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy|TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules|TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBundles|TestWindowsCleanupDispatchReportsMarkers|TestZipReleaseReplacesARunningWindowsExecutable|TestSinglePortContainerIsRecreatedOnlyWhenIdle|TestResolveBundleRequiresAnExactRootSet|TestWindowsNodeProbeSerializesWithRepair|TestDaemonSurvivesCompatibleMigrationThenExitsOnAnIncompatibleOne
-      run: go test -count=1 -timeout 45m -skip "^($env:NOT_ON_WINDOWS_TESTS)$" ./...
+      # A test that fails is run again, twice at most, and the step passes
+      # when it then passes: five runs of this release's code each failed one
+      # different test on a wait this runner did not meet (#1310). More than
+      # five failures are not run again, and the step prints every test that
+      # needed a second run. gotestsum is the version go.yml reports with.
+      run: |
+        $bin = Join-Path $env:RUNNER_TEMP 'gotestsum-bin'
+        $env:GOBIN = $bin
+        go install gotest.tools/gotestsum@v1.13.0
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # The tests must not inherit it.
+        Remove-Item Env:GOBIN
+        $gotestsum = Join-Path $bin 'gotestsum.exe'
+        $report = Join-Path $env:RUNNER_TEMP 'rerun-report.txt'
+        & $gotestsum --format pkgname-and-test-fails --rerun-fails=2 --rerun-fails-max-failures=5 --rerun-fails-report $report '--packages=./...' -- -count=1 -timeout 45m -skip "^($env:NOT_ON_WINDOWS_TESTS)$"
+        $status = $LASTEXITCODE
+        if (Test-Path -LiteralPath $report) {
+          Write-Output 'Tests that failed and were run again:'
+          Get-Content -LiteralPath $report
+        }
+        exit $status
 
     # Manual dispatch only. A panic or a timeout ends a package's test process
     # and hides every test after it; this names every failing test of the
