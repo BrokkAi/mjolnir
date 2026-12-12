@@ -335,20 +335,16 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 
 	config = core.DefaultConfig()
 	config.Bundles = map[string]core.ProjectBundle{"multi": bundle}
+	// Identities read just before and just after the resolution, so a
+	// failure shows whether a lookup was transiently wrong (#1310).
+	identitiesBefore := importTestRootIdentities(targets.GitRoots)
 	resolution, err = ResolveBundle(&config, app, &targets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(resolution, BundleResolution(BundleResolutionExisting("multi"))) {
-		for _, root := range targets.GitRoots {
-			for _, args := range [][]string{{"remote"}, {"remote", "get-url", "origin"}, {"rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"}} {
-				cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-				out, err := cmd.CombinedOutput()
-				t.Logf("root=%q git %q output=%q error=%v", root, args, out, err)
-			}
-			identity, identityErr := rootIdentity(root)
-			t.Logf("root=%q identity=%#v error=%v", root, identity, identityErr)
-		}
+		t.Logf("identities before resolution: %s", identitiesBefore)
+		t.Logf("identities after resolution: %s", importTestRootIdentities(targets.GitRoots))
 		configuredJSON, configuredErr := json.Marshal(bundle)
 		resolvedJSON, resolvedErr := json.Marshal(resolution)
 		if configuredErr != nil || resolvedErr != nil {
@@ -365,6 +361,18 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 	if _, err := ResolveBundle(&config, app, &appOnly, &multi); err == nil {
 		t.Fatal("expected an error")
 	}
+}
+
+// importTestRootIdentities describes each root's repository identity for a
+// failure message. Identities hold an owner and name or a local path, never
+// a fetch URL, so no credentials from a runner's URL rewrites are printed.
+func importTestRootIdentities(roots []string) string {
+	var lines []string
+	for _, root := range roots {
+		identity, err := rootIdentity(root)
+		lines = append(lines, fmt.Sprintf("root=%q identity=%#v error=%v", root, identity, err))
+	}
+	return strings.Join(lines, "; ")
 }
 
 // importTestInitializeLocalRepository makes a repository without a remote,
